@@ -10,6 +10,19 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.332.1 removes unconditional `sqlx/chrono` and `async-graphql/chrono`
+enables from dev-dependencies (enabling `async-graphql/chrono` via the opt-in
+`chrono` feature instead) and moves repeated inline dependencies to workspace
+inheritance (#1539; **No action**). See
+[ORM 0.332.1](../../MIGRATION.md#03321-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539).
+
+Version 0.332.0 starts SQLite backup restore and import write transactions with
+`BEGIN IMMEDIATE`, awaits rollback before returning errors (on SQLite and
+PostgreSQL, preserving the original error even if rollback fails), and closes
+unrecoverable SQLite restore connections without discarding clean
+caller-built in-memory pools (#1534).
+[Migration](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534).
+
 Version 0.331.0 makes keyset cursors carry the order value as it is stored, so a
 traversal visits every row once for upper-case UUIDs and `...Z` dates on SQLite,
 `CHAR(n)` and `citext` on PostgreSQL, and declared `VARCHAR` columns on SQL Server
@@ -1727,8 +1740,8 @@ example, `features = ["postgres", "time"]`) and add
 `time = { version = "0.3", features = ["serde"] }` for entity serialization.
 The ORM feature enables the SQLx and async-graphql `time` integrations.
 Hosts with chrono fields enable the ORM's `chrono` feature alongside their
-backend. Both host features can be enabled together. Hosts that expose chrono
-scalars also enable async-graphql's `chrono` feature directly.
+backend; the feature enables the SQLx, Tiberius (when MSSQL is enabled), and
+async-graphql `chrono` integrations. Both host features can be enabled together.
 See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
 
 ```rust

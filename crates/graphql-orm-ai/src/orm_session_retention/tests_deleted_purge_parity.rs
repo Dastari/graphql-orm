@@ -344,6 +344,212 @@ impl PurgeFixture {
         )
     }
 
+    pub(super) fn disposition_service(
+        &self,
+        database: Database<AiOrmBackend>,
+    ) -> crate::OrmAiRunDispositionService {
+        crate::OrmAiRunDispositionService::new(
+            database,
+            Arc::new(AllowAccess),
+            Arc::new(Protection(self.scope.clone())),
+            Arc::new(crate::DatabaseManagedContentProtector),
+            Arc::new(Resolver {
+                principal: self.principal.clone(),
+                clock: self.clock.clone(),
+            }),
+            self.clock.clone(),
+            crate::AiRunDispositionLimits::default(),
+        )
+    }
+
+    pub(super) async fn ensure_user_message(&self, session_id: Uuid, run_id: Uuid) -> Uuid {
+        let run = AiRunRecord::find_by_id(&self.database, &run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        if AiMessageRecord::find_by_id(&self.database, &run.input_message_id)
+            .await
+            .unwrap()
+            .is_none()
+        {
+            AiMessageRecord::insert(
+                &self.database,
+                CreateAiMessageRecordInput {
+                    id: run.input_message_id,
+                    session_id,
+                    sequence: 1,
+                    message_role: "user".to_owned(),
+                    author_principal_kind: Some("user".to_owned()),
+                    author_subject: Some(self.principal.subject().to_owned()),
+                    client_message_id: Some(Uuid::new_v4()),
+                    content_hash: Some("1".repeat(64)),
+                    run_id: Some(run_id),
+                    provider_kind: None,
+                    provider_model: None,
+                    protected_preview: None,
+                    block_count: 1,
+                    completion_state: "complete".to_owned(),
+                    finalized_at: Some(self.clock.now().unix_timestamp()),
+                    content_purged_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        run.input_message_id
+    }
+
+    pub(super) async fn stage_prepared_native_approval(&self) -> (AiRunLease, AiToolCallId, Uuid) {
+        let session_id = AiSessionId::new();
+        let run_id = AiRunId::new();
+        let message_id = Uuid::new_v4();
+        AiSessionRecord::insert(
+            &self.database,
+            CreateAiSessionRecordInput {
+                execution_selection: None,
+                id: session_id.0,
+                owner_principal_kind: "user".to_owned(),
+                owner_subject: self.principal.subject().to_owned(),
+                tenant_id: self.scope.tenant_id.clone(),
+                scope_kind: self.scope.kind.clone(),
+                scope_id: self.scope.id.clone(),
+                title: "Purge native approval title".to_owned(),
+                title_revision: 0,
+                title_source: "default".to_owned(),
+                state: "active".to_owned(),
+                stream_head: 0,
+                message_head: 0,
+                last_activity_at: self.clock.now().unix_timestamp(),
+                archived_at: None,
+                deleted_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        AiRunRecord::insert(
+            &self.database,
+            CreateAiRunRecordInput {
+                recovery_epoch_id: None,
+                execution_selection: None,
+                id: run_id.0,
+                session_id: session_id.0,
+                input_message_id: message_id,
+                principal_reference: serde_json::to_value(self.principal.reference()).unwrap(),
+                state: "queued".to_owned(),
+                attempt_id: None,
+                lease_owner: None,
+                lease_generation: 0,
+                lease_expires_at: None,
+                lease_heartbeat_at: None,
+                retry_count: 0,
+                next_attempt_at: Some(self.clock.now().unix_timestamp()),
+                error_code: None,
+                latest_checkpoint_id: None,
+                cancellation_request_id: None,
+                cancellation_requested_at: None,
+                recovery_examined_at: 0,
+            },
+        )
+        .await
+        .unwrap();
+        let lease = self
+            .run_service
+            .claim_next("purge-native-worker")
+            .await
+            .unwrap()
+            .unwrap();
+        let lease = self.run_service.start(&lease).await.unwrap();
+        let budget = AiBudgetReservationRecord::insert(
+            &self.database,
+            CreateAiBudgetReservationRecordInput {
+                budget_counter_ids: serde_json::json!([]),
+                scope_kind: self.scope.kind.clone(),
+                scope_id: self.scope.id.clone(),
+                tenant_id: self.scope.tenant_id.clone(),
+                principal_kind: "user".to_owned(),
+                principal_subject: self.principal.subject().to_owned(),
+                session_id: lease.session_id().0,
+                run_id: lease.run_id().0,
+                attempt_id: lease.attempt_id(),
+                lease_generation: lease.lease_generation(),
+                provider_kind: "local_harness".to_owned(),
+                provider_model: "purge-test".to_owned(),
+                reasoning_effort: "unspecified".to_owned(),
+                pricing_policy_version: "purge-pricing-v1".to_owned(),
+                reserved_input_tokens: 1,
+                reserved_output_tokens: 1,
+                reserved_tool_units: 1,
+                reserved_image_units: 0,
+                reserved_cost_microunits: 1,
+                reserved_runs: 1,
+                actual_input_tokens: Some(1),
+                actual_cached_input_tokens: Some(0),
+                actual_output_tokens: Some(1),
+                actual_tool_units: Some(1),
+                actual_image_units: Some(0),
+                actual_cost_microunits: Some(1),
+                actual_runs: Some(1),
+                idempotency_key: format!("purge-native-turn-{}", lease.run_id().0),
+                state: "uncertain".to_owned(),
+                expires_at: (self.clock.now() + Duration::hours(1)).unix_timestamp(),
+                reconciled_at: None,
+                settlement_examined_at: 0,
+            },
+        )
+        .await
+        .unwrap();
+        let call_id = Uuid::new_v4();
+        let prepared = self
+            .run_service
+            .prepare_native_approval(
+                &lease,
+                PreparedToolCallStart {
+                    execution_provenance: None,
+                    native_preflight_refusal: None,
+                    id: call_id,
+                    provider_call_key: format!("purge-native-key-{call_id}"),
+                    provider_call_id: format!("call-{call_id}"),
+                    provider_kind: "local_harness".to_owned(),
+                    provider_model: "purge-test".to_owned(),
+                    provider_response_id: Some(format!("resp-{call_id}")),
+                    budget_reservation_id: budget.id,
+                    provider_turn_index: 0,
+                    tool_call_index: 0,
+                    tool_id: "application.change".to_owned(),
+                    tool_fingerprint: self.tool_fingerprint.clone(),
+                    provider_tool_id: None,
+                    provider_tool_fingerprint: None,
+                    protected_arguments: serde_json::json!({"ciphertext": "native-args"}),
+                    argument_hash: "argument-hash-v1".to_owned(),
+                    risk: "high_impact".to_owned(),
+                    idempotency_key: None,
+                    correlation_id: "purge-native-correlation".to_owned(),
+                    causation_id: "purge-native-causation".to_owned(),
+                    delegation_reference: None,
+                    started_event: None,
+                    expected_owner_principal_kind: "user".to_owned(),
+                    expected_owner_subject: self.principal.subject().to_owned(),
+                    expected_scope_kind: self.scope.kind.clone(),
+                    expected_scope_id: self.scope.id.clone(),
+                    expected_tenant_id: self.scope.tenant_id.clone(),
+                },
+                crate::orm_native_approvals::PreparedNativeApprovalCandidate {
+                    binding_hash: "a".repeat(64),
+                    preview_hash: "c".repeat(64),
+                    protected_preparation: serde_json::json!({"ciphertext": "native-prep"}),
+                    prepared_event: crate::orm_runs::PreparedToolLifecycleEvent {
+                        event_id: Uuid::new_v4(),
+                        inbox_event_id: Uuid::new_v4(),
+                        protected_event: serde_json::json!({"ciphertext": "prep-event"}),
+                        protected_inbox_event: serde_json::json!({"ciphertext": "prep-inbox"}),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        (prepared.lease().clone(), AiToolCallId(call_id), budget.id)
+    }
+
     pub(super) fn approval_binding(
         &self,
         lease: &AiRunLease,
@@ -1293,7 +1499,7 @@ fn split_sql_statements(block: &str) -> Vec<String> {
 )]
 async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotently() {
     let blocks =
-        extract_sql_blocks_under(include_str!("../../MIGRATION.md"), "## 0.411.1 to 0.412.0:");
+        extract_sql_blocks_under(include_str!("../../MIGRATION.md"), "## 0.411.2 to 0.412.0:");
     assert_eq!(blocks.len(), 2, "expected detection and repair SQL blocks");
     let detection_sql = &blocks[0];
     let repair_statements = split_sql_statements(&blocks[1]);
@@ -1464,7 +1670,93 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
     .await
     .unwrap();
 
-    // Detection query executes cleanly on all three backends.
+    // Case 5 (r3 Finding 5): 0.411.1 leftover `approval_prepared` call/step +
+    // `prepared` native approval candidate on a closed run.
+    let (prep_open_lease, prep_open_call_id, _) = fixture.stage_prepared_native_approval().await;
+    let prep_open_session_id = prep_open_lease.session_id().0;
+    let prep_open_run_id = prep_open_lease.run_id().0;
+    AiRunRecord::update_by_id(
+        &fixture.database,
+        &prep_open_run_id,
+        UpdateAiRunRecordInput {
+            state: Some("cancelled".to_owned()),
+            attempt_id: Some(None),
+            lease_owner: Some(None),
+            lease_expires_at: Some(None),
+            lease_heartbeat_at: Some(None),
+            error_code: Some(Some("owner_cancelled".to_owned())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Case 6 (r3 Finding 5): cancelled call/step with leftover `prepared`
+    // native approval candidate on a closed run.
+    let (prep_cand_lease, prep_cand_call_id, _) = fixture.stage_prepared_native_approval().await;
+    let prep_cand_session_id = prep_cand_lease.session_id().0;
+    let prep_cand_run_id = prep_cand_lease.run_id().0;
+    AiRunRecord::update_by_id(
+        &fixture.database,
+        &prep_cand_run_id,
+        UpdateAiRunRecordInput {
+            state: Some("cancelled".to_owned()),
+            attempt_id: Some(None),
+            lease_owner: Some(None),
+            lease_expires_at: Some(None),
+            lease_heartbeat_at: Some(None),
+            error_code: Some(Some("owner_cancelled".to_owned())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiToolCallRecord::update_by_id(
+        &fixture.database,
+        &prep_cand_call_id.0,
+        UpdateAiToolCallRecordInput {
+            state: Some("cancelled".to_owned()),
+            authorization_code: Some(Some("native_approval_candidate_missing".to_owned())),
+            completed_at: Some(Some(fixture.clock.now().unix_timestamp())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiRunStepRecord::update_by_id(
+        &fixture.database,
+        &prep_cand_call_id.0,
+        UpdateAiRunStepRecordInput {
+            state: Some("cancelled".to_owned()),
+            error_code: Some(Some("native_approval_candidate_missing".to_owned())),
+            finished_at: Some(Some(fixture.clock.now().unix_timestamp())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Detection query executes cleanly on all three backends and finds all 6
+    // stuck rows before the repair.
+    #[cfg(not(feature = "_mssql"))]
+    {
+        let detected_before =
+            crate::seeded_rows::query_uuids(&fixture.database, detection_sql).await;
+        for expected in [
+            consumed_call_id.0,
+            pending_call_id.0,
+            step_open_call_id.0,
+            call_open_call_id.0,
+            prep_open_call_id.0,
+            prep_cand_call_id.0,
+        ] {
+            assert!(
+                detected_before.contains(&expected),
+                "detection SQL should include {expected}, got {detected_before:?}"
+            );
+        }
+    }
+    #[cfg(feature = "_mssql")]
     crate::seeded_rows::execute(&fixture.database, detection_sql).await;
 
     // Execute the exact documented repair SQL twice for idempotency.
@@ -1513,6 +1805,24 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
             .await
             .unwrap()
             .unwrap();
+        let c5 = AiToolCallRecord::find_by_id(&fixture.database, &prep_open_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let s5 = AiRunStepRecord::find_by_id(&fixture.database, &prep_open_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let n5 =
+            AiNativeApprovalCandidateRecord::find_by_id(&fixture.database, &prep_open_call_id.0)
+                .await
+                .unwrap()
+                .unwrap();
+        let n6 =
+            AiNativeApprovalCandidateRecord::find_by_id(&fixture.database, &prep_cand_call_id.0)
+                .await
+                .unwrap()
+                .unwrap();
 
         assert_eq!(c1.state, "recovery_required", "pass {pass}");
         assert_eq!(
@@ -1551,7 +1861,29 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
         );
         assert!(s4.finished_at.is_some(), "pass {pass}");
 
-        let versions = (
+        assert_eq!(c5.state, "cancelled", "pass {pass}");
+        assert_eq!(
+            c5.authorization_code.as_deref(),
+            Some("native_approval_abandoned"),
+            "pass {pass}"
+        );
+        assert!(c5.completed_at.is_some(), "pass {pass}");
+        assert_eq!(s5.state, "cancelled", "pass {pass}");
+        assert!(s5.finished_at.is_some(), "pass {pass}");
+        assert_eq!(n5.state, "abandoned", "pass {pass}");
+        assert_eq!(n6.state, "abandoned", "pass {pass}");
+
+        #[cfg(not(feature = "_mssql"))]
+        {
+            let detected_after =
+                crate::seeded_rows::query_uuids(&fixture.database, detection_sql).await;
+            assert!(
+                detected_after.is_empty(),
+                "pass {pass}: detection SQL must return 0 rows after repair, got {detected_after:?}"
+            );
+        }
+
+        let versions = [
             c1.row_version,
             s1.row_version,
             a1.row_version,
@@ -1562,7 +1894,11 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
             s3.row_version,
             c4.row_version,
             s4.row_version,
-        );
+            c5.row_version,
+            s5.row_version,
+            n5.row_version,
+            n6.row_version,
+        ];
         if let Some(first_versions) = after_first {
             assert_eq!(
                 versions, first_versions,
@@ -1580,6 +1916,8 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
             pending_session_id,
             step_open_session_id,
             call_open_session_id,
+            prep_open_session_id,
+            prep_cand_session_id,
         ] {
             fixture.delete_session(session_id).await;
             assert!(
@@ -1594,6 +1932,8 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
         pending_session_id,
         step_open_session_id,
         call_open_session_id,
+        prep_open_session_id,
+        prep_cand_session_id,
     );
 }
 

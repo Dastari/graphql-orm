@@ -119,6 +119,7 @@ pub(crate) async fn append_terminal_run_event_with_filtering(
         outcome_code,
         now,
         MissingToolStepPolicy::from_filtering_excluded(missing_row_is_defect),
+        missing_row_is_defect,
     )
     .await
 }
@@ -132,6 +133,7 @@ pub(crate) async fn append_terminal_run_event_with_step_policy(
     outcome_code: Option<&str>,
     now: OffsetDateTime,
     missing_step_policy: MissingToolStepPolicy<'_>,
+    filtering_excluded: bool,
 ) -> Result<(), OrmPublicError> {
     abandon_native_approval_candidates(tx, run.id, final_state, now.unix_timestamp()).await?;
     close_run_dependents(tx, run).await?;
@@ -188,7 +190,9 @@ pub(crate) async fn append_terminal_run_event_with_step_policy(
                 .await?,
                 provider_dispatch_possible: run_provider_dispatch_possible(tx, run.id).await?,
                 consequential_tool_dispatch_possible: run_consequential_tool_dispatch_possible(
-                    tx, run.id,
+                    tx,
+                    run,
+                    filtering_excluded,
                 )
                 .await?,
             };

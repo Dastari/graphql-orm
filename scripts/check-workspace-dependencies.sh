@@ -294,6 +294,23 @@ if grep -q 'sqlx feature "time"' <<<"${orm_sqlx_features}"; then
   echo "workspace-dependencies: graphql-orm changes PostgreSQL macro types by enabling sqlx/time" >&2
   exit 1
 fi
+if grep -q 'sqlx feature "chrono"' <<<"${orm_sqlx_features}"; then
+  echo "workspace-dependencies: graphql-orm enables sqlx/chrono without its chrono feature" >&2
+  exit 1
+fi
+
+# Keep chrono support opt-in across both normal and dev dependency graphs.
+orm_async_graphql_features=$(cargo tree \
+  --manifest-path "${repository_root}/Cargo.toml" \
+  -p graphql-orm \
+  --features postgres,mssql \
+  --edges features \
+  --invert async-graphql \
+  --locked)
+if grep -q 'async-graphql feature "chrono"' <<<"${orm_async_graphql_features}"; then
+  echo "workspace-dependencies: graphql-orm enables async-graphql/chrono without its chrono feature" >&2
+  exit 1
+fi
 
 # Keep the ORM from changing consumers' signed-year parsing through feature unification.
 orm_time_features=$(cargo tree \

@@ -281,6 +281,7 @@ pub(super) async fn close_restored_runs(
                 action: "ai.runtime_recovery.restore_tool_step_missing",
                 reason_code: "restore_tool_step_missing",
             },
+            false,
         )
         .await?;
         counts.runs_recovery_required = counts.runs_recovery_required.saturating_add(1);

@@ -45,6 +45,72 @@ impl MissingToolStepPolicy<'_> {
     }
 }
 
+/// Moves one tool call to a terminal closed state via CAS and returns the
+/// updated record.
+pub(crate) async fn close_tool_call_record(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    call: &AiToolCallRecord,
+    state: &str,
+    reason_code: &str,
+    now: i64,
+) -> Result<AiToolCallRecord, OrmPublicError> {
+    let outcome = crate::orm_support::heap_future(|| {
+        tx.compare_and_swap::<AiToolCallRecord>(
+            &call.id,
+            call.row_version,
+            AiToolCallRecordWhereInput {
+                state: Some(StringFilter {
+                    eq: Some(call.state.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            UpdateAiToolCallRecordInput {
+                state: Some(state.to_owned()),
+                authorization_code: Some(Some(reason_code.to_owned())),
+                completed_at: Some(Some(now)),
+                ..Default::default()
+            },
+        )
+    })
+    .await
+    .map_err(OrmPublicError::from)?;
+    let ConditionalUpdateOutcome::Updated(updated) = outcome else {
+        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+    };
+    Ok(updated)
+}
+
+/// Moves one run step to a terminal closed state via CAS and returns the
+/// updated record.
+pub(crate) async fn close_run_step_record(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    step: &AiRunStepRecord,
+    state: &str,
+    finished_at: Option<i64>,
+    error_code: Option<&str>,
+) -> Result<AiRunStepRecord, OrmPublicError> {
+    let outcome = crate::orm_support::heap_future(|| {
+        tx.compare_and_swap::<AiRunStepRecord>(
+            &step.id,
+            step.row_version,
+            AiRunStepRecordWhereInput::default(),
+            UpdateAiRunStepRecordInput {
+                state: Some(state.to_owned()),
+                finished_at: finished_at.map(Some),
+                error_code: error_code.map(|code| Some(code.to_owned())),
+                ..Default::default()
+            },
+        )
+    })
+    .await
+    .map_err(OrmPublicError::from)?;
+    let ConditionalUpdateOutcome::Updated(updated) = outcome else {
+        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+    };
+    Ok(updated)
+}
+
 /// Closes every still-open tool call of `run_id`, and its matching step, as
 /// `recovery_required` in the caller's transaction.
 ///
@@ -98,53 +164,14 @@ pub(crate) async fn close_open_tool_calls_of_run(
         if step.is_none() && matches!(missing_step_policy, MissingToolStepPolicy::FailIfMissing) {
             return Err(missing_linked_row(false));
         }
-        let call_update = crate::orm_support::heap_future(|| {
-            tx.compare_and_swap::<AiToolCallRecord>(
-                &call.id,
-                call.row_version,
-                AiToolCallRecordWhereInput {
-                    state: Some(StringFilter {
-                        eq: Some(call.state.clone()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                UpdateAiToolCallRecordInput {
-                    state: Some("recovery_required".to_owned()),
-                    authorization_code: Some(Some(reason_code.to_owned())),
-                    completed_at: Some(Some(now)),
-                    ..Default::default()
-                },
-            )
-        })
-        .await
-        .map_err(OrmPublicError::from)?;
-        if !matches!(call_update, ConditionalUpdateOutcome::Updated(_)) {
-            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-        }
+        close_tool_call_record(tx, &call, "recovery_required", reason_code, now).await?;
         if let Some(step) = step {
             if step.run_id == run_id
                 && step.lease_generation == call.lease_generation
                 && step.finished_at.is_none()
             {
-                let step_update = crate::orm_support::heap_future(|| {
-                    tx.compare_and_swap::<AiRunStepRecord>(
-                        &step.id,
-                        step.row_version,
-                        AiRunStepRecordWhereInput::default(),
-                        UpdateAiRunStepRecordInput {
-                            state: Some("recovery_required".to_owned()),
-                            finished_at: Some(Some(now)),
-                            error_code: Some(Some(reason_code.to_owned())),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .await
-                .map_err(OrmPublicError::from)?;
-                if !matches!(step_update, ConditionalUpdateOutcome::Updated(_)) {
-                    return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                }
+                close_run_step_record(tx, &step, "recovery_required", Some(now), Some(reason_code))
+                    .await?;
             }
         } else if let MissingToolStepPolicy::SkipAndAudit {
             actor_principal_kind,

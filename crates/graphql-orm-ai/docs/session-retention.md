@@ -127,7 +127,20 @@ Newer calls, nonterminal runs, and the pending/approved/resume-claimed approvals
 of runs that are not closed are
 not eligible and remain intact; they do not prevent an independently expired
 terminal subset from being scrubbed. Lookahead overflow or malformed eligible
-linkage blocks the age-based phase without a partial update. Provider adapters
+linkage blocks the age-based phase without a partial update. For closed
+runs, age-based raw-payload retention accepts `recovery_required`, `cancelled`, and `failed`
+calls, skips a step row that is proven absent when row filtering is excluded
+(`recovery_filtering_excluded`), blocks cleanly without failing while a step or
+candidate row may be hidden, and closes a reappearing open step or abandons a
+leftover `prepared` native approval candidate of an already-closed eligible
+call (recording `ai.session_retention.leftover_row_closed`). On a `deleting`
+session whose runs are all closed, retention similarly skips proven-absent
+steps, approvals, or checkpoints when row filtering is excluded, refuses without
+mutating open rows or failing while any linked row may be hidden, and once
+visible closes leftover open calls, steps, prepared native approval candidates,
+and unconsumed approvals of closed runs (as well as orphaned
+unconsumed approvals whose call is proven absent), recording each closure as
+`ai.session_retention.leftover_row_closed`. Provider adapters
 normalize bounded responses and do not persist raw HTTP envelopes. Protected
 provider/tool continuation state in immutable coordinator checkpoints is a
 separate dependency and is not removed by this age-based phase.

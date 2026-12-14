@@ -118,6 +118,7 @@ pub(in crate::orm_session_retention) fn tool_call_state_is_terminal(state: &str)
         state,
         "completed"
             | "cancelled"
+            | "failed"
             | "control_blocked"
             | "execution_failed"
             | "egress_denied"
@@ -125,8 +126,6 @@ pub(in crate::orm_session_retention) fn tool_call_state_is_terminal(state: &str)
             | "approval_denied"
             | "approval_revoked"
             | "approval_expired"
-            // A subscription wait that closed as failed.
-            | "failed"
             | "recovery_required"
     )
 }
@@ -197,6 +196,7 @@ pub(in crate::orm_session_retention) fn tool_approval_states_match(
         Some("consumed") => matches!(
             call.state.as_str(),
             "completed"
+                | "failed"
                 | "execution_failed"
                 | "egress_denied"
                 | "egress_audit_failed"

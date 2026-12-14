@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.9.2
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-ai-harnesses` to `{ workspace = true }` with identical resolved
+  dependencies, features, and packaged manifest requirements.
+  [Migration](MIGRATION.md#091-to-092-inherit-workspace-dependencies-1539)
+
 ## Unreleased - 0.9.1
 
 - **No action (#1542):** Test-only release raising tight timeouts and short

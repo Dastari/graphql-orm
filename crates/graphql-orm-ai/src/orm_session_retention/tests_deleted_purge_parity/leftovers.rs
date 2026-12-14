@@ -66,10 +66,12 @@ impl PurgeFixture {
     }
 
     async fn consequential_effect_possible(&self, run_id: AiRunId) -> bool {
+        let run = self.run(run_id.0).await;
         self.database
             .transaction(TransactionMode::StateMachine, move |tx| {
+                let run = run.clone();
                 Box::pin(async move {
-                    crate::orm_runs::run_consequential_tool_dispatch_possible(tx, run_id.0).await
+                    crate::orm_runs::run_consequential_tool_dispatch_possible(tx, &run, true).await
                 })
             })
             .await

@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.332.0**; **`graphql-orm-macros` 0.332.0**; `graphql-orm-operation-catalog` 0.24.0; `graphql-orm-storage` 0.35.1; **`graphql-orm-backup` 0.45.2**; `graphql-orm-ai-tool-profiles` 0.53.0; `graphql-orm-ai` 0.411.1; `graphql-orm-ai-harnesses` 0.9.1; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.4**.
 
 - **No action** (AI 0.414.0, #1559). A retry now closes the open tool call,
   approval, prepared action and subscription wait of its attempt, and session
@@ -79,7 +79,8 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   limits the retention worker, check that it can update these records and that it
   shows the worker all tool calls of a provider turn or none of them. On
   PostgreSQL, expired raw checkpoints of active sessions are no longer kept
-  because of rounded times.
+  because of rounded times. A call that an earlier attempt gave up before its
+  approval was used no longer stops the owner's retry of a cancelled run.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04130-to-04140-work-that-a-closed-or-retried-run-left-open-1559)
 - **No action** (AI 0.413.0, #1556). Deleted sessions are purged when one of their
   runs was retried after a checkpoint, restored while it waited, or resumed by
@@ -92,18 +93,73 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04120-to-04130-run-checkpoints-of-earlier-attempts-1556)
 - **No action** (AI 0.412.0, #1529, #1530, #1531, #1532). Non-completed run
   closures now close still-open tool calls and steps as `recovery_required`
-  (with restore closure and active worker completion auditing any missing step
-  instead of failing) so deleted sessions purge after worker crashes or invalid
-  approval waits. Owner run cancellation closes the run and every readable
-  linked row even when a linked row is missing or hidden, audits each missing
-  row, keeps retry evidence conservative, and lets retention close leftover rows
-  once visible. Waits of deleting sessions close even when `principal_reference`
-  cannot be decoded (active and archived sessions stay open). Owner-mismatched
-  sessions keep refusing automatically while logging `session_id`; the recovery
-  guide documents how to find and settle drifted session rows, and the migration
-  guide has an idempotent repair for sessions already stuck from earlier
-  versions.
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04111-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+  (with restore closure and active worker completion auditing a missing step on
+  an open call instead of failing) so deleted sessions purge after worker
+  crashes or invalid approval waits. Owner run cancellation closes the run and
+  every readable linked row even when an approval, step, tool call, prepared
+  native approval candidate, checkpoint, or attempt row is missing or hidden,
+  audits each missing row, marks `owner_cancelled_effect_uncertain` on the run
+  when a call is missing or filtering cannot be excluded for a started run so
+  retries refuse fail-closed without scanning the audit table (started runs
+  cancelled by the owner can no longer be retried on SQL Server), and lets
+  retention close leftover rows once visible. Waits of deleting sessions close
+  even when `principal_reference` cannot be decoded (active and archived
+  sessions stay open). Owner-mismatched sessions keep refusing automatically
+  while logging `session_id`; the recovery guide documents how to find
+  owner/tenant mismatches and settle drifted session owners, and the migration
+  guide has an optional idempotent repair for pre-existing stuck rows on active
+  or archived sessions and SQL Server.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04112-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+- **No action** (ORM/macros 0.332.0, #1534) on SQLite: `restore_backup_rows` and
+  `import_table_rows` now take their write lock at transaction start with
+  `BEGIN IMMEDIATE` so they wait for the pool's `busy_timeout` instead of
+  failing immediately with `database is locked`, finish rollback before
+  returning errors (preserving the original error even if rollback fails), and
+  close the connection only when cancelling during `BEGIN IMMEDIATE` or when
+  transaction state cannot be recovered (use `Database::connect_sqlite` if a
+  single-connection in-memory database must survive those rarer cases). Dry
+  runs remain write-free and lock-free; on PostgreSQL, a refused or failed
+  restore now awaits `ROLLBACK` before returning the error, while statements,
+  safety checks and SQL Server behaviour are unchanged.
+  [Migration](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534)
+- **No action** (backup 0.45.2, #1534) on SQLite: `OrmBackupAdapter::clear_restore_target`
+  now opens its delete transaction with `BEGIN IMMEDIATE`, finishes rollback
+  before returning errors, and closes connections that are cancelled while
+  `PRAGMA foreign_keys = OFF` or whose transaction depth cannot be cleared (use
+  `Database::connect_sqlite` for single-connection in-memory databases that must
+  survive those cases); `restore_target_is_empty` awaits `ROLLBACK` on its
+  read-only transaction before returning on SQLite and PostgreSQL and closes
+  the connection if rollback fails or leaves SQLx's transaction depth stuck.
+  [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0451-to-0452-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534)
+- **No action** (ORM/macros 0.332.1, operation-catalog 0.24.1, storage 0.35.2,
+  backup 0.45.3, AI tool profiles 0.53.1, AI 0.411.2, AI harnesses 0.9.2,
+  router 0.37.5, #1539). Removes unconditional `sqlx/chrono` and
+  `async-graphql/chrono` enables from `graphql-orm` dev-dependencies (enabling
+  `async-graphql/chrono` under the opt-in `graphql-orm/chrono` feature instead)
+  and moves repeated inline manifest dependencies across workspace crates to
+  `{ workspace = true }` with equivalent packaged manifest requirements and no
+  other dependency or feature changes. No API, SDL, schema, or runtime behavior
+  change.
+  [ORM migration](../../MIGRATION.md#03321-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539) ·
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0351-to-0352-inherit-workspace-dependencies-1539) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0452-to-0453-inherit-workspace-dependencies-1539) ·
+  [Profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0531-inherit-workspace-dependencies-1539) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04111-to-04112-inherit-workspace-dependencies-1539) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#091-to-092-inherit-workspace-dependencies-1539) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0374-to-0375-inherit-workspace-dependencies-1539)
+- **No action** (router 0.37.4, #1551). Restores one WebSocket private-transport
+  replacement for each failure-free period of at least 60 seconds (or
+  `idleTimeoutMs`, whichever is longer), preserves safely measured
+  parsed-document sizes across contained cache-accounting panics, and removes
+  any single cache entry whose size measurement panics.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0373-to-0374-router-cache-and-panic-containment-follow-ups-1551)
+
+### workspace-2026.12.13.4
+
+Commit `220a96f6179e` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.13.4)
+
+Packages (changed in bold): **`graphql-orm` 0.331.0**; **`graphql-orm-macros` 0.331.0**; `graphql-orm-operation-catalog` 0.24.0; **`graphql-orm-storage` 0.35.1**; **`graphql-orm-backup` 0.45.1**; `graphql-orm-ai-tool-profiles` 0.53.0; **`graphql-orm-ai` 0.411.1**; **`graphql-orm-ai-harnesses` 0.9.1**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.3**.
+
 - **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a
   default value. Find the columns with `validate_against_entities`, then backfill the

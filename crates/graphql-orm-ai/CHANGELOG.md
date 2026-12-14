@@ -31,9 +31,9 @@ and purged by the next retention passes without a repair. See the
 - **Fixed (#1559): retention settles what closed runs left open, also after a
   success.** The settlement of 0.412.0 covered deleted sessions and runs that did
   not complete. It now covers every closed run that no worker holds, which frees
-  the sessions that are stuck today. It also abandons prepared actions, and closes
-  the open calls of closed runs in active sessions, so that their payload expires.
-  A run that is not closed keeps everything.
+  the sessions that are stuck today. It also closes the open calls of closed runs
+  in active sessions, so that their payload expires. A run that is not closed
+  keeps everything.
 - **Fixed (#1559): an unused subscription wait no longer keeps its deleted
   session.** When the owner cancelled a run, a restore closed it, or it failed
   after the event of its wait had arrived but before the outcome was consumed,
@@ -41,8 +41,6 @@ and purged by the next retention passes without a repair. See the
   a wait that was still waiting when a restore closed its run. Such waits are now
   deleted with the session. A wait that a worker still holds is kept until its
   claim expires.
-- **Fixed (#1559): a failed subscription wait no longer keeps its deleted
-  session.** Retention did not know the `failed` state of such a tool call.
 - **Fixed (#1559): PostgreSQL's rounding no longer blocks the purge of expired
   raw checkpoints.** PostgreSQL rounds the default `created_at` to the nearest
   second while service times are cut off, so a checkpoint could be stored one
@@ -55,8 +53,12 @@ and purged by the next retention passes without a repair. See the
   runs of the session are purged first. `raw_checkpoint_purges_blocked` still
   reports the closed run once nothing else is left to purge.
 - **Changed (#1559): a call that was closed while its approval was unused counts
-  as never started.** An owner can therefore retry such a failed run, as the
-  terminal event already said.
+  as never started.** The approval is used and the call is started in one
+  transaction, so an unused approval proves that the call did not run. A cancelled
+  run can therefore be retried although an earlier attempt gave up such a call.
+  The rules of 0.412.0 still come first: if a row can be hidden when the owner
+  cancels or retries a started run, the retry is refused
+  (`owner_cancelled_effect_uncertain`). On SQL Server that is always so.
 
 ## Unreleased - 0.413.0
 
@@ -92,9 +94,12 @@ by the next retention passes without a repair. See the
 
 ## Unreleased - 0.412.0
 
-No schema, GraphQL or Rust API change. The
-[migration guide](MIGRATION.md#04111-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
-includes an idempotent repair for sessions already stuck from earlier versions.
+No schema, GraphQL or Rust API change. Deleted sessions with stuck tool rows
+from earlier versions are now repaired automatically by session retention on
+SQLite and PostgreSQL; the
+[migration guide](MIGRATION.md#04112-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+includes an optional idempotent repair for pre-existing stuck rows on active or
+archived sessions and on SQL Server.
 
 - **Fixed (#1529): closed runs no longer leave tool calls open, unblocking
   deleted-session purge after crashes and invalid approval waits.** Lease
@@ -110,26 +115,37 @@ includes an idempotent repair for sessions already stuck from earlier versions.
   run whose step row is missing and stamps its progress so healthy runs behind
   it are not starved; restore closure and active worker completion still close
   the run and call while auditing the skipped step (`ai.runtime_recovery.restore_tool_step_missing`,
-  `ai.run.finish.tool_step_missing`). Session retention now accepts
-  `recovery_required` and `cancelled` calls with retained output or terminal
-  approvals, skips proven-absent steps, approvals, or checkpoints when purging a
-  deleting session, and handles proven-absent or reappearing steps during active
-  raw-payload retention.
+  `ai.run.finish.tool_step_missing`; other damaged-run cases that still stop a
+  restore are listed in the migration and recovery guides). Session retention
+  now accepts `recovery_required`, `cancelled`, and `failed` calls (including
+  deleting sessions with a `failed` subscription wait) with retained output or
+  terminal approvals, skips proven-absent steps, approvals, or checkpoints when
+  purging a deleting session, and handles proven-absent or reappearing steps
+  and leftover `prepared` native approval candidates during active raw-payload
+  retention.
 - **Fixed (#1530): owner run cancellation closes a run and every readable
   linked row even when a linked row is missing or hidden.**
   `OrmAiRunCancellationService::request_cancellation` no longer fails when an
-  approval, step, tool call, latest checkpoint, or attempt row cannot be read
-  (budget reservations are not read by cancellation and remain handled by
-  existing budget settlement). It still closes every linked row it can read
-  (including steps and approvals whose tool call row is missing, and still
-  refuses to cancel a run that already produced assistant output), durably
-  audits each missing row as `ai.run.cancel.linked_row_missing`, and logs a
-  redacted `WARN` after commit. Retry evidence treats a missing or hidden tool
-  call as potentially dispatched. If a hidden row later becomes visible, the
-  closed run still refuses approval decisions, approved-handoff claims, and
-  approval consumption, and session retention closes leftover open calls, steps,
-  and approvals of closed non-completed runs once visible while continuing to
-  refuse while any row remains hidden.
+  approval, step, tool call, prepared native approval candidate, latest
+  checkpoint, or attempt row cannot be read (budget reservations are not read by
+  cancellation and remain handled by existing budget settlement). It still
+  closes every linked row it can read (including steps, approvals, and
+  `approval_prepared` calls whose linked row is missing, while still refusing to
+  cancel a run that already produced assistant output), durably audits each
+  missing row as `ai.run.cancel.linked_row_missing`, and logs a redacted `WARN`
+  after commit. When a tool call is missing or when row filtering cannot be
+  excluded for a started run (including when a policy hides both the call and
+  its step, or on SQL Server), cancellation records
+  `error_code = "owner_cancelled_effect_uncertain"` on the run so retry refuses
+  fail-closed without querying the audit table (started runs cancelled by the
+  owner can no longer be retried on SQL Server; unstarted queued runs remain
+  retryable and visible `application_tool` steps without a call also keep retry
+  refused). If a hidden row later becomes visible, the closed run still refuses
+  approval decisions, approved-handoff claims, and approval consumption, and
+  session retention closes leftover open calls, steps, prepared native approval
+  candidates, and approvals of closed non-completed runs once visible while
+  continuing to refuse without mutating rows while any linked row remains
+  hidden.
 - **Fixed (#1531): waits of a deleting session close even when
   `run.principal_reference` cannot be decoded.** Approval-wait reconciliation,
   expired OpenAI background closure, subscription-wait closure, and terminal
@@ -146,6 +162,16 @@ includes an idempotent repair for sessions already stuck from earlier versions.
   and PostgreSQL detection queries (including tenant mismatches) and an
   idempotent settlement procedure for drifted session rows to the
   [recovery guide](docs/recovery-and-restore.md#sessions-whose-owner-differs-from-a-run).
+
+## Unreleased - 0.411.2
+
+No schema, GraphQL or Rust API change (`AI_SCHEMA_MODULE_VERSION` remains
+`"0.93.0"`). See the
+[migration guide](MIGRATION.md#04111-to-04112-inherit-workspace-dependencies-1539).
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-ai` to `{ workspace = true }` with identical resolved
+  dependencies, features, and packaged manifest requirements.
 
 ## Unreleased - 0.411.1
 

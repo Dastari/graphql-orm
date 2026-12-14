@@ -31,8 +31,18 @@ impl OrmAiRunService {
         completion: AiRunCompletion,
     ) -> Result<(), AiError> {
         let now = canonical_second(self.clock.now());
+        let filtering_excluded = if completion.final_state == AiRunState::Cancelled {
+            crate::orm_runs::recovery_filtering_excluded(&self.database).await
+        } else {
+            false
+        };
         retry_transaction(self.limits.maximum_transaction_retries, || {
-            self.finish_once(lease.clone(), completion.clone(), now)
+            self.finish_once_with_filtering(
+                lease.clone(),
+                completion.clone(),
+                now,
+                filtering_excluded,
+            )
         })
         .await
         .map_err(map_transaction)
@@ -42,6 +52,7 @@ impl OrmAiRunService {
     /// lease fence, so a retry after an attempt that committed but whose
     /// acknowledgement was lost finds the run already closed and is refused
     /// with `Conflict` instead of writing a second outcome.
+    #[cfg(all(test, feature = "sqlite"))]
     #[allow(
         clippy::result_large_err,
         reason = "the completion future passes the original ORM transaction failure to the fenced retry helper"
@@ -51,6 +62,20 @@ impl OrmAiRunService {
         lease: AiRunLease,
         completion: AiRunCompletion,
         now: OffsetDateTime,
+    ) -> impl std::future::Future<Output = Result<(), TransactionError>> + '_ {
+        self.finish_once_with_filtering(lease, completion, now, false)
+    }
+
+    #[allow(
+        clippy::result_large_err,
+        reason = "the completion future passes the original ORM transaction failure to the fenced retry helper"
+    )]
+    fn finish_once_with_filtering(
+        &self,
+        lease: AiRunLease,
+        completion: AiRunCompletion,
+        now: OffsetDateTime,
+        filtering_excluded: bool,
     ) -> impl std::future::Future<Output = Result<(), TransactionError>> + '_ {
         self.database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -109,6 +134,7 @@ impl OrmAiRunService {
                             action: "ai.run.finish.tool_step_missing",
                             reason_code: "finish_tool_step_missing",
                         },
+                        filtering_excluded,
                     )
                     .await
                 })
