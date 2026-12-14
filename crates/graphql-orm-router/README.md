@@ -12,7 +12,7 @@ supersedes: []
 
 Version 0.38.0 moves to Hive Router 0.3.27 and ntex 4 (#1496; **Action needed**
 for hosts that run the router on their own ntex runtime, very large operations,
-`@requires` on types with different keys, and non-conforming clients). See
+`@requires` on types with more than one key, and non-conforming clients). See
 [MIGRATION.md](MIGRATION.md#0376-to-0380-hive-router-0327-and-ntex-4-1496).
 
 Version 0.37.6 loads the role-scope catalogue at start, so users whose

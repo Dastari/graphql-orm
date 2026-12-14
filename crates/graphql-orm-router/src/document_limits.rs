@@ -89,7 +89,7 @@ pub(crate) enum DocumentRefusal {
     Fields,
     /// [`crate::plan_limits::MAX_PLAN_PATHS`], checked just before planning.
     MutationPlan,
-    /// [`crate::plan_limits::requires_with_different_keys`], checked just before planning.
+    /// [`crate::plan_limits::requires_with_several_keys`], checked just before planning.
     RequiresPlan,
 }
 
@@ -123,7 +123,7 @@ impl DocumentRefusal {
                 "GraphQL mutation has too many root fields that need several subgraph requests"
             }
             Self::RequiresPlan => {
-                "GraphQL operation selects a field with @requires on a type with different keys"
+                "GraphQL operation selects a field with @requires on a type with more than one key"
             }
         }
     }

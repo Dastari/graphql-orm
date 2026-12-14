@@ -15,12 +15,15 @@ use hive_router::query_planner::state::supergraph_state::{
     SupergraphDefinition, SupergraphInterfaceType, SupergraphObjectType, SupergraphState,
 };
 
-use crate::document_limits::{DocumentRefusal, Fragments, field_size, is_dropped, selection_set};
+use crate::{
+    document_limits::{DocumentRefusal, Fragments, field_size, is_dropped, selection_set},
+    flattening::flattening_steps,
+};
 
 /// The parts of one supergraph that decide how far an operation expands.
 pub(crate) struct TypeExpansion {
-    indexes: HashMap<String, usize>,
-    types: Vec<ExpandedType>,
+    pub(crate) indexes: HashMap<String, usize>,
+    pub(crate) types: Vec<ExpandedType>,
     query: Option<usize>,
     mutation: Option<usize>,
     subscription: Option<usize>,
@@ -38,17 +41,18 @@ pub(crate) struct Expanded {
     pub(crate) copy_steps: u64,
 }
 
-struct ExpandedType {
+pub(crate) struct ExpandedType {
     /// Possible object types of an interface or union, or the type itself.
-    objects: Vec<usize>,
-    is_abstract: bool,
+    pub(crate) objects: Vec<usize>,
+    pub(crate) is_abstract: bool,
+    pub(crate) is_interface: bool,
     /// Fields that are copied for each object type or return a composite type.
-    fields: HashMap<String, ExpandedField>,
+    pub(crate) fields: HashMap<String, ExpandedField>,
 }
 
-struct ExpandedField {
-    output: Option<usize>,
-    copied: bool,
+pub(crate) struct ExpandedField {
+    pub(crate) output: Option<usize>,
+    pub(crate) copied: bool,
 }
 
 impl TypeExpansion {
@@ -131,6 +135,7 @@ impl TypeExpansion {
             types[index] = Some(ExpandedType {
                 objects,
                 is_abstract,
+                is_interface: matches!(definition, SupergraphDefinition::Interface(_)),
                 fields,
             });
         }
@@ -194,6 +199,10 @@ impl TypeExpansion {
             return Err(DocumentRefusal::ExpandedSize);
         }
         let planned = walk.plan_response(root)?;
+        if let Some(root) = root {
+            let steps = flattening_steps(self, fragments, selection_set(operation), root);
+            walk.spend_steps(steps)?;
+        }
         Ok(Expanded {
             size: allowed - walk.remaining,
             fields: walk.fields,
@@ -203,7 +212,7 @@ impl TypeExpansion {
     }
 
     /// The object types two types have in common.
-    fn common_objects(&self, left: usize, right: usize) -> impl Iterator<Item = usize> {
+    pub(crate) fn common_objects(&self, left: usize, right: usize) -> impl Iterator<Item = usize> {
         let (left, right) = (&self.types[left].objects, &self.types[right].objects);
         let (short, long) = if left.len() < right.len() {
             (left, right)
@@ -2108,16 +2117,18 @@ mod tests {
         // fields, and their place in the plan of the response, where
         // `item` has two object types.
         let planned = 2 * 40 + 2 * 100;
-        assert_eq!(steps("{ item { id } }"), 32 + 32 * 2 + planned);
+        // Both object types are listed for `item` and for each field in it.
+        let listed = |fields: u64| 2 * 8 * (fields + 1);
+        assert_eq!(steps("{ item { id } }"), 32 + 32 * 2 + planned + listed(1));
         // A fragment around `id`, and the planner lists both object types for it.
         assert_eq!(
             steps("{ item { ... on Object0 { id } } }"),
-            32 + 32 * 2 + (32 + 1) + planned + 2 * 12
+            32 + 32 * 2 + (32 + 1) + planned + 2 * 12 + listed(0)
         );
         // One condition around both.
         assert_eq!(
             steps("query($v: Boolean!) { item @include(if: $v) { id } }"),
-            32 * (10 + 1) + 32 * (10 + 2) + 10 + 10 + planned
+            32 * (10 + 1) + 32 * (10 + 2) + 10 + 10 + planned + listed(1)
         );
         // Sixteen bytes of its name take one more step.
         let name = "v".repeat(32);
@@ -2125,14 +2136,14 @@ mod tests {
             steps(&format!(
                 "query(${name}: Boolean!) {{ item @include(if: ${name}) {{ id }} }}"
             )),
-            32 * (12 + 1) + 32 * (12 + 2) + 12 + 12 + planned
+            32 * (12 + 1) + 32 * (12 + 2) + 12 + 12 + planned + listed(1)
         );
         // Two copies of `id`, in either order. The second one is compared with
         // the first one, and merging it in the plan reads the field again.
         let copies = steps("query($v: Boolean!) { item { id id @include(if: $v) } }");
         let recorded = 32 + 32 * 2 + 32 * (10 + 2);
         let planned = 3 * 40 + 2 * 100 + 10 + 8;
-        let compared = copies - recorded - planned;
+        let compared = copies - recorded - planned - listed(2);
         assert!([1, 10 + 1].contains(&compared), "{compared}");
     }
 

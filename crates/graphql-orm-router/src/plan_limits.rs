@@ -9,10 +9,13 @@
 //!   counts them from the subgraphs that resolve each field.
 //! - It looks at the object types of each interface or union fragment around a field again for that
 //!   field. [`fragment_types`] counts them.
-//! - For a field with `@requires` on a type with different keys, see
-//!   [`requires_with_different_keys`].
+//! - For a field with `@requires` on a type with more than one key, see
+//!   [`requires_with_several_keys`].
 
-use std::{cell::OnceCell, collections::HashMap};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 use crate::document_limits::DocumentRefusal;
 use hive_router::query_planner::{
@@ -37,7 +40,7 @@ pub(crate) fn refusal_before_planning(
     if fragment_types(supergraph, operation) > MAX_FRAGMENT_TYPES {
         return Some(DocumentRefusal::ExpandedSize);
     }
-    requires_with_different_keys(supergraph, operation).then_some(DocumentRefusal::RequiresPlan)
+    requires_with_several_keys(supergraph, operation).then_some(DocumentRefusal::RequiresPlan)
 }
 
 /// The most paths through the requests of one mutation.
@@ -100,14 +103,15 @@ fn fragment_types(supergraph: &SupergraphState, operation: &OperationDefinition)
     types
 }
 
-/// Whether the operation needs a `@requires` field of an entity type with different keys, itself or
-/// for another such field.
+/// Whether the operation needs a `@requires` field of an entity type with more than one key, itself
+/// or for another such field. Keys count as written in any subgraph, also with `resolvable: false`
+/// or with the same fields in another order.
 ///
 /// Such a field takes a request that depends on others, and its subgraph can also be the one that
 /// supplies a key for what it requires. Hive 0.3.27 cannot plan these reliably. Whether it can
 /// depends on the other fields of the operation and the order of the keys, so all of them are
 /// refused. With one key for the type, no request has to fetch another key first.
-fn requires_with_different_keys(
+fn requires_with_several_keys(
     supergraph: &SupergraphState,
     operation: &OperationDefinition,
 ) -> bool {
@@ -116,7 +120,7 @@ fn requires_with_different_keys(
         supergraph,
         unions: OnceCell::new(),
     };
-    paths.any_requires_with_different_keys(&operation.selection_set, root)
+    paths.any_requires_with_several_keys(&operation.selection_set, root)
 }
 
 struct Paths<'a> {
@@ -176,24 +180,34 @@ impl<'a> Paths<'a> {
         }
     }
 
-    fn any_requires_with_different_keys(&self, set: &SelectionSet, type_name: &str) -> bool {
+    fn any_requires_with_several_keys(&self, set: &SelectionSet, type_name: &str) -> bool {
         set.items.iter().any(|item| match item {
             SelectionItem::Field(field) => {
-                self.has_requires_with_different_keys(type_name, &field.name, 0)
+                self.has_requires_with_several_keys(type_name, &field.name, &mut HashSet::new())
                     || self
                         .field(type_name, &field.name)
                         .is_some_and(|definition| {
                             let inner = definition.field_type.inner_type();
-                            self.any_requires_with_different_keys(&field.selections, inner)
+                            self.any_requires_with_several_keys(&field.selections, inner)
                         })
             }
-            SelectionItem::InlineFragment(fragment) => self
-                .any_requires_with_different_keys(&fragment.selections, &fragment.type_condition),
+            SelectionItem::InlineFragment(fragment) => {
+                self.any_requires_with_several_keys(&fragment.selections, &fragment.type_condition)
+            }
             SelectionItem::FragmentSpread(_) => false,
         })
     }
 
-    fn has_requires_with_different_keys(&self, type_name: &str, name: &str, depth: usize) -> bool {
+    /// `seen` has the required fields that were looked at already: they can require each other.
+    fn has_requires_with_several_keys(
+        &self,
+        type_name: &str,
+        name: &str,
+        seen: &mut HashSet<(String, String)>,
+    ) -> bool {
+        if !seen.insert((type_name.to_owned(), name.to_owned())) {
+            return false;
+        }
         // Through an interface, it is the field of each of its types.
         let members = self.supergraph.interface_members(type_name);
         let members = members.into_iter().flatten().map(|member| member.as_str());
@@ -207,14 +221,18 @@ impl<'a> Paths<'a> {
                 .filter_map(|join| join.requires.as_deref())
                 .peekable();
             required.peek().is_some()
-                && (self.has_different_keys(type_name)
-                    || depth == 8
-                    || required.any(|fields| self.needs_such(type_name, fields, depth + 1)))
+                && (self.has_several_keys(type_name)
+                    || required.any(|fields| self.needs_such(type_name, fields, seen)))
         })
     }
 
     /// Whether one of the `fields` that a field of `type_name` requires is such a field.
-    fn needs_such(&self, type_name: &str, fields: &str, depth: usize) -> bool {
+    fn needs_such(
+        &self,
+        type_name: &str,
+        fields: &str,
+        seen: &mut HashSet<(String, String)>,
+    ) -> bool {
         let spaced = fields
             .replace(['(', ')'], " ")
             .replace("...", " ... ")
@@ -233,7 +251,7 @@ impl<'a> Paths<'a> {
                     }
                 }
                 name => {
-                    if self.has_requires_with_different_keys(current, name, depth) {
+                    if self.has_requires_with_several_keys(current, name, seen) {
                         return true;
                     }
                     if words.peek() == Some(&"{") {
@@ -247,7 +265,7 @@ impl<'a> Paths<'a> {
         false
     }
 
-    fn has_different_keys(&self, type_name: &str) -> bool {
+    fn has_several_keys(&self, type_name: &str) -> bool {
         let Some(definition) = self.supergraph.definitions.get(type_name) else {
             return false;
         };
@@ -666,6 +684,10 @@ mod tests {
                  id: ID!, stock: Stock @external, worth: Int @requires(fields: \"stock { count }\")
              }",
         ];
+        graph_of(&sdls)
+    }
+
+    fn graph_of(sdls: &[&str]) -> Arc<ActiveGraph> {
         let inputs = sdls
             .iter()
             .enumerate()
@@ -775,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_requires_on_a_type_with_different_keys() {
+    fn refuses_requires_on_a_type_with_more_than_one_key() {
         let graph = graph();
         let refusal = Some(DocumentRefusal::RequiresPlan);
         for (query, expected) in [
@@ -805,6 +827,52 @@ mod tests {
             refused(&graph, &repeated(30, "place { status buyer { name } }")),
             Some(DocumentRefusal::MutationPlan)
         );
+    }
+
+    /// Two subgraphs that declare `keys` for `Item`. Each field from `f1` on requires the one before
+    /// it, which the other subgraph has.
+    fn chained(keys: [&str; 2]) -> Arc<ActiveGraph> {
+        let item = |subgraph: usize| {
+            let fields = (subgraph.max(1)..12)
+                .filter(|field| field % 2 == subgraph)
+                .map(|field| {
+                    let before = field - 1;
+                    format!(
+                        "f{field}: Int @requires(fields: \"f{before}\"), f{before}: Int @external, "
+                    )
+                })
+                .collect::<String>();
+            format!(
+                "type Item {} {{ id: ID! @shareable, sku: ID! @shareable, {fields} }}",
+                keys[subgraph]
+            )
+        };
+        let first = item(0).replace("{ id", "{ f0: Int, id");
+        graph_of(&[&format!("type Query {{ item: Item }} {first}"), &item(1)])
+    }
+
+    #[test]
+    fn counts_keys_as_they_are_written_in_every_subgraph() {
+        let (id, sku) = ("@key(fields: \"id\")", "@key(fields: \"sku\")");
+        let both = format!("{id} {sku}");
+        let unresolvable = format!("{id} @key(fields: \"sku\", resolvable: false)");
+        let compound = ["@key(fields: \"id sku\")", "@key(fields: \"sku id\")"];
+        for (keys, refusal) in [
+            ([id, id], None),
+            ([compound[0], compound[0]], None),
+            ([id, &both], Some(DocumentRefusal::RequiresPlan)),
+            ([&both, &both], Some(DocumentRefusal::RequiresPlan)),
+            ([&unresolvable, id], Some(DocumentRefusal::RequiresPlan)),
+            (compound, Some(DocumentRefusal::RequiresPlan)),
+        ] {
+            let graph = chained(keys);
+            // However long the chain of required fields is.
+            for field in ["f1", "f11"] {
+                let query = format!("{{ item {{ {field} }} }}");
+                assert_eq!(refused(&graph, &query), refusal, "{keys:?} {field}");
+            }
+            assert_eq!(refused(&graph, "{ item { f0 id sku } }"), None, "{keys:?}");
+        }
     }
 
     #[test]

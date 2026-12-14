@@ -15,9 +15,9 @@ supersedes: []
 **Action needed** if your program awaits `RouterConfig::prepare` or
 `PreparedRouter::run*` on its own ntex runtime, if your clients send very large
 operations on interfaces or unions or mutations with many root fields, if a
-subgraph uses `@requires` on an entity type with different keys, or if you run
-clients, proxies or alerts described below; otherwise **No action**. Refresh the consumer lockfile
-with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
+subgraph uses `@requires` on an entity type with more than one key, or if you run
+clients, proxies or alerts described below; otherwise **No action**. Refresh the
+consumer lockfile with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
 
 1. **Move your own `ntex` dependency to 4.** A prepared router runs on the ntex
    runtime around it, and that must be the ntex the router is built with. Change
@@ -77,22 +77,29 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    Hive nor the router uses the reconnect helper that needs them. A consumer that
    audits its own lockfile needs its own decision.
 8. **Run your largest operations against 0.38.0, also with default limits.**
-   The router has a new limit on planning cost. Hive 0.3 compares the copies of
-   each field, so an operation that nests selections on interfaces or unions
-   several levels deep takes much longer to plan than its size suggests. An
+   The router has a new limit on planning cost. Hive copies a fragment on an
+   interface or union for each object type, and Hive 0.3 also compares the
+   copies of each field. An operation that nests selections on interfaces or
+   unions several levels deep therefore takes much longer to plan than its size
+   suggests. The router now counts that cost before planning. An
    operation beyond the limit is refused with 400 `OPERATION_LIMIT_EXCEEDED` and
    the message "GraphQL operation exceeds the size limit for expanded
    fragments".
-   - **What counts:** the number of copies of the same field, squared, times the
-     object types and the variable `@skip` and `@include` conditions around them.
-     A condition counts about ten times as much as an object type. Conditional
-     fragments inside each other also count for everything in them.
+   - **What counts for fragments:** what is in a fragment on an interface or
+     union, for each of its object types, also where the copy is dropped again
+     because it contains a fragment for another object type. A conditional
+     fragment inside another one is copied once more for each level. Each
+     selection set on an interface also counts for its number of object types.
+   - **What counts for fields:** the number of copies of the same field, squared,
+     times the object types and the variable `@skip` and `@include` conditions
+     around them. A condition counts about ten times as much as an object type.
    - **Default:** 50 million steps, for a `requestLimits.maxFields` up to 500.
    - **To raise it:** raise `maxFields`. Each field above 500 allows 100,000
      steps more, up to 150 million at 1,500. The limit has no setting of its
      own, and a lower `maxFields` does not lower it.
    - **To stay below it:** nest fewer levels on interfaces, name the object types
-     you need, or put one condition on a field instead of on each level.
+     you need, put one condition on a field instead of on each level, or split
+     the operation.
 
    **Mutations** have a limit of their own. Hive 0.3 plans every way through the
    subgraph requests of the root fields, which run one after another. A mutation
@@ -105,15 +112,23 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    See [request and WebSocket limits](docs/configuration.md#request-and-websocket-limits).
    Selecting `__typename` at the top of a query or mutation no longer counts
    towards `maxFields`.
-9. **Look for `@requires` on entity types with different keys.** If one subgraph
-   declares `@key(fields: "id")` for a type and another one
-   `@key(fields: "sku")`, also in addition to `id`, an operation that selects a
-   `@requires` field of that type is now refused with 400
+9. **Look for `@requires` on entity types with more than one key.** An operation
+   that selects a `@requires` field of such a type is now refused with 400
    `OPERATION_LIMIT_EXCEEDED` and the message "GraphQL operation selects a field
-   with @requires on a type with different keys". Hive 0.3.27 cannot plan these
-   reliably. Declare the same single key in every subgraph, or resolve the field
-   without `@requires`. If you can do neither, stay on 0.37.6. Types with one key
-   and the other fields of the type are not affected.
+   with @requires on a type with more than one key". Hive 0.3.27 cannot plan
+   these reliably. Collect the `@key` directives of the type from all subgraphs;
+   it has more than one key if they do not all have the same `fields` text:
+   - different keys: `@key(fields: "id")` in one subgraph and
+     `@key(fields: "sku")` in another
+   - several keys, also if every subgraph declares the same ones
+   - one key in another order: `"id sku"` in one subgraph and `"sku id"` in
+     another
+   - a second key with `resolvable: false`
+
+   Declare the same single key, written the same way, in every subgraph, or
+   resolve the field without `@requires`. If you can do neither, stay on the
+   0.37 releases. Types with one key and the other fields of the type are not
+   affected.
 10. **Expect a new fingerprint if your graph has unions.** The composed graph now
    names the subgraphs of each union, which Hive 0.3 needs to plan fields that
    return one.

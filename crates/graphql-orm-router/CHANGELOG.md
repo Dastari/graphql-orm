@@ -13,8 +13,9 @@ supersedes: []
 ## Unreleased - 0.38.0
 
 - **Action needed for hosts that run the router on their own ntex runtime, for
-  very large operations, for graphs with `@requires` on types with different
-  keys, and for non-conforming clients (#1496).** Moves the pinned federation engine from `hive-router` 0.2.19 to 0.3.27, which moves the
+  very large operations, for graphs with `@requires` on types with more than
+  one key, and for non-conforming clients (#1496).** Moves the pinned federation
+  engine from `hive-router` 0.2.19 to 0.3.27, which moves the
   listeners from ntex 3 to ntex 4. Rust signatures, configuration and existing
   defaults are unchanged.
   - **Embedding hosts:** a program that awaits `RouterConfig::prepare` or
@@ -60,8 +61,10 @@ supersedes: []
     workspace records both as accepted, with a review date.
   - **Operation limits:** selecting `__typename` at the top of a query or
     mutation no longer counts towards `maxFields`, because no subgraph answers
-    it. A new limit on planning cost refuses an operation with very many copies
-    of the same selections on interfaces or unions with
+    it. A new limit on planning cost counts the cost of fragments on interfaces
+    and unions before planning: the copies that are made for each object type,
+    including those that are dropped again, and comparing and merging the copies
+    that stay. An operation beyond it is refused with
     `OPERATION_LIMIT_EXCEEDED`, before authorization and planning. It is 50
     million steps by default and follows a `maxFields` above 500, by 100,000 for
     each field, up to 150 million. It applies to default settings too, so test
@@ -69,10 +72,10 @@ supersedes: []
     merged 1,000 times in one place, a mutation can have about 17 root fields
     that each need two subgraph requests at the same time, and the object types
     of nested interface and union fragments are limited.
-  - **`@requires` with different keys:** an operation that selects a field with
-    `@requires` on an entity type whose subgraphs declare different keys is
-    refused with `OPERATION_LIMIT_EXCEEDED`, because Hive 0.3.27 cannot plan
-    these reliably.
+  - **`@requires` with more than one key:** an operation that selects a field
+    with `@requires` on an entity type with more than one key is refused with
+    `OPERATION_LIMIT_EXCEEDED`, because Hive 0.3.27 cannot plan these reliably.
+    Keys are counted over all subgraphs and compared as written.
   - **Cached operations:** the estimate behind the 512 MiB budget includes what
     Hive 0.3 prepares for each subgraph request.
   - **Composition:** the composed graph now names the subgraphs of each union,

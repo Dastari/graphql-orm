@@ -507,13 +507,13 @@ fn graceful_shutdown_ends_open_subscriptions() {
     });
 }
 
-/// Five object types whose fields are copied for each of them, because the
+/// Forty object types whose fields are copied for each of them, because the
 /// second subgraph defines the interface without all of its fields.
 fn item_schemas() -> (String, String) {
     let link = "extend schema @link(url: \"https://specs.apollo.dev/federation/v2.7\", \
                 import: [\"@key\", \"@external\", \"@requires\"])";
     let objects = |fields: &str| {
-        (0..5)
+        (0..40)
             .map(|index| {
                 format!(
                     " type Item{index} implements Item @key(fields: \"id\") \
@@ -628,9 +628,28 @@ fn costly_operations_are_refused_before_authorization_and_planning() {
             "id ".repeat(1_000)
         )
     };
+    // What is for one object type, in fragments that are for all of them. Hive
+    // copies it for each type first. Few fields are left of it.
+    let narrowed = |root: &str| {
+        let doubled = (1..=11)
+            .map(|index| {
+                format!(
+                    "fragment F{index} on Item {{ ...F{0} ...F{0} }} ",
+                    index - 1
+                )
+            })
+            .collect::<String>();
+        let fragments = "... @include(if: $v) { ... on Item @skip(if: $v) { id ".repeat(3);
+        format!(
+            "{{ {root} {{ {fragments} ... on Item0 {{ ...F11 }} {} }} }} \
+             fragment F0 on Item {{ id }} {doubled}",
+            "} } ".repeat(3),
+        )
+    };
     let small = "item { related { id } }".to_owned();
     let costly = [
         nested("item"),
+        narrowed("item"),
         around(0, format!("item {}", item(6, 0))),
         around(10, format!("item {}", item(5, 0))),
         around(0, format!("item {}", item(5, 2))),
@@ -674,6 +693,7 @@ fn costly_operations_are_refused_before_authorization_and_planning() {
         .chain([
             ("subscription", around(0, subscription)),
             ("subscription", nested("itemChanged")),
+            ("subscription", narrowed("itemChanged")),
         ])
         .enumerate()
     {
@@ -695,7 +715,7 @@ fn costly_operations_are_refused_before_authorization_and_planning() {
     assert_eq!(socket.next_message()["type"], "complete");
 
     // What Hive cannot plan in a bounded time: too many ways through the
-    // requests of a mutation, and `@requires` on a type with different keys.
+    // requests of a mutation, and `@requires` on a type with more than one key.
     // This caller may run both mutations.
     let mutation = |fields: usize, selected: &str| {
         let fields = (0..fields)
@@ -713,7 +733,7 @@ fn costly_operations_are_refused_before_authorization_and_planning() {
         (
             "requires",
             "mutation { changeStock { value } }".to_owned(),
-            "GraphQL operation selects a field with @requires on a type with different keys",
+            "GraphQL operation selects a field with @requires on a type with more than one key",
         ),
     ] {
         let body = json!({"query": query});
