@@ -14,6 +14,18 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.333.3
+
+- **No action (#771):** Test-harness consolidation only: groups 13 SQL Server
+  owned-lane integration test binaries of `graphql-orm` into four themed
+  harnesses (`read_predicate_closure_contracts`,
+  `portable_quoting_and_row_scopes`, `keyset_order_contracts`, and
+  `relation_key_and_upsert_contracts`) with identical test coverage across the
+  owned SQL Server, PostgreSQL, and default SQLite lanes and no API, macro,
+  SDL, or runtime behavior changes.
+
+  [Migration](MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771)
+
 ## Unreleased - 0.333.1
 
 - **No action (#771):** Test-harness consolidation only: groups 18 PostgreSQL

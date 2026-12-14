@@ -10,13 +10,9 @@
 //! order, refusals, pages and a performance sanity check.
 
 #[cfg(feature = "_mssql")]
-#[allow(dead_code)]
-#[path = "support/owned_mssql.rs"]
-mod owned_mssql;
+use super::owned_mssql;
 #[cfg(feature = "postgres")]
-#[allow(dead_code)]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 use graphql_orm::prelude::*;
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]

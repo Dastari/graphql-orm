@@ -393,6 +393,7 @@ the lane.
 | `core_contracts` | `bidirectional_keyset_input`, `canonical_json_properties`, `fenced_leases`, `rls_policy_sql` |
 | `cross_crate_fixtures` | `cross_crate_relations_fixture`, `federation_end_to_end_fixture` |
 | `filter_spatial_and_redaction_contracts` | `derived_scalar_filters`, `sensitive_hook_redaction`, `spatial_sqlite` |
+| `keyset_order_contracts` | `keyset_cursor_equality`, `keyset_index_order`, `null_column_decode` |
 | `migration_apply_contracts` | `legacy_migration_history`, `migration_apply` |
 | `mssql_federation_contracts` | `federation_entity_keys_mssql`, `federation_operation_roots_mssql` |
 | `mssql_owned_connections` | `mssql_notifications`, `mssql_tls`, `mssql_transport` |
@@ -400,6 +401,7 @@ the lane.
 | `mssql_owned_writes` | `mssql_restore_marker`, `mssql_trigger_writes`, `mssql_writes` |
 | `mutation_lifecycle_contracts` | `lifecycle_cleanup_and_deferred`, `lifecycle_hooks`, `lifecycle_related_writes` |
 | `package_boundaries` | `backend_dependency_isolation`, `main_api_compatibility`, `storage_boundary` |
+| `portable_quoting_and_row_scopes` | `identifier_quoting_properties`, `qualified_read_predicates`, `read_predicate_row_scopes` |
 | `postgres_key_contracts` | `binary_keys`, `portable_primitives_postgres` |
 | `postgres_legacy_policy_subscriptions` | `app_repository_helpers`, `entity_policy`, `generated_subscriptions`, `propagated_subscriptions`, `row_policy_and_input_transform` |
 | `postgres_legacy_schema_relations` | `bidirectional_join_relations`, `json_fields`, `recursive_relations`, `renamed_columns`, `schema_only_entity`, `uuid_contract` |
@@ -410,6 +412,8 @@ the lane.
 | `postgres_table_contracts` | `postgres_qualified_tables`, `retention_purge_postgres` |
 | `postgres_write_contracts` | `row_write_tracker`, `transaction_postgres` |
 | `read_authority_and_partition_contracts` | `authorization_partitions`, `referenced_field_read_authority`, `runtime_relation_filters`, `runtime_static_readability` |
+| `read_predicate_closure_contracts` | `read_predicate_budget_shapes`, `read_predicate_closure`, `read_predicate_closure_delivery`, `read_predicate_closure_parity` |
+| `relation_key_and_upsert_contracts` | `internal_relation_keys`, `principal_bound_upserts`, `server_only_relation_keys` |
 | `row_count_refusals` | `bulk_refusals`, `single_row_refusals` |
 | `runtime_format_contracts` | `runtime_compat_goldens`, `runtime_field_formats`, `runtime_typed_defaults` |
 | `runtime_read_contracts` | `runtime_key_reads`, `runtime_read_bind_budget` |
@@ -611,7 +615,8 @@ container and an owned SQL Server container.
 authorized page regressions (`authorized_page_context_binding`) on SQLite,
 PostgreSQL and SQL Server. The `postgres` lane includes the same test binary.
 `scripts/run-owned-database-lanes.sh keyset-index-order` runs
-`keyset_index_order`, `keyset_cursor_equality` and `null_column_decode` on SQLite, an
+`keyset_order_contracts` (`keyset_index_order`, `keyset_cursor_equality` and
+`null_column_decode`) on SQLite, an
 owned PostgreSQL container and an owned SQL Server container: keyset pages against a fully null-ranked reference, cursors
 issued by an earlier version, rows deleted between pages, `NULL` in a column
 declared `NOT NULL`, cross-backend `NULL` decoding for non-`Option` columns,
