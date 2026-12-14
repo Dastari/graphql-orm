@@ -896,6 +896,7 @@ jobs:
             --features auth-agql \
             --target x86_64-unknown-linux-gnu
           install -m 0755 target/release/graphql-orm-router release-dist/graphql-orm-router
+          python3 scripts/check-router-binary.py release-dist/graphql-orm-router
           cp crates/graphql-orm-router/graphql-orm-router.cdx.json \
             release-dist/graphql-orm-router.cdx.json
           cargo metadata --format-version 1 --locked \
