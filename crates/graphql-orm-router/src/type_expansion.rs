@@ -16,7 +16,7 @@ use hive_router::query_planner::state::supergraph_state::{
 };
 
 use crate::document_limits::{DocumentRefusal, Fragments, field_size, is_dropped, selection_set};
-use crate::flattening::flattening_steps;
+use crate::flattening::flattening_work;
 
 /// The parts of one supergraph that decide how far an operation expands.
 pub(crate) struct TypeExpansion {
@@ -139,9 +139,9 @@ impl TypeExpansion {
 
     /// Checks the operation that will run against the expanded size that is
     /// `allowed`, the `steps` that may be taken to flatten its fragments and to
-    /// plan its response, and the configured field limit. The other limits on
-    /// the document must hold already. Returns the size and the number of
-    /// fields.
+    /// plan its response, the memory for both, and the configured field limit.
+    /// The other limits on the document must hold already. Returns the size and
+    /// the number of fields.
     ///
     /// The field limit applies to the cost of the normalized operation, which
     /// is more than the number of fields found here. A refusal here only comes
@@ -158,7 +158,12 @@ impl TypeExpansion {
         walk.steps = steps;
         if let Some(root) = root {
             let set = selection_set(operation);
-            walk.spend_steps(flattening_steps(self, fragments, set, root))?;
+            let flattening = flattening_work(self, fragments, set, root);
+            walk.spend_steps(flattening.steps)?;
+            // Freed before Hive plans the response.
+            if flattening.bytes > MAX_PLANNED_BYTES {
+                return Err(DocumentRefusal::ExpandedSize);
+            }
         }
         walk.plan_response(root)?;
         Ok((allowed - walk.remaining, walk.fields))
@@ -188,6 +193,7 @@ impl TypeExpansion {
             fields: 0,
             max_fields,
             steps: 0,
+            bytes: MAX_PLANNED_BYTES,
             selected: Vec::new(),
             roots: Vec::new(),
         };
@@ -292,6 +298,34 @@ const STEPS_PER_OBJECT: u64 = 100;
 /// depth this bounds.
 const MAX_MERGED: u64 = 1_000;
 
+/// Memory in bytes that flattening the fragments may take, and that planning the
+/// response may take after it. It does not grow with `max_fields`.
+const MAX_PLANNED_BYTES: u64 = 250_000_000;
+
+/// Bytes that a field of the response plan takes each time Hive writes it. Hive
+/// keeps every earlier version until the plan is complete.
+const BYTES_PER_FIELD: u64 = 120;
+
+/// How often Hive writes a field, with room for lists that grow: in the list of
+/// its name, in that of its selection set and in the plan it returns, and once
+/// more for an object type it is copied for.
+const WRITES_PER_PLANNED: u64 = 5;
+
+/// Bytes for a condition of a field each time Hive rewrites them: two operands
+/// for each that is joined.
+const BYTES_PER_CONDITION: u64 = 48;
+
+/// How often Hive rewrites the conditions of a selected field while it reads
+/// the operation.
+const REWRITES_PER_SELECTED: u64 = 3;
+
+/// Conditions that Hive adds to those of a field itself: the types around it,
+/// the types it returns and its enum values.
+const ADDED_CONDITIONS: u64 = 3;
+
+/// Bytes for an object type in a list, with room for lists that grow.
+const BYTES_PER_OBJECT: u64 = 32;
+
 /// What the fragments around a field narrow its selection set to.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Scope {
@@ -310,6 +344,14 @@ struct Selected<'d> {
     response_name: &'d str,
     /// The type of the outermost fragment around it, up to the field above.
     scope: Scope,
+    /// Fragments around it, up to the field above.
+    fragments: u64,
+    /// Conditions that its own is joined from, with those of everything around
+    /// it.
+    conditions: u64,
+    /// The `@skip` and `@include` conditions among them. What is below the field
+    /// has them too.
+    inherited: u64,
     /// Indexes in [`Walk::selected`].
     fields: Vec<usize>,
 }
@@ -685,6 +727,8 @@ struct Walk<'d> {
     max_fields: usize,
     /// Steps that are left to flatten fragments and to plan the response.
     steps: u64,
+    /// Bytes that are left to plan the response.
+    bytes: u64,
     selected: Vec<Selected<'d>>,
     /// Indexes in `selected` of the root fields.
     roots: Vec<usize>,
@@ -704,6 +748,15 @@ impl<'d> Walk<'d> {
         self.steps = self
             .steps
             .checked_sub(steps)
+            .ok_or(DocumentRefusal::ExpandedSize)?;
+        Ok(())
+    }
+
+    /// Takes memory to plan the response.
+    fn spend_bytes(&mut self, bytes: u64) -> Result<(), DocumentRefusal> {
+        self.bytes = self
+            .bytes
+            .checked_sub(bytes)
             .ok_or(DocumentRefusal::ExpandedSize)?;
         Ok(())
     }
@@ -789,9 +842,21 @@ impl<'d> Walk<'d> {
     /// copy of it, and of everything below it, for each object type. Such copies
     /// nest. Each time a field is merged into another, Hive reads the result
     /// again. Returns the number of fields.
+    ///
+    /// The steps bound the time. The memory is counted on its own, because a
+    /// condition takes more of it than its share of the time: Hive writes the
+    /// conditions around a field again for each copy of the field, and frees
+    /// nothing before the plan is complete.
     fn plan_response(&mut self, root: Option<usize>) -> Result<usize, DocumentRefusal> {
         let types = &self.expansion.types;
         let selected = std::mem::take(&mut self.selected);
+        for field in &selected {
+            // It moves to the list of each fragment around it.
+            self.spend_bytes(
+                (field.fragments + 1).saturating_mul(2 * BYTES_PER_FIELD)
+                    + field.conditions * REWRITES_PER_SELECTED * BYTES_PER_CONDITION,
+            )?;
+        }
         let mut planned = Vec::<Planned>::new();
         let mut pending = vec![(None, std::mem::take(&mut self.roots), root)];
         while let Some((above, fields, of_type)) = pending.pop() {
@@ -851,6 +916,18 @@ impl<'d> Walk<'d> {
                     self.spend_steps(
                         merged.saturating_mul(STEPS_PER_PLANNED + outputs * STEPS_PER_OBJECT),
                     )?;
+                    // The condition of a planned field joins those of all that
+                    // were merged into it, and is rewritten at the end.
+                    let conditions = fields
+                        .iter()
+                        .map(|&field| selected[field].conditions + 1)
+                        .sum::<u64>();
+                    self.spend_bytes(
+                        merged * WRITES_PER_PLANNED * BYTES_PER_FIELD
+                            + conditions * BYTES_PER_CONDITION
+                            + merged * outputs * BYTES_PER_OBJECT
+                            + objects.len() as u64 * BYTES_PER_OBJECT,
+                    )?;
                     let below = fields
                         .iter()
                         .flat_map(|&field| &selected[field].fields)
@@ -869,13 +946,18 @@ impl<'d> Walk<'d> {
         }
         // What contains a field comes before it.
         let mut reads = vec![0_u64; planned.len()];
+        let mut fields = vec![0_u64; planned.len()];
         for (index, field) in planned.iter().enumerate().rev() {
             let read = reads[index]
                 .saturating_add(STEPS_PER_READ)
                 .saturating_add(field.listing);
             self.spend_steps(field.listing)?;
             self.spend_steps((field.merged - 1).saturating_mul(read))?;
+            // Each merge writes all that is below again.
+            let written = (field.merged - 1).saturating_mul(fields[index]);
+            self.spend_bytes(written.saturating_mul(WRITES_PER_PLANNED * BYTES_PER_FIELD))?;
             if let Some(above) = field.above {
+                fields[above] = fields[above].saturating_add(fields[index] + 1);
                 reads[above] = reads[above].saturating_add(read);
             }
         }
@@ -953,10 +1035,13 @@ impl<'d> Walk<'d> {
         // A fragment comes after the one around it.
         let mut parents = vec![None; level.places.len()];
         let mut scopes = vec![Scope::Everything; level.places.len()];
+        // Fragments around what is in a place, and their directives.
+        let mut around_place = vec![(0_u64, 0_u64); level.places.len()];
         for (index, place) in level.places.iter().enumerate() {
             let above = match place.within {
                 Some(within) if !level.inlined.contains(&within) => {
                     scopes[index] = scopes[within];
+                    around_place[index] = around_place[within];
                     parents[within]
                 }
                 _ => {
@@ -964,6 +1049,8 @@ impl<'d> Walk<'d> {
                     above
                 }
             };
+            around_place[index].0 += 1;
+            around_place[index].1 += level.condition_list(place.conditions).len() as u64;
             parents[index] = Some(self.parents.len());
             self.parents.push(Parent {
                 above,
@@ -978,6 +1065,7 @@ impl<'d> Walk<'d> {
                 self.parents[parent].visits += names + names * names / NAMES_PER_VISIT;
             }
         }
+        let inherited = selected.map_or(0, |around| self.selected[around].inherited);
         let around = match selected.map(|around| self.selected[around].scope) {
             None | Some(Scope::Everything) => Scope::Everything,
             Some(_) => Scope::SameType,
@@ -985,10 +1073,16 @@ impl<'d> Walk<'d> {
         for (key, merged) in fields {
             let above = parent_of(key.place);
             let index = self.selected.len();
+            let (fragments, directives) = key.place.map_or((0, 0), |place| around_place[place]);
+            let own = level.condition_list(key.conditions).len() as u64;
+            let inherited = inherited + directives + own;
             self.selected.push(Selected {
                 name: merged.name,
                 response_name: key.response_name,
                 scope: key.place.map_or(around, |place| scopes[place]),
+                fragments,
+                conditions: inherited + fragments + ADDED_CONDITIONS,
+                inherited,
                 fields: Vec::new(),
             });
             match selected {
@@ -1674,6 +1768,126 @@ mod tests {
             "mutation { change { id } }",
         ] {
             assert!(check(&graph, query, None, 500).is_ok(), "{query}");
+        }
+    }
+
+    /// Steps and bytes that an operation takes to flatten its fragments, and
+    /// those to plan its response.
+    fn planning_work(graph: &ActiveGraph, query: &str) -> [u64; 4] {
+        let document = document(query);
+        let expansion = TypeExpansion::new(&graph.hive.planner.supergraph);
+        let fragments = Fragments::new(&document);
+        let operation = document.definitions.iter().find_map(|definition| {
+            let Definition::Operation(operation) = definition else {
+                return None;
+            };
+            Some(operation)
+        });
+        let operation = operation.unwrap();
+        let (mut walk, root) = expansion
+            .walk(operation, &fragments, 80_000, 500)
+            .expect("the older limits accept it");
+        let flattening = flattening_work(
+            &expansion,
+            &fragments,
+            selection_set(operation),
+            root.unwrap(),
+        );
+        let plenty = 1_000_000_000;
+        (walk.steps, walk.bytes) = (plenty, plenty);
+        walk.plan_response(root).unwrap();
+        [
+            flattening.steps,
+            flattening.bytes,
+            plenty - walk.steps,
+            plenty - walk.bytes,
+        ]
+    }
+
+    #[test]
+    fn each_kind_of_planning_work_has_a_limit_of_its_own() {
+        let conditional = |levels: usize, inner: String| {
+            (0..levels).fold(inner, |inner, level| {
+                let variable = ["a", "b"][level % 2];
+                format!("... on Item @include(if: ${variable}) {{ {inner} }}")
+            })
+        };
+        let doubled = |doublings: usize, levels: usize| {
+            let below =
+                (0..levels).fold("id".to_owned(), |inner, _| format!("related {{ {inner} }}"));
+            (1..=doublings).fold(
+                format!("fragment F0 on Item {{ {below} }}"),
+                |all, index| {
+                    format!(
+                        "{all} fragment F{index} on Item {{ ...F{0} ...F{0} }}",
+                        index - 1
+                    )
+                },
+            )
+        };
+        // A large fragment for one object type, inside conditional ones for all of them.
+        let copied = |levels: usize, doublings: usize, below: usize| {
+            let inner = conditional(levels, format!("... on Item0 {{ ...F{doublings} }}"));
+            format!(
+                "query($a: Boolean!, $b: Boolean!, $c: Boolean!) {{ item {{ \
+                     ... @include(if: $c) {{ {inner} }} }} }} {}",
+                doubled(doublings, below)
+            )
+        };
+        // The same, with all of them inside a fragment for that object type.
+        let copied_within = |levels: usize, doublings: usize, below: usize| {
+            let inner = conditional(levels, format!("...F{doublings}"));
+            format!(
+                "query($a: Boolean!, $b: Boolean!) {{ item {{ ... on Item0 {{ {inner} }} }} }} {}",
+                doubled(doublings, below)
+            )
+        };
+        // `related` for every object type and again for one of them, at each level.
+        let overlapping = |fragments: usize, levels: usize, leaves: &str| {
+            let selected = (0..levels).fold(leaves.to_owned(), |inner, _| {
+                format!("related {{ {inner} }} ... on Item0 {{ related {{ id }} }}")
+            });
+            let variables = if fragments > 1 {
+                "query($a: Boolean!, $b: Boolean!) "
+            } else {
+                ""
+            };
+            format!(
+                "{variables}{{ item {{ {} }} }}",
+                conditional(fragments, selected)
+            )
+        };
+        let limits = [50_000_000, MAX_PLANNED_BYTES, 50_000_000, MAX_PLANNED_BYTES];
+        for (beyond, types, refused, accepted) in [
+            (0, 200, copied(40, 7, 3), copied(10, 7, 3)),
+            (1, 1, copied(40, 11, 9), copied(10, 11, 9)),
+            (1, 2, copied_within(40, 11, 6), copied_within(10, 11, 6)),
+            (2, 100, overlapping(0, 2, "id"), overlapping(0, 1, "id")),
+            (
+                3,
+                5,
+                overlapping(40, 7, "id x: id y: id z: id"),
+                overlapping(10, 7, "id"),
+            ),
+        ] {
+            let objects = (0..types)
+                .map(|index| {
+                    format!("type Item{index} implements Item {{ id: ID! related: Item }} ")
+                })
+                .collect::<String>();
+            let graph = graph(&[&format!(
+                "type Query {{ item: Item }} interface Item {{ id: ID! related: Item }} {objects}"
+            )]);
+            let work = planning_work(&graph, &refused);
+            for (kind, (work, limit)) in work.into_iter().zip(limits).enumerate() {
+                assert_eq!(work > limit, kind == beyond, "{beyond}: {kind} took {work}");
+            }
+            assert_eq!(
+                check(&graph, &refused, None, 500),
+                Err(DocumentRefusal::ExpandedSize),
+                "{beyond}"
+            );
+            assert!(check(&graph, &accepted, None, 500).is_ok(), "{beyond}");
         }
     }
 }

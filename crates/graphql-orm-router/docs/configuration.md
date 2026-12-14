@@ -540,6 +540,7 @@ a maximum:
 | Growth once fragments and object types are expanded: selections, directives and argument values, with long names and strings counted by length | 80,000 above the size written | 160 for each field of a `maxFields` above 500, up to 200,000 | The selected operation, and all fragments together without object types |
 | Comparisons between overlapping selections | 250,000 above the size written | 500 for each field of a `maxFields` above 500, up to 500,000 | Every operation and fragment |
 | Steps to copy fragments on interfaces and unions for their object types and to plan the response | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 150,000,000 | The selected operation |
+| Estimated memory to copy fragments on interfaces and unions, and estimated memory to plan the response | 250 MB for each of the two | Fixed | The selected operation |
 | Text needed to report conflicting selections | 1 MiB | Fixed | Every operation and fragment |
 | Text needed to check variable uses in shared fragments | 8 MiB | Fixed | Every operation |
 | Bytes in one name | 1,024 | Fixed | Every operation and fragment |
@@ -547,8 +548,8 @@ a maximum:
 
 Lowering `maxFields` or `maxDepth` does not lower these limits, and neither does
 raising `maxFields` to 500 or `maxDepth` to 256 raise them. The limits on growth,
-copies and comparisons estimate the work an operation takes; they do not measure
-it exactly.
+copies and comparisons estimate the work or memory an operation takes; they do
+not measure it exactly.
 
 - **Growth.** A document is never refused for the size it was written with. A
   fragment or field on an interface or union counts once for each object type
@@ -561,7 +562,9 @@ it exactly.
   interface, for each selection on it. Conditional fragments inside each other
   are copied once more for each level. A field that is selected for every object
   type and again for one of them is planned for each object type, with everything
-  below it. The refusal is the same as for growth.
+  below it. Steps and memory count separately: conditional fragments around such
+  a field take memory for each time the field is planned. The refusal is the same
+  as for growth.
 - **Comparisons.** Validation compares selections that give the same response
   name in one place, and remembers which fragments it has compared. The limit
   does so as well, so spreading one fragment many times costs little. A

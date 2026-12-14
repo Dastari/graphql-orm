@@ -55,6 +55,7 @@ const COMPARISONS_PER_FIELD: u64 = 500;
 
 /// Steps that flattening the fragments of an operation and planning its
 /// response may take, see [`crate::flattening`]. A step is about 4 nanoseconds.
+/// The memory for either has a limit of its own.
 const PLANNING_STEPS: RangeInclusive<u64> = 50_000_000..=150_000_000;
 
 /// Steps that each field of a `max_fields` beyond the default makes room for.

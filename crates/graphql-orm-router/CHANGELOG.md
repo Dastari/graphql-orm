@@ -19,10 +19,12 @@ supersedes: []
   - The router now counts the cost of fragments on interfaces and unions before
     planning: the copies that are made for each object type while fragments are
     expanded, including those that are dropped again, and the fields that the
-    response is planned with. An operation beyond the limit receives the same
-    400 `OPERATION_LIMIT_EXCEEDED` response, or `error` message over the
-    WebSocket gateway, as one that expands too far.
-  - The limit grows with a `maxFields` above 500.
+    response is planned with. It also estimates the memory that both take. An
+    operation beyond the limit receives the same 400 `OPERATION_LIMIT_EXCEEDED`
+    response, or `error` message over the WebSocket gateway, as one that expands
+    too far.
+  - The limit on steps grows with a `maxFields` above 500. The limit on memory is
+    fixed.
   [Migration](MIGRATION.md#0377-to-0378-count-fragments-on-interfaces-and-unions-before-planning)
 
 ## Unreleased - 0.37.7

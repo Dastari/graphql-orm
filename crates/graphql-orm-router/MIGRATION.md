@@ -20,19 +20,19 @@ A fragment on an interface or union is copied for each of its object types, also
 where most of those copies are dropped again. A field that is selected both for
 every object type and for one of them is planned for each object type, with
 everything below it. Both multiply when they are nested. The router now counts
-this work before planning, next to the expanded size that it counted already,
-and refuses an operation beyond the limit with the same 400
-`OPERATION_LIMIT_EXCEEDED` response and message ("GraphQL operation exceeds the
-size limit for expanded fragments"), or an `error` message over the WebSocket
-gateway.
+this work and estimates the memory it takes before planning, next to the
+expanded size that it counted already, and refuses an operation beyond the limit
+with the same 400 `OPERATION_LIMIT_EXCEEDED` response and message ("GraphQL
+operation exceeds the size limit for expanded fragments"), or an `error` message
+over the WebSocket gateway.
 
 Run your largest operations against 0.37.8 before you upgrade in these cases:
 
 - **Your graph has interfaces or unions with many object types,** and clients
   nest conditional fragments on them several levels deep.
 - **You raised `requestLimits.maxFields` above 1,500.** The setting is still
-  accepted and still limits the normalized operation, but the new limit stops
-  growing there.
+  accepted and still limits the normalized operation, but the new limit on steps
+  stops growing there. The one on memory does not grow with it.
 
 If an operation is refused, any of these brings it within the limit:
 
@@ -42,8 +42,9 @@ If an operation is refused, any of these brings it within the limit:
 - Select a nested object once for the interface, instead of once there and again
   in a fragment on one object type.
 - Split the operation.
-- Raise `requestLimits.maxFields`. Each field above 500 adds to the limit, up to
-  1,500.
+- Raise `requestLimits.maxFields`. Each field above 500 adds to the limit on
+  steps, up to 1,500. This does not help an operation that is beyond the limit on
+  memory.
 
 See [request limits](docs/configuration.md#request-and-websocket-limits).
 
