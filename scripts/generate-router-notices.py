@@ -16,6 +16,17 @@ REVIEWED_FEATURES = ['auth-agql']
 ROUTER_PACKAGE = 'graphql-orm-router'
 SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 GIT_COMMIT_RE = re.compile(r'#[0-9a-f]{40}$')
+NOTICE_NAME_RE = re.compile(
+    r'(?i)'
+    r'(?:^|[._ -])(unlicen[cs]e|licen[cs]es?|copying|copyrights?|notices?|patents?|authors?|gpl|lgpl|agpl|mpl)(?:[._ -]|$)'
+    r'|third[._ -]?party(?:[._ -]?(?:notices?|licen[cs]es?|copyrights?))?'
+)
+NOTICE_DIRS = frozenset({'licenses', 'licences', 'notices'})
+NON_NOTICE_SUFFIXES = frozenset({
+    '.rs', '.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.hh',
+    '.toml', '.json', '.py', '.sh', '.js', '.ts', '.go', '.java',
+    '.s', '.asm', '.proto', '.yaml', '.yml', '.xml',
+})
 
 
 def sha256(data):
@@ -34,11 +45,15 @@ def dependencies_digest(root_record, package_records):
     return sha256(json.dumps(payload, separators=(',', ':'), sort_keys=True).encode())
 
 
-def notice_file(path):
-    return path.is_file() and (
-        re.search(r'(?i)(^|[._-])(unlicen[cs]e|licen[cs]es?|copying|copyright|notice)([._-]|$)', path.name)
-        or any(part.lower() in ('licenses', 'licences') for part in path.parts)
-    ) and path.suffix.lower() not in ('.rs', '.c', '.h', '.toml', '.json', '.py')
+def notice_file(path, rel_path=None):
+    rel = rel_path if rel_path is not None else path
+    if path.suffix.lower() in NON_NOTICE_SUFFIXES:
+        return False
+    if not (path.is_file() or path.is_symlink()):
+        return False
+    return bool(NOTICE_NAME_RE.search(path.name)) or any(
+        part.lower() in NOTICE_DIRS for part in rel.parts[:-1]
+    )
 
 
 def package_name(name, version):
@@ -55,7 +70,19 @@ def check_profile(review):
 
 
 def collect_local_notices(folder, license_file=None):
-    files = {f for f in folder.rglob('*') if notice_file(f)}
+    files = set()
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        dp = Path(dirpath)
+        for dirname in sorted(dirnames):
+            dpath = dp / dirname
+            if dpath.is_symlink():
+                raise ValueError(f'symlinked directory in package source: {dpath}')
+        dirnames[:] = [d for d in dirnames if d != '.git']
+        for filename in filenames:
+            fpath = dp / filename
+            rel = fpath.relative_to(folder)
+            if notice_file(fpath, rel):
+                files.add(fpath)
     if license_file:
         files.add(folder / license_file)
     validated = []
@@ -212,9 +239,13 @@ def resolve_router_graph(root, metadata, lock, review):
             'licenseFile': pkg.get('license_file'),
         }
         if source is None:
+            dep_build_scripts = collect_build_scripts(folder, pkg.get('targets'))
             record['localNotices'] = [
                 [str(f.relative_to(folder)), sha256(f.read_bytes())] for f in files
             ]
+            record['links'] = pkg.get('links')
+            record['hasBuildScript'] = bool(dep_build_scripts)
+            record['buildScripts'] = dep_build_scripts
         records.append(record)
 
     root_record = {

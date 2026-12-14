@@ -505,8 +505,10 @@ copyright notices shipped with the matching Rust compiler installation.
 
 `config/router-notice-review.v1.json` binds these notice-source exceptions to
 the router binary's resolved dependency set (name, version, source, lockfile
-checksum, declared license, `licenseFile`, and workspace local notice digests
-for every normal/build package in the `graphql-orm-router` `auth-agql` graph for
+checksum, declared license, `licenseFile`, and — for workspace dependency
+crates such as `graphql-orm-router-protocol` — `links`, `custom-build` script
+presence and build script SHA-256 digests, and local notice digests for every
+normal/build package in the `graphql-orm-router` `auth-agql` graph for
 `x86_64-unknown-linux-gnu`), the root `graphql-orm-router` crate metadata
 (declared license, `licenseFile`, workspace `LICENSE` SHA-256, `links`,
 `custom-build` script presence and build script SHA-256 digests, and local
@@ -514,24 +516,28 @@ notice files), SBOM component set, target, and features, and retains the exact
 `resolvedRoot` and `resolvedPackages` snapshot alongside
 `routerDependenciesSha256` and `componentsSha256`. The root crate's own version
 is intentionally excluded so code-only router version bumps without dependency,
-native-linking, build-script, or license changes stay valid; any local notice or
-license file placed inside `crates/graphql-orm-router` is refused rather than
+native-linking, build-script, or license changes stay valid; matched notice or
+license files placed inside `crates/graphql-orm-router`, as well as symlinked
+directories or notice symlinks inside any package, are refused rather than
 silently omitted. Unrelated workspace version bumps outside the router
 dependency graph do not invalidate the review, whereas any router dependency,
-source, checksum, component, root build-script/`links`, or license change fails
-`python3 scripts/generate-router-notices.py --check` in pull request CI
-(`workspace-integrity`), in the release workflow's `guard` job when
+source, checksum, component, workspace crate build-script/`links`, or license
+change fails `python3 scripts/generate-router-notices.py --check` in pull
+request CI (`workspace-integrity`), in the release workflow's `guard` job when
 `include_router_artifact=true`, and during release notice generation, printing
 both recorded and current digests along with the added, removed, or changed
 packages and root fields. `--check` validates supplement URLs (`https://`),
 SHA-256 syntax, and graph membership offline without fetching upstream URLs;
 supplement downloads and content SHA-256 verification occur only at bundle time
-during `release-bundle` notice generation. Stale `supplements` entries and
-`sourceOnlyNoticePackages` entries for packages outside the graph or packages
-that already ship notices are rejected.
+during `release-bundle` notice generation. Entries in `supplements` or
+`sourceOnlyNoticePackages` for packages outside the graph are rejected, and
+`sourceOnlyNoticePackages` entries for packages that already ship notices (or
+have a supplement) are rejected. Deliberate `supplements` for packages that also
+ship a nested or partial notice (such as `opentelemetry-proto 0.32.0`) are
+accepted and preserved.
 
 To refresh `config/router-notice-review.v1.json` after an intentional router
-dependency, root build-script/`links`, or license change:
+dependency, workspace crate build-script/`links`, or license change:
 
 1. Run `python3 scripts/generate-router-notices.py --check` to inspect the
    recorded vs current digests and the exact added, removed, or changed
@@ -541,9 +547,11 @@ dependency, root build-script/`links`, or license change:
    files, native linking, and dependency-audit status
    (`python3 scripts/check-dependency-audit.py`). Add reviewed `supplements`
    (pinned HTTPS URLs and SHA-256 digests at exact upstream commits) or obtain
-   owner approval before adding any `sourceOnlyNoticePackages` entry, and remove
-   any stale supplement or source-only entry whose package left the graph or now
-   ships notices.
+   owner approval before adding any `sourceOnlyNoticePackages` entry. Remove any
+   `supplements` or `sourceOnlyNoticePackages` entry whose package left the
+   graph, and remove any `sourceOnlyNoticePackages` entry whose package now
+   ships notices (keep deliberate `supplements`, such as `opentelemetry-proto`,
+   that supply an upstream crate-level notice alongside a nested notice).
 3. Run `python3 scripts/generate-router-notices.py --refresh` to recompute
    `routerDependenciesSha256`, `componentsSha256`, `resolvedRoot`, and
    `resolvedPackages` (the command validates notices and dispositions before
