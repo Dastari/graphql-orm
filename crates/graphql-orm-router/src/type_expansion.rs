@@ -873,9 +873,11 @@ impl<'d> Walk<'d> {
                     scopes.entry(selected[field].scope).or_default().push(field);
                 }
                 let are_apart = |scope: &Scope| matches!(scope, Scope::Object(_));
+                let is_copied =
+                    objects.len() > 1 && scopes.len() > 1 && !scopes.keys().all(are_apart);
                 let variants = if objects.len() < 2 {
                     vec![(Scope::Everything, fields)]
-                } else if scopes.len() == 1 || scopes.keys().all(are_apart) {
+                } else if !is_copied {
                     scopes.into_iter().collect()
                 } else {
                     self.spend_steps((objects.len() * fields.len()) as u64)?;
@@ -916,6 +918,17 @@ impl<'d> Walk<'d> {
                     self.spend_steps(
                         merged.saturating_mul(STEPS_PER_PLANNED + outputs * STEPS_PER_OBJECT),
                     )?;
+                    // Any field that is not for one object type and has a
+                    // selection set lists the object types it applies to.
+                    let is_for_one = is_copied || matches!(scope, Scope::Object(_));
+                    let has_selections = fields
+                        .iter()
+                        .any(|&field| !selected[field].fields.is_empty());
+                    let listed = if is_for_one || !has_selections {
+                        1
+                    } else {
+                        objects.len() as u64
+                    };
                     // The condition of a planned field joins those of all that
                     // were merged into it, and is rewritten at the end.
                     let conditions = fields
@@ -926,7 +939,7 @@ impl<'d> Walk<'d> {
                         merged * WRITES_PER_PLANNED * BYTES_PER_FIELD
                             + conditions * BYTES_PER_CONDITION
                             + merged * outputs * BYTES_PER_OBJECT
-                            + objects.len() as u64 * BYTES_PER_OBJECT,
+                            + listed * BYTES_PER_OBJECT,
                     )?;
                     let below = fields
                         .iter()
@@ -1888,6 +1901,42 @@ mod tests {
                 "{beyond}"
             );
             assert!(check(&graph, &accepted, None, 500).is_ok(), "{beyond}");
+        }
+    }
+
+    #[test]
+    fn small_operations_on_many_object_types_are_planned() {
+        // Common fields, and more for one object type, at two levels.
+        let overlapping =
+            "{ item { related { id ... on Item0 { id } } ... on Item0 { related { id } } } }";
+        let with_more_fields = "{ item { __typename id title \
+            related { __typename id title ... on Item1 { __typename id title } } \
+            ... on Item0 { __typename id title related { __typename id title } } } }";
+        // The same fragment at two levels, and at two levels of three sections.
+        let nested = "{ item { ...Card related { ...Card } } } \
+            fragment Card on Item { __typename id title \
+                ... on Item0 { __typename id related { __typename id title } } \
+                ... on Item1 { __typename id other { __typename id title } } }";
+        let sections = "{ a: item { ...Card related { ...Card } } \
+            b: item { ...Card related { ...Card } } \
+            c: item { ...Card related { ...Card } } } \
+            fragment Card on Item { __typename id title \
+                ... on Item0 { __typename id related { __typename id title } } }";
+        for types in [150, 200] {
+            let fields = "id: ID! title: String related: Item other: Item";
+            let objects = (0..types)
+                .map(|index| format!("type Item{index} implements Item {{ {fields} }} "))
+                .collect::<String>();
+            let graph = graph(&[&format!(
+                "type Query {{ item: Item }} interface Item {{ {fields} }} {objects}"
+            )]);
+            for query in [overlapping, with_more_fields, nested, sections] {
+                assert!(
+                    check(&graph, query, None, 500).is_ok(),
+                    "{types}: {query} took {:?}",
+                    planning_work(&graph, query)
+                );
+            }
         }
     }
 }

@@ -29,7 +29,8 @@ over the WebSocket gateway.
 Run your largest operations against 0.37.8 before you upgrade in these cases:
 
 - **Your graph has interfaces or unions with many object types,** and clients
-  nest conditional fragments on them several levels deep.
+  nest conditional fragments on them several levels deep, or select the same
+  nested objects both for the interface and for one of its object types.
 - **You raised `requestLimits.maxFields` above 1,500.** The setting is still
   accepted and still limits the normalized operation, but the new limit on steps
   stops growing there. The one on memory does not grow with it.

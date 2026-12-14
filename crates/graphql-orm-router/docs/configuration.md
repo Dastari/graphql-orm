@@ -562,9 +562,8 @@ not measure it exactly.
   interface, for each selection on it. Conditional fragments inside each other
   are copied once more for each level. A field that is selected for every object
   type and again for one of them is planned for each object type, with everything
-  below it. Steps and memory count separately: conditional fragments around such
-  a field take memory for each time the field is planned. The refusal is the same
-  as for growth.
+  below it. Steps and memory have separate limits. The refusal is the same as for
+  growth.
 - **Comparisons.** Validation compares selections that give the same response
   name in one place, and remembers which fragments it has compared. The limit
   does so as well, so spreading one fragment many times costs little. A
