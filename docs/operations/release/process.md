@@ -590,6 +590,10 @@ What this static check cannot detect:
   `use std::process::Command as C; C::new("npm")`), or executed indirectly
   through a shell wrapper (`sh -c`, `bash -c`, `cmd /c`) or inside a transitive
   build-dependency crate rather than the flagged crate's own build script.
+- Build-script helper files reached through inline module blocks declaring
+  external child modules (for example `mod a { pub mod b; }` loading `a/b.rs`)
+  or non-literal `include!` paths constructed with macros (for example
+  `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/helper.rs"))`).
 - Non-JavaScript ecosystem manifests outside the checked filenames (for example
   `requirements.txt`, `go.mod`, or `Gemfile`), or third-party assets and
   vendored code already committed inside a crate without a manifest or notice
@@ -602,9 +606,12 @@ What this static check cannot detect:
   complement this check.
 
 `supplements` entries in `config/router-notice-review.v1.json` can supply
-pinned upstream HTTPS notice URLs (`notices`), extracted in-crate source file
-headers pinned by path, line range, and SHA-256 (`sourceHeaders`, packaged with
-their crate/file/line origin when a third-party notice exists only as a source
+upstream HTTPS notice URLs (`notices`, pinned to exact upstream repository
+commits where available, or official license URLs such as
+`https://www.apache.org/licenses/LICENSE-2.0.txt` protected by their SHA-256
+digest rather than a commit), extracted in-crate source file headers pinned by
+path, line range, and SHA-256 (`sourceHeaders`, packaged with their
+crate/file/line origin when a third-party notice exists only as a source
 header), and `includeSourceArchive: true` for crates whose declared license is
 permissive but that embed copyleft/MPL data requiring a published `.crate`
 source archive in `sources/` (such as `psl`).
@@ -619,10 +626,11 @@ dependency, workspace crate build-script/`links`, or license change:
    legacy slash expressions and MPL-2.0 source obligations), packaged notice
    files, native linking, and dependency-audit status
    (`python3 scripts/check-dependency-audit.py`). Add reviewed `supplements`
-   (pinned HTTPS URLs and SHA-256 digests at exact upstream commits,
-   `sourceHeaders` for file-header-only third-party notices, and
-   `includeSourceArchive: true` when embedded MPL data requires a source
-   archive) or obtain owner approval before adding any
+   (HTTPS URLs verified by SHA-256 — pinned to exact upstream commits where
+   available, or hash-verified official license texts such as `apache.org` —
+   `sourceHeaders` for file-header-only third-party notices in Rust or native
+   sources, and `includeSourceArchive: true` when embedded MPL data requires a
+   source archive) or obtain owner approval before adding any
    `sourceOnlyNoticePackages` entry. Remove any `supplements` or
    `sourceOnlyNoticePackages` entry whose package left the graph, and remove
    any `sourceOnlyNoticePackages` entry whose package now ships its own license
@@ -638,10 +646,20 @@ dependency, workspace crate build-script/`links`, or license change:
    copyright and license headers in compiled crate source files against the
    generated bundle (for example with
    `python3 scripts/audit-router-source-notices.py --bundle <bundle-dir> --metadata <metadata.json> --deps-dir <target>/release/deps`).
-   This comparison belongs to every refresh: group harmless own-project
-   aliases whose license text is already present, add notices/supplements for
-   any real third-party header or embedded-data gap, and escalate to the owner
-   if anything cannot be covered by notices alone.
+   This comparison belongs to every refresh. With `--deps-dir`, the helper
+   scans the Rust and `include_*` files recorded by `rustc` in `*.d` dep-info
+   files and also scans native source files (`.c`, `.cc`, `.cpp`, `.cxx`, `.h`,
+   `.hpp`, `.inl`, `.S`, `.s`, `.asm`, `.pl`) across the full package tree of
+   every crate that links or builds native code (`links` or `custom-build`).
+   What the helper cannot see: third-party data files without copyright or
+   license headers (such as `psl` or `referencing` meta-schemas), code
+   generated at build time outside the scanned crate directory, and which
+   native source files a `cc`/CMake build script compiles or the linker retains
+   in the final binary (confirm native findings against build outputs or
+   release binary symbols). Group harmless own-project aliases whose license
+   text is already present, add notices/supplements for any real third-party
+   header or embedded-data gap, and escalate to the owner if anything cannot be
+   covered by notices alone.
 5. Inspect `git diff config/router-notice-review.v1.json`, verify with
    `python3 scripts/generate-router-notices.py --check`,
    `python3 scripts/test-router-notices.py`, and

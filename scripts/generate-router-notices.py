@@ -832,8 +832,13 @@ def validate_review(root, metadata, review, sbom=None, shipped_features=None):
             if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
                 raise ValueError(f'invalid supplement notice sha256 for {key}: {digest}')
         folder = Path(resolved_packages[key]['manifest_path']).parent.resolve()
+        seen_header_digests = set()
         for header_spec in source_headers:
             extract_source_header(folder, header_spec, key)
+            h_digest = header_spec['sha256']
+            if h_digest in seen_header_digests:
+                raise ValueError(f'duplicate sourceHeaders digest for {key}: {h_digest}')
+            seen_header_digests.add(h_digest)
         supplements[key] = entry
 
     source_only_list = review.get('sourceOnlyNoticePackages')
