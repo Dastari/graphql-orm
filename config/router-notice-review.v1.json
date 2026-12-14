@@ -1,7 +1,7 @@
 {
-  "formatVersion": 1,
-  "cargoLockSha256": "65caa44ecc1f3855008b951de35079444f7ebe4021607b93ff238f62126edddc",
-  "componentsSha256": "1fae2623489d2e13927c415b05c0e8065c6b8b8e6545d8a7a702204b8e8460ce",
+  "formatVersion": 2,
+  "routerDependenciesSha256": "f11cf2355e78c4d8785a7ac9b3ecc8bed0d057b9befd8fe9e0ada75860368b83",
+  "componentsSha256": "012c05f297998389e98f56a693135c233ed0c7acd80d55c2ed55375d7001fb8b",
   "target": "x86_64-unknown-linux-gnu",
   "features": [
     "auth-agql"

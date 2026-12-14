@@ -3,8 +3,8 @@ title: Workspace release process
 kind: runbook
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
-review_by: 2027-03-11
+last_reviewed: 2026-12-14
+review_by: 2027-03-14
 supersedes: []
 ---
 
@@ -217,7 +217,10 @@ The protected `release` environment is the human authorization boundary and
 gates the workflow's entry job, so no release lane runs before approval. The
 workflow then:
 
-1. proves the requested commit is current `main` and the workspace tag is new;
+1. proves the requested commit is current `main` and the workspace tag is new
+   (and, when `include_router_artifact` is enabled, validates
+   `router_distribution_approval` and checks `config/router-notice-review.v1.json`
+   against the resolved router dependency set before any matrix lane starts);
 2. for `full`, reruns documentation, dependency, package, macros/schema-export,
    backend, provider, provider TLS, Clippy, and Rustdoc release lanes with the lockfile fixed, as parallel jobs that each
    own their `target/`, one per AI provider lane, all of which must succeed
@@ -501,9 +504,16 @@ builder-local source paths. The bundle also retains the matching Rust standard-l
 copyright notices shipped with the matching Rust compiler installation.
 
 `config/router-notice-review.v1.json` binds these notice-source exceptions to
-the lockfile hash, SBOM component set, target, and features. A dependency/profile
-change requires a fresh review of those bindings and supplemental sources;
-generation fails if the existing record does not match. This configuration is
+the router binary's resolved dependency set (name, version, source, lockfile
+checksum, and declared license metadata for every package in the
+`graphql-orm-router` `auth-agql` graph for `x86_64-unknown-linux-gnu`, plus the
+root router license and workspace `LICENSE`), SBOM component set, target, and
+features. Unrelated workspace version bumps outside the router dependency graph
+do not invalidate the review, whereas any router dependency, source, checksum,
+component, or license change fails `python3 scripts/generate-router-notices.py --check`
+in pull request CI (`workspace-integrity`), in the release workflow's `guard`
+job when `include_router_artifact=true`, and during release notice generation.
+This configuration is
 technical evidence, not distribution approval. The designated owner must
 review source-only notice dispositions, legacy license expressions, applicable
 source obligations, and the actual delivery contents before providing the

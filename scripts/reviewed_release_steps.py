@@ -40,7 +40,8 @@ RESTORE_TAG_VISIBILITY = r'''  - name: Restore release tag visibility
 '''
 
 # Every guard step after the checkout.
-GUARD_STEPS = GIT_AUTH + r'''  - name: Prove the selected source is current main
+GUARD_STEPS = GIT_AUTH + r'''  - uses: dtolnay/rust-toolchain
+  - name: Prove the selected source is current main
     env:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
@@ -70,6 +71,8 @@ GUARD_STEPS = GIT_AUTH + r'''  - name: Prove the selected source is current main
       fi
       if [[ "${INCLUDE_ROUTER}" == "true" ]]; then
         python3 scripts/check-release-approval.py "${ROUTER_APPROVAL}"
+        env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 -u GH_TOKEN \
+          python3 scripts/generate-router-notices.py --check
       fi
       case "${VALIDATION_PROFILE}" in
         full) ;;
