@@ -1058,7 +1058,14 @@ where
         lease.suspend_foreign_keys(restore_foreign_keys).await?;
     }
 
-    let mut tx = lease.begin().await?;
+    let begun = lease.begin().await;
+    if begun.is_err() {
+        // `map(drop)` ends the borrow of the lease; a `match` would keep it.
+        let error = begun.map(drop).expect_err("checked above");
+        lease.finish_failed_begin().await;
+        return Err(error.into());
+    }
+    let mut tx = begun?;
     let migration_result = async {
         if let Some(plan) = owned {
             let current = super::migrations::introspect_owned_sqlite_connection(&mut tx).await?;

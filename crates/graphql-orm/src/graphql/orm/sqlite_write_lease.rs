@@ -245,6 +245,15 @@ impl SqliteWriteLease {
         false
     }
 
+    /// End the lease after [`Self::begin`] failed, restoring suspended foreign keys before the
+    /// error is returned. A connection whose `BEGIN` failed for another reason than a held lock
+    /// is discarded.
+    pub(crate) async fn finish_failed_begin(self) {
+        if self.state == SqliteWriteLeaseState::Clean {
+            self.finish(true).await;
+        }
+    }
+
     /// Probe and settle an uncertain connection (after a failed commit or failed rollback) before
     /// returning it to the pool.
     ///

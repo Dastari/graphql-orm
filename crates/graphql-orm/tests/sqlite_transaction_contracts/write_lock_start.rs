@@ -11,8 +11,9 @@
 use graphql_orm::async_graphql::SimpleObject;
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::graphql::orm::{
-    IpAddrSortNormalizer, MigrationStep, MutationHook, MutationPhase, SortKeyRebuildOptions,
-    render_migration_step,
+    IpAddrSortNormalizer, ManagedTableSet, MigrationStep, MutationHook, MutationPhase,
+    OwnedPlannedMigration, PlanOptions, RuntimeMigrationLimits, RuntimeSchema,
+    SortKeyRebuildOptions, render_migration_step,
 };
 use graphql_orm::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,7 @@ use sqlx::{
 use std::future::Future;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -149,6 +151,64 @@ struct StartAddress {
     address: Option<String>,
 }
 
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, Serialize, Deserialize)]
+#[graphql_entity(
+    dependent_deletes,
+    table = "start_parents",
+    plural = "StartParents",
+    backend = "sqlite",
+    default_sort = "id ASC",
+    policy = "open"
+)]
+struct StartParent {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[sortable]
+    id: String,
+    label: String,
+}
+
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, Serialize, Deserialize)]
+#[graphql_entity(
+    dependent_deletes,
+    table = "start_children",
+    plural = "StartChildren",
+    backend = "sqlite",
+    default_sort = "id ASC",
+    policy = "open"
+)]
+struct StartChild {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[sortable]
+    id: String,
+    #[filterable(type = "string")]
+    parent_id: String,
+    label: String,
+    #[relation(
+        target = "StartParent",
+        from = "parent_id",
+        to = "id",
+        on_delete = "cascade"
+    )]
+    parent: Option<StartParent>,
+}
+
+/// The target of an owned migration.
+#[derive(GraphQLSchemaEntity, Clone, Debug, Serialize, Deserialize)]
+#[graphql_entity(
+    backend = "sqlite",
+    table = "start_notes",
+    plural = "StartNotes",
+    default_sort = "id ASC"
+)]
+struct StartNote {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    id: String,
+    label: String,
+}
+
 /// Composite repository writes need explicit policy providers.
 struct AllowAll;
 
@@ -194,12 +254,12 @@ impl RowPolicy for AllowAll {
 
 schema_roots! {
     auth: "none",
-    entities: [StartOrder, StartLine, StartGrant, StartDoc, StartAddress],
+    entities: [StartOrder, StartLine, StartGrant, StartDoc, StartAddress, StartParent, StartChild],
 }
 
 /// Generated and repository writes. Those in [`FIRST_STATEMENT`] take the lock with their first
 /// statement, the rest when they begin.
-const WRITES: [&str; 18] = [
+const WRITES: [&str; 19] = [
     "insert",
     "insert_many",
     "graphql_create",
@@ -217,6 +277,7 @@ const WRITES: [&str; 18] = [
     "repository_delete",
     "graphql_update",
     "graphql_delete",
+    "graphql_dependent_delete",
     "state_machine",
 ];
 
@@ -235,7 +296,14 @@ fn error_text(error: impl std::fmt::Display) -> String {
 }
 
 async fn graphql(db: &Database<SqliteBackend>, mutation: String) -> Result<(), String> {
-    let response = schema_builder(db.clone()).finish().execute(mutation).await;
+    let dependents =
+        StaticDependentDeletes::<SqliteBackend>::new(RuntimeDependentLimits::new(10, 4).unwrap())
+            .register::<StartParent>()
+            .unwrap()
+            .register::<StartChild>()
+            .unwrap();
+    let schema = schema_builder(db.clone()).data(dependents).finish();
+    let response = schema.execute(mutation).await;
     if !response.errors.is_empty() || response.data.to_string().contains("success: false") {
         return Err(format!("{:?} {}", response.errors, response.data));
     }
@@ -418,6 +486,10 @@ fn run<'a>(
             db,
             r#"mutation { deleteStartOrder(id: "seed") { success error } }"#.to_string(),
         )),
+        "graphql_dependent_delete" => Box::pin(graphql(
+            db,
+            r#"mutation { deleteStartParent(id: "seed") { success error } }"#.to_string(),
+        )),
         "state_machine" => {
             let sql = format!("UPDATE start_orders SET label = '{label}' WHERE id = 'seed'");
             Box::pin(async move {
@@ -530,6 +602,8 @@ impl Rig {
                     StartGrant::metadata(),
                     StartDoc::metadata(),
                     StartAddress::metadata(),
+                    StartParent::metadata(),
+                    StartChild::metadata(),
                 ],
             )
             .await
@@ -544,7 +618,7 @@ impl Rig {
             .await
             .unwrap();
         // `rollback` ends the whole transaction inside SQLite; `abort` fails one statement and
-        // leaves the transaction open.
+        // leaves the transaction open. Dependent deletes refuse tables that carry a trigger.
         for table in [
             "start_orders",
             "start_lines",
@@ -579,10 +653,20 @@ impl Rig {
     /// Reset to one `seed` row per table. Rows a write only deletes or recomputes carry `label`.
     async fn seed(&self, write: &str, label: &str) {
         let seeded = match write {
-            "delete_by_key" | "repository_delete" | "graphql_delete" | "rebuild_sort_keys" => label,
+            "delete_by_key"
+            | "repository_delete"
+            | "graphql_delete"
+            | "graphql_dependent_delete"
+            | "rebuild_sort_keys" => label,
             _ => "old",
         };
-        for table in ["start_lines", "start_orders", "start_grants"] {
+        for table in [
+            "start_lines",
+            "start_orders",
+            "start_grants",
+            "start_children",
+            "start_parents",
+        ] {
             sqlx::raw_sql(&format!(
                 "UPDATE {table} SET label = 'old'; DELETE FROM {table}"
             ))
@@ -592,16 +676,27 @@ impl Rig {
         }
         sqlx::raw_sql(&format!(
             "DELETE FROM start_docs; DELETE FROM side_log;
-             DROP TRIGGER IF EXISTS keep_address;
+             DROP TRIGGER IF EXISTS refuse_dependents;
              UPDATE start_addresses SET label = 'old'; DELETE FROM start_addresses;
              INSERT INTO start_orders (id, version, label) VALUES ('seed', 0, '{seeded}');
              INSERT INTO start_grants (tenant_id, grant_key, label) VALUES ('t', 'seed', '{seeded}');
+             INSERT INTO start_parents (id, label) VALUES ('seed', 'old');
+             INSERT INTO start_children (id, parent_id, label) VALUES ('seed', 'seed', '{seeded}');
              INSERT INTO start_docs (id, label) VALUES ('seed', 'searchable words');
              INSERT INTO start_addresses (id, label, address) VALUES ('seed', '{seeded}', '192.0.2.1');"
         ))
         .execute(self.pool())
         .await
         .unwrap();
+        if write == "graphql_dependent_delete" && label != "ok" {
+            sqlx::raw_sql(
+                "CREATE TRIGGER refuse_dependents BEFORE DELETE ON start_children
+                 BEGIN SELECT 1; END",
+            )
+            .execute(self.pool())
+            .await
+            .unwrap();
+        }
     }
 
     /// The ORM pool's only connection is out of any transaction, holds no lock, enforces foreign
@@ -835,6 +930,36 @@ async fn apply_legacy(pool: &SqlitePool, table: &str) -> Result<(), String> {
     .map_err(error_text)
 }
 
+/// A plan that creates the table of [`StartNote`].
+async fn plan_owned(pool: &SqlitePool) -> OwnedPlannedMigration {
+    let target = RuntimeSchema::from_static_entities(&[StartNote::metadata()])
+        .unwrap()
+        .validate()
+        .unwrap()
+        .physical_schema::<SqliteBackend>(RuntimeMigrationLimits::default())
+        .unwrap();
+    Database::<SqliteBackend>::new(pool.clone())
+        .schema()
+        .plan_owned_migration(
+            "owned",
+            "owned",
+            &target,
+            &ManagedTableSet::new(["start_notes".into()]).unwrap(),
+            PlanOptions::strict(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn apply_owned(pool: &SqlitePool, plan: &OwnedPlannedMigration) -> Result<(), String> {
+    Database::<SqliteBackend>::new(pool.clone())
+        .schema()
+        .apply_owned_migration(plan, ApplyOptions::default())
+        .await
+        .map(drop)
+        .map_err(|error| format!("{error:?}"))
+}
+
 /// A composite-unique rebuild, optionally after the `ADD COLUMN` it needs.
 fn rebuild_statements(add_column: bool) -> Vec<String> {
     let second = if add_column { "extra" } else { "id" };
@@ -891,6 +1016,13 @@ async fn migrations_wait_behind_another_writer() {
         let pool = rig.pool().clone();
         assert_waits(&rig, &format!("legacy apply ({journal:?})"), async move {
             apply_legacy(&pool, "legacy_waits").await
+        })
+        .await;
+
+        let pool = rig.pool().clone();
+        let plan = plan_owned(&pool).await;
+        assert_waits(&rig, &format!("owned apply ({journal:?})"), async move {
+            apply_owned(&pool, &plan).await
         })
         .await;
 
@@ -1007,6 +1139,10 @@ async fn sweep(rig: &Rig, observer: Option<&SqlitePool>, context: &str) {
             if label != "ok" && write.starts_with("rebuild_search") {
                 continue;
             }
+            // A dependent delete fails by refusing a trigger, so none can end its transaction.
+            if label == "rollback" && write == "graphql_dependent_delete" {
+                continue;
+            }
             let what = format!("{write} writing {label} ({context})");
             let mut cancelled = 0;
             for polls in 1.. {
@@ -1059,6 +1195,83 @@ async fn cancelled_and_failed_writes_keep_in_memory_databases() {
     ] {
         rig.schema().await;
         sweep(&rig, None, context).await;
+    }
+}
+
+/// Refuses a write in its `After` hook, and arms the gate in [`failed_writes_await_their_rollback`].
+struct RefuseLate(Arc<AtomicBool>);
+
+impl MutationHook<SqliteBackend> for RefuseLate {
+    fn on_mutation<'a>(
+        &'a self,
+        _ctx: Option<&'a async_graphql::Context<'_>>,
+        _context: &'a mut MutationContext<'_, SqliteBackend>,
+        event: &'a MutationEvent,
+    ) -> BoxFuture<'a, async_graphql::Result<()>> {
+        Box::pin(async move {
+            if event.phase == MutationPhase::After {
+                self.0.store(true, Ordering::SeqCst);
+                return Err(async_graphql::Error::new("refused late"));
+            }
+            Ok(())
+        })
+    }
+}
+
+/// A failed write returns only after SQLite has rolled it back. SQLite's rollback hook holds the
+/// rollback open meanwhile, so this depends on no timing: a write that only queued its rollback
+/// would return in the same poll.
+#[tokio::test]
+async fn failed_writes_await_their_rollback() {
+    let rig = Rig::file(SqliteJournalMode::Wal).await;
+    rig.schema().await;
+    let observer = rig.other(Duration::ZERO).await;
+    let armed = Arc::new(AtomicBool::new(false));
+    let mut db = rig.db.clone();
+    db.set_mutation_hook(RefuseLate(armed.clone()));
+    for write in WRITES {
+        // These run no mutation hook.
+        if write.starts_with("rebuild_") || write == "state_machine" {
+            continue;
+        }
+        rig.seed(write, "ok").await;
+        let (started, mut rolling_back) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let gate = armed.clone();
+        rig.pool()
+            .acquire()
+            .await
+            .unwrap()
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_rollback_hook(move || {
+                if gate.swap(false, Ordering::SeqCst) {
+                    let _ = started.send(());
+                    let _ = released.recv();
+                }
+            });
+        let mut running = run(&db, write, "ok");
+        tokio::time::timeout(TIMEOUT, async {
+            tokio::select! {
+                biased;
+                result = &mut running => {
+                    panic!("{write}: returned before its rollback ended: {result:?}")
+                }
+                _ = rolling_back.recv() => {}
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{write}: never rolled back"));
+        release.send(()).unwrap();
+        running.await.expect_err("the hook refuses the write");
+        // Without waiting for the ORM pool: the lock is already free.
+        let free = observer.begin_with("BEGIN IMMEDIATE").await;
+        free.unwrap_or_else(|error| panic!("{write}: {error}"))
+            .rollback()
+            .await
+            .unwrap();
+        rig.assert_clean(Some(&observer), write).await;
     }
 }
 
@@ -1125,6 +1338,7 @@ async fn cancelled_migrations_return_clean_connections() {
             "history upgrade",
             "legacy apply",
             "legacy failure",
+            "owned apply",
             "rebuild preflight",
         ] {
             for polls in 1.. {
@@ -1133,10 +1347,17 @@ async fn cancelled_migrations_return_clean_connections() {
                 let setup = match step {
                     "history create" => "DROP TABLE IF EXISTS __graphql_orm_migrations",
                     "history upgrade" => OLD_HISTORY,
-                    _ => "DELETE FROM __graphql_orm_migrations; DROP TABLE IF EXISTS legacy_t",
+                    _ => {
+                        "DELETE FROM __graphql_orm_migrations; DROP TABLE IF EXISTS legacy_t; \
+                          DROP TABLE IF EXISTS start_notes"
+                    }
                 };
                 sqlx::raw_sql(setup).execute(rig.pool()).await.unwrap();
                 let pool = rig.pool();
+                let plan = match step {
+                    "owned apply" => Some(plan_owned(pool).await),
+                    _ => None,
+                };
                 let outcome = cancel_after(polls, async {
                     match step {
                         "history create" | "history upgrade" => {
@@ -1145,6 +1366,7 @@ async fn cancelled_migrations_return_clean_connections() {
                                 .map_err(error_text)
                         }
                         "legacy apply" => apply_legacy(pool, "legacy_t").await,
+                        "owned apply" => apply_owned(pool, plan.as_ref().unwrap()).await,
                         // The table exists, so the migration fails inside its transaction.
                         "legacy failure" => match apply_legacy(pool, "keep").await {
                             Ok(()) => Err("a failing migration was applied".into()),
