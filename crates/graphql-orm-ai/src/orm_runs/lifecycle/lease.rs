@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::orm_runs::fencing::persisted_state;
 use crate::orm_runs::{
     AiRunLease, OrmAiRunService, canonical_second, exact_state, lease_from_record,
-    load_and_validate_active_lease,
+    load_and_validate_active_lease, retry_transaction,
 };
 use crate::orm_support::map_transaction;
 use crate::persistence::{AiRunRecord, UpdateAiRunRecordInput};
@@ -33,26 +33,29 @@ impl OrmAiRunService {
         lease: &AiRunLease,
         checkpoint_id: Uuid,
     ) -> Result<(), AiError> {
-        let lease = lease.clone();
-        let clock = self.clock.clone();
-        self.database
-            .transaction(TransactionMode::StateMachine, move |tx| {
-                Box::pin(async move {
-                    let current = load_and_validate_active_lease(tx, &lease, clock.now()).await?;
-                    if persisted_state(&current)? != AiRunState::Running
-                        || current.cancellation_request_id.is_some()
-                        || current.latest_checkpoint_id != Some(checkpoint_id)
-                        || current
-                            .lease_expires_at
-                            .is_none_or(|expires| expires <= clock.now().unix_timestamp())
-                    {
-                        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                    }
-                    Ok(())
+        retry_transaction(self.limits.maximum_transaction_retries, || {
+            let lease = lease.clone();
+            let clock = self.clock.clone();
+            self.database
+                .transaction(TransactionMode::StateMachine, move |tx| {
+                    Box::pin(async move {
+                        let current =
+                            load_and_validate_active_lease(tx, &lease, clock.now()).await?;
+                        if persisted_state(&current)? != AiRunState::Running
+                            || current.cancellation_request_id.is_some()
+                            || current.latest_checkpoint_id != Some(checkpoint_id)
+                            || current
+                                .lease_expires_at
+                                .is_none_or(|expires| expires <= clock.now().unix_timestamp())
+                        {
+                            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                        }
+                        Ok(())
+                    })
                 })
-            })
-            .await
-            .map_err(map_transaction)
+        })
+        .await
+        .map_err(map_transaction)
     }
 
     /// Drives `execution` to completion while renewing `lease` at a third of

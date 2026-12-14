@@ -993,6 +993,73 @@ async fn stateless_tool_batch_is_checkpointed_and_consumed_without_response_id()
         Err(AiError::ReauthorizationFailed)
     ));
     rule_resolver.fingerprint_version.store(0, Ordering::SeqCst);
+    {
+        // No answer about the principal, or about a linked row, is not a
+        // refusal. A refusal that the identity service names stays one.
+        struct Failing(fn() -> agql_auth::AuthError);
+        #[async_trait]
+        impl CurrentPrincipalResolver for Failing {
+            async fn resolve(
+                &self,
+                _reference: &agql_auth::PrincipalReference,
+            ) -> agql_auth::AuthResult<ResolvedPrincipal> {
+                Err((self.0)())
+            }
+        }
+        let service = |run_service, resolver: Arc<dyn CurrentPrincipalResolver>| {
+            OrmAiCoordinatorCheckpointService::new(
+                run_service,
+                resolver,
+                Arc::new(AllowAccess),
+                Arc::new(ProtectionPolicy),
+                Arc::new(DatabaseManagedContentProtector),
+                rule_resolver.clone(),
+                Arc::new(SystemClock),
+                AiCoordinatorCheckpointLimits::new(256 * 1_024, Duration::seconds(30)).unwrap(),
+            )
+        };
+        let unanswered = service(
+            fixture.run_service.clone(),
+            Arc::new(Failing(|| agql_auth::AuthError::AuthServiceUnavailable)),
+        );
+        assert!(matches!(
+            unanswered.adopt_tool_batch(&lease).await,
+            Err(AiError::PersistenceFailed)
+        ));
+        let refused = service(
+            fixture.run_service.clone(),
+            Arc::new(Failing(|| agql_auth::AuthError::Forbidden)),
+        );
+        assert!(matches!(
+            refused.adopt_tool_batch(&lease).await,
+            Err(AiError::ReauthorizationFailed)
+        ));
+        for (entity, id, consumes) in [
+            ("AiRunCheckpointRecord", checkpoint_id, true),
+            ("AiSessionRecord", lease.session_id().0, false),
+        ] {
+            let rows = crate::hidden_rows_test_policy::HiddenRows::default();
+            rows.hide(entity, id);
+            let hidden = service(
+                OrmAiRunService::new(
+                    rows.guard(&fixture.database),
+                    Arc::new(SystemClock),
+                    AiRunServiceLimits::new(Duration::minutes(5), Duration::hours(1), 16, 2, 8)
+                        .unwrap(),
+                ),
+                Arc::new(Resolver(fixture.principal.clone())),
+            );
+            let adopted = hidden.adopt_tool_batch(&lease).await;
+            assert!(
+                matches!(adopted, Err(AiError::PersistenceFailed)),
+                "{entity}"
+            );
+            if consumes {
+                let consumed = hidden.consume_before_provider(&lease, checkpoint_id).await;
+                assert!(matches!(consumed, Err(AiError::PersistenceFailed)));
+            }
+        }
+    }
     let adopted = checkpoint_service
         .adopt_tool_batch(&lease)
         .await

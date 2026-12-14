@@ -174,7 +174,7 @@ impl OrmAiSubscriptionWaitService {
         }
         let principal = self
             .runtime
-            .resolve_current_principal(&principal_reference)
+            .resolve_durable_principal(&principal_reference)
             .await?;
         self.ensure_fresh(&principal, &principal_reference)?;
         let scope = record_scope(&session);

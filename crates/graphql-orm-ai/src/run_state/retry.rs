@@ -247,6 +247,34 @@ pub(crate) fn planner_failure_code(
     format!("{code}:{classification}")
 }
 
+/// Whether `error` says only that the step could not be decided now.
+///
+/// These are a failed read or write, a row that may be hidden, an unavailable
+/// identity service and a closed runtime gate. Nothing was decided, so the same
+/// step may succeed in a later attempt. Every other error is a refusal or a
+/// contradiction that no repetition changes, and an error this function does
+/// not know counts as one.
+pub(crate) const fn is_operational_failure(error: &crate::AiError) -> bool {
+    matches!(
+        error,
+        crate::AiError::PersistenceFailed | crate::AiError::RuntimeNotReady
+    )
+}
+
+/// Logs that an attempt stops before its checkpoint is consumed and leaves the
+/// run to expired-lease recovery.
+///
+/// `code` names the step, as the durable code of a refusal there would. The
+/// warning says nothing about what failed: a hidden row must not be told from a
+/// missing one.
+pub(crate) fn log_interrupted_attempt(lease: &crate::AiRunLease, code: &str) {
+    tracing::warn!(
+        run_id = %lease.run_id().0,
+        code,
+        "AI run attempt stopped on a temporary failure and left its checkpoint to the next one"
+    );
+}
+
 fn valid_error_classification(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64

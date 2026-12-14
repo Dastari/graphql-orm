@@ -5,7 +5,8 @@ use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
 use uuid::Uuid;
 
 use crate::orm_runs::{
-    canonical_second, exact_state, load_and_validate_active_lease, retry_transaction,
+    canonical_second, exact_state, load_and_validate_active_lease, missing_row_failure,
+    retry_transaction,
 };
 use crate::orm_subscription_waits::service::OrmAiSubscriptionWaitService;
 use crate::orm_subscription_waits::support::{run_step_row_version_only, tool_call_exact_state};
@@ -19,7 +20,21 @@ use crate::persistence::{
 use crate::{AiError, AiRunLease};
 
 impl OrmAiSubscriptionWaitService {
+    /// Consumes the outcome this attempt took, once, right before the provider
+    /// call that delivers it. A row that a policy may be hiding is a temporary
+    /// failure, see [`Self::adopt_wait`].
     pub(in crate::orm_subscription_waits) async fn consume_wait_adoption(
+        &self,
+        lease: &AiRunLease,
+        checkpoint_id: Uuid,
+    ) -> Result<AiRunLease, AiError> {
+        match Box::pin(self.consume_visible_wait(lease, checkpoint_id)).await {
+            Ok(lease) => Ok(lease),
+            Err(error) => Err(missing_row_failure(self.database(), error).await),
+        }
+    }
+
+    async fn consume_visible_wait(
         &self,
         lease: &AiRunLease,
         checkpoint_id: Uuid,

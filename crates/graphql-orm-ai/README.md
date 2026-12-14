@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.417.0 (**Action needed** if your principal resolver does not report outages
+as such; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`) keeps runs and
+subscription waits open when the database or the identity service cannot answer,
+or a linked row cannot be read, instead of closing them like a refusal. The next
+attempts are limited, and a wait that cannot end by itself closes one hour after
+its timeout (#1527). See the
+[migration guide](MIGRATION.md#04150-to-04170-temporary-failures-do-not-close-waiting-work-1527).
+
 AI 0.415.0 (**Action needed**; schema module `0.93.0` to `0.94.0`, one nullable
 column) refuses the owner's retry of a failed run when one of its tool calls may
 have changed something, whatever the failure code is. The run records the start

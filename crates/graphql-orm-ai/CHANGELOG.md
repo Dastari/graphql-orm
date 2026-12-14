@@ -10,6 +10,39 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.417.0
+
+No schema, GraphQL or breaking Rust API change. See the
+[migration guide](MIGRATION.md#04150-to-04170-temporary-failures-do-not-close-waiting-work-1527).
+
+- **Fixed (#1527): an attempt that cannot adopt its checkpoint now leaves the run
+  to the next one.** Both coordinators closed a run as `recovery_required` when a
+  step before the provider call failed, also when only the database or the
+  identity service could not answer, or when a linked row could not be read. The
+  attempt now stops without reaching the provider or a tool, and expired-lease
+  recovery queues the run again, at most `maximum_run_retries` times. Then it
+  closes as `checkpoint_adoption_retry_exhausted`. A refusal (a policy, a revoked
+  principal, a mismatch) closes the run at once, with the same codes as before.
+  The result of an automatic mutation batch is never taken over by another
+  attempt: such a run still ends as `recovery_required`.
+- **Fixed (#1527): an identity outage no longer closes a subscription wait as
+  `subscription_authority_revoked`.** The principal resolver already reports an
+  outage with its own `agql_auth::AuthError` values. With those, and with an
+  unavailable event source, database or row, the claim lapses and the wait stays
+  open. Every other resolver error still closes the wait at once. An event that
+  arrived during the outage is replayed by the next claim.
+- **Fixed (#1527): a subscription wait that cannot reach its own timeout ends.**
+  A wait that still fails one hour after its timeout closes with its run, call
+  and step as `recovery_required`. The code is `subscription_wait_overdue` and
+  the audit action `ai.subscription_wait.overdue_closed`; neither says what
+  failed. Before, a permanently hidden row kept such a wait open forever. A wait
+  whose run or session is the hidden row still cannot close.
+- **Fixed (#1527): the outcome of a subscription wait survives a lost attempt.**
+  When the attempt that resumed a run stopped before it used the outcome, lease
+  recovery closed the run as `lease_recovery_state_invalid`. The run is now
+  queued again, and the next attempt takes the outcome over. It is still used
+  only once.
+
 ## Unreleased - 0.415.0
 
 **Action needed:** apply AI schema module `0.94.0`, one nullable column. There is

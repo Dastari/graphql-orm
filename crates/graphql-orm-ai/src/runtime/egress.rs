@@ -21,6 +21,23 @@ impl AiRuntime {
         .map_err(|_| AiError::ReauthorizationFailed)
     }
 
+    /// Resolves the principal of durable work that another attempt can
+    /// continue.
+    ///
+    /// Unlike [`Self::resolve_current_principal`], an unavailable identity
+    /// service is [`AiError::PersistenceFailed`], not a refusal.
+    pub(crate) async fn resolve_durable_principal(
+        &self,
+        reference: &PrincipalReference,
+    ) -> Result<agql_auth::ResolvedPrincipal, AiError> {
+        crate::principal_projection::resolve_current_reference(
+            self.principal_resolver.as_ref(),
+            reference,
+        )
+        .await
+        .map_err(|error| crate::principal_projection::durable_resolution_failure(&error))
+    }
+
     pub(crate) fn tool_media_resolver(
         &self,
         id: &str,

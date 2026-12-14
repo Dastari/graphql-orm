@@ -7,8 +7,8 @@ mod state;
 
 pub use failure::{AI_RUN_FAILURE_VERSION, AiRunFailure};
 pub use lease::{AiRunLeaseMachine, AiRunTransitionError};
-pub(crate) use retry::planner_failure_code;
 pub use retry::{
     AiRunRetryAdmission, AiRunRetryEvidence, classify_run_retry, is_initial_planning_failure_code,
 };
+pub(crate) use retry::{is_operational_failure, log_interrupted_attempt, planner_failure_code};
 pub use state::{AiRunState, AiRunTerminalEvent};

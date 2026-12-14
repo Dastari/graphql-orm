@@ -69,7 +69,7 @@ impl OrmAiCoordinatorCheckpointService {
             lease.principal_reference(),
         )
         .await
-        .map_err(|_| AiError::ReauthorizationFailed)?;
+        .map_err(|error| crate::principal_projection::durable_resolution_failure(&error))?;
         let now = self.clock.now();
         if principal.resolved_at() > now
             || now - principal.resolved_at() >= self.limits.maximum_principal_age

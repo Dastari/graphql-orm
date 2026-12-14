@@ -210,7 +210,7 @@ impl OrmAiSubscriptionWaitService {
         .await?;
         let principal = self
             .runtime
-            .resolve_current_principal(&opened.principal_reference)
+            .resolve_durable_principal(&opened.principal_reference)
             .await?;
         self.ensure_fresh(&principal, &opened.principal_reference)?;
         let preauthorization = self

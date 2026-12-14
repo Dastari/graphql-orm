@@ -5,6 +5,8 @@ use graphql_orm::graphql::errors::OrmPublicError;
 use serde_json::json;
 use uuid::Uuid;
 
+use super::claim::adoption_is_available;
+use crate::orm_runs::missing_row_failure;
 use crate::orm_subscription_waits::protected::{
     ProtectedProviderResult, ProtectedWaitOutcome, ProtectedWaitRequest,
 };
@@ -22,7 +24,24 @@ use crate::{
 };
 
 impl OrmAiSubscriptionWaitService {
+    /// Reopens the queued outcome of a wait under current authority and takes it
+    /// for this attempt.
+    ///
+    /// `PersistenceFailed` and `RuntimeNotReady` decided nothing, see
+    /// [`crate::run_state::is_operational_failure`]. A row that a policy may be
+    /// hiding is one of them.
     pub(in crate::orm_subscription_waits) async fn adopt_wait(
+        &self,
+        lease: &AiRunLease,
+        checkpoint_id: Uuid,
+    ) -> Result<Option<crate::AiAdoptedReadOnlyToolBatch>, AiError> {
+        match Box::pin(self.adopt_visible_wait(lease, checkpoint_id)).await {
+            Ok(adopted) => Ok(adopted),
+            Err(error) => Err(missing_row_failure(self.database(), error).await),
+        }
+    }
+
+    async fn adopt_visible_wait(
         &self,
         lease: &AiRunLease,
         checkpoint_id: Uuid,
@@ -55,10 +74,7 @@ impl OrmAiSubscriptionWaitService {
             || adoption.waiter_id != waiter.id
             || adoption.run_id != waiter.run_id
             || adoption.tool_call_id != waiter.tool_call_id
-            || adoption.state != "queued"
-            || adoption.claimed_attempt_id.is_some()
-            || adoption.claimed_lease_generation.is_some()
-            || adoption.consumed_at.is_some()
+            || !adoption_is_available(&adoption, lease)
             || adoption.checkpoint_fingerprint != checkpoint.checkpoint_hash
             || checkpoint.run_id != waiter.run_id
             || checkpoint.attempt_id != waiter.source_attempt_id
@@ -79,7 +95,7 @@ impl OrmAiSubscriptionWaitService {
         }
         let principal = self
             .runtime
-            .resolve_current_principal(&principal_reference)
+            .resolve_durable_principal(&principal_reference)
             .await?;
         self.ensure_fresh(&principal, &principal_reference)?;
         let scope = record_scope(&session);

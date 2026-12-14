@@ -120,7 +120,7 @@ impl OrmAiSubscriptionWaitService {
         let principal_reference = lease.principal_reference();
         let principal = self
             .runtime
-            .resolve_current_principal(principal_reference)
+            .resolve_durable_principal(principal_reference)
             .await?;
         self.ensure_fresh(&principal, principal_reference)?;
         let scope = record_scope(&session);
@@ -304,7 +304,7 @@ impl OrmAiSubscriptionWaitService {
         let principal_reference = lease.principal_reference();
         let principal = self
             .runtime
-            .resolve_current_principal(principal_reference)
+            .resolve_durable_principal(principal_reference)
             .await?;
         self.ensure_fresh(&principal, principal_reference)?;
         let scope = record_scope(&session);

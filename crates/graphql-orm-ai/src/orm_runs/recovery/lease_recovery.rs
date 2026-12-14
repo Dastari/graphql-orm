@@ -36,7 +36,9 @@ impl OrmAiRunService {
     /// before the next provider call. When the adopting attempt also loses its
     /// lease before consuming that checkpoint, the checkpoint is validated
     /// against the attempt that wrote it and the run is requeued for adoption
-    /// again, bounded by the run retry ceiling. Live `WaitingApproval` runs are
+    /// again, bounded by the run retry ceiling. The unconsumed outcome of a
+    /// durable subscription wait is requeued in the same way and with the same
+    /// limit. Live `WaitingApproval` runs are
     /// excluded because the bounded approval-wait reconciler owns their current
     /// policy, decision, and cutoff handling without heartbeating the human
     /// wait. Every other running or waiting state becomes `RecoveryRequired`;

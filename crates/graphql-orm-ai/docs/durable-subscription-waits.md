@@ -3,7 +3,7 @@ title: "Durable bounded subscription waits"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -72,6 +72,17 @@ call and its step together as `RecoveryRequired` with
 [a policy may be hiding](recovery-and-restore.md#linked-rows-a-worker-cannot-read)
 closes nothing. Archiving or deleting the session closes its wait the same way,
 so retention can purge a deleted session.
+
+A worker closes a wait only on a decision. When the database, the identity
+service or the event source cannot answer, or a linked row may be hidden,
+`process_next` returns `PersistenceFailed` or `RuntimeNotReady`, delivers nothing
+and leaves the claim to lapse; the event cursor does not move, so the next claim
+replays the same event. One hour after the wait's own timeout, the next such
+failure closes the wait, run, call and step as `RecoveryRequired` with
+`subscription_wait_overdue`. The same holds for the attempt that resumes the run:
+a queued outcome that was not consumed is taken over by the next attempt, up to
+the run's retry limit. See
+[temporary failures and refusals](recovery-and-restore.md#temporary-failures-and-refusals).
 
 No browser API exposes cursors or protected event payloads. Portable backup
 redacts the plan, cursor and outcome; portable restore must quarantine such a

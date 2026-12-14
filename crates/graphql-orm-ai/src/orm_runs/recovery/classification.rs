@@ -15,10 +15,15 @@ use crate::orm_runs::{
 use crate::persistence::{
     AiApprovalRecord, AiBudgetReservationRecord, AiMessageBlockRecord,
     AiMessageBlockRecordWhereInput, AiMessageRecord, AiRunCheckpointRecord,
-    AiRunCheckpointRecordWhereInput, AiRunRecord, AiRunStepRecord, AiToolCallRecord,
+    AiRunCheckpointRecordWhereInput, AiRunRecord, AiRunStepRecord,
+    AiSubscriptionWaitAdoptionRecord, AiSubscriptionWaiterRecord, AiToolCallRecord,
     AiToolCallRecordWhereInput,
 };
 use crate::{AiOrmBackend, AiRunState};
+
+/// The checkpoint that links the outcome of a durable subscription wait to its
+/// queued run.
+const WAIT_OUTCOME_KIND: &str = "subscription_wait_adopted";
 
 /// Exact transition chosen for one expired active lease.
 pub(super) struct ExpiredLeaseTransition {
@@ -75,6 +80,7 @@ pub(super) async fn classify_expired_lease(
                         checkpoint.checkpoint_kind.as_str(),
                         "tool_batch_persisted"
                             | "supervised_tool_batch_persisted"
+                            | WAIT_OUTCOME_KIND
                             | native_checkpoints::OUTCOME_KIND
                     ))
             {
@@ -333,6 +339,12 @@ pub(super) async fn classify_expired_lease(
                 // protected row under current authority before
                 // transport.
                 (None, true, inherited)
+            } else if checkpoint.checkpoint_kind == WAIT_OUTCOME_KIND {
+                crate::orm_support::heap_future(|| {
+                    validate_wait_outcome(tx, current, lease, &checkpoint, filtering_excluded)
+                })
+                .await?;
+                (None, true, inherited)
             } else {
                 (None, false, inherited)
             }
@@ -417,4 +429,113 @@ pub(super) async fn classify_expired_lease(
         next_attempt_at,
         provider_response_id,
     })
+}
+
+/// Proves that the outcome of a subscription wait was queued for `current` and
+/// not consumed yet, so that another attempt can adopt it.
+///
+/// The wait service wrote `checkpoint` for the attempt that registered the
+/// wait, and the pointer is cleared in the transaction that consumes the
+/// outcome. The waiting call is a read, so nothing can repeat. The adopting
+/// attempt still opens and authorizes every protected row itself.
+async fn validate_wait_outcome(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    current: &AiRunRecord,
+    lease: &AiRunLease,
+    checkpoint: &AiRunCheckpointRecord,
+    filtering_excluded: bool,
+) -> Result<(), OrmPublicError> {
+    let budget_reservation_id = checkpoint
+        .budget_reservation_id
+        .ok_or_else(recovery_state_invalid)?;
+    let protected_state = checkpoint
+        .protected_state
+        .as_ref()
+        .ok_or_else(recovery_state_invalid)?;
+    if checkpoint.lease_generation >= lease.lease_generation
+        || checkpoint.assistant_message_id.is_some()
+        || checkpoint.provider_response_id.is_some()
+    {
+        return Err(recovery_state_invalid());
+    }
+    let reservation = tx
+        .find_by_id::<AiBudgetReservationRecord>(&budget_reservation_id)
+        .await
+        .map_err(OrmPublicError::from)?
+        .ok_or_else(|| missing_linked_row(filtering_excluded))?;
+    if reservation.session_id != current.session_id
+        || reservation.run_id != current.id
+        || reservation.attempt_id != checkpoint.attempt_id
+        || reservation.lease_generation != checkpoint.lease_generation
+        || reservation.state != "committed"
+    {
+        return Err(recovery_state_invalid());
+    }
+    let expected_hash = coordinator_checkpoint_hash(
+        lease.run_id,
+        checkpoint.attempt_id,
+        checkpoint.lease_generation,
+        checkpoint.id,
+        WAIT_OUTCOME_KIND,
+        &reservation.provider_kind,
+        &reservation.provider_model,
+        None,
+        budget_reservation_id,
+        protected_state,
+    )
+    .map_err(|_| recovery_state_invalid())?;
+    let adoption = tx
+        .find_by_id::<AiSubscriptionWaitAdoptionRecord>(&checkpoint.id)
+        .await
+        .map_err(OrmPublicError::from)?
+        .ok_or_else(|| missing_linked_row(filtering_excluded))?;
+    let claim_is_valid = match (
+        adoption.state.as_str(),
+        adoption.claimed_attempt_id,
+        adoption.claimed_lease_generation,
+    ) {
+        ("queued", None, None) => true,
+        ("claimed", Some(_), Some(generation)) => generation <= lease.lease_generation,
+        _ => false,
+    };
+    if checkpoint.checkpoint_hash != expected_hash
+        || adoption.checkpoint_fingerprint != expected_hash
+        || adoption.run_id != current.id
+        || adoption.consumed_at.is_some()
+        || !claim_is_valid
+    {
+        return Err(recovery_state_invalid());
+    }
+    let waiter = tx
+        .find_by_id::<AiSubscriptionWaiterRecord>(&adoption.waiter_id)
+        .await
+        .map_err(OrmPublicError::from)?
+        .ok_or_else(|| missing_linked_row(filtering_excluded))?;
+    let call = tx
+        .find_by_id::<AiToolCallRecord>(&adoption.tool_call_id)
+        .await
+        .map_err(OrmPublicError::from)?
+        .ok_or_else(|| missing_linked_row(filtering_excluded))?;
+    let step = tx
+        .find_by_id::<AiRunStepRecord>(&adoption.tool_call_id)
+        .await
+        .map_err(OrmPublicError::from)?
+        .ok_or_else(|| missing_linked_row(filtering_excluded))?;
+    if waiter.run_id != current.id
+        || waiter.session_id != current.session_id
+        || waiter.tool_call_id != call.id
+        || waiter.state != "adopted"
+        || waiter.source_attempt_id != checkpoint.attempt_id
+        || waiter.source_lease_generation != checkpoint.lease_generation
+        || call.run_id != current.id
+        || call.risk != "read_only"
+        || call.state != "waiting_subscription"
+        || call.completed_at.is_some()
+        || call.budget_reservation_id != Some(budget_reservation_id)
+        || step.run_id != current.id
+        || step.state != "waiting_subscription"
+    {
+        return Err(recovery_state_invalid());
+    }
+    Ok(())
 }

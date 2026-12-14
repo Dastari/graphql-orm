@@ -90,6 +90,7 @@ mod leftovers;
 mod lifecycle;
 mod quarantine;
 mod repair;
+mod temporary_failures;
 mod waiter_schema_upgrade;
 
 #[cfg(feature = "sqlite")]
@@ -97,9 +98,26 @@ pub(crate) use brokered::BrokeredReplayFixture;
 
 const TEST_NOW: i64 = 1_900_000_000;
 
+/// What the fixture's identity service answers: the principal while `active`,
+/// otherwise a refusal, and no answer at all during an outage.
+struct TestIdentity {
+    active: AtomicBool,
+    outage: AtomicBool,
+}
+
+impl TestIdentity {
+    fn store(&self, active: bool, ordering: Ordering) {
+        self.active.store(active, ordering);
+    }
+
+    fn set_outage(&self, outage: bool) {
+        self.outage.store(outage, Ordering::SeqCst);
+    }
+}
+
 struct TestPrincipalResolver {
     principal: AuthPrincipal,
-    active: Arc<AtomicBool>,
+    active: Arc<TestIdentity>,
     clock: Arc<FixedClock>,
 }
 
@@ -109,7 +127,10 @@ impl CurrentPrincipalResolver for TestPrincipalResolver {
         &self,
         reference: &PrincipalReference,
     ) -> agql_auth::AuthResult<ResolvedPrincipal> {
-        if !self.active.load(Ordering::SeqCst) {
+        if self.active.outage.load(Ordering::SeqCst) {
+            return Err(agql_auth::AuthError::AuthServiceUnavailable);
+        }
+        if !self.active.active.load(Ordering::SeqCst) {
             return Err(agql_auth::AuthError::Forbidden);
         }
         ResolvedPrincipal::new(reference.clone(), self.principal.clone(), self.clock.now())
@@ -484,7 +505,15 @@ struct TestReplaySource {
     >,
     opened_positions: Arc<Mutex<Vec<String>>>,
     captured_requests: Arc<Mutex<Vec<ToolGraphqlRequest>>>,
+    /// Runs whenever a worker opens the source.
+    on_open: Arc<Mutex<Option<OpenHook>>>,
+    /// While set and true, the source cannot authorize an event.
+    unavailable: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// While true, the source never finishes the authorization of an event.
+    stalled: Arc<AtomicBool>,
 }
+
+type OpenHook = Arc<dyn Fn() + Send + Sync>;
 
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 impl TestReplaySource {
@@ -519,6 +548,10 @@ impl crate::AiReplayableSubscriptionSource for TestReplaySource {
             .lock()
             .expect("opened positions lock")
             .push(request.position().fingerprint().to_owned());
+        let hook = self.on_open.lock().expect("open hook lock").clone();
+        if let Some(hook) = hook {
+            hook();
+        }
         let item = self.items.lock().expect("source queue lock").pop_front();
         Ok(Box::pin(stream::iter(item)))
     }
@@ -529,6 +562,18 @@ impl crate::AiReplayableSubscriptionSource for TestReplaySource {
         _request: &ToolGraphqlRequest,
         event: &AiReplayableSubscriptionEvent,
     ) -> Result<crate::ToolGraphqlResponse, crate::AiSubscriptionSourceError> {
+        if self
+            .unavailable
+            .lock()
+            .expect("unavailable lock")
+            .as_ref()
+            .is_some_and(|failing| failing.load(Ordering::SeqCst))
+        {
+            return Err(crate::AiSubscriptionSourceError::Unavailable);
+        }
+        if self.stalled.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         Ok(crate::ToolGraphqlResponse {
             data: event.data().clone(),
             error_codes: Vec::new(),
@@ -660,7 +705,7 @@ struct WaitFixture {
     principal: AuthPrincipal,
     scope: AiScope,
     clock: Arc<FixedClock>,
-    principal_active: Arc<AtomicBool>,
+    principal_active: Arc<TestIdentity>,
     access_allowed: Arc<AtomicBool>,
     capability_id: AiToolId,
     capability_fingerprint: String,
@@ -691,7 +736,7 @@ const WAIT_SDL: &str = "schema { query: Query, subscription: Subscription }\n\
 async fn subscription_runtime(
     database: &Database<AiOrmBackend>,
     principal: &AuthPrincipal,
-    principal_active: &Arc<AtomicBool>,
+    principal_active: &Arc<TestIdentity>,
     access_allowed: &Arc<AtomicBool>,
     clock: &Arc<FixedClock>,
     target_id: &crate::GraphqlExecutionTargetId,
@@ -825,7 +870,10 @@ async fn wait_fixture_on(
     limits: AiSubscriptionWaitLimits,
     #[cfg(not(feature = "sqlite"))] server: crate::durable_database::OwnedServer,
 ) -> WaitFixture {
-    let principal_active = Arc::new(AtomicBool::new(true));
+    let principal_active = Arc::new(TestIdentity {
+        active: AtomicBool::new(true),
+        outage: AtomicBool::new(false),
+    });
     let access_allowed = Arc::new(AtomicBool::new(true));
     let semantics = test_semantics();
     let target_id =
@@ -867,6 +915,9 @@ async fn wait_fixture_on(
         items: Arc::new(Mutex::new(VecDeque::new())),
         opened_positions: Arc::new(Mutex::new(Vec::new())),
         captured_requests: Arc::new(Mutex::new(Vec::new())),
+        on_open: Arc::new(Mutex::new(None)),
+        unavailable: Arc::new(Mutex::new(None)),
+        stalled: Arc::new(AtomicBool::new(false)),
     };
     let source_descriptor = crate::AiReplayableSubscriptionSourceDescriptor::new(
         "subscription-test-source",
