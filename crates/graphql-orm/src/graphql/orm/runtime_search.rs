@@ -430,9 +430,14 @@ where
         let table = found.physical_table.clone();
         let documents =
             document_table(B::DIALECT, &table).ok_or_else(|| not_declared(collection))?;
+        let tx_mode = if B::DIALECT == DatabaseBackend::Sqlite {
+            super::TransactionMode::StateMachine
+        } else {
+            super::TransactionMode::Default
+        };
         let reset = self
             .database
-            .transaction(super::TransactionMode::Default, move |tx| {
+            .transaction(tx_mode, move |tx| {
                 Box::pin(async move {
                     let Some(mut config) = read_metadata_with(tx, &table, true).await? else {
                         return Ok(false);
@@ -554,9 +559,14 @@ where
             let search = search.clone();
             let key_field = key_field.clone();
             let expected = expected.clone();
+            let tx_mode = if B::DIALECT == DatabaseBackend::Sqlite {
+                super::TransactionMode::StateMachine
+            } else {
+                super::TransactionMode::Default
+            };
             let step = self
                 .database
-                .transaction(super::TransactionMode::Default, move |tx| {
+                .transaction(tx_mode, move |tx| {
                     Box::pin(async move {
                         let table = found.physical_table.clone();
                         let Some(mut config) = read_metadata_with(tx, &table, true).await? else {

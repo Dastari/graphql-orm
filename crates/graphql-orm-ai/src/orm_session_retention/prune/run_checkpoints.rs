@@ -5,9 +5,10 @@ use graphql_orm::graphql::filters::{IntFilter, UuidFilter};
 use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, MutationContext};
 use uuid::Uuid;
 
-use super::super::support::{RETENTION_BATCH_SIZE, bounded_retention_rows};
+use super::super::support::{RETENTION_BATCH_SIZE, bounded_retention_rows, checkpoint_attempts};
 use super::super::validation::{
-    proposal_state_is_terminal, run_owner_matches_session, run_state_is_retention_closed,
+    checkpoint_fits_attempt, proposal_state_is_terminal, run_owner_matches_session,
+    run_state_is_retention_closed,
 };
 use super::context::PruneLimits;
 use crate::orm_read_bounds::InternalReadBound as _;
@@ -198,6 +199,7 @@ pub(super) async fn clear_deleting_run_checkpoint_references(
                     checkpoints_by_id.insert(checkpoint.id, checkpoint);
                 }
             }
+            let attempts = checkpoint_attempts!(tx, checkpoints_by_id.values());
             for run in runs.rows {
                 let Some(checkpoint_id) = run.latest_checkpoint_id else {
                     continue;
@@ -206,7 +208,7 @@ pub(super) async fn clear_deleting_run_checkpoint_references(
                     if checkpoint.id != checkpoint_id
                         || checkpoint.run_id != run.id
                         || checkpoint.attempt_id.is_nil()
-                        || checkpoint.lease_generation != run.lease_generation
+                        || !checkpoint_fits_attempt(checkpoint, run.lease_generation, &attempts)
                         || checkpoint.checkpoint_kind.trim().is_empty()
                         || checkpoint.checkpoint_kind.len() > 128
                         || checkpoint.checkpoint_hash.trim().is_empty()

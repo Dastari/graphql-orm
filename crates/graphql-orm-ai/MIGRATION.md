@@ -10,6 +10,37 @@ supersedes: []
 
 # Migration Guide
 
+## 0.412.0 to 0.413.0: run checkpoints of earlier attempts (#1556)
+
+**No action** for most deployments. If a row policy or PostgreSQL row-level
+security applies to the retention worker, see the last paragraph. There is no
+schema, data, GraphQL or Rust API change, and the schema module stays at
+`0.93.0`. Workers on 0.412.0 and 0.413.0 can run together.
+
+**Deleted sessions.** Session retention now checks each run checkpoint against
+the attempt that wrote it instead of the run's last lease generation. Sessions
+that stayed in `deleting` because a run was retried after a checkpoint, restored
+while it waited, or resumed by another worker after an approval are purged by
+the next passes. No manual repair is needed.
+
+**Active sessions.** The raw-payload phase (`raw_payload_retention_seconds`) had
+the same limit: such a run could block it for its whole session. Expect a
+one-time rise of `expired_run_checkpoints_deleted` after the upgrade, as closed
+runs lose the raw checkpoints that were already past the cutoff. The current
+checkpoint of every run, and every checkpoint of a run that is not closed, are
+kept.
+
+**Hosts with a row policy or PostgreSQL row-level security.** No session that
+0.412.0 could purge is refused because of a hidden row. To get the fix for
+retried, restored and resumed runs, let the retention worker read
+`AiRunAttemptRecord` rows. It cannot tell a hidden attempt from a missing one, so
+it otherwise keeps the checkpoints of earlier attempts, counts the session in
+`sessions_failed`, and tries again in the next pass. In active sessions, a turn
+that was given up for a retry stays and blocks the phase
+(`raw_checkpoint_purges_blocked`) while a row policy or row-level security can
+hide rows from the worker, because its missing tool call may only be hidden. It
+is purged when its session is deleted.
+
 ## 0.411.2 to 0.412.0: deleted-session purge and run closure (#1529, #1530, #1531, #1532)
 
 **No action.** There is no schema, data, GraphQL or Rust API change, and the

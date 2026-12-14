@@ -14,6 +14,40 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.333.0
+
+- **No action (#1554):** On SQLite, managed search reset (`reset_runtime_search`)
+  and backfill (`backfill_runtime_search`) now start their write transaction
+  with `BEGIN IMMEDIATE` (`TransactionMode::StateMachine`) so they wait for the
+  pool's `busy_timeout` instead of failing immediately with `database is locked`
+  on a read-to-write lock upgrade. Application-facing `TransactionMode::Default`
+  stays deferred on SQLite so read-only transactions do not serialize readers.
+  Refused or failed SQLite change-journal upgrades
+  (`ensure_change_journal_table`) now take `BEGIN IMMEDIATE` and finish rolling
+  back before returning the original error. Backup restore/import, SQLite
+  change-journal upgrade, and `Database::transaction` /
+  `Database::retention_transaction` (in `StateMachine` mode) now share one
+  `SqliteWriteLease` implementation that releases the pooled SQLite connection
+  before emitting events or awaiting deferred after-commit actions, probes
+  cancelled or uncertain connections before returning them to the pool, and
+  settles SQLx's transaction depth counter when SQLite already rolled back
+  itself (such as after `RAISE(ROLLBACK, ...)` or a full database)—rolling back
+  any open transaction first and preserving caller-built single-connection
+  `sqlite::memory:` pools while closing unhealthy connections or ones whose
+  open transaction cannot be rolled back.
+  PostgreSQL and SQL Server isolation levels, lock acquisition, and
+  change-journal upgrades are unchanged; setup failures before the callback runs
+  in `Database::transaction` and `Database::retention_transaction` (applying
+  auth context, clearing retention context, or enabling the PostgreSQL change
+  journal) now also await `ROLLBACK` before returning the original error
+  (callback errors and refused writes already awaited `ROLLBACK`).
+
+  [Migration](MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554)
+
+- **No action (#1571):** Test only: the PostgreSQL RLS search planner test allows
+  five minutes instead of ten seconds per statement, so a slow runner no longer
+  fails it.
+
 ## Unreleased - 0.332.1
 
 - **No action (#1539):** Stops enabling `sqlx/chrono` and `async-graphql/chrono`

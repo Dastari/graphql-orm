@@ -21,6 +21,7 @@ impl OrmAiSessionRetentionService {
         &self,
         session_id: Uuid,
         now: i64,
+        filtering_excluded: bool,
     ) -> Result<RawCheckpointPurgeOutcome, AiError> {
         let limits = ExpiredCheckpointLimits::from_service(&self.database, &self.limits)?;
         self.database
@@ -42,8 +43,14 @@ impl OrmAiSessionRetentionService {
                         CandidateSelection::Ready(selected) => selected,
                         CandidateSelection::Early(outcome) => return Ok(outcome),
                     };
-                    if !validate_expired_checkpoints(maintenance, &target, &selected, &limits)
-                        .await?
+                    if !validate_expired_checkpoints(
+                        maintenance,
+                        &target,
+                        &selected,
+                        &limits,
+                        filtering_excluded,
+                    )
+                    .await?
                     {
                         return Ok(RawCheckpointPurgeOutcome::Blocked);
                     }
