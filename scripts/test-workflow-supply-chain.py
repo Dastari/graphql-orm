@@ -1180,7 +1180,8 @@ FORMS = {
         "./run-tests.sh", "bash ../tests/suite.sh", "echo start && tools/run-tests", 'bash "$(dirname "$0")/inner.sh"', 'bash "${here}/inner.sh"',
         'sh "$script"', "bash scripts/a.sh.txt", '"$(dirname "$0")/inner.sh"', '"${here}"/inner.sh a', "echo a | bash /dev/stdin", "python3 -c 'run()'", 'python3 -u -c "run()"', "python3 -m suite",
         "python3 suite.py", "python3 scripts/suite", "python3.14 suite.py", "cat suite.py | python3", "python3 - <<EOF\nrun()\nEOF",
-        "python3 < suite.py", "python3 - < suite.py",
+        "python3 < suite.py", "python3 - < suite.py", "bash - <<'SH'\necho ok\nSH", "if ./run-tests.sh; then echo ok; fi",
+        "if scripts/run-tests; then echo ok; fi", "(./run-tests.sh)", "scripts/run-tests>log", "./run-tests.sh&", "./run-tests.sh|cat",
         'bash -c "$SUITE"', 'bash -ec "$SUITE"', 'sh -c "$SUITE"', 'dash -c "$SUITE"', '/bin/bash -c "$SUITE"',
         'bash -O extglob -c "$SUITE"', 'bash --rcfile x -c "$SUITE"', 'timeout 60 bash -c "$SUITE"', 'env bash -c "$SUITE"',
         'setsid bash -c "$SUITE"', 'busybox sh -c "$SUITE"', 'echo "$SUITE" | bash', 'bash <<< "$SUITE"', "bash < suite.txt",
@@ -1858,6 +1859,19 @@ class FormTests(unittest.TestCase):
         for text in ['subprocess.run(["cargo", "metadata"])', 'kinds = {"example", "test"}', "# cargo test"]:
             with self.subTest(text):
                 self.assertEqual(self.script(text, "scripts/lane.py"), [])
+
+    def test_python_heredocs_follow_the_rules_of_python_scripts(self):
+        for code in ['subprocess.run([\n    "cargo",\n    "test",\n    "-p", "a",\n])', "subprocess.run(command, shell=True)", 'os.system("make suite")']:
+            for script in [f"python3 - <<'PY'\n{code}\nPY", f"python3 - <<'A'\nprint(1)\nA\npython3.14 - \"$a\" \\\n  <<'PY' | sort\n{code}\nPY\ndf -h"]:
+                with self.subTest(script):
+                    self.assertOnly("a test command: ", self.step(script))
+                    self.assertOnly("scripts/lane.sh: a script with a test command: ", self.script("set -euo pipefail\n" + script))
+                    # The digest of a pinned script covers its tests.
+                    self.assertEqual(self.pinned(script, update=True), [])
+                    with unittest.mock.patch.object(supply_chain, "python_unplain", return_value=None):
+                        self.assertEqual(self.step(script) + self.script("set -euo pipefail\n" + script), [], "without the rule")
+        # Text after the heredoc is not Python.
+        self.assertEqual(self.step("python3 - <<'PY'\nprint(1)\nPY\necho shell=True | cat"), [])
 
     def test_scripts_called_by_scripts_are_checked(self):
         (self.root / "tools").mkdir()

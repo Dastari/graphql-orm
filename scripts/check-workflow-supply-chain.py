@@ -227,10 +227,10 @@ UNPLAIN = {name: re.compile(pattern) for name, pattern in {
     # `$cargo test`, `"${CARGO:-cargo}" test` and `$(command -v cargo) +stable test`.
     "a computed test runner": r"(?:\$\w+|[)}`])[\"']?[ \t]+(?:[+-]\S+[ \t]+)*(?:test|t)(?![\w./=-])",
     "a pinned test script": "|".join(re.escape(name.rsplit("/", 1)[-1]) for name in PINNED_SCRIPTS),
-    # Python may also read a quoted heredoc, whose text these patterns see.
-    INDIRECT_CALL: r"(?m)(?<![\w.$-])(?:(?:ba|da|a|k|z)?sh|python[\d.]*)(?:(?=\s*$|[ \t]*[|;&)<])|[ \t]+"
-                   rf"(?![\"']?(?:\$\{{?(?:repository_)?root\}}?/)?{SCRIPT_PATH}(?![\w./-])|-[ \t][^\n]*<<'\w+')\S+)"
-                   rf"|{COMMAND}(?!{SCRIPT_PATH}(?![\w./-]))(?:[\w.-]+/)+[\w.-]+(?=\s|$)"
+    # Python may also read a quoted heredoc, whose body PYTHON_UNPLAIN checks.
+    INDIRECT_CALL: r"(?m)(?<![\w.$-])(?:(?:ba|da|a|k|z)?sh|python[\d.]*(?![ \t]+-[ \t][^\n]*<<'\w+'))(?:(?=\s*$|[ \t]*[|;&)<])|[ \t]+"
+                   rf"(?![\"']?(?:\$\{{?(?:repository_)?root\}}?/)?{SCRIPT_PATH}(?![\w./-]))\S+)"
+                   rf"|{COMMAND}(?!{SCRIPT_PATH}(?![\w./-]))(?:[\w.-]+/)+[\w.-]+(?=[\s;&|<>)]|$)"
                    # A computed directory, such as `"$(dirname "$0")/inner.sh"`.
                    r"|(?:\$\{?(?!(?:repository_)?root\b)\w+\}?|\))[\"']?/[\w./-]+\.(?:sh|py)\b",
     "an indirect command": COMMAND + r"(?:alias|eval|source|\.|just|make|npm|sudo|xargs)(?=[ \t]+[^\s=])"
@@ -251,6 +251,7 @@ REVIEWED_USES = {
     "crates/graphql-orm-storage/tests/samba/run.sh": "python3 -c",
     "scripts/test-skill-install.sh": 'sh "${installer}"',
 }
+PYTHON_HEREDOC = re.compile(r"(?s)\bpython[\d.]*[ \t]+-[ \t][^\n]*<<'(\w+)'[^\n]*\n(.*?)(?:\n\1(?=\n|$)|$)")
 # What a Python script that is not pinned may not contain outside its comments. The words
 # of a test command may be one string, separate arguments or a later `append`.
 PYTHON_UNPLAIN = {
@@ -1204,16 +1205,23 @@ def check_test_command(path, owner, words, fail):
                  f" ({lists}_FLAGS / {lists}_VALUE_OPTS in {THIS_SCRIPT}): {rendered}")
 
 
+def python_unplain(text, skipped=()):
+    """What Python code contains that only a pinned script may, or None."""
+    return next((f"{name}: {match[0][-40:]!r}" for name, pattern in PYTHON_UNPLAIN.items() if name not in skipped
+                 and (match := pattern.search(strip_comments(text)))), None)
+
+
 def unplain(text, path=None):
     """What a step, or the script at `path`, contains that only a plain step or a pinned script may, or None."""
     lines = shell_lines(text)
     if lines is None:
         return "an unclear line continuation"
+    source, skipped = "\n".join(lines), TEST_RULES if path in PINNED_SCRIPTS else ()
     for name, pattern in UNPLAIN.items():
-        for match in pattern.finditer("\n".join(lines)) if path not in PINNED_SCRIPTS or name not in TEST_RULES else ():
+        for match in pattern.finditer(source) if name not in skipped else ():
             if match[0] != REVIEWED_USES.get(path):
                 return f"{name}: {match[0].strip()}"
-    return None
+    return next(filter(None, (python_unplain(body, skipped) for _, body in PYTHON_HEREDOC.findall(source))), None)
 
 
 def check_matrix(path, name, job, fail):
@@ -1331,8 +1339,7 @@ def check_called_scripts(root, files, fail):
             check_error_handling(path, text, fail)
             found = unplain(text, path)
         else:
-            found = next((f"{name}: {match[0][-40:]!r}" for name, pattern in PYTHON_UNPLAIN.items()
-                          if (match := pattern.search(strip_comments(text)))), None)
+            found = python_unplain(text)
         if found:
             fail(path, f"a script with {found} must be reviewed and pinned: add it to PINNED_SCRIPTS in {THIS_SCRIPT},"
                  f" then run: {UPDATE_PINS}")
