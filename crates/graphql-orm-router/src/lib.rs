@@ -19,6 +19,7 @@ mod containment;
 mod document_limits;
 mod federation;
 mod file_config;
+mod flattening;
 /// Bearer-authentication fuzz and corpus harnesses (#726); tests and
 /// `--cfg graphql_orm_router_fuzzing` builds only, never a dependant's generic
 /// `--cfg fuzzing` build.
