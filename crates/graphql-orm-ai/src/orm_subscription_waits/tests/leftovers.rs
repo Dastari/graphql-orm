@@ -150,7 +150,7 @@ async fn database_parity_a_session_with_a_cancelled_or_restored_wait_purges() {
             )
             .reconcile_restore(
                 &crate::OrmAiRestoreFactCollector::new(fixture.database.clone()),
-                crate::ai_schema_module_fingerprint().unwrap(),
+                crate::runtime::ai_schema_module_fingerprint().unwrap(),
                 None,
             )
             .await
