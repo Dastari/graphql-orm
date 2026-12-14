@@ -210,6 +210,38 @@ async fn restored_snapshot_cannot_reissue_a_consumed_approval() {
     );
 }
 
+/// A backup carries whether a run started a consequential call, so a restored
+/// run gets the same retry decision as the original.
+#[tokio::test]
+async fn a_restored_run_keeps_the_record_of_its_consequential_calls() {
+    let fixture = fixture().await;
+    let (running, requested, binding, preview) = approved_wait(&fixture).await;
+    let claim = fixture
+        .run_service
+        .claim_next_approved("approval-before-backup")
+        .await
+        .unwrap()
+        .unwrap();
+    fixture
+        .approval_service
+        .consume_approval(claim.lease(), requested.approval_id(), &binding, &preview)
+        .await
+        .unwrap();
+    let (untouched, _) = seed_running_tool(&fixture).await;
+    let (schema, rows) = export_snapshot(&fixture.database).await;
+    let restored = restore_snapshot(&schema, &rows).await;
+    for (run_id, expected) in [
+        (running.run_id(), 0),
+        (untouched.run_id(), untouched.lease_generation()),
+    ] {
+        let run = AiRunRecord::find_by_id(&restored, &run_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.effect_free_generation, Some(expected));
+    }
+}
+
 #[tokio::test]
 async fn consumption_refuses_when_the_store_epoch_is_no_longer_live() {
     let fixture = fixture().await;

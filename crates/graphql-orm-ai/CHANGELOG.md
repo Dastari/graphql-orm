@@ -3,12 +3,33 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.415.0
+
+**Action needed:** apply AI schema module `0.94.0`, one nullable column. There is
+no GraphQL or Rust API change. See the
+[migration guide](MIGRATION.md#04140-to-04150-retries-of-failed-runs-that-changed-something-1576).
+
+- **Fixed (#1576): a failed run is not retried after a call that may have changed
+  something.** The owner's retry (`retryAiRun`) of a failed run looked only at
+  the failure code, which describes the last turn. When an earlier turn had
+  completed a mutation, or had started one whose outcome is unknown, the new run
+  could apply it again. Such a retry is now refused with `retryRefusal:
+  "uncertain"`, whatever the code is. The same answer is in the `run_failed`
+  event. Runs that started no call, or only read-only ones, can be retried as
+  before, also after a rate limit and also on SQL Server.
+- **Action needed: schema migration `0.93.0` -> `0.94.0` (#1576).**
+  `graphql_orm_ai_runs` gains the nullable `effect_free_generation`. The run
+  records there, in the transaction that starts the call, that a call that is not
+  read-only was started. Runs that started before the upgrade have no such record
+  and are decided by their tool calls. On SQL Server, or when rows may be hidden,
+  those calls prove nothing, so the retry of such a failed run is refused.
 
 ## Unreleased - 0.414.0
 

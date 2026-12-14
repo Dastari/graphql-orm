@@ -66,6 +66,7 @@ pub(super) async fn native_budget(fixture: &Fixture, lease: &AiRunLease) -> Uuid
 pub(super) fn native_call(budget: Uuid, risk: &str) -> PreparedToolCallStart {
     let id = Uuid::new_v4();
     PreparedToolCallStart {
+        awaits_approval: false,
         id,
         provider_call_key: id.to_string(),
         provider_call_id: id.to_string(),
@@ -370,6 +371,14 @@ async fn native_later_mutation_records_closed_control_without_approval_or_execut
         "prepared"
     );
     assert_eq!(renewed.state(), AiRunState::Running);
+    // Neither the prepared nor the blocked action ran, so the run keeps its
+    // proof that nothing was changed.
+    assert_eq!(
+        run_record(&fixture, lease.run_id())
+            .await
+            .effect_free_generation,
+        Some(lease.lease_generation())
+    );
 }
 
 fn native_approval_request(fixture: &Fixture, id: AiToolCallId) -> PreparedApprovalRequest {

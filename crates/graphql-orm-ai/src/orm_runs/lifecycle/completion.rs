@@ -31,7 +31,12 @@ impl OrmAiRunService {
         completion: AiRunCompletion,
     ) -> Result<(), AiError> {
         let now = canonical_second(self.clock.now());
-        let filtering_excluded = if completion.final_state == AiRunState::Cancelled {
+        // Decides whether the terminal event may offer a retry from what the
+        // tool calls of the run show.
+        let filtering_excluded = if matches!(
+            completion.final_state,
+            AiRunState::Cancelled | AiRunState::Failed
+        ) {
             crate::orm_runs::recovery_filtering_excluded(&self.database).await
         } else {
             false

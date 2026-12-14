@@ -192,6 +192,7 @@ pub(crate) async fn append_terminal_run_event_with_step_policy(
                 consequential_tool_dispatch_possible: run_consequential_tool_dispatch_possible(
                     tx,
                     run,
+                    terminal,
                     filtering_excluded,
                 )
                 .await?,

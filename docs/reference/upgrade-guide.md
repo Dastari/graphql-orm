@@ -70,8 +70,16 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.333.0; `graphql-orm-macros` 0.333.0; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.414.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.7**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.7**.
 
+- **Action needed** (AI 0.415.0, #1576). Apply AI schema module `0.94.0`, which
+  adds one nullable column to `graphql_orm_ai_runs`, with the AI workers and hosts
+  stopped. The owner's retry of a failed run is now refused (`uncertain`) when one
+  of its tool calls may have changed something, whatever the failure code is. Runs
+  without such a call can be retried as before. Failed runs that were first
+  claimed before the upgrade are decided by their tool calls; on SQL Server their
+  retry is refused. The linked section says what a host can tell the owner.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04140-to-04150-retries-of-failed-runs-that-changed-something-1576)
 - **No action** (ORM/macros 0.333.1, #771): Test-harness consolidation only;
   groups 18 PostgreSQL owned-lane integration test binaries of `graphql-orm`
   into four themed harnesses with identical test coverage and no API, SDL, or

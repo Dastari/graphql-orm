@@ -277,6 +277,7 @@ impl OrmAiConsequentialToolCallService {
             .runtime
             .preflight_tool_result_media(&descriptor, provider_result.provider_kind())?;
         let call = PreparedToolCallStart {
+            awaits_approval: true,
             execution_provenance: provenance,
             native_preflight_refusal: None,
             id: id.0,

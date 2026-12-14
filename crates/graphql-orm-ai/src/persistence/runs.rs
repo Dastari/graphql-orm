@@ -100,6 +100,13 @@ pub(crate) struct AiRunRecord {
     #[sortable]
     #[graphql_orm(default = "0")]
     pub recovery_examined_at: i64,
+    /// Last lease generation up to which no consequential tool call was
+    /// started in this run, carried forward by every claim. Zero once such a
+    /// call was started, in the transaction that started it, and for good.
+    /// Proves the absence of an effect only while it equals
+    /// `lease_generation`. NULL, or any other value, is no evidence: the run
+    /// was never claimed, or a version that does not keep this column held it.
+    pub effect_free_generation: Option<i64>,
     /// Created timestamp.
     #[sortable]
     pub created_at: i64,

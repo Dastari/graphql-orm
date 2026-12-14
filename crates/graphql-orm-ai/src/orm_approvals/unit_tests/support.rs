@@ -314,6 +314,7 @@ pub(super) async fn seed_running_tool(fixture: &Fixture) -> (AiRunLease, AiToolC
     AiRunRecord::insert(
         &fixture.database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: run_id.0,
@@ -432,6 +433,7 @@ pub(super) async fn seed_running_tool(fixture: &Fixture) -> (AiRunLease, AiToolC
         .begin_tool_call(
             &lease,
             PreparedToolCallStart {
+                awaits_approval: true,
                 execution_provenance: None,
                 native_preflight_refusal: None,
                 id: tool_call_id.0,

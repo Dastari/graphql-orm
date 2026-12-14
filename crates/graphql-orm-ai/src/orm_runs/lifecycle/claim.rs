@@ -14,8 +14,8 @@ use crate::orm_runs::dependents::quarantine_unclaimable_run;
 use crate::orm_runs::fencing::retry_backoff_delay;
 use crate::orm_runs::{
     AiRunLease, OrmAiRunService, append_attempt_outcome, append_terminal_run_event,
-    canonical_second, exact_state, lease_from_record, retry_transaction,
-    stamp_run_recovery_progress, validate_worker_id,
+    canonical_second, carried_effect_free_generation, exact_state, lease_from_record,
+    retry_transaction, stamp_run_recovery_progress, validate_worker_id,
 };
 use crate::orm_support::map_transaction;
 use crate::persistence::{
@@ -297,6 +297,9 @@ impl OrmAiRunService {
                                     lease_owner: Some(Some(worker_id.clone())),
                                     recovery_epoch_id: Some(Some(epoch)),
                                     lease_generation: Some(generation),
+                                    effect_free_generation: carried_effect_free_generation(
+                                        &current, generation,
+                                    ),
                                     lease_expires_at: Some(Some(expiry.unix_timestamp())),
                                     lease_heartbeat_at: Some(Some(now.unix_timestamp())),
                                     next_attempt_at: Some(None),
