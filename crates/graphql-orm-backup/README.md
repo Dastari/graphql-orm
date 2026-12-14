@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.45.2 starts SQLite `OrmBackupAdapter::clear_restore_target` write
+transactions with `BEGIN IMMEDIATE`, finishes rollback before returning errors,
+guards cancelled or stuck connections from leaking `PRAGMA foreign_keys = OFF`,
+and awaits `ROLLBACK` on the read-only transaction in `restore_target_is_empty`
+before returning (#1534).
+[Migration](MIGRATION.md#0451-to-0452-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534).
+
 Version 0.45.1 replaces fixed waits in the concurrent restore test and the
 owned PostgreSQL test helper with an explicit barrier and connection readiness
 polling (#1542; test-only change, no API or behavior change).
