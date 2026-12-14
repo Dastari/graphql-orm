@@ -72,6 +72,9 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.0**; **`graphql-orm-macros` 0.333.0**; **`graphql-orm-operation-catalog` 0.24.1**; **`graphql-orm-storage` 0.35.2**; **`graphql-orm-backup` 0.45.4**; **`graphql-orm-ai-tool-profiles` 0.53.1**; **`graphql-orm-ai` 0.411.2**; **`graphql-orm-ai-harnesses` 0.9.2**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.5**.
 
+- **No action** (ORM/macros 0.332.2, #1571). Test only: a PostgreSQL planner test
+  allows longer setup on slow runners.
+  [ORM migration](../../MIGRATION.md#03322-allow-minutes-for-the-rls-search-planner-test-setup-1571)
 - **No action** (ORM/macros 0.332.0, #1534) on SQLite: `restore_backup_rows` and
   `import_table_rows` now take their write lock at transaction start with
   `BEGIN IMMEDIATE` so they wait for the pool's `busy_timeout` instead of
