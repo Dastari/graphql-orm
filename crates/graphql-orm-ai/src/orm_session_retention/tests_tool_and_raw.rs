@@ -311,10 +311,14 @@ async fn raw_checkpoint_retention_is_blocked_by_an_unproven_time_order() {
 /// A wait for a subscription ends its attempt while the run stays open. The
 /// adoption checkpoint is written for that attempt afterwards, and the next
 /// claim raises the run's generation (#1556). After any other end of the attempt
-/// no such checkpoint can follow.
+/// no such checkpoint can follow, whatever its time.
 #[tokio::test]
 async fn raw_checkpoint_retention_accepts_a_resumed_subscription_wait() {
-    for (final_state, deleted) in [("waiting_subscription", 2), ("failed", 0)] {
+    for (final_state, after_the_attempt, deleted) in [
+        ("waiting_subscription", true, 2),
+        ("failed", true, 0),
+        ("failed", false, 0),
+    ] {
         let database = database().await;
         let scope = AiScope::new("tenant", "retention").with_tenant_id("retention");
         seed_policy_with_message_retention(&database, &scope, None).await;
@@ -336,12 +340,14 @@ async fn raw_checkpoint_retention_accepts_a_resumed_subscription_wait() {
                 final_state: final_state.to_owned(),
                 outcome_code: "subscription_wait_registered".to_owned(),
                 provider_response_id: None,
-                finished_at: turn.created_at,
+                finished_at: turn.created_at + if after_the_attempt { 0 } else { 60 },
             },
         )
         .await
         .unwrap();
-        wait_for_a_later_second().await;
+        if after_the_attempt {
+            wait_for_a_later_second().await;
+        }
         let adopted = AiRunCheckpointRecord::insert(
             &database,
             CreateAiRunCheckpointRecordInput {
@@ -359,7 +365,7 @@ async fn raw_checkpoint_retention_accepts_a_resumed_subscription_wait() {
         )
         .await
         .unwrap();
-        assert!(adopted.created_at > turn.created_at);
+        assert!(!after_the_attempt || adopted.created_at > turn.created_at);
         AiRunRecord::update_by_id(
             &database,
             &run_id,
@@ -379,15 +385,18 @@ async fn raw_checkpoint_retention_accepts_a_resumed_subscription_wait() {
         .prune_session_content(None)
         .await
         .unwrap();
-        assert_eq!(report.sessions_failed, 0, "{final_state}: {report:?}");
+        assert_eq!(
+            report.sessions_failed, 0,
+            "{final_state}, {after_the_attempt}: {report:?}"
+        );
         assert_eq!(
             report.raw_checkpoint_purges_blocked,
             u32::from(deleted == 0),
-            "{final_state}: {report:?}"
+            "{final_state}, {after_the_attempt}: {report:?}"
         );
         assert_eq!(
             report.expired_run_checkpoints_deleted, deleted,
-            "{final_state}: {report:?}"
+            "{final_state}, {after_the_attempt}: {report:?}"
         );
     }
 }

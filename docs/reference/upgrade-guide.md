@@ -76,7 +76,8 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   approval, prepared action and subscription wait of its attempt, and session
   retention settles those that closed runs left open. Deleted sessions that are
   stuck for this reason are purged without a repair. If an entity or row policy
-  limits the retention worker, check that it can update these records. On
+  limits the retention worker, check that it can update these records and that it
+  shows the worker all tool calls of a provider turn or none of them. On
   PostgreSQL, expired raw checkpoints of active sessions are no longer kept
   because of rounded times.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04130-to-04140-work-that-a-closed-or-retried-run-left-open-1559)

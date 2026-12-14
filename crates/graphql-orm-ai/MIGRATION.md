@@ -54,6 +54,14 @@ that 0.412.0 settles, the worker now updates `AiNativeApprovalCandidateRecord`
 before the purge, and it updates `AiToolCallRecord`, `AiRunStepRecord` and
 `AiApprovalRecord` and writes `AiAuditEventRecord` for active sessions as well.
 
+Check also that the policy shows the worker either all `AiToolCallRecord` rows of
+a provider turn or none of them. This is not new in 0.414.0. Policies by tenant,
+scope or owner do this. A policy by tool, risk or result classification may not:
+a checkpoint does not store how many calls its turn requested, so the worker
+cannot notice that only some are hidden. In an active session it can then purge
+the raw checkpoint of a closed run while a hidden call is still open. Runs that
+are live or can still resume are not affected.
+
 **Expired raw checkpoints in active sessions.** On PostgreSQL the phase accepts a
 checkpoint time one second after the end of its attempt, which is what rounding
 the stored default can add. A closed run that points at its

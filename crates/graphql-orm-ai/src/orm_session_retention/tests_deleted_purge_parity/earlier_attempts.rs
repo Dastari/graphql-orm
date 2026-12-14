@@ -888,16 +888,14 @@ const STAMPED_AHEAD: i64 = if cfg!(feature = "postgres") { 1 } else { 0 };
     ignore = "uses test-owned disposable PostgreSQL container"
 )]
 async fn database_parity_rounded_checkpoint_times_do_not_keep_a_turn() {
+    // Fails with a division by zero if PostgreSQL does not round up.
     #[cfg(feature = "postgres")]
-    assert_eq!(
-        graphql_orm::sqlx::query_scalar::<_, i64>(
-            "SELECT EXTRACT(EPOCH FROM TIMESTAMPTZ '2030-01-01 00:00:00.5+00')::bigint",
-        )
-        .fetch_one(PurgeFixture::new().await.database.pool())
-        .await
-        .unwrap(),
-        1_893_456_001
-    );
+    crate::seeded_rows::execute(
+        &PurgeFixture::new().await.database,
+        "SELECT 1 / (EXTRACT(EPOCH FROM TIMESTAMPTZ '2030-01-01 00:00:00.5+00')::bigint \
+         - 1893456000)",
+    )
+    .await;
     for (with_output, ahead) in [(false, 0), (false, 1), (false, 2), (true, 1), (true, 2)] {
         let fixture = PurgeFixture::new().await;
         let case = format!("output: {with_output}, {ahead} s ahead");

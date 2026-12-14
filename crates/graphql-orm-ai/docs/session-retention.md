@@ -150,6 +150,17 @@ supervised batches and both checkpoints of a subscription wait require exactly
 one. Every call that names the turn's budget reservation must fit the turn. Every
 optional one-shot approval must be exact, terminal, and tombstoned.
 
+A row policy or row-level security on the retention worker must show it either
+all tool calls of a provider turn or none of them. A policy whose result is the
+same for the whole turn, such as one by tenant, scope or owner, does this. A
+policy on an attribute of the single call, such as its tool, risk or result
+classification, does not. A checkpoint does not store how many calls its turn
+requested. If the worker sees no call, the phase stays blocked; if it sees only
+some of them, it cannot notice the missing ones, and it can purge the checkpoint
+of a closed run while a hidden call is still open or keeps its payload. Runs that
+are live or can still resume are not affected, because only closed runs are
+selected.
+
 Every claim of a run and every restore raises the run's lease generation, while a
 checkpoint keeps the generation of the attempt that wrote it. Retention checks a
 checkpoint against that attempt, not against the run's last generation, so a
