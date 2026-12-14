@@ -535,19 +535,24 @@ attribution/acknowledgement files (with extensions `.rs`, `.c`, `.h`, `.toml`,
 `.json`, `.py`, and `.sh` skipped as code/configuration files, and doc-only
 names such as `AUTHORS`, `PATENTS`, `ACKNOWLEDGEMENTS`, `CREDITS`,
 `CONTRIBUTORS`, `ATTRIBUTIONS`, and `LEGAL` restricted to extensionless,
-`.md`, `.txt`, or `.rst` files). Validation separately requires each dependency
-to ship its own crate-level license text (a top-level license/copying file, a
-top-level `licenses/`/`licences/` license file, or an explicit Cargo
-`license-file`) or be covered by `supplements` or `sourceOnlyNoticePackages`;
+`.md`, `.txt`, or `.rst` files). Validation separately checks by file name (not file contents) that each
+dependency ships its own crate-level license file (a top-level license/copying
+file, a top-level `licenses/`/`licences/` license file, or an explicit Cargo
+`license-file`) or is covered by `supplements` or `sourceOnlyNoticePackages`;
 attribution files (`AUTHORS`, `PATENTS`, `ACKNOWLEDGEMENTS`), standalone
-`NOTICE`/`COPYRIGHT` files, third-party inventories, and nested example or
-fixture files are packaged when present but do not satisfy crate license text
-and do not mark a `sourceOnlyNoticePackages` entry stale. Entries in
-`supplements` or `sourceOnlyNoticePackages` for packages outside the graph are
-rejected, and `sourceOnlyNoticePackages` entries for packages that already ship
-their own license text (or have a supplement) are rejected. Deliberate
-`supplements` for packages that also ship a nested or partial notice (such as
-`cadence 1.8.0`, `libdd-common 5.2.0`, and `opentelemetry-proto 0.32.0`) are
+`NOTICE`/`COPYRIGHT` files, third-party/dependency/bundled/header files, and
+nested example or fixture files are packaged when present but do not satisfy
+the crate license check and do not mark a `sourceOnlyNoticePackages` entry
+stale. Because the automated check inspects file names rather than contents,
+reviewers refreshing the review must also confirm that newly added or changed
+crates ship actual license text rather than a short pointer or header (adding
+supplements when needed, as for `siphasher 1.0.3` and `woothee 0.13.0`).
+Entries in `supplements` or `sourceOnlyNoticePackages` for packages outside the
+graph are rejected, and `sourceOnlyNoticePackages` entries for packages that
+already ship their own license file (or have a supplement) are rejected.
+Deliberate `supplements` for packages that also ship a nested, partial, or
+header-only notice (such as `cadence 1.8.0`, `libdd-common 5.2.0`,
+`opentelemetry-proto 0.32.0`, `siphasher 1.0.3`, and `woothee 0.13.0`) are
 accepted and preserved.
 
 To refresh `config/router-notice-review.v1.json` after an intentional router

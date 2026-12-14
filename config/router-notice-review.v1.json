@@ -1271,6 +1271,20 @@
       ]
     },
     {
+      "name": "siphasher",
+      "version": "1.0.3",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/jedisct1/rust-siphash/07a910ae2ad302c795c7fca173e997c0eb923c40/LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/jedisct1/rust-siphash/07a910ae2ad302c795c7fca173e997c0eb923c40/LICENSE-MIT",
+          "sha256": "f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d"
+        }
+      ]
+    },
+    {
       "name": "tonic-prost",
       "version": "0.14.6",
       "notices": [
@@ -1327,6 +1341,16 @@
         {
           "url": "https://raw.githubusercontent.com/Nugine/simd/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE",
           "sha256": "71674605ec4c087fe9eb534e3e4f9e26eb2e4aabcd76a29fd156c6a844d44b3d"
+        }
+      ]
+    },
+    {
+      "name": "woothee",
+      "version": "0.13.0",
+      "notices": [
+        {
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     }

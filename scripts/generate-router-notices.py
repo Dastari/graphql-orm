@@ -24,7 +24,9 @@ LICENSE_NAME_RE = re.compile(
     r')(?:[._ -]|$)'
 )
 NOTICE_WORD_RE = re.compile(r'(?i)(?:^|[._ -])(copyrights?|notices?)(?:[._ -]|$)')
-THIRD_PARTY_MARKER_RE = re.compile(r'(?i)(?:^|[._ -])(?:third|3rd)[._ -]?party(?:[._ -]|$)')
+NON_OWN_LICENSE_RE = re.compile(
+    r'(?i)(?:^|[._ -])(?:(?:third|3rd)[._ -]?party|dependenc(?:y|ies)|bundled|header)(?:[._ -]|$)'
+)
 THIRD_PARTY_NOTICE_RE = re.compile(
     r'(?i)^(?:third|3rd)[._ -]?party[._ -]?(?:notices?|licen[cs]es?|copyrights?|attributions?|acknowledge?ments?)$'
 )
@@ -78,13 +80,13 @@ def license_text_file(path, folder, license_file=None):
     if len(rel.parts) == 1:
         return bool(
             LICENSE_NAME_RE.search(rel.name)
-            and not THIRD_PARTY_MARKER_RE.search(rel.name)
+            and not NON_OWN_LICENSE_RE.search(rel.name)
             and not THIRD_PARTY_NOTICE_RE.fullmatch(rel.stem)
         )
     if len(rel.parts) == 2 and rel.parts[0].lower() in LICENSE_DIRS:
         return not (
             NOTICE_WORD_RE.search(rel.name)
-            or THIRD_PARTY_MARKER_RE.search(rel.name)
+            or NON_OWN_LICENSE_RE.search(rel.name)
             or THIRD_PARTY_NOTICE_RE.fullmatch(rel.stem)
             or DOC_NOTICE_STEM_RE.fullmatch(rel.stem)
         )
