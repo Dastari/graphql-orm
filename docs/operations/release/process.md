@@ -529,11 +529,25 @@ both recorded and current digests along with the added, removed, or changed
 packages and root fields. `--check` validates supplement URLs (`https://`),
 SHA-256 syntax, and graph membership offline without fetching upstream URLs;
 supplement downloads and content SHA-256 verification occur only at bundle time
-during `release-bundle` notice generation. Entries in `supplements` or
-`sourceOnlyNoticePackages` for packages outside the graph are rejected, and
-`sourceOnlyNoticePackages` entries for packages that already ship notices (or
-have a supplement) are rejected. Deliberate `supplements` for packages that also
-ship a nested or partial notice (such as `opentelemetry-proto 0.32.0`) are
+during `release-bundle` notice generation. Local notice collection packages
+license, copying, notice, copyright, third-party notice, and doc-only
+attribution/acknowledgement files (with extensions `.rs`, `.c`, `.h`, `.toml`,
+`.json`, `.py`, and `.sh` skipped as code/configuration files, and doc-only
+names such as `AUTHORS`, `PATENTS`, `ACKNOWLEDGEMENTS`, `CREDITS`,
+`CONTRIBUTORS`, `ATTRIBUTIONS`, and `LEGAL` restricted to extensionless,
+`.md`, `.txt`, or `.rst` files). Validation separately requires each dependency
+to ship its own crate-level license text (a top-level license/copying file, a
+top-level `licenses/`/`licences/` license file, or an explicit Cargo
+`license-file`) or be covered by `supplements` or `sourceOnlyNoticePackages`;
+attribution files (`AUTHORS`, `PATENTS`, `ACKNOWLEDGEMENTS`), standalone
+`NOTICE`/`COPYRIGHT` files, third-party inventories, and nested example or
+fixture files are packaged when present but do not satisfy crate license text
+and do not mark a `sourceOnlyNoticePackages` entry stale. Entries in
+`supplements` or `sourceOnlyNoticePackages` for packages outside the graph are
+rejected, and `sourceOnlyNoticePackages` entries for packages that already ship
+their own license text (or have a supplement) are rejected. Deliberate
+`supplements` for packages that also ship a nested or partial notice (such as
+`cadence 1.8.0`, `libdd-common 5.2.0`, and `opentelemetry-proto 0.32.0`) are
 accepted and preserved.
 
 To refresh `config/router-notice-review.v1.json` after an intentional router
@@ -550,13 +564,14 @@ dependency, workspace crate build-script/`links`, or license change:
    owner approval before adding any `sourceOnlyNoticePackages` entry. Remove any
    `supplements` or `sourceOnlyNoticePackages` entry whose package left the
    graph, and remove any `sourceOnlyNoticePackages` entry whose package now
-   ships notices (keep deliberate `supplements`, such as `opentelemetry-proto`,
-   that supply an upstream crate-level notice alongside a nested notice).
+   ships its own license text (keep deliberate `supplements`, such as
+   `cadence`, `libdd-common`, and `opentelemetry-proto`, that supply an
+   upstream crate-level license alongside a nested or partial notice).
 3. Run `python3 scripts/generate-router-notices.py --refresh` to recompute
    `routerDependenciesSha256`, `componentsSha256`, `resolvedRoot`, and
-   `resolvedPackages` (the command validates notices and dispositions before
-   writing and refuses to write if any package lacks notice coverage or has a
-   stale disposition).
+   `resolvedPackages` (the command validates license coverage and dispositions
+   before writing and refuses to write if any package lacks license text
+   coverage or has a stale disposition).
 4. Inspect `git diff config/router-notice-review.v1.json`, verify with
    `python3 scripts/generate-router-notices.py --check` and
    `python3 scripts/test-router-notices.py`, and list every added or changed

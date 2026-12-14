@@ -787,6 +787,20 @@
       ]
     },
     {
+      "name": "cadence",
+      "version": "1.8.0",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/56quarters/cadence/e87353cd0c388bc55160bfd4ab8186b17dc1e019/LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/56quarters/cadence/e87353cd0c388bc55160bfd4ab8186b17dc1e019/LICENSE-MIT",
+          "sha256": "cfa84eeb64a383f94c14ee0982021bb7a4aced570610c22d5389a976a89282bf"
+        }
+      ]
+    },
+    {
       "name": "cynic-parser",
       "version": "0.11.2",
       "notices": [
@@ -913,6 +927,16 @@
         {
           "url": "https://raw.githubusercontent.com/DataDog/libdatadog/68b5d3096ddd7c8b5576e166ef9b1523af7f6fc4/NOTICE",
           "sha256": "7d9f8ecf7ba0cb7e30d053e57125bd537277f5d5351ad6b48f6dff53cb205968"
+        }
+      ]
+    },
+    {
+      "name": "libdd-common",
+      "version": "5.2.0",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/DataDog/libdatadog/5204443ceb70a31dcb0fef3f8f3b0ca9ba9d3022/LICENSE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ]
     },

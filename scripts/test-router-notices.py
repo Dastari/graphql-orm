@@ -496,7 +496,7 @@ class RouterNoticeTests(unittest.TestCase):
 
     def test_rejects_source_only_entry_when_package_ships_notices(self):
         self.review['sourceOnlyNoticePackages'] = [{'name': 'fixture', 'version': '1.0.0'}]
-        with self.assertRaisesRegex(ValueError, 'package ships notices'):
+        with self.assertRaisesRegex(ValueError, 'package ships license text'):
             notices.validate_review(self.root, self.metadata, self.review)
         (self.crate / 'LICENSE').unlink()
         self.review['supplements'] = [{
@@ -504,14 +504,14 @@ class RouterNoticeTests(unittest.TestCase):
             'version': '1.0.0',
             'notices': [{'url': 'https://example.invalid/LICENSE', 'sha256': 'a' * 64}],
         }]
-        with self.assertRaisesRegex(ValueError, 'package ships notices'):
+        with self.assertRaisesRegex(ValueError, 'package ships license text'):
             notices.validate_review(self.root, self.metadata, self.review)
 
     def test_missing_notice_requires_reviewed_source_only_entry(self):
         (self.crate / 'LICENSE').unlink()
-        with self.assertRaisesRegex(ValueError, 'without notice'):
+        with self.assertRaisesRegex(ValueError, 'without license text'):
             notices.validate_review(self.root, self.metadata, self.review)
-        with self.assertRaisesRegex(ValueError, 'without notice'):
+        with self.assertRaisesRegex(ValueError, 'without license text'):
             self.generate()
 
     def test_source_only_entry_includes_exact_archive_and_disposition(self):
@@ -643,72 +643,206 @@ class RouterNoticeTests(unittest.TestCase):
             notices.main()
         self.assertIn('Verified router notice review for 1 router dependency components', out.getvalue())
 
-        # Refresh refuses to write when a dependency has no notice and no disposition.
+        # Refresh refuses to write when a dependency has no license text and no disposition.
         before_bytes = review_path.read_bytes()
         (self.crate / 'LICENSE').unlink()
-        with patch('sys.argv', argv_refresh), self.assertRaisesRegex(ValueError, 'without notice'):
+        with patch('sys.argv', argv_refresh), self.assertRaisesRegex(ValueError, 'without license text'):
             notices.main()
         self.assertEqual(review_path.read_bytes(), before_bytes)
 
     # #1567 item 1 regressions: wider notice filenames, code exclusions, symlinked dirs, dangling symlinks.
     def test_matches_wider_notice_names_and_excludes_source_files(self):
-        for rel_name in [
+        expected_included = [
             'NOTICES.md',
             'vendor/a/THIRD-PARTY-NOTICES.txt',
             'ThirdPartyNotices.txt',
+            '3rd-party-notices.txt',
+            'THIRD-PARTY.md',
             'COPYRIGHTS',
             'GPL-3.0.txt',
+            'GPLv3',
+            'LGPL-2.1.txt',
+            'AGPLv3.md',
+            'MPL-2.0.txt',
+            'COPYING3',
+            'LICENSE2',
+            'EULA.txt',
             'PATENTS',
             'AUTHORS.md',
+            'ACKNOWLEDGEMENTS.md',
+            'ACKNOWLEDGMENTS.txt',
+            'CREDITS.md',
+            'CONTRIBUTORS.md',
+            'ATTRIBUTIONS.txt',
+            'LEGAL',
             'notices/embedded.txt',
-        ]:
-            path = self.crate / rel_name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f'Notice content for {rel_name}\n')
-        for excluded_rel in [
+        ]
+        expected_excluded = [
             'scripts/check_licenses.sh',
             'license-tool.toml',
             'tests/test_third_party.rs',
             '.github/workflows/remove_waiting_author.yml',
+            'src/license.c',
             'src/license.h',
             'src/notice.json',
-        ]:
+            'scripts/license.py',
+            '.git/LICENSE',
+        ]
+        for rel_name in expected_included:
+            path = self.crate / rel_name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'Notice content for {rel_name}\n')
+        for excluded_rel in expected_excluded:
             path = self.crate / excluded_rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('non-notice source or config\n')
 
         collected = {str(p.relative_to(self.crate)) for p in notices.collect_local_notices(self.crate)}
-        for rel_name in [
-            'LICENSE',
-            'NOTICES.md',
-            'vendor/a/THIRD-PARTY-NOTICES.txt',
-            'ThirdPartyNotices.txt',
-            'COPYRIGHTS',
-            'GPL-3.0.txt',
-            'PATENTS',
-            'AUTHORS.md',
-            'notices/embedded.txt',
-        ]:
+        for rel_name in ['LICENSE', *expected_included]:
             self.assertIn(rel_name, collected)
-        for excluded_rel in [
-            'scripts/check_licenses.sh',
-            'license-tool.toml',
-            'tests/test_third_party.rs',
-            '.github/workflows/remove_waiting_author.yml',
-            'src/license.h',
-            'src/notice.json',
-        ]:
+        for excluded_rel in expected_excluded:
             self.assertNotIn(excluded_rel, collected)
 
-        # Root crate refuses wider notice names too (e.g. THIRD-PARTY-NOTICES.txt).
-        root_notice = self.router_dir / 'vendor/a/THIRD-PARTY-NOTICES.txt'
-        root_notice.parent.mkdir(parents=True)
-        root_notice.write_text('Third-party notice\n')
+        # Root crate refuses wider notice names too (e.g. THIRD-PARTY-NOTICES.txt and ACKNOWLEDGEMENTS.md).
+        for root_rel in ['vendor/a/THIRD-PARTY-NOTICES.txt', 'ACKNOWLEDGEMENTS.md']:
+            root_notice = self.router_dir / root_rel
+            root_notice.parent.mkdir(parents=True, exist_ok=True)
+            root_notice.write_text('Third-party notice\n')
+            with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root localNotices'):
+                notices.validate_review(self.root, self.metadata, self.review)
+            refreshed = self.make_review()
+            with self.assertRaisesRegex(ValueError, 'root router crate contains unreviewed local notice files'):
+                notices.validate_review(self.root, self.metadata, refreshed)
+            root_notice.unlink()
+
+    def test_collects_non_code_license_and_notice_extensions(self):
+        retained = [
+            'LICENSE.xml',
+            'LICENSE.yaml',
+            'LICENSE.js',
+            'NOTICE.proto',
+            'licenses/foo.yml',
+        ]
+        for rel_name in retained:
+            path = self.crate / rel_name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'Retained notice {rel_name}\n')
+        collected = {str(p.relative_to(self.crate)) for p in notices.collect_local_notices(self.crate)}
+        for rel_name in retained:
+            self.assertIn(rel_name, collected)
+
+        # Root crate refuses LICENSE.xml rather than silently skipping it.
+        (self.router_dir / 'LICENSE.xml').write_text('<license>MIT</license>\n')
         with self.assertRaisesRegex(ValueError, r'(?s)resolved dependency set.*root localNotices'):
             notices.validate_review(self.root, self.metadata, self.review)
-        refreshed = self.make_review()
-        with self.assertRaisesRegex(ValueError, 'root router crate contains unreviewed local notice files'):
-            notices.validate_review(self.root, self.metadata, refreshed)
+
+    def test_ordinary_author_and_third_party_files_are_not_matched(self):
+        ordinary = [
+            'tests/fixtures/author.graphql',
+            'tests/fixtures/author.md',
+            'tests/fixtures/AUTHORS.graphql',
+            'src/third_party_data.csv',
+            'third_party_test.csv',
+            'third_party.graphql',
+            '.github/workflows/remove_waiting_author.yml',
+        ]
+        for rel_name in ordinary:
+            for base in (self.crate, self.router_dir):
+                path = base / rel_name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('ordinary fixture\n')
+        collected = {str(p.relative_to(self.crate)) for p in notices.collect_local_notices(self.crate)}
+        self.assertEqual(collected, {'LICENSE'})
+        # Root crate passes validation when only ordinary fixtures exist.
+        notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_strict_license_text_distinguished_from_non_license_notices(self):
+        (self.crate / 'LICENSE').unlink()
+        non_license_files = [
+            'AUTHORS',
+            'AUTHORS.md',
+            'PATENTS',
+            'ACKNOWLEDGEMENTS.md',
+            'NOTICE',
+            'COPYRIGHT',
+            'THIRD-PARTY-NOTICES.txt',
+            'LICENSE-THIRD-PARTY',
+            'LICENSE-3rdparty.csv',
+            'LICENSES.csv',
+            'examples/LICENSE-CC0',
+            'tests/fixtures/LICENSE',
+            'notices/embedded.txt',
+        ]
+        for rel_name in non_license_files:
+            path = self.crate / rel_name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'Non-license file {rel_name}\n')
+            with self.subTest(non_license=rel_name):
+                with self.assertRaisesRegex(ValueError, 'without license text'):
+                    notices.validate_review(self.root, self.metadata, self.review)
+            path.unlink()
+
+        # Source-only disposition remains valid when a crate gains AUTHORS (or NOTICE / ACKNOWLEDGEMENTS.md),
+        # and bundle generation packages the attribution file while preserving sourceArchive & noticeDisposition.
+        (self.crate / 'AUTHORS').write_text('Upstream Authors\n')
+        self.review['sourceOnlyNoticePackages'] = [{'name': 'fixture', 'version': '1.0.0'}]
+        notices.validate_review(self.root, self.metadata, self.review)
+        row = self.generate()['packages'][0]
+        self.assertEqual([n['path'] for n in row['notices']], ['notices/fixture-1.0.0/AUTHORS'])
+        self.assertEqual(row['sourceArchive']['sha256'], self.archive_sha)
+        self.assertIn('owner review required', row['noticeDisposition'])
+
+        # Supplement covers a crate that ships only NOTICE or examples/LICENSE-CC0 (e.g. libdd-common / cadence),
+        # and both local and upstream files are packaged.
+        (self.crate / 'AUTHORS').unlink()
+        (self.crate / 'NOTICE').write_text('Upstream NOTICE only\n')
+        self.review['sourceOnlyNoticePackages'] = []
+        upstream_license = b'Apache License 2.0 text\n'
+        upstream_sha = notices.sha256(upstream_license)
+        self.review['supplements'] = [{
+            'name': 'fixture',
+            'version': '1.0.0',
+            'notices': [{'url': 'https://example.invalid/LICENSE', 'sha256': upstream_sha}],
+        }]
+        notices.validate_review(self.root, self.metadata, self.review)
+        self.output = self.root / 'out-supplement'
+        with patch.object(notices, 'checked_download', return_value=upstream_license):
+            supp_row = self.generate()['packages'][0]
+        self.assertEqual(
+            [n['path'] for n in supp_row['notices']],
+            ['notices/fixture-1.0.0/NOTICE', f'notices/fixture-1.0.0/UPSTREAM-{upstream_sha}.txt'],
+        )
+        self.assertNotIn('noticeDisposition', supp_row)
+
+        # Real crate-level license files satisfy strict validation and mark source-only entries stale.
+        (self.crate / 'NOTICE').unlink()
+        self.review['supplements'] = []
+        for valid_rel in ['LICENSE', 'COPYING3', 'MIT-LICENSE', 'LICENSES/MIT.txt']:
+            path = self.crate / valid_rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('MIT License text\n')
+            with self.subTest(valid_license=valid_rel):
+                self.review['sourceOnlyNoticePackages'] = []
+                notices.validate_review(self.root, self.metadata, self.review)
+                self.review['sourceOnlyNoticePackages'] = [{'name': 'fixture', 'version': '1.0.0'}]
+                with self.assertRaisesRegex(ValueError, 'package ships license text'):
+                    notices.validate_review(self.root, self.metadata, self.review)
+            path.unlink()
+
+        # Explicit Cargo license_file also satisfies strict validation.
+        custom = self.crate / 'docs/CUSTOM-LIC'
+        custom.parent.mkdir(parents=True, exist_ok=True)
+        custom.write_text('Custom license text\n')
+        self.metadata['packages'][1]['license_file'] = 'docs/CUSTOM-LIC'
+        self.review = self.make_review()
+        notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_rejects_intra_package_notice_symlink(self):
+        (self.crate / 'LICENSE').unlink()
+        (self.crate / 'README.md').write_text('in-package target\n')
+        (self.crate / 'LICENSE').symlink_to(self.crate / 'README.md')
+        with self.assertRaisesRegex(ValueError, 'escapes'):
+            notices.validate_review(self.root, self.metadata, self.review)
 
     def test_parent_directory_named_licenses_outside_package_does_not_match_ordinary_files(self):
         outer = self.root / 'licenses/pkg'
@@ -884,10 +1018,10 @@ class RouterNoticeTests(unittest.TestCase):
             notices.main()
         self.assertIn('Verified router notice review for 3 router dependency components', out.getvalue())
 
-        # Refresh refuses to write if a source-only crate now ships a notice or root has a notice.
+        # Refresh refuses to write if a source-only crate now ships license text or root has a notice.
         valid_bytes = review_path.read_bytes()
         (no_notice_dir / 'LICENSE').write_text('Upstream added a license\n')
-        with patch('sys.argv', argv_refresh), self.assertRaisesRegex(ValueError, 'package ships notices'):
+        with patch('sys.argv', argv_refresh), self.assertRaisesRegex(ValueError, 'package ships license text'):
             notices.main()
         self.assertEqual(review_path.read_bytes(), valid_bytes)
         (no_notice_dir / 'LICENSE').unlink()

@@ -16,17 +16,25 @@ REVIEWED_FEATURES = ['auth-agql']
 ROUTER_PACKAGE = 'graphql-orm-router'
 SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 GIT_COMMIT_RE = re.compile(r'#[0-9a-f]{40}$')
-NOTICE_NAME_RE = re.compile(
-    r'(?i)'
-    r'(?:^|[._ -])(unlicen[cs]e|licen[cs]es?|copying|copyrights?|notices?|patents?|authors?|gpl|lgpl|agpl|mpl)(?:[._ -]|$)'
-    r'|third[._ -]?party(?:[._ -]?(?:notices?|licen[cs]es?|copyrights?))?'
+LICENSE_NAME_RE = re.compile(
+    r'(?i)(?:^|[._ -])('
+    r'unlicen[cs]e|licen[cs]es?\d*|copying\d*|'
+    r'gpl(?:v?\d+(?:\.\d+)?)?|lgpl(?:v?\d+(?:\.\d+)?)?|agpl(?:v?\d+(?:\.\d+)?)?|mpl(?:v?\d+(?:\.\d+)?)?|'
+    r'eula'
+    r')(?:[._ -]|$)'
 )
+NOTICE_WORD_RE = re.compile(r'(?i)(?:^|[._ -])(copyrights?|notices?)(?:[._ -]|$)')
+THIRD_PARTY_MARKER_RE = re.compile(r'(?i)(?:^|[._ -])(?:third|3rd)[._ -]?party(?:[._ -]|$)')
+THIRD_PARTY_NOTICE_RE = re.compile(
+    r'(?i)^(?:third|3rd)[._ -]?party[._ -]?(?:notices?|licen[cs]es?|copyrights?|attributions?|acknowledge?ments?)$'
+)
+DOC_NOTICE_STEM_RE = re.compile(
+    r'(?i)^(?:authors|patents?|acknowledge?ments?|credits?|contributors?|attributions?|legal|(?:third|3rd)[._ -]?party)$'
+)
+DOC_NOTICE_SUFFIXES = frozenset({'', '.md', '.txt', '.rst'})
+LICENSE_DIRS = frozenset({'licenses', 'licences'})
 NOTICE_DIRS = frozenset({'licenses', 'licences', 'notices'})
-NON_NOTICE_SUFFIXES = frozenset({
-    '.rs', '.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.hh',
-    '.toml', '.json', '.py', '.sh', '.js', '.ts', '.go', '.java',
-    '.s', '.asm', '.proto', '.yaml', '.yml', '.xml',
-})
+NON_NOTICE_SUFFIXES = frozenset({'.rs', '.c', '.h', '.toml', '.json', '.py', '.sh'})
 
 
 def sha256(data):
@@ -47,13 +55,40 @@ def dependencies_digest(root_record, package_records):
 
 def notice_file(path, rel_path=None):
     rel = rel_path if rel_path is not None else path
-    if path.suffix.lower() in NON_NOTICE_SUFFIXES:
+    suffix = path.suffix.lower()
+    if suffix in NON_NOTICE_SUFFIXES:
         return False
     if not (path.is_file() or path.is_symlink()):
         return False
-    return bool(NOTICE_NAME_RE.search(path.name)) or any(
-        part.lower() in NOTICE_DIRS for part in rel.parts[:-1]
+    return bool(
+        LICENSE_NAME_RE.search(path.name)
+        or NOTICE_WORD_RE.search(path.name)
+        or THIRD_PARTY_NOTICE_RE.fullmatch(path.stem)
+        or (suffix in DOC_NOTICE_SUFFIXES and DOC_NOTICE_STEM_RE.fullmatch(path.stem))
+        or any(part.lower() in NOTICE_DIRS for part in rel.parts[:-1])
     )
+
+
+def license_text_file(path, folder, license_file=None):
+    if license_file and path.resolve() == (folder / license_file).resolve():
+        return True
+    rel = path.relative_to(folder)
+    if rel.suffix.lower() == '.csv':
+        return False
+    if len(rel.parts) == 1:
+        return bool(
+            LICENSE_NAME_RE.search(rel.name)
+            and not THIRD_PARTY_MARKER_RE.search(rel.name)
+            and not THIRD_PARTY_NOTICE_RE.fullmatch(rel.stem)
+        )
+    if len(rel.parts) == 2 and rel.parts[0].lower() in LICENSE_DIRS:
+        return not (
+            NOTICE_WORD_RE.search(rel.name)
+            or THIRD_PARTY_MARKER_RE.search(rel.name)
+            or THIRD_PARTY_NOTICE_RE.fullmatch(rel.stem)
+            or DOC_NOTICE_STEM_RE.fullmatch(rel.stem)
+        )
+    return False
 
 
 def package_name(name, version):
@@ -454,11 +489,18 @@ def validate_review(root, metadata, review, sbom=None):
     for key in sorted(resolved_packages):
         pkg = resolved_packages[key]
         package_name(*key)
-        has_notice = bool(graph['localNotices'][key]) or pkg.get('source') is None or key in supplements
-        if key in source_only and has_notice:
-            raise ValueError(f'stale source-only notice review entry (package ships notices): {key}')
-        if not has_notice and key not in source_only:
-            raise ValueError(f'unreviewed package without notice files: {key}')
+        folder = Path(pkg['manifest_path']).parent.resolve()
+        has_local_license = any(
+            license_text_file(f, folder, pkg.get('license_file'))
+            for f in graph['localNotices'][key]
+        )
+        has_license = has_local_license or pkg.get('source') is None or key in supplements
+        if key in source_only and has_license:
+            raise ValueError(
+                f'stale source-only notice review entry (package ships license text or has supplement): {key}'
+            )
+        if not has_license and key not in source_only:
+            raise ValueError(f'unreviewed package without license text: {key}')
         if 'MPL-2.0' in pkg['license'] or key in source_only:
             checksum = graph['lockEntries'][key].get('checksum')
             if not checksum or not (pkg.get('source') or '').startswith('registry+'):
@@ -527,7 +569,7 @@ def generate(root, metadata, sbom, review, output, cargo_home):
             'source': p['source'] or 'workspace',
             'notices': notices,
         }
-        if not notices:
+        if key in source_only:
             row['noticeDisposition'] = 'source-only evidence; designated owner review required'
         if 'MPL-2.0' in p['license'] or key in source_only:
             checksum = lock_entries[key]['checksum']
