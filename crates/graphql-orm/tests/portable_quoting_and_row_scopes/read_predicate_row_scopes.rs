@@ -21,13 +21,9 @@
 //! hand-written policy SQL is read with the backend's own lexical rules.
 
 #[cfg(feature = "_mssql")]
-#[allow(dead_code)]
-#[path = "support/owned_mssql.rs"]
-mod owned_mssql;
+use super::owned_mssql;
 #[cfg(feature = "postgres")]
-#[allow(dead_code)]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 use graphql_orm::prelude::*;
 
 /// The source, in a second schema, with the same table name as the target.

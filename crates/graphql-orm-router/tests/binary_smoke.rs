@@ -1411,6 +1411,10 @@ fn executable_refuses_websocket_operations_beyond_the_document_limits() {
             format!("{{ ... on Named {{ related {inner} }} }}")
         })
     };
+    // `related` is planned for every object type and for one of them, at each level.
+    let overlapping = (0..14).fold("id".to_owned(), |inner, _| {
+        format!("related {{ {inner} }} ... on Book {{ related {{ id }} }}")
+    });
     let size = "GraphQL operation exceeds the size limit for expanded fragments";
     let fields = "GraphQL operation exceeds the configured field limit";
     let limit = "OPERATION_LIMIT_EXCEEDED";
@@ -1452,6 +1456,12 @@ fn executable_refuses_websocket_operations_beyond_the_document_limits() {
                 "{{ item {} }}",
                 related(4, &"... on Book { id } ".repeat(600))
             ),
+            size,
+            limit,
+        ),
+        (format!("{{ item {{ {overlapping} }} }}"), size, limit),
+        (
+            format!("subscription {{ itemChanged {{ {overlapping} }} }}"),
             size,
             limit,
         ),

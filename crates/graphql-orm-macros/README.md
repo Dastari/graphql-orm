@@ -10,9 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.333.4 adds the field option `#[graphql_orm(enum_text)]` for closed
+Version 0.333.5 adds the field option `#[graphql_orm(enum_text)]` for closed
 enum columns (#1588; **No action**). See
-[ORM 0.333.4](../../MIGRATION.md#03334-enum-columns-typed-in-generated-inputs-1588).
+[ORM 0.333.5](../../MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588).
+
+Version 0.333.3 aligns the proc-macro crate version with `graphql-orm` 0.333.3
+(refs #771; test-harness consolidation only, no macro code changes). See
+[ORM 0.333.3](../../MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771).
 
 Version 0.333.1 aligns the proc-macro crate version with `graphql-orm` 0.333.1
 (refs #771; test-harness consolidation only, no macro code changes). See

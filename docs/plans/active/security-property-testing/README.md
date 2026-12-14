@@ -50,7 +50,7 @@ Every acceptance-gate surface has a seeded, bounded suite in ordinary CI:
   (`crates/graphql-orm-router/src/auth.rs`, `src/agql.rs`).
 - SQL quoting: text properties for SQLite, PostgreSQL and SQL Server, and
   executed round trips on in-memory SQLite and the owned PostgreSQL and SQL
-  Server containers (`crates/graphql-orm/tests/identifier_quoting_properties.rs`).
+  Server containers (`crates/graphql-orm/tests/portable_quoting_and_row_scopes/identifier_quoting_properties.rs`).
 - Storage keys: validators against an independent contract model, plus a
   local-provider containment round trip (`crates/graphql-orm-storage/tests/storage_core/key_properties.rs`).
 - Canonical JSON: write/read, canonical identity, one spelling, fixed points

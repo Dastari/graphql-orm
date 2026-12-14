@@ -16,7 +16,7 @@ part of the rule lives in `dialect.rs`; this script writes the non-ASCII BMP
 ranges from Python's bundled Unicode 3.2.0 database
 (`unicodedata.ucd_3_2_0`). The
 `sql_server_regular_identifier_tables_match_the_server` test in
-`crates/graphql-orm/tests/identifier_quoting_properties.rs` checks every
+`crates/graphql-orm/tests/portable_quoting_and_row_scopes/identifier_quoting_properties.rs` checks every
 non-ASCII BMP character against the owned SQL Server container.
 
 Usage: python3 scripts/generate-mssql-identifier-tables.py [--check]

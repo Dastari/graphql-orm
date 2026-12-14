@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - 0.333.4
+## Unreleased - 0.333.5
 
 - **No action (#1588):** New field option `#[graphql_orm(enum_text)]` for an
   async-graphql `Enum` or `Option` of one. The column holds the GraphQL value
@@ -28,7 +28,7 @@ for historical context.
   refuses entities that use the option. Entities without it keep their SDL,
   migrations and catalogues; fields that use `json` are not changed.
 
-  [Migration](MIGRATION.md#03334-enum-columns-typed-in-generated-inputs-1588)
+  [Migration](MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588)
 
 ### Fixed
 
@@ -38,6 +38,17 @@ for historical context.
 - **No action:** A SQL Server upsert with a `String` conflict key on an entity with
   `exact_string_filters = true` no longer fails with collation error 468. The SQL
   of entities without that option is unchanged.
+
+## Unreleased - 0.333.3
+
+- **No action (#771):** Test-harness consolidation only: groups 7 SQL Server
+  owned-lane integration test binaries of `graphql-orm` into two themed
+  harnesses (`read_predicate_closure_contracts` and
+  `portable_quoting_and_row_scopes`) with identical test coverage across the
+  owned SQL Server, PostgreSQL, and default SQLite lanes and no API, macro,
+  SDL, or runtime behavior changes.
+
+  [Migration](MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771)
 
 ## Unreleased - 0.333.1
 

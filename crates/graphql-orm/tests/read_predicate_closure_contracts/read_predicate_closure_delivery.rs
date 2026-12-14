@@ -9,9 +9,7 @@
 //! the rows the SQL read admits: both apply the same rendered policy clause.
 //! SQL Server runs delivery only; it has no full-text search execution.
 #[cfg(feature = "_mssql")]
-#[allow(dead_code)]
-#[path = "support/owned_mssql.rs"]
-mod owned_mssql;
+use super::owned_mssql;
 use graphql_orm::async_graphql::{Request, Response};
 use graphql_orm::futures::{Stream, StreamExt, future::poll_fn};
 use graphql_orm::prelude::*;

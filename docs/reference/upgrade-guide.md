@@ -70,16 +70,21 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.7**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
 
-- **No action** (ORM/macros 0.333.4, #1588): New option
+- **No action** (ORM/macros 0.333.5, #1588): New option
   `#[graphql_orm(enum_text)]` stores an async-graphql enum as its GraphQL value
   names in a text column, with the enum type in generated inputs, outputs and a
   new `EnumFilter`. Existing schemas do not change. Moving a field from `json`
   needs a rewrite of its rows. Also fixes a panic when reading the metadata of a
   filterable `derived_scalar` with an `enum_type`, and SQL Server error 468 in
   upserts with an `exact_string_filters` string key.
-  [Migration](../../MIGRATION.md#03334-enum-columns-typed-in-generated-inputs-1588)
+  [Migration](../../MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588)
+- **No action** (ORM/macros 0.333.3, #771): Test-harness consolidation only;
+  groups 7 SQL Server owned-lane integration test binaries of `graphql-orm`
+  into two themed harnesses with identical test coverage and no API, SDL, or
+  runtime changes.
+  [Migration](../../MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771)
 - **Action needed** (AI 0.415.0, #1576). Apply AI schema module `0.94.0`, which
   adds one nullable column to `graphql_orm_ai_runs`, with the AI workers and hosts
   stopped. The owner's retry of a failed run is now refused (`uncertain`) when one
@@ -93,6 +98,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   into four themed harnesses with identical test coverage and no API, SDL, or
   runtime changes.
   [Migration](../../MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771)
+- **No action** (router 0.37.8) with the default `requestLimits`: the router
+  counts the cost of fragments on interfaces and unions before planning and
+  refuses an operation beyond the limit with 400 `OPERATION_LIMIT_EXCEEDED`.
+  Check your largest operations if your graph has interfaces or unions with many
+  object types, or if you raise `requestLimits.maxFields` above 1,500.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0377-to-0378-count-fragments-on-interfaces-and-unions-before-planning)
 - **No action** (router 0.37.7, #1578): `graphql-orm-router` builds
   `hive-router` with its `graphiql` feature so builds from source no longer
   need Node.js or npm and produce a smaller binary without Hive's unused
