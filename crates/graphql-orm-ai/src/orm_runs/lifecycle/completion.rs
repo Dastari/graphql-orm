@@ -52,7 +52,7 @@ impl OrmAiRunService {
     /// lease fence, so a retry after an attempt that committed but whose
     /// acknowledgement was lost finds the run already closed and is refused
     /// with `Conflict` instead of writing a second outcome.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sqlite"))]
     #[allow(
         clippy::result_large_err,
         reason = "the completion future passes the original ORM transaction failure to the fenced retry helper"
