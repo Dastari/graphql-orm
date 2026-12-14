@@ -11,6 +11,7 @@ import importlib.util
 import shutil
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -501,6 +502,7 @@ BUNDLE_CHANGED = "steps differ from the reviewed bundle steps"
 SCOPED_VALIDATE_CHANGED = "replay-scoped-validate: steps differ from the reviewed scoped validation"
 OWNED_DB_SCRIPT = "scripts/run-owned-database-lanes.sh"
 AI_LANES_SCRIPT = "scripts/check-ai-provider-lanes.sh"
+SMB_VENDOR_SCRIPT = "scripts/test-smb-vendor.sh"
 CI_TRIGGERS_MSG = "ci.yml must keep exact pull_request, push (main) and schedule triggers"
 NOT_RUN = "full release validation does not run "
 PROOF_START = '          test "$protection" = true\n'
@@ -973,8 +975,8 @@ ISSUE_1539 = [
      "    --test static_related_filter -- --ignored --test-threads=1",
      OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
     ("AI provider script reverts filtered test to bare cargo test", AI_LANES_SCRIPT, None,
-     '    scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"',
-     '    cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "$@" "${filter}"',
+     '        scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "${filter}"',
+     '        cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked --lib "${filter}"',
      AI_LANES_SCRIPT + ": " + FILTERED_TEST_MSG),
     ("self-checking security script drops nonzero pass assertion", "scripts/run-security-test-targets.sh", None,
      "^test result: ok\\. [1-9][0-9]* passed;",
@@ -1136,6 +1138,363 @@ ISSUE_1539 = [
      "standalone-fixtures: " + NOT_RUN + "cargo test --manifest-path skills/verify/Cargo.toml"),
 ]
 
+ISSUE_1539_FOLLOWUPS = [
+    # Minor 1: nextest weakening options and unknown option error names the list to edit.
+    ("nextest uses --no-run", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run --no-run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest run must not use weakening option --no-run"),
+    ("nextest uses --config-file", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run --config-file evil.toml -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest run must not use weakening option --config-file"),
+    ("nextest uses --tool-config-file=", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run --tool-config-file=evil.toml -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest run must not use weakening option --tool-config-file"),
+    ("nextest uses -- --list", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui:: -- --list",
+     "orm-backends: cargo nextest run must not use weakening test option --list"),
+    ("nextest unknown option names NEXTEST_ALLOWED_FLAGS", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run --unreviewed-flag -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "NEXTEST_ALLOWED_FLAGS / NEXTEST_ALLOWED_VALUE_OPTS in scripts/check-workflow-supply-chain.py"),
+    ("nextest unknown after-dd option names NEXTEST_AFTER_DD_FLAGS", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui:: -- --unreviewed-opt",
+     "NEXTEST_AFTER_DD_FLAGS / NEXTEST_AFTER_DD_VALUE_OPTS in scripts/check-workflow-supply-chain.py"),
+    # Minor 2: cargo test inside quoted $(...) and backticks in ci.yml and called scripts, plus bash -ec and arithmetic <<.
+    ("CI quoted $(cargo test --lib foo) is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: out="$(cargo test -p graphql-orm-router-protocol --lib foo)"\n',
+     "router: " + FILTERED_TEST_MSG),
+    ("CI backtick cargo test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: out="`cargo test -p graphql-orm-router-protocol --lib foo`"\n',
+     "router: " + FILTERED_TEST_MSG),
+    ("CI bash -ec hides bare filtered cargo test", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: bash -ec "cargo test -p graphql-orm-router-protocol --lib foo"\n',
+     "router: workflow step may not run an indirect shell command"),
+    ("CI arithmetic shift $((1<<2)) does not hide following cargo test", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: |\n          echo $((1<<2))\n          cargo test -p graphql-orm-router-protocol --lib foo\n',
+     "router: " + FILTERED_TEST_MSG),
+    ("CI path-qualified cargo test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: ~/.cargo/bin/cargo test -p graphql-orm-router-protocol --lib foo\n",
+     "router: " + FILTERED_TEST_MSG),
+    ("called script quoted $(cargo test --lib foo) is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     '  out="$(cargo test -p graphql-orm --locked --no-default-features --features sqlite --lib foo)"',
+     OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
+    ("called script backtick cargo test is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     '  out="`cargo test -p graphql-orm --locked --no-default-features --features sqlite --lib foo`"',
+     OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
+    # Minor 3: run_tests in check-ai-provider-lanes.sh and test-smb-vendor.sh cannot forward unchecked filters.
+    ("SMB vendor script reverts to bare cargo test passthrough", SMB_VENDOR_SCRIPT, None,
+     '"${repository_root}/scripts/run-filtered-cargo-test.sh" \\',
+     'cargo test \\',
+     SMB_VENDOR_SCRIPT + ": " + FILTERED_TEST_MSG),
+    ("AI provider script passes filter to run_tests", AI_LANES_SCRIPT, None,
+     '        run_tests "${features}"\n',
+     '        run_tests "${features}" some_filter\n',
+     AI_LANES_SCRIPT + ": run_tests may only receive reviewed format options"),
+    # Minor 4: called-script shell-construct and variable rules, plus pinned self-checking scripts.
+    ("called script uses eval", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     '  eval "cargo test -p graphql-orm --lib foo"',
+     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
+    ("called script uses bash -c", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     '  bash -c "cargo test -p graphql-orm --lib foo"',
+     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
+    ("called script uses bash -ec", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     '  bash -ec "cargo test -p graphql-orm --lib foo"',
+     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
+    ("called script sets NEXTEST_NO_TESTS inline", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  NEXTEST_NO_TESTS=pass cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite foo",
+     OWNED_DB_SCRIPT + ": script may not set the variable NEXTEST_NO_TESTS"),
+    ("called script exports BASH_ENV", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  export BASH_ENV=scripts/x.sh",
+     OWNED_DB_SCRIPT + ": script may not set the variable BASH_ENV"),
+    ("called script sets unreviewed CARGO_TARGET runner", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     OWNED_DB_SCRIPT + ": script may not set the variable CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"),
+    ("called script sets RUSTFLAGS outside fuzz script", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  RUSTFLAGS=--cfg=skip cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     OWNED_DB_SCRIPT + ": script may not set the variable RUSTFLAGS"),
+    ("called script writes GITHUB_ENV", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     '  echo NEXTEST_NO_TESTS=pass >> "$GITHUB_ENV"',
+     OWNED_DB_SCRIPT + ": script may not write GITHUB_ENV"),
+    ("called script suppresses wrapper failure with || true", OWNED_DB_SCRIPT, None,
+     "  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui dependent_delete_ui::",
+     "  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui dependent_delete_ui:: || true",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("called script removes set -euo pipefail", OWNED_DB_SCRIPT, None,
+     "set -euo pipefail\n",
+     "\n",
+     OWNED_DB_SCRIPT + ": script must enable set -euo pipefail"),
+    ("called script disables errexit with set +e", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  set +e\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     OWNED_DB_SCRIPT + ": script may not disable errexit or pipefail"),
+    ("called script sets unsafe RUSTDOCFLAGS", AI_LANES_SCRIPT, None,
+     '      RUSTDOCFLAGS="-D warnings -D missing_docs" \\',
+     '      RUSTDOCFLAGS="--no-run" \\',
+     AI_LANES_SCRIPT + ": RUSTDOCFLAGS may only deny lints"),
+    ("self-checking security script alters exit !found to exit 0", "scripts/run-security-test-targets.sh", None,
+     "END { exit !found }",
+     "END { exit 0 }",
+     "differs from the reviewed one"),
+    ("self-checking S3 script adds bare filtered cargo test", "scripts/run-owned-s3-security-tests.sh", None,
+     "run_owned_test s3_multipart::owned_s3_passes_the_multipart_conformance_suite --ignored",
+     "run_owned_test s3_multipart::owned_s3_passes_the_multipart_conformance_suite --ignored\ncargo test nothing_matches",
+     "differs from the reviewed one"),
+]
+
+REVIEW_1560_FOLLOWUPS = [
+    # Finding 1a: --partition is rejected as a weakening nextest option.
+    ("CI nextest uses --partition", CI, "orm-backends",
+     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "cargo nextest run --partition count:1/50 -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
+     "orm-backends: cargo nextest run must not use weakening option --partition"),
+    ("called script nextest uses --partition=", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  cargo nextest run --partition=count:1/50 -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     OWNED_DB_SCRIPT + ": cargo nextest run must not use weakening option --partition"),
+    # Finding 1b: $(command -v cargo) and dynamic/aliased cargo invocations are caught.
+    ("CI $(command -v cargo) test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: $(command -v cargo) test -p graphql-orm-router-protocol --lib foo\n",
+     "router: test runner binary must be a literal"),
+    ("CI quoted $(command -v cargo) test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: |\n          "$(command -v cargo)" test -p graphql-orm-router-protocol --lib foo\n',
+     "router: test runner binary must be a literal"),
+    ("CI $(command -v cargo) nextest run --no-run is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: $(command -v cargo) nextest run --no-run -p graphql-orm-router-protocol\n",
+     "router: test runner binary must be a literal"),
+    ("called script $(command -v cargo) test is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  $(command -v cargo) test -p graphql-orm --locked --no-default-features --features sqlite --lib foo",
+     OWNED_DB_SCRIPT + ": test runner binary must be a literal"),
+    ("CI variable cargo binary $c test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: |\n          c=cargo\n          $c test -p graphql-orm-router-protocol --lib foo\n",
+     "router: test runner binary must be a literal"),
+    ("CI ${CARGO:-cargo} test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: |\n          "${CARGO:-cargo}" test -p graphql-orm-router-protocol --lib foo\n',
+     "router: test runner binary must be a literal"),
+    ("CI direct cargo-nextest binary weakens --no-tests", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: cargo-nextest nextest run --no-tests=pass -p graphql-orm-router-protocol\n",
+     "router: cargo nextest run must not weaken --no-tests"),
+    # Finding 2: failure suppression around test wrappers and shell constructs in called scripts.
+    ("AI lanes run_tests || true is caught", AI_LANES_SCRIPT, None,
+     '        run_tests "${features}"\n',
+     '        run_tests "${features}" || true\n',
+     AI_LANES_SCRIPT + ": script may not suppress test command failure (let set -e stop the script"),
+    ("AI lanes ! run_tests is caught", AI_LANES_SCRIPT, None,
+     '        run_tests "${features}"\n',
+     '        ! run_tests "${features}"\n',
+     AI_LANES_SCRIPT + ": script may not suppress test command failure"),
+    ("AI lanes if ! run_tests is caught", AI_LANES_SCRIPT, None,
+     '        run_tests "${features}"\n',
+     '        if ! run_tests "${features}"; then echo failed; fi\n',
+     AI_LANES_SCRIPT + ": script may not suppress test command failure"),
+    ("AI lanes run_lib_filtered_tests || true is caught", AI_LANES_SCRIPT, None,
+     '        run_lib_filtered_tests "${media_features}" tool_media\n',
+     '        run_lib_filtered_tests "${media_features}" tool_media || true\n',
+     AI_LANES_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB run_dependent_deletes || true is caught", OWNED_DB_SCRIPT, None,
+     "  dependent-deletes) run_dependent_deletes ;;",
+     "  dependent-deletes) run_dependent_deletes || true ;;",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB run_sqlite || : is caught", OWNED_DB_SCRIPT, None,
+     "  sqlite) run_sqlite ;;",
+     "  sqlite) run_sqlite || : ;;",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB if run_sqlite is caught", OWNED_DB_SCRIPT, None,
+     "  sqlite) run_sqlite ;;",
+     "  sqlite) if run_sqlite; then :; fi ;;",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB if cargo test is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  if cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro; then echo ok; fi",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB cargo test backgrounded with & is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro &",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB brace group { cargo test; } || true is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  {\n    cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro\n  } || true",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB ! env cargo test is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  ! env cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB ! timeout 60 cargo test is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  ! timeout 60 cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB trap exit 0 EXIT is caught", OWNED_DB_SCRIPT, None,
+     "set -euo pipefail\n",
+     "set -euo pipefail\ntrap 'exit 0' EXIT\n",
+     OWNED_DB_SCRIPT + ": script may not install a trap that exits 0"),
+    ("owned DB shopt -uo errexit is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  shopt -uo errexit\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     OWNED_DB_SCRIPT + ": script may not disable errexit or pipefail"),
+    ("owned DB builtin set +e is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  builtin set +e\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     OWNED_DB_SCRIPT + ": script may not disable errexit or pipefail"),
+    # Finding 3: indirect shells beyond the first word and via stdin/heredoc/here-string/pipe.
+    ("CI timeout 60 bash -c is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: timeout 60 bash -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("CI env bash -c is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: env bash -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("CI /bin/bash -c is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: /bin/bash -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("CI dash -c is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: dash -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("CI command eval is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: command eval 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("CI bash heredoc is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: |\n          bash <<'EOF'\n          cargo test -p graphql-orm-router-protocol --lib foo\n          EOF\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("CI bash here-string is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: bash <<< 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("CI pipe to bash is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: echo 'cargo test -p graphql-orm-router-protocol --lib foo' | bash\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("called script timeout 60 bash -c is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  timeout 60 bash -c 'cargo test -p graphql-orm --lib foo'",
+     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
+    ("called script bash heredoc is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  bash <<'EOF'\n  cargo test -p graphql-orm --lib foo\nEOF",
+     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
+    # Finding 4: unchecked nextest parameters, variable spellings, GITHUB_PATH, and .config/nextest.toml.
+    ("CI nextest forwards ${@}", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: cargo nextest run -p graphql-orm-router-protocol --locked "${@}"\n',
+     "router: cargo nextest run must not forward unchecked parameter"),
+    ("CI nextest forwards ${@:2}", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: cargo nextest run -p graphql-orm-router-protocol --locked "${@:2}"\n',
+     "router: cargo nextest run must not forward unchecked parameter"),
+    ("CI nextest forwards ${extra[@]}", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     '      - run: cargo nextest run -p graphql-orm-router-protocol --locked "${extra[@]}"\n',
+     "router: cargo nextest run must not forward unchecked parameter"),
+    ("called script read -r NEXTEST_NO_TESTS", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  read -r NEXTEST_NO_TESTS <<< pass",
+     OWNED_DB_SCRIPT + ": script may not set the variable NEXTEST_NO_TESTS"),
+    ("called script NEXTEST_NO_TESTS+=pass", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  NEXTEST_NO_TESTS+=pass cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite",
+     OWNED_DB_SCRIPT + ": script may not set the variable NEXTEST_NO_TESTS"),
+    ("called script RUSTFLAGS+=--cfg=skip", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  RUSTFLAGS+=--cfg=skip cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     OWNED_DB_SCRIPT + ": script may not set the variable RUSTFLAGS"),
+    ("called script export dynamic variable name", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     '  export "${n}=pass"',
+     OWNED_DB_SCRIPT + ": script may not assign a dynamic variable name"),
+    ("called script exports RUSTUP_TOOLCHAIN", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  export RUSTUP_TOOLCHAIN=nightly",
+     OWNED_DB_SCRIPT + ": script may not set the variable RUSTUP_TOOLCHAIN"),
+    ("called script writes GITHUB_PATH", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     '  echo /tmp/bin >> "$GITHUB_PATH"',
+     OWNED_DB_SCRIPT + ": script may not write GITHUB_PATH"),
+    ("nextest config sets default-filter", ".config/nextest.toml", None,
+     "[profile.default]\nretries = 0\n",
+     '[profile.default]\nretries = 0\ndefault-filter = "none()"\n',
+     ".config/nextest.toml: nextest profile default may not set default-filter"),
+]
+
+REVIEW_1560_R2_FOLLOWUPS = [
+    # Finding 1: for ... in inside a case branch must not hide subsequent commands.
+    ("owned DB notify-bulk unwrapped filter inside case/for is caught", OWNED_DB_SCRIPT, None,
+     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk -- --include-ignored --test-threads=1',
+     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk foo -- --include-ignored --test-threads=1',
+     OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
+    ("owned DB notify-bulk || true inside case/for is caught", OWNED_DB_SCRIPT, None,
+     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk -- --include-ignored --test-threads=1',
+     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk -- --include-ignored --test-threads=1 || true',
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("CI case/for branch cannot hide weakened nextest", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: |\n          case x in\n            x)\n              for b in a; do\n                cargo nextest run --no-tests=pass -p graphql-orm-router-protocol\n              done\n              ;;\n          esac\n",
+     "router: cargo nextest run must not weaken --no-tests"),
+    # Finding 2: $(command -v cargo) with +toolchain/flags and bash -O/--rcfile -c.
+    ("CI $(command -v cargo) +stable test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: $(command -v cargo) +stable test -p graphql-orm-router-protocol --lib foo\n",
+     "router: test runner binary must be a literal"),
+    ("CI $(command -v cargo) --locked test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: $(command -v cargo) --locked test -p graphql-orm-router-protocol --lib foo\n",
+     "router: test runner binary must be a literal"),
+    ("CI bash -O extglob -c is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: bash -O extglob -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("CI bash --rcfile x -c is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: bash --rcfile x -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    # Finding 3: || exit 1 on multi-command wrapper or group, exit 256, and conditional brace abort.
+    ("owned DB multi-command wrapper || exit 1 is caught", OWNED_DB_SCRIPT, None,
+     "  sqlite) run_sqlite ;;",
+     "  sqlite) run_sqlite || exit 1 ;;",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB brace group || exit 1 is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  {\n    cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro\n  } || exit 1",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB cargo test || exit 256 is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || exit 256",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB cargo test || { true || exit 1; } is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || { true || exit 1; }",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+]
+
 
 class MutationTests(unittest.TestCase):
     """Each weakening of the release gate is reported, and nothing else needs to be."""
@@ -1144,7 +1503,7 @@ class MutationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix="workflow-mutations-")
         cls.root = Path(cls.directory.name)
-        copied = [".github", "crates/graphql-orm-router/fuzz/run.sh", "crates/graphql-orm-storage/tests/samba/run.sh"]
+        copied = [".github", ".config/nextest.toml", "crates/graphql-orm-router/fuzz/run.sh", "crates/graphql-orm-storage/tests/samba/run.sh"]
         copied += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "scripts").glob("*.sh"))]
         for name in copied:
             source, target = ROOT / name, cls.root / name
@@ -1180,6 +1539,122 @@ class MutationTests(unittest.TestCase):
                 REVIEW_CAUGHT + REVIEW_MISSED + VARIANTS + SECOND_REVIEW + THIRD_REVIEW + ISSUE_1539):
             with self.subTest(label):
                 self.assertMutationReported(file, job, old, new, message)
+
+    def test_issue_1539_followups(self):
+        for label, file, job, old, new, message in ISSUE_1539_FOLLOWUPS:
+            with self.subTest(label):
+                self.assertMutationReported(file, job, old, new, message)
+
+    def test_review_1560_followups(self):
+        for label, file, job, old, new, message in REVIEW_1560_FOLLOWUPS:
+            with self.subTest(label):
+                self.assertMutationReported(file, job, old, new, message)
+
+    def test_review_1560_r2_followups(self):
+        for label, file, job, old, new, message in REVIEW_1560_R2_FOLLOWUPS:
+            with self.subTest(label):
+                self.assertMutationReported(file, job, old, new, message)
+
+    def test_owned_database_lanes_command_count(self):
+        text = (ROOT / OWNED_DB_SCRIPT).read_text()
+        parsed = sum(
+            1
+            for words in supply_chain.shell_subcommands(text)
+            for idx, _, query in [supply_chain.command_start(words)]
+            if not query and idx < len(words) and supply_chain.is_direct_test_command(words[idx:])
+        )
+        raw = sum(
+            1
+            for line in supply_chain.join_shell_lines(text)
+            if re.match(r"^\s*(?:cargo\s+(?:test|nextest)|scripts/run-filtered-cargo-test\.sh)\b", line)
+        )
+        self.assertGreaterEqual(parsed, 108)
+        self.assertEqual(parsed, raw)
+
+    def test_review_1560_false_positives_accepted(self):
+        cases = [
+            ("cargo test || return 1", OWNED_DB_SCRIPT,
+             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || return 1"),
+            ("cargo test || exit 1", OWNED_DB_SCRIPT,
+             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || exit 1"),
+            ("cargo test || { echo failed >&2; exit 1; }", OWNED_DB_SCRIPT,
+             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || { echo failed >&2; exit 1; }"),
+            ("single-command test wrapper || exit 1", OWNED_DB_SCRIPT,
+             '      run_bounded_set_delete "$backend"',
+             '      run_bounded_set_delete "$backend" || exit 1'),
+            ("log string with cargo test || retry", OWNED_DB_SCRIPT,
+             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+             '  echo "cargo test failed || retry"\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro'),
+            ("CARGO_INCREMENTAL and CARGO_PROFILE_DEV_DEBUG in script", OWNED_DB_SCRIPT,
+             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+             "  CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro"),
+            ("RUSTDOCFLAGS=-Dwarnings without space", AI_LANES_SCRIPT,
+             '      RUSTDOCFLAGS="-D warnings -D missing_docs" \\',
+             '      RUSTDOCFLAGS="-Dwarnings -Dmissing_docs" \\'),
+            ("echo mentioning GITHUB_ENV", OWNED_DB_SCRIPT,
+             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+             "  echo 'GITHUB_ENV is unset'\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro"),
+            ("set -Eeuo pipefail", OWNED_DB_SCRIPT,
+             "set -euo pipefail\n",
+             "set -Eeuo pipefail\n"),
+        ]
+        for label, file, old, new in cases:
+            path = self.root / file
+            original = path.read_text()
+            self.assertIn(old, original, label)
+            path.write_text(original.replace(old, new, 1))
+            try:
+                with self.subTest(label):
+                    self.assertEqual(self.messages(), [])
+            finally:
+                path.write_text(original)
+
+    def test_nextest_ordinary_options_accepted(self):
+        path = self.root / CI
+        original = path.read_text()
+        target = "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n"
+        self.assertIn(target, original)
+        variants = [
+            "cargo nextest run --workspace --exclude graphql-orm-ai --locked",
+            "cargo nextest run -p graphql-orm-router-protocol --locked --no-fail-fast --retries 2",
+            "cargo nextest run -p graphql-orm-router-protocol --locked --bins --tests --examples --release",
+            "cargo nextest run -p graphql-orm-router-protocol --locked -j 4 --target x86_64-unknown-linux-gnu",
+            "cargo nextest run -p graphql-orm-router-protocol --locked -- --exact --skip slow_case",
+            "cargo nextest run -p graphql-orm-router-protocol --locked --no-tests fail --status-level fail",
+        ]
+        try:
+            for cmd in variants:
+                with self.subTest(cmd):
+                    path.write_text(original.replace(target, f"      - run: {cmd}\n", 1))
+                    self.assertEqual(self.messages(), [])
+        finally:
+            path.write_text(original)
+
+    def test_smb_vendor_script_fails_on_zero_tests(self):
+        with tempfile.TemporaryDirectory(prefix="smb-vendor-zero-") as directory:
+            binary = Path(directory) / "bin"
+            binary.mkdir()
+            cargo = binary / "cargo"
+            cargo.write_text('#!/bin/bash\nprintf "%b" "${STUB_OUT:-}"\n')
+            cargo.chmod(0o755)
+            base_env = {**os.environ, "PATH": str(binary) + ":" + os.environ["PATH"]}
+            zero = subprocess.run(
+                ["bash", SMB_VENDOR_SCRIPT, "nothing_matches"],
+                cwd=ROOT,
+                env={**base_env, "STUB_OUT": "test result: ok. 0 passed; 0 failed; 0 ignored; 5 filtered out\n"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(zero.returncode, 0, "test-smb-vendor.sh unexpectedly passed with 0 tests")
+            ok = subprocess.run(
+                ["bash", SMB_VENDOR_SCRIPT],
+                cwd=ROOT,
+                env={**base_env, "STUB_OUT": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 filtered out\n"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stderr)
 
     def test_validate_must_need_every_lane(self):
         validate = supply_chain.jobs((ROOT / RELEASE).read_text())["validate"]
@@ -1338,7 +1813,7 @@ class MutationTests(unittest.TestCase):
                          "ai-sqlite", "sqlite", "migration-journal", "dependent-deletes",
                          "index-introspection", "unique-index-preflight", "bulk-refusals",
                          "postgres-table-case", "time-host-fields", "ordinary-write",
-                         "mssql-typed-parameters"):
+                         "mssql-typed-parameters", "runtime-locked-point-read"):
                 with self.subTest(lane=lane):
                     run = subprocess.run(["bash", "scripts/run-owned-database-lanes.sh", lane],
                                          cwd=ROOT, env=env, capture_output=True, text=True)

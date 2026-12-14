@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.35.2
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-storage` to `{ workspace = true }` with identical resolved
+  dependencies, features, and packaged manifest requirements.
+  [Migration](MIGRATION.md#0351-to-0352-inherit-workspace-dependencies-1539)
+
 ## Unreleased - 0.35.1
 
 - **No action (#1542):** Test-only release removing fixed-time waits and tight

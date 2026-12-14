@@ -149,6 +149,12 @@ run_postgres() {
     -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,chrono \
     --test temporal_bind_compatibility -- --include-ignored --test-threads=1
+  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,chrono \
+    --test filter_spatial_and_redaction_contracts derived_scalar_filters::derived_scalar_string_and_datetext_parity \
+    -- --include-ignored --test-threads=1
+  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,chrono \
+    --test filter_spatial_and_redaction_contracts derived_scalar_filters::derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable \
+    -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql \
     --test runtime_many_to_many -- --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres \

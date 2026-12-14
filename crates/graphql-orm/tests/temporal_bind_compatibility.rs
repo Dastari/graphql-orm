@@ -4,10 +4,8 @@
     all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 
-#[cfg(any(feature = "chrono", feature = "postgres"))]
+#[cfg(feature = "chrono")]
 use chrono::DateTime;
-#[cfg(feature = "postgres")]
-use chrono::Utc;
 #[cfg(feature = "chrono")]
 use chrono::{NaiveDate, NaiveDateTime};
 use graphql_orm::graphql::filters::DateFilter;
@@ -120,14 +118,18 @@ async fn temporal_parameters_keep_the_previous_text_storage_and_comparison()
         .await?;
         let rows = Backend::fetch_rows(
             &pool,
-            "SELECT value FROM temporal_instants WHERE value = $1::timestamptz",
+            "SELECT value, value = '2026-04-09T12:34:56.125000+05:30'::timestamptz AS matches_instant FROM temporal_instants WHERE value = $1::timestamptz",
             &values[..1],
         )
         .await?;
         assert_eq!(rows.len(), 2);
-        let expected = DateTime::parse_from_rfc3339(original)?.to_utc();
         for row in rows {
-            assert_eq!(row.try_get::<DateTime<Utc>, _>("value")?, expected);
+            assert!(row.try_get::<bool, _>("matches_instant")?);
+            #[cfg(feature = "chrono")]
+            {
+                let expected = DateTime::parse_from_rfc3339(original)?.to_utc();
+                assert_eq!(row.try_get::<DateTime<chrono::Utc>, _>("value")?, expected);
+            }
         }
         pool.close().await;
         owned.cleanup()?;

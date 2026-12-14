@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.35.2 moves repeated inline manifest dependencies to workspace
+inheritance with identical resolved dependencies and packaged requirements
+(#1539; **No action**).
+
 Version 0.35.1 replaces fixed-time waits and tight fixed timeouts in
 `graphql-orm-storage` tests with paused Tokio clocks, explicit signals, and
 generous deadlines (#1542; test-only change, no API or runtime behavior change).

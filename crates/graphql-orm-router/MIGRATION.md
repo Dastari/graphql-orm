@@ -10,7 +10,7 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
-## 0.37.4 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
+## 0.37.5 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
 
 **Action needed** if your program awaits `RouterConfig::prepare` or
 `PreparedRouter::run*` on its own ntex runtime, if your clients send very large
@@ -35,7 +35,8 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    - a WebSocket upgrade that is not a `GET` with version 13 and both
      `Upgrade: websocket` and `Connection: upgrade`
 
-   A request target over the limit now gets `414`; it was `431`. Repeated header fields now each count towards the limit of 96 headers (`431`).
+   A request target over the limit now gets `414`; it was `431`. Repeated header
+   fields now each count towards the limit of 96 headers (`431`).
 
    Two kinds of request that were refused before are now accepted. Valid trailers
    after a chunked body are read and dropped: they never become headers, so an
@@ -99,6 +100,13 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    return one.
 
 Hosts that also depend on `hive-router` directly must move to `=0.3.27`.
+
+## 0.37.4 to 0.37.5: inherit workspace dependencies (#1539)
+
+**No action.** Moves repeated inline manifest dependencies to
+`{ workspace = true }` with identical resolved dependencies, features, and
+equivalent packaged manifest requirements. No API, configuration, or
+wire-format change.
 
 ## 0.37.3 to 0.37.4: router cache and panic-containment follow-ups (#1551)
 

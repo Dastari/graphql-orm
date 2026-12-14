@@ -97,7 +97,7 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   graph with unions gets a new fingerprint. Audits lose the `jsonwebtoken` 11
   and `quick-xml` 0.39 findings and gain two unmaintained notices (`backoff`,
   `instant`).
-  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0374-to-0380-hive-router-0327-and-ntex-4-1496)
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0375-to-0380-hive-router-0327-and-ntex-4-1496)
 - **No action** (ORM/macros 0.332.0, #1534) on SQLite: `restore_backup_rows` and
   `import_table_rows` now take their write lock at transaction start with
   `BEGIN IMMEDIATE` so they wait for the pool's `busy_timeout` instead of
@@ -119,6 +119,22 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   read-only transaction before returning on SQLite and PostgreSQL and closes
   the connection if rollback fails or leaves SQLx's transaction depth stuck.
   [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0451-to-0452-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534)
+- **No action** (ORM/macros 0.332.1, operation-catalog 0.24.1, storage 0.35.2,
+  backup 0.45.3, AI tool profiles 0.53.1, AI 0.411.2, AI harnesses 0.9.2,
+  router 0.37.5, #1539). Removes unconditional `sqlx/chrono` and
+  `async-graphql/chrono` enables from `graphql-orm` dev-dependencies (enabling
+  `async-graphql/chrono` under the opt-in `graphql-orm/chrono` feature instead)
+  and moves repeated inline manifest dependencies across workspace crates to
+  `{ workspace = true }` with equivalent packaged manifest requirements and no
+  other dependency or feature changes. No API, SDL, schema, or runtime behavior
+  change.
+  [ORM migration](../../MIGRATION.md#03321-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539) ·
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0351-to-0352-inherit-workspace-dependencies-1539) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0452-to-0453-inherit-workspace-dependencies-1539) ·
+  [Profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0531-inherit-workspace-dependencies-1539) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04111-to-04112-inherit-workspace-dependencies-1539) ·
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#091-to-092-inherit-workspace-dependencies-1539) ·
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0374-to-0375-inherit-workspace-dependencies-1539)
 - **No action** (router 0.37.4, #1551). Restores one WebSocket private-transport
   replacement for each failure-free period of at least 60 seconds (or
   `idleTimeoutMs`, whichever is longer), preserves safely measured

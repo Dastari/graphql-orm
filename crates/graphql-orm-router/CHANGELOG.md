@@ -71,7 +71,14 @@ supersedes: []
   - **Composition:** the composed graph now names the subgraphs of each union,
     as Hive 0.3 requires to plan fields that return one. The fingerprint of a
     graph with unions changes.
-  [Migration](MIGRATION.md#0374-to-0380-hive-router-0327-and-ntex-4-1496)
+  [Migration](MIGRATION.md#0375-to-0380-hive-router-0327-and-ntex-4-1496)
+
+## Unreleased - 0.37.5
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-router` to `{ workspace = true }` with identical resolved
+  dependencies, features, and equivalent packaged manifest requirements.
+  [Migration](MIGRATION.md#0374-to-0375-inherit-workspace-dependencies-1539)
 
 ## Unreleased - 0.37.4
 
