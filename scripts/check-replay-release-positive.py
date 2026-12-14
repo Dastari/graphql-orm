@@ -233,6 +233,9 @@ def check_publisher_split(bundle, publisher, bundle_name, validator, reference=N
         current_install = 'python3 scripts/install-reviewed-cargo-tool.py cargo-cyclonedx'
         require(current_install in built['Build approved router artifact'], 'reviewed CycloneDX installer missing')
         built['Build approved router artifact'] = built['Build approved router artifact'].replace(current_install, previous_install)
+        binary_check = '          python3 scripts/check-router-binary.py release-dist/graphql-orm-router\n'
+        require(binary_check in built['Build approved router artifact'], 'router binary content check missing')
+        built['Build approved router artifact'] = built['Build approved router artifact'].replace(binary_check, '', 1)
         for name in BUNDLE_STEPS + SHARED_STEPS:
             require(built.get(name) == original[name], f"bundle step changed: {name}")
         tag_step = check_tag_hardening(published["Create annotated release tags"], "release-dist")

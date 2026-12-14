@@ -37,6 +37,40 @@ DOC_NOTICE_SUFFIXES = frozenset({'', '.md', '.txt', '.rst'})
 LICENSE_DIRS = frozenset({'licenses', 'licences'})
 NOTICE_DIRS = frozenset({'licenses', 'licences', 'notices'})
 NON_NOTICE_SUFFIXES = frozenset({'.rs', '.c', '.h', '.toml', '.json', '.py', '.sh'})
+NON_CARGO_MANIFEST_FILES = frozenset({
+    'package.json',
+    'package-lock.json',
+    'npm-shrinkwrap.json',
+    'yarn.lock',
+    'pnpm-lock.yaml',
+    'bun.lock',
+    'bun.lockb',
+})
+BUILD_SCRIPT_FETCH_TOOLS = frozenset({
+    'npm', 'npx', 'yarn', 'pnpm', 'bun', 'corepack',
+    'pip', 'pip3', 'uv', 'poetry', 'gem', 'bundle',
+    'curl', 'wget', 'git', 'gh', 'fetch', 'aria2c',
+    'powershell', 'pwsh', 'invoke-webrequest', 'bitsadmin',
+})
+NETWORK_BUILD_DEPS = frozenset({
+    'reqwest', 'ureq', 'curl', 'minreq', 'attohttpc', 'isahc',
+    'hyper', 'surf', 'http_req', 'git2', 'gix',
+})
+COMMAND_NEW_LITERAL_RE = re.compile(r'Command::new\s*\(\s*(?:r#*)?"([^"\n]+)"')
+TOOL_STRING_LITERAL_RE = re.compile(
+    r'(?i)"(?:[^"\n]*/)?(' + '|'.join(sorted(BUILD_SCRIPT_FETCH_TOOLS)) + r')(?:\.(?:exe|cmd|bat))?"'
+)
+BUILD_SCRIPT_NETWORK_API_RE = re.compile(
+    r'\b(TcpStream::connect|reqwest::|ureq::|curl::|minreq::|attohttpc::|isahc::|git2::|gix::)'
+)
+MOD_DECL_RE = re.compile(
+    r'((?:#\s*\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;'
+)
+PATH_ATTR_RE = re.compile(r'\bpath\s*=\s*(?:r(#*)"([^"\n]*)"\1|"([^"\n]*)")')
+INCLUDE_MACRO_RE = re.compile(r'\binclude!\s*\(\s*(?:r(#*)"([^"\n]*)"\1|"([^"\n]*)")\s*\)')
+CARGO_TREE_LINE_RE = re.compile(
+    r'^([A-Za-z0-9_-]+) v([0-9A-Za-z.+_-]+)(?:\s+[^|]*)?\s*\|\s*(.*?)(?:\s+\(\*\))?$'
+)
 
 
 def sha256(data):
@@ -133,6 +167,226 @@ def collect_local_notices(folder, license_file=None):
     return validated
 
 
+def strip_rust_comments(text):
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        # Line comment: preserve newline.
+        if ch == '/' and i + 1 < n and text[i + 1] == '/':
+            out.append(' ')
+            i += 2
+            while i < n and text[i] != '\n':
+                i += 1
+            continue
+        # Nested block comment.
+        if ch == '/' and i + 1 < n and text[i + 1] == '*':
+            out.append(' ')
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if text[i] == '/' and i + 1 < n and text[i + 1] == '*':
+                    depth += 1
+                    i += 2
+                elif text[i] == '*' and i + 1 < n and text[i + 1] == '/':
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        # Raw string / byte-raw / c-raw string literals: r"...", r#"..."#, br#"..."#, cr#"..."#.
+        if ch in ('r', 'b', 'c') and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == '_')):
+            r_idx = i if ch == 'r' else (i + 1 if i + 1 < n and text[i + 1] == 'r' else -1)
+            if r_idx != -1:
+                j = r_idx + 1
+                while j < n and text[j] == '#':
+                    j += 1
+                if j < n and text[j] == '"':
+                    hashes = j - (r_idx + 1)
+                    end_delim = '"' + ('#' * hashes)
+                    end = text.find(end_delim, j + 1)
+                    if end == -1:
+                        out.append(text[i:])
+                        break
+                    end += len(end_delim)
+                    out.append(text[i:end])
+                    i = end
+                    continue
+        # Normal / byte / c string literal.
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == '\\':
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            out.append(text[i:j])
+            i = j
+            continue
+        # Char / byte-char literal (while leaving Rust lifetimes like 'a or 'static untouched).
+        if ch == "'":
+            if i + 1 < n and text[i + 1] == '\\':
+                j = i + 2
+                if j < n and text[j] == 'u' and j + 1 < n and text[j + 1] == '{':
+                    close_brace = text.find('}', j + 2)
+                    if close_brace != -1 and close_brace + 1 < n and text[close_brace + 1] == "'":
+                        out.append(text[i:close_brace + 2])
+                        i = close_brace + 2
+                        continue
+                elif j < n and text[j] == 'x' and j + 3 < n and text[j + 3] == "'":
+                    out.append(text[i:j + 4])
+                    i = j + 4
+                    continue
+                elif j + 1 < n and text[j + 1] == "'":
+                    out.append(text[i:j + 2])
+                    i = j + 2
+                    continue
+            elif i + 2 < n and text[i + 1] not in ("'", '\n', '\r') and text[i + 2] == "'":
+                out.append(text[i:i + 3])
+                i += 3
+                continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def _validate_contained_path(folder, candidate, label):
+    # Check each intermediate path component within folder for symlinks before resolving.
+    try:
+        resolved = candidate.resolve()
+    except OSError as exc:
+        raise ValueError(f'{label} cannot be resolved: {candidate}') from exc
+    if not resolved.is_relative_to(folder):
+        raise ValueError(f'{label} escapes package source: {candidate}')
+    cur = folder
+    for part in resolved.relative_to(folder).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f'{label} traverses symlink: {cur}')
+    if candidate.is_symlink():
+        raise ValueError(f'{label} is a symlink: {candidate}')
+    return resolved
+
+
+def collect_build_script_files(folder, targets):
+    files = set()
+    worklist = []
+    visited = set()
+
+    def enqueue(path, is_crate_root=False):
+        resolved = _validate_contained_path(folder, path, 'build script helper')
+        if not resolved.is_file():
+            return
+        files.add(resolved)
+        key = (resolved, is_crate_root)
+        if key not in visited:
+            visited.add(key)
+            worklist.append((resolved, is_crate_root))
+
+    for target in targets or []:
+        if 'custom-build' not in (target.get('kind') or []):
+            continue
+        src_path = Path(target['src_path'])
+        resolved = _validate_contained_path(folder, src_path, 'build script')
+        if not resolved.is_file():
+            raise ValueError(f'missing declared build script: {src_path}')
+        enqueue(resolved, is_crate_root=True)
+        scan_dir = resolved.parent if resolved.parent != folder else folder / 'build'
+        if scan_dir.is_dir():
+            if scan_dir.is_symlink():
+                raise ValueError(f'symlinked directory in build script source: {scan_dir}')
+            for dirpath, dirnames, filenames in os.walk(scan_dir, followlinks=False):
+                dp = Path(dirpath)
+                for dirname in sorted(dirnames):
+                    if (dp / dirname).is_symlink():
+                        raise ValueError(f'symlinked directory in build script source: {dp / dirname}')
+                dirnames[:] = [d for d in dirnames if d != '.git']
+                for filename in filenames:
+                    if not filename.endswith('.rs'):
+                        continue
+                    enqueue(dp / filename, is_crate_root=False)
+
+    while worklist:
+        current, is_crate_root = worklist.pop()
+        code = strip_rust_comments(current.read_text(errors='replace'))
+        base_dir = current.parent if (is_crate_root or current.name == 'mod.rs') else current.parent / current.stem
+        for match in MOD_DECL_RE.finditer(code):
+            attrs = match.group(1) or ''
+            mod_name = match.group(2)
+            path_matches = list(PATH_ATTR_RE.finditer(attrs))
+            if path_matches:
+                for pmatch in path_matches:
+                    rel_str = pmatch.group(2) if pmatch.group(2) is not None else pmatch.group(3)
+                    cand = base_dir / rel_str
+                    resolved = _validate_contained_path(folder, cand, 'build script #[path] helper')
+                    if resolved.is_file():
+                        enqueue(resolved, is_crate_root=False)
+                    elif base_dir != current.parent:
+                        alt = current.parent / rel_str
+                        alt_resolved = _validate_contained_path(folder, alt, 'build script #[path] helper')
+                        if alt_resolved.is_file():
+                            enqueue(alt_resolved, is_crate_root=False)
+            else:
+                for cand in (base_dir / f'{mod_name}.rs', base_dir / mod_name / 'mod.rs'):
+                    resolved = _validate_contained_path(folder, cand, 'build script mod helper')
+                    if resolved.is_file():
+                        enqueue(resolved, is_crate_root=False)
+        for match in INCLUDE_MACRO_RE.finditer(code):
+            rel_str = match.group(2) if match.group(2) is not None else match.group(3)
+            cand = current.parent / rel_str
+            resolved = _validate_contained_path(folder, cand, 'build script include! helper')
+            if resolved.is_file():
+                enqueue(resolved, is_crate_root=False)
+
+    return sorted(files)
+
+
+def scan_non_cargo_build_inputs(folder, pkg, build_dep_names):
+    manifests = []
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        dp = Path(dirpath)
+        for dirname in sorted(dirnames):
+            if (dp / dirname).is_symlink():
+                raise ValueError(f'symlinked directory in package source: {dp / dirname}')
+        dirnames[:] = [d for d in dirnames if d != '.git']
+        for filename in filenames:
+            if filename.lower() in NON_CARGO_MANIFEST_FILES:
+                fpath = dp / filename
+                resolved = fpath.resolve()
+                if fpath.is_symlink() or not resolved.is_relative_to(folder):
+                    raise ValueError(f'manifest escapes package source: {fpath}')
+                manifests.append(fpath.relative_to(folder).as_posix())
+    signals = set()
+    for dep_name in sorted(NETWORK_BUILD_DEPS.intersection(build_dep_names or ())):
+        signals.add(f'build-dependency: {dep_name}')
+    for script_file in collect_build_script_files(folder, pkg.get('targets')):
+        rel = script_file.relative_to(folder).as_posix()
+        code = strip_rust_comments(script_file.read_text(errors='replace'))
+        direct_tools = set()
+        for match in COMMAND_NEW_LITERAL_RE.finditer(code):
+            cmd_arg = match.group(1)
+            base = re.sub(r'\.(?:exe|cmd|bat)$', '', cmd_arg.replace('\\', '/').rsplit('/', 1)[-1].lower())
+            if base in BUILD_SCRIPT_FETCH_TOOLS:
+                direct_tools.add(base)
+                signals.add(f'{rel}: Command::new("{cmd_arg}")')
+        if 'Command::new' in code:
+            for match in TOOL_STRING_LITERAL_RE.finditer(code):
+                tool = match.group(1).lower()
+                if tool not in direct_tools:
+                    signals.add(f'{rel}: tool literal {match.group(0)} with Command::new')
+        for match in BUILD_SCRIPT_NETWORK_API_RE.finditer(code):
+            signals.add(f'{rel}: {match.group(1)}')
+    manifests.sort()
+    sorted_signals = sorted(signals)
+    if not manifests and not sorted_signals:
+        return None
+    return {'manifests': manifests, 'buildScriptSignals': sorted_signals}
+
+
 def collect_build_scripts(folder, targets):
     scripts = []
     for target in targets or []:
@@ -157,6 +411,69 @@ def load_router_metadata(root, target, features):
         cmd.extend(['--features', ','.join(f'{ROUTER_PACKAGE}/{feature}' for feature in features)])
     output = subprocess.check_output(cmd, cwd=root, text=True)
     return json.loads(output)
+
+
+def parse_cargo_tree_features(output):
+    feature_sets = {}
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = CARGO_TREE_LINE_RE.match(line)
+        if not match:
+            raise ValueError(f'unexpected cargo tree output line: {line!r}')
+        key = (match.group(1), match.group(2))
+        raw_features = match.group(3).strip()
+        feats = frozenset(f.strip() for f in raw_features.split(',') if f.strip())
+        feature_sets.setdefault(key, set()).add(feats)
+    return feature_sets
+
+
+def load_shipped_features(root, target, features):
+    cmd = [
+        'cargo', 'tree', '--locked',
+        '-p', ROUTER_PACKAGE,
+        '-e', 'normal,build',
+        '--target', target,
+        '--prefix', 'none',
+        '-f', '{p} | {f}',
+    ]
+    if features:
+        cmd.extend(['--features', ','.join(features)])
+    output = subprocess.check_output(cmd, cwd=root, text=True)
+    return parse_cargo_tree_features(output)
+
+
+def extract_source_header(folder, spec, key):
+    if not isinstance(spec, dict):
+        raise ValueError(f'invalid sourceHeaders entry for {key}: {spec!r}')
+    rel = spec.get('path')
+    start_line = spec.get('startLine')
+    end_line = spec.get('endLine')
+    expected = spec.get('sha256')
+    if not isinstance(rel, str) or not rel or rel.startswith('/') or '\\' in rel:
+        raise ValueError(f'invalid sourceHeaders path for {key}: {rel!r}')
+    if (isinstance(start_line, bool) or isinstance(end_line, bool)
+            or not isinstance(start_line, int) or not isinstance(end_line, int)
+            or start_line < 1 or end_line < start_line):
+        raise ValueError(f'invalid sourceHeaders line range for {key}: {start_line!r}-{end_line!r}')
+    if not isinstance(expected, str) or not SHA256_RE.fullmatch(expected):
+        raise ValueError(f'invalid sourceHeaders sha256 for {key}: {expected!r}')
+    candidate = folder / rel
+    resolved = _validate_contained_path(folder, candidate, f'sourceHeaders file for {key}')
+    if not resolved.is_file():
+        raise ValueError(f'missing sourceHeaders file for {key}: {rel}')
+    lines = resolved.read_text(encoding='utf-8').splitlines()
+    if end_line > len(lines):
+        raise ValueError(f'sourceHeaders line range {start_line}-{end_line} exceeds {len(lines)} lines in {key}:{rel}')
+    raw = ('\n'.join(lines[start_line - 1:end_line]) + '\n').encode('utf-8')
+    actual = sha256(raw)
+    if actual != expected:
+        raise ValueError(
+            f'sourceHeaders digest mismatch for {key} ({rel}#L{start_line}-L{end_line}): '
+            f'expected {expected}, got {actual}'
+        )
+    return raw, resolved.relative_to(folder).as_posix(), start_line, end_line
 
 
 def resolve_router_graph(root, metadata, lock, review):
@@ -210,6 +527,13 @@ def resolve_router_graph(root, metadata, lock, review):
     enabled_features = set(nodes_by_id[root_id].get('features', []))
     if not set(review['features']).issubset(enabled_features):
         raise ValueError('metadata does not enable required router features')
+    root_build_dep_names = {
+        packages_by_id[dep['pkg']]['name']
+        for dep in nodes_by_id[root_id].get('deps', [])
+        if dep['pkg'] in packages_by_id
+        and any(k.get('kind') == 'build' for k in dep.get('dep_kinds', []))
+    }
+    root_non_cargo = scan_non_cargo_build_inputs(root_folder, root_pkg, root_build_dep_names)
 
     seen = set()
     stack = [root_id]
@@ -229,15 +553,19 @@ def resolve_router_graph(root, metadata, lock, review):
     seen.remove(root_id)
 
     resolved_packages = {}
+    resolved_nodes = {}
     for pid in seen:
         pkg = packages_by_id[pid]
         key = (pkg['name'], pkg['version'])
         if key in resolved_packages:
             raise ValueError(f'ambiguous metadata package: {key}')
         resolved_packages[key] = pkg
+        resolved_nodes[key] = nodes_by_id[pid]
 
     lock_entries = {}
     local_notices = {}
+    non_cargo_findings = {}
+    resolved_features = {}
     records = []
     for key in sorted(resolved_packages):
         pkg = resolved_packages[key]
@@ -250,6 +578,17 @@ def resolve_router_graph(root, metadata, lock, review):
         folder = Path(pkg['manifest_path']).parent.resolve()
         files = collect_local_notices(folder, pkg.get('license_file'))
         local_notices[key] = files
+        node = resolved_nodes[key]
+        resolved_features[key] = set(node.get('features', []))
+        build_dep_names = {
+            packages_by_id[dep['pkg']]['name']
+            for dep in node.get('deps', [])
+            if dep['pkg'] in packages_by_id
+            and any(k.get('kind') == 'build' for k in dep.get('dep_kinds', []))
+        }
+        finding = scan_non_cargo_build_inputs(folder, pkg, build_dep_names)
+        if finding is not None:
+            non_cargo_findings[key] = finding
         checksum = lock_entry.get('checksum')
         if source is None:
             if not folder.is_relative_to(root_resolved):
@@ -305,9 +644,12 @@ def resolve_router_graph(root, metadata, lock, review):
         'rootPackage': root_pkg,
         'rootFolder': root_folder,
         'rootLocalNotices': root_local_notices,
+        'rootNonCargo': root_non_cargo,
         'rootRecord': root_record,
         'packageRecords': records,
         'packages': resolved_packages,
+        'resolvedFeatures': resolved_features,
+        'nonCargoFindings': non_cargo_findings,
         'lockEntries': lock_entries,
         'localNotices': local_notices,
         'dependenciesSha256': dependencies_sha,
@@ -331,6 +673,7 @@ def build_review_record(root, metadata, base_review):
         'features': base_review['features'],
         'supplements': base_review['supplements'],
         'sourceOnlyNoticePackages': base_review['sourceOnlyNoticePackages'],
+        'nonCargoBuildContentPackages': base_review.get('nonCargoBuildContentPackages', []),
     }
     graph = resolve_router_graph(root, metadata, lock, normalized)
     return {
@@ -343,6 +686,7 @@ def build_review_record(root, metadata, base_review):
         'resolvedPackages': graph['packageRecords'],
         'supplements': normalized['supplements'],
         'sourceOnlyNoticePackages': normalized['sourceOnlyNoticePackages'],
+        'nonCargoBuildContentPackages': normalized['nonCargoBuildContentPackages'],
     }
 
 
@@ -371,7 +715,8 @@ def format_review_json(review):
             lines.append('    ' + json.dumps(record, separators=(', ', ': '), sort_keys=True) + comma)
         lines.append('  ],')
     lines.append(f'  "supplements": {indent_block(review["supplements"])},')
-    lines.append(f'  "sourceOnlyNoticePackages": {indent_block(review["sourceOnlyNoticePackages"])}')
+    lines.append(f'  "sourceOnlyNoticePackages": {indent_block(review["sourceOnlyNoticePackages"])},')
+    lines.append(f'  "nonCargoBuildContentPackages": {indent_block(review["nonCargoBuildContentPackages"])}')
     lines.append('}')
     return '\n'.join(lines) + '\n'
 
@@ -403,7 +748,7 @@ def format_review_diff(recorded_root, recorded_packages, current_root, current_p
     return lines
 
 
-def validate_review(root, metadata, review, sbom=None):
+def validate_review(root, metadata, review, sbom=None, shipped_features=None):
     lock_bytes = (root / 'Cargo.lock').read_bytes()
     lock = tomllib.loads(lock_bytes.decode())
     graph = resolve_router_graph(root, metadata, lock, review)
@@ -443,6 +788,10 @@ def validate_review(root, metadata, review, sbom=None):
         raise ValueError(
             f'root router crate contains unreviewed local notice files (not packaged by this format): {rel}'
         )
+    if graph['rootNonCargo'] is not None:
+        raise ValueError(
+            f"root router crate contains unreviewed non-Cargo build inputs: {graph['rootNonCargo']}"
+        )
 
     if sbom is not None:
         sbom_digest = component_digest(sbom['components'])
@@ -464,8 +813,16 @@ def validate_review(root, metadata, review, sbom=None):
             raise ValueError(f'duplicate supplement review entry: {key}')
         if key not in resolved_packages:
             raise ValueError(f'stale supplement review entry: {key}')
-        notices = entry.get('notices')
-        if not notices:
+        notices = entry.get('notices', [])
+        source_headers = entry.get('sourceHeaders', [])
+        include_source = entry.get('includeSourceArchive', False)
+        if not isinstance(notices, list):
+            raise ValueError(f'supplement notices must be a list: {key}')
+        if not isinstance(source_headers, list):
+            raise ValueError(f'supplement sourceHeaders must be a list: {key}')
+        if not isinstance(include_source, bool):
+            raise ValueError(f'supplement includeSourceArchive must be a boolean: {key}')
+        if not notices and not source_headers:
             raise ValueError(f'supplement review entry has no notices: {key}')
         for extra in notices:
             url = extra.get('url', '')
@@ -474,6 +831,9 @@ def validate_review(root, metadata, review, sbom=None):
                 raise ValueError(f'notice/source URL must use HTTPS: {url}')
             if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
                 raise ValueError(f'invalid supplement notice sha256 for {key}: {digest}')
+        folder = Path(resolved_packages[key]['manifest_path']).parent.resolve()
+        for header_spec in source_headers:
+            extract_source_header(folder, header_spec, key)
         supplements[key] = entry
 
     source_only_list = review.get('sourceOnlyNoticePackages')
@@ -487,6 +847,86 @@ def validate_review(root, metadata, review, sbom=None):
         if key not in resolved_packages:
             raise ValueError(f'stale source-only notice review entry: {key}')
         source_only.add(key)
+
+    non_cargo_list = review.get('nonCargoBuildContentPackages')
+    if not isinstance(non_cargo_list, list):
+        raise ValueError('review nonCargoBuildContentPackages must be a list')
+    non_cargo_findings = graph['nonCargoFindings']
+    if shipped_features is not None:
+        root_key = (graph['rootPackage']['name'], graph['rootPackage']['version'])
+        root_fsets = shipped_features.get(root_key)
+        if not root_fsets or any(not set(review['features']).issubset(fs) for fs in root_fsets):
+            raise ValueError('shipped feature graph does not enable required router features')
+        feature_sets_by_pkg = shipped_features
+    else:
+        feature_sets_by_pkg = {k: {frozenset(v)} for k, v in graph['resolvedFeatures'].items()}
+    non_cargo_recorded = {}
+    for entry in non_cargo_list:
+        if not isinstance(entry, dict) or not entry.get('name') or not entry.get('version'):
+            raise ValueError(f'invalid nonCargoBuildContentPackages entry: {entry!r}')
+        key = (entry['name'], entry['version'])
+        if key in non_cargo_recorded:
+            raise ValueError(f'duplicate non-Cargo build-content review entry: {key}')
+        if key not in resolved_packages:
+            raise ValueError(f'stale non-Cargo build-content review entry (not in graph): {key}')
+        if key not in non_cargo_findings:
+            raise ValueError(f'stale non-Cargo build-content review entry (no detected manifests or signals): {key}')
+        disposition = entry.get('disposition')
+        if not isinstance(disposition, str) or not disposition.strip():
+            raise ValueError(f'non-Cargo build-content review entry requires a disposition: {key}')
+        recorded_manifests = entry.get('manifests')
+        recorded_signals = entry.get('buildScriptSignals')
+        if not isinstance(recorded_manifests, list) or not isinstance(recorded_signals, list):
+            raise ValueError(f'non-Cargo build-content entry must list manifests and buildScriptSignals: {key}')
+        actual = non_cargo_findings[key]
+        if sorted(recorded_manifests) != actual['manifests'] or sorted(recorded_signals) != actual['buildScriptSignals']:
+            raise ValueError(
+                f'non-Cargo build-content review entry differs from scanned package {key[0]} {key[1]}:\n'
+                f"  recorded manifests: {sorted(recorded_manifests)}\n"
+                f"  current  manifests: {actual['manifests']}\n"
+                f"  recorded buildScriptSignals: {sorted(recorded_signals)}\n"
+                f"  current  buildScriptSignals: {actual['buildScriptSignals']}"
+            )
+        req_features = entry.get('requiredFeatures', [])
+        forb_features = entry.get('forbiddenFeatures', [])
+        if not isinstance(req_features, list) or not isinstance(forb_features, list):
+            raise ValueError(f'non-Cargo build-content feature guards must be lists: {key}')
+        pkg_feature_sets = feature_sets_by_pkg.get(key)
+        if req_features:
+            if not pkg_feature_sets:
+                raise ValueError(
+                    f'non-Cargo build-content guard failed for {key[0]} {key[1]}: '
+                    f'package missing from shipped feature graph (required features: {sorted(req_features)})'
+                )
+            missing_features = sorted({
+                feat for fs in pkg_feature_sets for feat in (set(req_features) - fs)
+            })
+            if missing_features:
+                raise ValueError(
+                    f'non-Cargo build-content guard failed for {key[0]} {key[1]}: '
+                    f'required features not enabled: {missing_features}'
+                )
+        if forb_features and pkg_feature_sets:
+            present_forbidden = sorted({
+                feat for fs in pkg_feature_sets for feat in (set(forb_features) & fs)
+            })
+            if present_forbidden:
+                raise ValueError(
+                    f'non-Cargo build-content guard failed for {key[0]} {key[1]}: '
+                    f'forbidden features enabled: {present_forbidden}'
+                )
+        non_cargo_recorded[key] = entry
+
+    unrecorded_non_cargo = sorted(set(non_cargo_findings) - set(non_cargo_recorded))
+    if unrecorded_non_cargo:
+        details = ['unreviewed package(s) with non-Cargo manifests or build-script download/package-manager signals:']
+        for key in unrecorded_non_cargo:
+            finding = non_cargo_findings[key]
+            details.append(
+                f"  {key[0]} {key[1]}: manifests={finding['manifests']}, "
+                f"buildScriptSignals={finding['buildScriptSignals']}"
+            )
+        raise ValueError('\n'.join(details))
 
     for key in sorted(resolved_packages):
         pkg = resolved_packages[key]
@@ -503,7 +943,12 @@ def validate_review(root, metadata, review, sbom=None):
             )
         if not has_license and key not in source_only:
             raise ValueError(f'unreviewed package without license text: {key}')
-        if 'MPL-2.0' in pkg['license'] or key in source_only:
+        needs_source_archive = (
+            'MPL-2.0' in pkg['license']
+            or key in source_only
+            or supplements.get(key, {}).get('includeSourceArchive', False)
+        )
+        if needs_source_archive:
             checksum = graph['lockEntries'][key].get('checksum')
             if not checksum or not (pkg.get('source') or '').startswith('registry+'):
                 raise ValueError(f'no locked registry archive checksum: {key}')
@@ -528,8 +973,8 @@ def checked_download(url, expected):
     return data
 
 
-def generate(root, metadata, sbom, review, output, cargo_home):
-    validated = validate_review(root, metadata, review, sbom=sbom)
+def generate(root, metadata, sbom, review, output, cargo_home, shipped_features=None):
+    validated = validate_review(root, metadata, review, sbom=sbom, shipped_features=shipped_features)
     packages = validated['packages']
     local_notices = validated['localNotices']
     lock_entries = validated['lockEntries']
@@ -564,6 +1009,24 @@ def generate(root, metadata, sbom, review, output, cargo_home):
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(downloads[cache_key])
             notices.append({'path': str(destination.relative_to(output)), **extra})
+        for header_spec in supplements.get(key, {}).get('sourceHeaders', []):
+            raw_bytes, rel_path, start_line, end_line = extract_source_header(folder, header_spec, key)
+            origin = f'{key[0]} {key[1]}:{rel_path}#L{start_line}-L{end_line}'
+            packaged = (
+                f'Origin: {key[0]} {key[1]} ({rel_path}, lines {start_line}-{end_line})\n\n'
+            ).encode('utf-8') + raw_bytes
+            destination = output / 'notices' / label / ('HEADER-' + header_spec['sha256'] + '.txt')
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(packaged)
+            notices.append({
+                'path': str(destination.relative_to(output)),
+                'origin': origin,
+                'sourcePath': rel_path,
+                'startLine': start_line,
+                'endLine': end_line,
+                'sourceSha256': header_spec['sha256'],
+                'sha256': sha256(packaged),
+            })
         row = {
             'name': key[0],
             'version': key[1],
@@ -573,7 +1036,12 @@ def generate(root, metadata, sbom, review, output, cargo_home):
         }
         if key in source_only:
             row['noticeDisposition'] = 'source-only evidence; designated owner review required'
-        if 'MPL-2.0' in p['license'] or key in source_only:
+        needs_source_archive = (
+            'MPL-2.0' in p['license']
+            or key in source_only
+            or supplements.get(key, {}).get('includeSourceArchive', False)
+        )
+        if needs_source_archive:
             checksum = lock_entries[key]['checksum']
             filename = label + '.crate'
             data = None
@@ -602,9 +1070,11 @@ def generate(root, metadata, sbom, review, output, cargo_home):
     (output / 'README.txt').write_text(
         'Router third-party notice and source evidence\n\n'
         'The inventory retains upstream license declarations, including legacy slash expressions.\n'
-        'The notices directory includes packaged, nested/native and reviewed upstream notice files.\n'
+        'The notices directory includes packaged, nested/native, reviewed upstream, and extracted\n'
+        'source-header notice files.\n'
         'The sources directory includes exact Cargo.lock-checksummed published archives for MPL\n'
-        'components and reviewed packages whose standalone notice files were unavailable.\n'
+        'components (including reviewed crates embedding MPL data) and reviewed packages whose\n'
+        'standalone notice files were unavailable.\n'
         'MPL source archives also retain embedded notices, including the Cynic lexer MIT notice.\n'
         'The toolchain directory retains the matching Rust standard-library copyright notices.\n'
         'Source-only notice dispositions require the designated release owner review recorded\n'
@@ -648,7 +1118,8 @@ def main():
             else load_router_metadata(args.root, review['target'], review['features'])
         )
         sbom = json.loads(args.sbom.read_text()) if args.sbom else None
-        validated = validate_review(args.root, metadata, review, sbom=sbom)
+        shipped_features = load_shipped_features(args.root, review['target'], review['features'])
+        validated = validate_review(args.root, metadata, review, sbom=sbom, shipped_features=shipped_features)
         print(
             f"Verified router notice review for {len(validated['packages'])} router dependency components "
             f"(target={review['target']}, features={','.join(review['features'])})"
@@ -664,8 +1135,9 @@ def main():
             else load_router_metadata(args.root, review['target'], review['features'])
         )
         sbom = json.loads(args.sbom.read_text()) if args.sbom else None
+        shipped_features = load_shipped_features(args.root, review['target'], review['features'])
         updated = build_review_record(args.root, metadata, review)
-        validate_review(args.root, metadata, updated, sbom=sbom)
+        validate_review(args.root, metadata, updated, sbom=sbom, shipped_features=shipped_features)
         diff_lines = (
             format_review_diff(
                 review['resolvedRoot'], review['resolvedPackages'],
@@ -693,6 +1165,7 @@ def main():
     if missing:
         parser.error('generation mode requires ' + ', '.join(missing))
 
+    shipped_features = load_shipped_features(args.root, review['target'], review['features'])
     result = generate(
         args.root,
         json.loads(args.metadata.read_text()),
@@ -700,6 +1173,7 @@ def main():
         review,
         args.output,
         Path(os.environ.get('CARGO_HOME', str(Path.home() / '.cargo'))),
+        shipped_features=shipped_features,
     )
     version = subprocess.check_output([str(args.rust_sysroot / 'bin/rustc'), '--version', '--verbose'], text=True)
     result['rustToolchain'] = collect_rust_notices(args.rust_sysroot, args.output, version)
