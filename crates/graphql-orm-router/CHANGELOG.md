@@ -3,12 +3,30 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.37.7
+
+- **No action (#1578).** Builds `hive-router` with its `graphiql` feature so
+  compiling `graphql-orm-router` from source no longer invokes `npm`, no longer
+  requires Node.js or npm, and leaves Hive's unused Laboratory page and bundled
+  Monaco assets out of the binary. No API, configuration, or wire-format
+  change.
+  - Builds from source require only Rust and Cargo, and the compiled binary is
+    about 20.6 MiB smaller.
+  - The router keeps `"laboratory": {"enabled": false}` and serves neither
+    Laboratory nor GraphiQL; end-to-end tests verify browser-like HTML `GET`
+    requests to `/graphql` and `/` against the router executable.
+  - Adds `scripts/check-router-binary.py` to the release workflow's router
+    artifact step and extends `scripts/generate-router-notices.py` /
+    `config/router-notice-review.v1.json` to flag dependency packages with
+    non-Cargo manifests or build-script package-manager/downloader signals.
+  [Migration](MIGRATION.md#0376-to-0377-build-without-hive-laboratory-or-npm-1578)
 
 ## Unreleased - 0.37.6
 

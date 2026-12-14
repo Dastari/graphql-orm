@@ -37,6 +37,38 @@ DOC_NOTICE_SUFFIXES = frozenset({'', '.md', '.txt', '.rst'})
 LICENSE_DIRS = frozenset({'licenses', 'licences'})
 NOTICE_DIRS = frozenset({'licenses', 'licences', 'notices'})
 NON_NOTICE_SUFFIXES = frozenset({'.rs', '.c', '.h', '.toml', '.json', '.py', '.sh'})
+NON_CARGO_MANIFEST_FILES = frozenset({
+    'package.json',
+    'package-lock.json',
+    'npm-shrinkwrap.json',
+    'yarn.lock',
+    'pnpm-lock.yaml',
+    'bun.lock',
+    'bun.lockb',
+})
+BUILD_SCRIPT_FETCH_TOOLS = frozenset({
+    'npm', 'npx', 'yarn', 'pnpm', 'bun', 'corepack',
+    'pip', 'pip3', 'uv', 'poetry', 'gem', 'bundle',
+    'curl', 'wget', 'git', 'gh', 'fetch', 'aria2c',
+    'powershell', 'pwsh', 'invoke-webrequest', 'bitsadmin',
+})
+NETWORK_BUILD_DEPS = frozenset({
+    'reqwest', 'ureq', 'curl', 'minreq', 'attohttpc', 'isahc',
+    'hyper', 'surf', 'http_req', 'git2', 'gix',
+})
+RUST_TOKEN_RE = re.compile(
+    r'r(#*)"[\s\S]*?"\1'
+    r'|"(?:\\.|[^"\\])*"'
+    r'|//[^\n]*'
+    r'|/\*(?:[^*]|\*(?!/))*\*/'
+)
+COMMAND_NEW_LITERAL_RE = re.compile(r'Command::new\s*\(\s*(?:r#*)?"([^"\n]+)"')
+TOOL_STRING_LITERAL_RE = re.compile(
+    r'(?i)"(?:[^"\n]*/)?(' + '|'.join(sorted(BUILD_SCRIPT_FETCH_TOOLS)) + r')(?:\.(?:exe|cmd|bat))?"'
+)
+BUILD_SCRIPT_NETWORK_API_RE = re.compile(
+    r'\b(TcpStream::connect|reqwest::|ureq::|curl::|minreq::|attohttpc::|isahc::|git2::|gix::)'
+)
 
 
 def sha256(data):
@@ -133,6 +165,88 @@ def collect_local_notices(folder, license_file=None):
     return validated
 
 
+def strip_rust_comments(text):
+    def replace(match):
+        token = match.group(0)
+        if token.startswith('//') or token.startswith('/*'):
+            return ' '
+        return token
+    return RUST_TOKEN_RE.sub(replace, text)
+
+
+def collect_build_script_files(folder, targets):
+    files = set()
+    for target in targets or []:
+        if 'custom-build' not in (target.get('kind') or []):
+            continue
+        src_path = Path(target['src_path'])
+        resolved = src_path.resolve()
+        if src_path.is_symlink() or not resolved.is_relative_to(folder):
+            raise ValueError(f'build script escapes package source: {src_path}')
+        if not resolved.is_file():
+            raise ValueError(f'missing declared build script: {src_path}')
+        files.add(resolved)
+        scan_dir = resolved.parent if resolved.parent != folder else folder / 'build'
+        if scan_dir.is_dir():
+            for dirpath, dirnames, filenames in os.walk(scan_dir, followlinks=False):
+                dp = Path(dirpath)
+                for dirname in sorted(dirnames):
+                    if (dp / dirname).is_symlink():
+                        raise ValueError(f'symlinked directory in build script source: {dp / dirname}')
+                dirnames[:] = [d for d in dirnames if d != '.git']
+                for filename in filenames:
+                    if not filename.endswith('.rs'):
+                        continue
+                    fpath = dp / filename
+                    fresolved = fpath.resolve()
+                    if fpath.is_symlink() or not fresolved.is_relative_to(folder):
+                        raise ValueError(f'build script helper escapes package source: {fpath}')
+                    files.add(fresolved)
+    return sorted(files)
+
+
+def scan_non_cargo_build_inputs(folder, pkg, build_dep_names):
+    manifests = []
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        dp = Path(dirpath)
+        for dirname in sorted(dirnames):
+            if (dp / dirname).is_symlink():
+                raise ValueError(f'symlinked directory in package source: {dp / dirname}')
+        dirnames[:] = [d for d in dirnames if d != '.git']
+        for filename in filenames:
+            if filename.lower() in NON_CARGO_MANIFEST_FILES:
+                fpath = dp / filename
+                resolved = fpath.resolve()
+                if fpath.is_symlink() or not resolved.is_relative_to(folder):
+                    raise ValueError(f'manifest escapes package source: {fpath}')
+                manifests.append(fpath.relative_to(folder).as_posix())
+    signals = set()
+    for dep_name in sorted(NETWORK_BUILD_DEPS.intersection(build_dep_names or ())):
+        signals.add(f'build-dependency: {dep_name}')
+    for script_file in collect_build_script_files(folder, pkg.get('targets')):
+        rel = script_file.relative_to(folder).as_posix()
+        code = strip_rust_comments(script_file.read_text(errors='replace'))
+        direct_tools = set()
+        for match in COMMAND_NEW_LITERAL_RE.finditer(code):
+            cmd_arg = match.group(1)
+            base = re.sub(r'\.(?:exe|cmd|bat)$', '', cmd_arg.replace('\\', '/').rsplit('/', 1)[-1].lower())
+            if base in BUILD_SCRIPT_FETCH_TOOLS:
+                direct_tools.add(base)
+                signals.add(f'{rel}: Command::new("{cmd_arg}")')
+        if 'Command::new' in code:
+            for match in TOOL_STRING_LITERAL_RE.finditer(code):
+                tool = match.group(1).lower()
+                if tool not in direct_tools:
+                    signals.add(f'{rel}: tool literal {match.group(0)} with Command::new')
+        for match in BUILD_SCRIPT_NETWORK_API_RE.finditer(code):
+            signals.add(f'{rel}: {match.group(1)}')
+    manifests.sort()
+    sorted_signals = sorted(signals)
+    if not manifests and not sorted_signals:
+        return None
+    return {'manifests': manifests, 'buildScriptSignals': sorted_signals}
+
+
 def collect_build_scripts(folder, targets):
     scripts = []
     for target in targets or []:
@@ -210,6 +324,13 @@ def resolve_router_graph(root, metadata, lock, review):
     enabled_features = set(nodes_by_id[root_id].get('features', []))
     if not set(review['features']).issubset(enabled_features):
         raise ValueError('metadata does not enable required router features')
+    root_build_dep_names = {
+        packages_by_id[dep['pkg']]['name']
+        for dep in nodes_by_id[root_id].get('deps', [])
+        if dep['pkg'] in packages_by_id
+        and any(k.get('kind') == 'build' for k in dep.get('dep_kinds', []))
+    }
+    root_non_cargo = scan_non_cargo_build_inputs(root_folder, root_pkg, root_build_dep_names)
 
     seen = set()
     stack = [root_id]
@@ -229,15 +350,19 @@ def resolve_router_graph(root, metadata, lock, review):
     seen.remove(root_id)
 
     resolved_packages = {}
+    resolved_nodes = {}
     for pid in seen:
         pkg = packages_by_id[pid]
         key = (pkg['name'], pkg['version'])
         if key in resolved_packages:
             raise ValueError(f'ambiguous metadata package: {key}')
         resolved_packages[key] = pkg
+        resolved_nodes[key] = nodes_by_id[pid]
 
     lock_entries = {}
     local_notices = {}
+    non_cargo_findings = {}
+    resolved_features = {}
     records = []
     for key in sorted(resolved_packages):
         pkg = resolved_packages[key]
@@ -250,6 +375,17 @@ def resolve_router_graph(root, metadata, lock, review):
         folder = Path(pkg['manifest_path']).parent.resolve()
         files = collect_local_notices(folder, pkg.get('license_file'))
         local_notices[key] = files
+        node = resolved_nodes[key]
+        resolved_features[key] = set(node.get('features', []))
+        build_dep_names = {
+            packages_by_id[dep['pkg']]['name']
+            for dep in node.get('deps', [])
+            if dep['pkg'] in packages_by_id
+            and any(k.get('kind') == 'build' for k in dep.get('dep_kinds', []))
+        }
+        finding = scan_non_cargo_build_inputs(folder, pkg, build_dep_names)
+        if finding is not None:
+            non_cargo_findings[key] = finding
         checksum = lock_entry.get('checksum')
         if source is None:
             if not folder.is_relative_to(root_resolved):
@@ -305,9 +441,12 @@ def resolve_router_graph(root, metadata, lock, review):
         'rootPackage': root_pkg,
         'rootFolder': root_folder,
         'rootLocalNotices': root_local_notices,
+        'rootNonCargo': root_non_cargo,
         'rootRecord': root_record,
         'packageRecords': records,
         'packages': resolved_packages,
+        'resolvedFeatures': resolved_features,
+        'nonCargoFindings': non_cargo_findings,
         'lockEntries': lock_entries,
         'localNotices': local_notices,
         'dependenciesSha256': dependencies_sha,
@@ -331,6 +470,7 @@ def build_review_record(root, metadata, base_review):
         'features': base_review['features'],
         'supplements': base_review['supplements'],
         'sourceOnlyNoticePackages': base_review['sourceOnlyNoticePackages'],
+        'nonCargoBuildContentPackages': base_review.get('nonCargoBuildContentPackages', []),
     }
     graph = resolve_router_graph(root, metadata, lock, normalized)
     return {
@@ -343,6 +483,7 @@ def build_review_record(root, metadata, base_review):
         'resolvedPackages': graph['packageRecords'],
         'supplements': normalized['supplements'],
         'sourceOnlyNoticePackages': normalized['sourceOnlyNoticePackages'],
+        'nonCargoBuildContentPackages': normalized['nonCargoBuildContentPackages'],
     }
 
 
@@ -371,7 +512,8 @@ def format_review_json(review):
             lines.append('    ' + json.dumps(record, separators=(', ', ': '), sort_keys=True) + comma)
         lines.append('  ],')
     lines.append(f'  "supplements": {indent_block(review["supplements"])},')
-    lines.append(f'  "sourceOnlyNoticePackages": {indent_block(review["sourceOnlyNoticePackages"])}')
+    lines.append(f'  "sourceOnlyNoticePackages": {indent_block(review["sourceOnlyNoticePackages"])},')
+    lines.append(f'  "nonCargoBuildContentPackages": {indent_block(review["nonCargoBuildContentPackages"])}')
     lines.append('}')
     return '\n'.join(lines) + '\n'
 
@@ -443,6 +585,10 @@ def validate_review(root, metadata, review, sbom=None):
         raise ValueError(
             f'root router crate contains unreviewed local notice files (not packaged by this format): {rel}'
         )
+    if graph['rootNonCargo'] is not None:
+        raise ValueError(
+            f"root router crate contains unreviewed non-Cargo build inputs: {graph['rootNonCargo']}"
+        )
 
     if sbom is not None:
         sbom_digest = component_digest(sbom['components'])
@@ -487,6 +633,68 @@ def validate_review(root, metadata, review, sbom=None):
         if key not in resolved_packages:
             raise ValueError(f'stale source-only notice review entry: {key}')
         source_only.add(key)
+
+    non_cargo_list = review.get('nonCargoBuildContentPackages')
+    if not isinstance(non_cargo_list, list):
+        raise ValueError('review nonCargoBuildContentPackages must be a list')
+    non_cargo_findings = graph['nonCargoFindings']
+    resolved_features = graph['resolvedFeatures']
+    non_cargo_recorded = {}
+    for entry in non_cargo_list:
+        if not isinstance(entry, dict) or not entry.get('name') or not entry.get('version'):
+            raise ValueError(f'invalid nonCargoBuildContentPackages entry: {entry!r}')
+        key = (entry['name'], entry['version'])
+        if key in non_cargo_recorded:
+            raise ValueError(f'duplicate non-Cargo build-content review entry: {key}')
+        if key not in resolved_packages:
+            raise ValueError(f'stale non-Cargo build-content review entry (not in graph): {key}')
+        if key not in non_cargo_findings:
+            raise ValueError(f'stale non-Cargo build-content review entry (no detected manifests or signals): {key}')
+        disposition = entry.get('disposition')
+        if not isinstance(disposition, str) or not disposition.strip():
+            raise ValueError(f'non-Cargo build-content review entry requires a disposition: {key}')
+        recorded_manifests = entry.get('manifests')
+        recorded_signals = entry.get('buildScriptSignals')
+        if not isinstance(recorded_manifests, list) or not isinstance(recorded_signals, list):
+            raise ValueError(f'non-Cargo build-content entry must list manifests and buildScriptSignals: {key}')
+        actual = non_cargo_findings[key]
+        if sorted(recorded_manifests) != actual['manifests'] or sorted(recorded_signals) != actual['buildScriptSignals']:
+            raise ValueError(
+                f'non-Cargo build-content review entry differs from scanned package {key[0]} {key[1]}:\n'
+                f"  recorded manifests: {sorted(recorded_manifests)}\n"
+                f"  current  manifests: {actual['manifests']}\n"
+                f"  recorded buildScriptSignals: {sorted(recorded_signals)}\n"
+                f"  current  buildScriptSignals: {actual['buildScriptSignals']}"
+            )
+        req_features = entry.get('requiredFeatures', [])
+        forb_features = entry.get('forbiddenFeatures', [])
+        if not isinstance(req_features, list) or not isinstance(forb_features, list):
+            raise ValueError(f'non-Cargo build-content feature guards must be lists: {key}')
+        pkg_features = resolved_features[key]
+        missing_features = sorted(set(req_features) - pkg_features)
+        if missing_features:
+            raise ValueError(
+                f'non-Cargo build-content guard failed for {key[0]} {key[1]}: '
+                f'required features not enabled: {missing_features}'
+            )
+        present_forbidden = sorted(set(forb_features) & pkg_features)
+        if present_forbidden:
+            raise ValueError(
+                f'non-Cargo build-content guard failed for {key[0]} {key[1]}: '
+                f'forbidden features enabled: {present_forbidden}'
+            )
+        non_cargo_recorded[key] = entry
+
+    unrecorded_non_cargo = sorted(set(non_cargo_findings) - set(non_cargo_recorded))
+    if unrecorded_non_cargo:
+        details = ['unreviewed package(s) with non-Cargo manifests or build-script download/package-manager signals:']
+        for key in unrecorded_non_cargo:
+            finding = non_cargo_findings[key]
+            details.append(
+                f"  {key[0]} {key[1]}: manifests={finding['manifests']}, "
+                f"buildScriptSignals={finding['buildScriptSignals']}"
+            )
+        raise ValueError('\n'.join(details))
 
     for key in sorted(resolved_packages):
         pkg = resolved_packages[key]

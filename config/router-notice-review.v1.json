@@ -1380,5 +1380,55 @@
       "name": "seahash",
       "version": "4.1.0"
     }
+  ],
+  "nonCargoBuildContentPackages": [
+    {
+      "name": "hive-router",
+      "version": "0.2.19",
+      "manifests": [
+        "package-lock.json",
+        "package.json"
+      ],
+      "buildScriptSignals": [
+        "build.rs: Command::new(\"npm\")"
+      ],
+      "requiredFeatures": [
+        "graphiql"
+      ],
+      "disposition": "graphql-orm-router enables hive-router/graphiql, so build.rs returns before running npm or embedding Laboratory assets; scripts/check-router-binary.py also checks the built release binary."
+    },
+    {
+      "name": "ua-parser",
+      "version": "0.2.2",
+      "manifests": [
+        "uap-core/package.json"
+      ],
+      "buildScriptSignals": [],
+      "disposition": "No build script; uap-core/package.json is upstream test metadata for the bundled uap-core regex dataset, whose Apache-2.0 uap-core/LICENSE is collected."
+    },
+    {
+      "name": "vrl",
+      "version": "0.33.1",
+      "manifests": [
+        "scripts/npm-tools/package-lock.json",
+        "scripts/npm-tools/package.json"
+      ],
+      "buildScriptSignals": [],
+      "disposition": "scripts/npm-tools contains upstream CI tooling manifests unused by vrl build.rs, which only processes local grok patterns, user_agent_regexes.yaml, and lalrpop grammars."
+    },
+    {
+      "name": "woothee",
+      "version": "0.13.0",
+      "manifests": [
+        "benches/uap-core/package.json"
+      ],
+      "buildScriptSignals": [
+        "build.rs: Command::new(\"git\")"
+      ],
+      "forbiddenFeatures": [
+        "generate"
+      ],
+      "disposition": "benches/uap-core/package.json is a benchmark fixture unused by library builds; build.rs only invokes git clone under the disabled generate feature."
+    }
   ]
 }

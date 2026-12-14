@@ -79,6 +79,7 @@ jobs:
           python3 scripts/check-replay-release-positive.py
           python3 scripts/check-ci-orm-split.py
           python3 scripts/check-ci-schedule.py
+          python3 scripts/test-router-binary.py
           python3 scripts/test-router-notices.py
           python3 scripts/generate-router-notices.py --check
           python3 scripts/check-workflow-supply-chain.py

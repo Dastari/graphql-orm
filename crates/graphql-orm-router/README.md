@@ -3,12 +3,19 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.37.7 enables `hive-router`'s `graphiql` feature so building the
+router from source no longer runs `npm`, no longer requires Node.js or npm, and
+leaves Hive's unused Laboratory page and bundled Monaco assets out of the
+binary (#1578; **No action**). The router still configures
+`"laboratory": {"enabled": false}` and serves neither Laboratory nor GraphiQL.
+See [MIGRATION.md](MIGRATION.md#0376-to-0377-build-without-hive-laboratory-or-npm-1578).
 
 Version 0.37.6 loads the role-scope catalogue at start, so users whose
 permissions come only from authorization roles are served from the first request.
@@ -428,20 +435,19 @@ then validate the full graph with `--check` before deploying the new pin.
 
 ## Build prerequisites
 
-The pinned Hive Router 0.2.19 dependency generates Laboratory HTML during its
-default build. In a fresh Cargo output directory it runs
-`npm install --include=dev` using its supplied `package.json` and
-`package-lock.json`, then embeds the prebuilt Laboratory assets. Node.js and npm
-must be available to the build; Hive declares npm 11.16.0 in `packageManager`.
+`graphql-orm-router` enables `hive-router`'s `graphiql` feature on pinned Hive
+Router 0.2.19. With that feature enabled, `hive-router`'s build script returns
+early without running `npm` or generating the Laboratory HTML bundle, so
+building from source requires only the Rust toolchain and Cargo (no Node.js or
+npm) and produces a smaller binary.
 
-Cargo's offline mode does not constrain npm network access or lifecycle scripts.
-For controlled offline builds, prepare the locked npm dependencies in the cache,
-configure npm itself for offline operation with scripts, audit and update checks
-disabled, and verify that its lockfile remains unchanged. The upstream install
-command alone does not enforce those restrictions.
-
-Hive's separate `graphiql` feature selects static GraphiQL instead, skipping
-Laboratory generation and ignoring Laboratory seed configuration.
+The router's generated Hive configuration still sets
+`"laboratory": {"enabled": false}`, so browser `GET` requests to `/graphql` or
+`/` receive neither Laboratory nor GraphiQL. Hive still compiles in its small
+static GraphiQL HTML template (`static/graphiql.html`, covered by
+`hive-router`'s MIT notice), which is never served. Release builds also run
+`python3 scripts/check-router-binary.py` to confirm the binary contains no
+Laboratory or Monaco bundle content.
 
 The in-tree federation wire tests forward spawned router-child stderr to the
 test runner, preserving startup diagnostics when a child exits early.

@@ -143,6 +143,7 @@ class RouterNoticeTests(unittest.TestCase):
             'features': ['auth-agql'],
             'supplements': [],
             'sourceOnlyNoticePackages': [],
+            'nonCargoBuildContentPackages': [],
         }
         return notices.build_review_record(self.root, self.metadata, base)
 
@@ -970,6 +971,7 @@ class RouterNoticeTests(unittest.TestCase):
             'features': ['auth-agql'],
             'supplements': supplements,
             'sourceOnlyNoticePackages': source_only,
+            'nonCargoBuildContentPackages': [],
         }
         initial_review = notices.build_review_record(self.root, self.metadata, base)
         review_path = self.root / 'review.json'
@@ -1038,6 +1040,110 @@ class RouterNoticeTests(unittest.TestCase):
         with patch('sys.argv', argv_refresh), self.assertRaisesRegex(ValueError, 'root router crate contains unreviewed local notice files'):
             notices.main()
         self.assertEqual(review_path.read_bytes(), valid_bytes)
+
+    # #1578 regressions: non-Cargo manifests and build-script download/package-manager detection.
+    def test_rejects_unrecorded_npm_manifest_and_accepts_reviewed_disposition(self):
+        (self.crate / 'package.json').write_text('{"name":"fixture"}\n')
+        (self.crate / 'package-lock.json').write_text('{"lockfileVersion":3}\n')
+        with self.assertRaisesRegex(ValueError, r'(?s)unreviewed package\(s\) with non-Cargo.*fixture 1\.0\.0.*package-lock\.json.*package\.json'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+        # Missing or non-list field is rejected.
+        missing_field = json.loads(json.dumps(self.review))
+        del missing_field['nonCargoBuildContentPackages']
+        with self.assertRaisesRegex(ValueError, 'nonCargoBuildContentPackages must be a list'):
+            notices.validate_review(self.root, self.metadata, missing_field)
+
+        # Recording matching manifests with a disposition passes validation.
+        self.review['nonCargoBuildContentPackages'] = [{
+            'name': 'fixture',
+            'version': '1.0.0',
+            'manifests': ['package-lock.json', 'package.json'],
+            'buildScriptSignals': [],
+            'disposition': 'Upstream CI manifests unused by build.',
+        }]
+        notices.validate_review(self.root, self.metadata, self.review)
+
+        # Adding another manifest invalidates the recorded entry.
+        (self.crate / 'sub').mkdir()
+        (self.crate / 'sub/yarn.lock').write_text('# yarn\n')
+        with self.assertRaisesRegex(ValueError, r'(?s)differs from scanned package fixture 1\.0\.0.*sub/yarn\.lock'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        (self.crate / 'sub/yarn.lock').unlink()
+
+        # Blank disposition or stale entries are rejected.
+        self.review['nonCargoBuildContentPackages'][0]['disposition'] = '   '
+        with self.assertRaisesRegex(ValueError, 'requires a disposition'):
+            notices.validate_review(self.root, self.metadata, self.review)
+        self.review['nonCargoBuildContentPackages'][0]['disposition'] = 'Reviewed.'
+        (self.crate / 'package.json').unlink()
+        (self.crate / 'package-lock.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'no detected manifests or signals'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_detects_build_script_package_manager_downloader_and_feature_guards(self):
+        build_rs = self.crate / 'build.rs'
+        # Comment-only mentions must not trigger false positives.
+        build_rs.write_text('// Never runs npm install or curl https://example.invalid\nfn main() {}\n')
+        self.metadata['packages'][1]['targets'] = [{
+            'kind': ['custom-build'],
+            'name': 'build-script-build',
+            'src_path': str(build_rs),
+        }]
+        notices.validate_review(self.root, self.metadata, self.review)
+
+        # Real Command::new("npm") triggers detection.
+        build_rs.write_text('use std::process::Command;\nfn main() { let _ = Command::new("npm").arg("install"); }\n')
+        with self.assertRaisesRegex(ValueError, r'(?s)unreviewed package\(s\) with non-Cargo.*fixture 1\.0\.0.*build\.rs: Command::new\("npm"\)'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+        # Feature guards enforce requiredFeatures and forbiddenFeatures.
+        self.review['nonCargoBuildContentPackages'] = [{
+            'name': 'fixture',
+            'version': '1.0.0',
+            'manifests': [],
+            'buildScriptSignals': ['build.rs: Command::new("npm")'],
+            'requiredFeatures': ['skip-npm'],
+            'forbiddenFeatures': ['generate'],
+            'disposition': 'skip-npm returns early before invoking npm.',
+        }]
+        with self.assertRaisesRegex(ValueError, "required features not enabled: \\['skip-npm'\\]"):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+        self.metadata['resolve']['nodes'][1]['features'] = ['skip-npm', 'generate']
+        with self.assertRaisesRegex(ValueError, "forbidden features enabled: \\['generate'\\]"):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+        self.metadata['resolve']['nodes'][1]['features'] = ['skip-npm']
+        notices.validate_review(self.root, self.metadata, self.review)
+
+        # Helper file under build/ and network API calls are also scanned.
+        helper_dir = self.crate / 'build'
+        helper_dir.mkdir()
+        (helper_dir / 'fetch.rs').write_text('pub fn f() { let _ = std::net::TcpStream::connect("127.0.0.1:80"); }\n')
+        with self.assertRaisesRegex(ValueError, r'(?s)differs from scanned package fixture 1\.0\.0.*build/fetch\.rs: TcpStream::connect'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+    def test_detects_network_build_dependency_and_root_crate_non_cargo_inputs(self):
+        _, net_sha, _ = self.add_registry_dep(
+            'reqwest', '0.13.0', parent_node_index=1, dep_kinds=[{'kind': 'build', 'target': None}]
+        )
+        self.write_lock(
+            extra=(
+                '[[package]]\nname = "reqwest"\nversion = "0.13.0"\n'
+                f'source = "{self.registry_source}"\nchecksum = "{net_sha}"\n'
+            )
+        )
+        self.review = self.make_review()
+        with self.assertRaisesRegex(ValueError, r'(?s)unreviewed package\(s\) with non-Cargo.*fixture 1\.0\.0.*build-dependency: reqwest'):
+            notices.validate_review(self.root, self.metadata, self.review)
+
+        # Root crate shipping package.json is refused outright.
+        self.metadata['resolve']['nodes'][1]['deps'] = []
+        self.review = self.make_review()
+        (self.router_dir / 'package.json').write_text('{"name":"router"}\n')
+        with self.assertRaisesRegex(ValueError, 'root router crate contains unreviewed non-Cargo build inputs'):
+            notices.validate_review(self.root, self.metadata, self.review)
 
 
 if __name__ == '__main__':

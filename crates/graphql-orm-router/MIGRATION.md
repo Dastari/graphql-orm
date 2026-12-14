@@ -3,12 +3,32 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.37.6 to 0.37.7: build without Hive Laboratory or npm (#1578)
+
+**No action.** No API, configuration, or client-facing runtime change. Refresh
+consumer lockfiles with `graphql-orm-router` `0.37.7`.
+
+What changes for builders:
+
+- **No Node.js or npm required.** `graphql-orm-router` now enables
+  `hive-router`'s `graphiql` feature, so `hive-router`'s build script returns
+  without running `npm install` or generating the unused Laboratory bundle.
+  Build environments and CI images that only installed Node.js or npm for the
+  router build no longer need them.
+- **Smaller binary.** Leaving out the Laboratory page and bundled Monaco
+  workers reduces the release `graphql-orm-router` executable by about
+  20.6 MiB.
+
+Unchanged for operators and clients: `"laboratory": {"enabled": false}` stays
+in effect, so browser `GET` requests to `/graphql` and `/` return the same
+non-HTML responses and serve neither Laboratory nor GraphiQL.
 
 ## 0.37.5 to 0.37.6: load the role-scope catalogue at start (#1573)
 

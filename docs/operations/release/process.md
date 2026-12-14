@@ -492,10 +492,12 @@ delivery channel have a designated approval under ADR-0008.
 
 The binary lane is therefore opt-in and requires an evidence reference. It
 builds the explicit `auth-agql` feature profile for
-`x86_64-unknown-linux-gnu`, packages the binary with the workspace license,
-CycloneDX inventory, third-party notice/source evidence, and approval reference,
-and includes the archive in the release checksums and provenance attestation.
-A later target or feature set requires its own approval.
+`x86_64-unknown-linux-gnu`, verifies with `scripts/check-router-binary.py` that
+the built executable contains no Hive Laboratory or Monaco bundle markers,
+packages the binary with the workspace license, CycloneDX inventory,
+third-party notice/source evidence, and approval reference, and includes the
+archive in the release checksums and provenance attestation. A later target or
+feature set requires its own approval.
 
 `scripts/generate-router-notices.py` collects packaged and nested/native notice
 files and supplemental upstream notices whose URLs and SHA-256 values were
@@ -558,6 +560,40 @@ Deliberate `supplements` for packages that also ship a nested, partial, or
 header-only notice (such as `cadence 1.8.0`, `libdd-common 5.2.0`,
 `opentelemetry-proto 0.32.0`, `siphasher 1.0.3`, and `woothee 0.13.0`) are
 accepted and preserved.
+
+`scripts/generate-router-notices.py` also scans every resolved router
+dependency (and the root router crate) for non-Cargo build inputs: JavaScript
+package manifests (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`,
+`yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`), build-script
+(`custom-build` targets and their helper modules) invocations or literal
+references to common package managers and downloaders (`npm`, `npx`, `yarn`,
+`pnpm`, `bun`, `corepack`, `pip`, `pip3`, `uv`, `poetry`, `gem`, `bundle`,
+`curl`, `wget`, `git`, `gh`, `fetch`, `aria2c`, `powershell`, `pwsh`,
+`invoke-webrequest`, `bitsadmin`) alongside `Command::new`, direct network/VCS
+client calls (`TcpStream::connect`, `reqwest::`, `ureq::`, `curl::`,
+`minreq::`, `attohttpc::`, `isahc::`, `git2::`, `gix::`), and network/VCS
+`build-dependencies`. Every flagged dependency must be recorded in
+`nonCargoBuildContentPackages` in `config/router-notice-review.v1.json` with
+its exact detected manifests, build-script signals, a short reviewed
+disposition, and optional `requiredFeatures` / `forbiddenFeatures` guards
+checked against Cargo's resolved feature set; unrecorded packages, changed
+signals, failed feature guards, stale entries, or non-Cargo inputs in the root
+router crate fail `--check`, `--refresh`, and release notice generation.
+
+What this static check cannot detect:
+
+- Commands constructed dynamically at runtime, read from environment variables,
+  or executed indirectly through a shell wrapper (`sh -c`, `bash -c`, `cmd /c`)
+  or inside a transitive build-dependency crate rather than the flagged crate's
+  own build script.
+- Non-JavaScript ecosystem manifests outside the checked filenames (for example
+  `requirements.txt`, `go.mod`, or `Gemfile`), or third-party assets and
+  vendored code already committed inside a crate without a manifest or notice
+  file.
+- Which conditional branches actually execute during a given build: the scanner
+  reads source text rather than sandboxing or tracing build-script syscalls.
+  Building without `npm` on `PATH` and running `scripts/check-router-binary.py`
+  on the compiled executable complement this check.
 
 To refresh `config/router-notice-review.v1.json` after an intentional router
 dependency, workspace crate build-script/`links`, or license change:
