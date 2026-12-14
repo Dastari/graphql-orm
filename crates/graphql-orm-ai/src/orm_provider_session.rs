@@ -15,6 +15,8 @@ mod validation;
 mod tests_cleanup_and_binding;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_parked_wait;
+#[cfg(all(test, not(feature = "_mssql")))]
+mod tests_resumed_run_retention;
 #[cfg(test)]
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 mod tests_support;

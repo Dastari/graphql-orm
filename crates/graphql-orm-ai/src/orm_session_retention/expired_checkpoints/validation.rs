@@ -23,6 +23,9 @@ use crate::persistence::{
 };
 use crate::{AiOrmBackend, AiRunState};
 
+/// The outcome of a subscription, written for the attempt that waited for it.
+const SUBSCRIPTION_WAIT_ADOPTED: &str = "subscription_wait_adopted";
+
 pub(super) struct ValidatedBudget {
     pub(super) id: Uuid,
     pub(super) record: AiBudgetReservationRecord,
@@ -33,6 +36,8 @@ pub(super) struct CheckpointToolGraph<'a> {
     pub(super) approvals: &'a [AiApprovalRecord],
     pub(super) calls_by_id: HashMap<Uuid, &'a AiToolCallRecord>,
     pub(super) approvals_by_id: HashMap<Uuid, &'a AiApprovalRecord>,
+    /// Whether a row that was not found is proven to be absent.
+    filtering_excluded: bool,
 }
 
 pub(super) async fn validate_expired_checkpoints(
@@ -40,6 +45,7 @@ pub(super) async fn validate_expired_checkpoints(
     target: &ExpiredCheckpointTarget,
     selected: &SelectedExpiredCheckpoints,
     limits: &ExpiredCheckpointLimits,
+    filtering_excluded: bool,
 ) -> Result<bool, OrmPublicError> {
     let eligible_run_ids = selected
         .eligible
@@ -102,6 +108,7 @@ pub(super) async fn validate_expired_checkpoints(
             .iter()
             .map(|approval| (approval.id, approval))
             .collect::<HashMap<_, _>>(),
+        filtering_excluded,
     };
     let eligible_run_ids = eligible_run_ids.into_iter().collect::<Vec<_>>();
     for call in graph.calls {
@@ -173,24 +180,58 @@ async fn validate_standard_checkpoint(
         return Ok(false);
     };
 
+    // Every turn has its own budget reservation, so the reservation names the
+    // calls of the turn. A call that does not fit the turn proves nothing.
     let relevant_calls = graph
         .calls
         .iter()
         .filter(|call| {
-            call.run_id == checkpoint.run_id
-                && call.lease_generation == checkpoint.lease_generation
-                && call.provider_response_id == checkpoint.provider_response_id
-                && call.budget_reservation_id == Some(budget.id)
+            call.run_id == checkpoint.run_id && call.budget_reservation_id == Some(budget.id)
         })
         .collect::<Vec<_>>();
+    if !relevant_calls
+        .iter()
+        .all(|call| call_belongs_to_turn(call, checkpoint, run, &outcome))
+    {
+        return Ok(false);
+    }
     if checkpoint.checkpoint_kind == "provider_turn_persisted"
         && relevant_calls.is_empty()
+        && !(graph.filtering_excluded && turn_was_given_up_for_retry(&outcome))
         && !validate_final_output_proof(maintenance, target, run, checkpoint, &outcome, &budget)
             .await?
     {
         return Ok(false);
     }
     validate_tool_call_graph(maintenance, target, checkpoint, &relevant_calls, graph).await
+}
+
+/// Whether the call carries the provider response and the generation of the turn
+/// that requested it. An approved call that another worker resumed moves on to
+/// the next generation. The adopted outcome of a subscription is no provider
+/// response, so its checkpoint names none.
+fn call_belongs_to_turn(
+    call: &AiToolCallRecord,
+    checkpoint: &AiRunCheckpointRetentionProjection,
+    run: &AiRunRecord,
+    outcome: &AiRunAttemptOutcomeRecord,
+) -> bool {
+    let response_fits = call.provider_response_id == checkpoint.provider_response_id
+        || (checkpoint.checkpoint_kind == SUBSCRIPTION_WAIT_ADOPTED
+            && checkpoint.provider_response_id.is_none());
+    response_fits
+        && (call.lease_generation == checkpoint.lease_generation
+            || (call.approval_id.is_some()
+                && outcome.final_state == AiRunState::WaitingApproval.as_str()
+                && checkpoint.lease_generation.checked_add(1) == Some(call.lease_generation)
+                && call.lease_generation <= run.lease_generation))
+}
+
+/// Whether the attempt of a turn without tool calls ended for a retry. No final
+/// output of that attempt can exist then, and the run is closed, so nothing can
+/// continue from the turn. The caller must know that no call is only hidden.
+fn turn_was_given_up_for_retry(outcome: &AiRunAttemptOutcomeRecord) -> bool {
+    outcome.final_state == AiRunState::RetryScheduled.as_str()
 }
 
 async fn validate_attempt_and_outcome(
@@ -220,9 +261,14 @@ async fn validate_attempt_and_outcome(
         || attempt.worker_id.trim().is_empty()
         || attempt.worker_id.len() > 256
         || attempt.worker_id.chars().any(char::is_control)
-        || attempt.claimed_at > checkpoint.created_at
     {
         return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
+    // The database stamps the checkpoint and the service clock stamps the
+    // attempt. An order that the two clocks do not prove blocks the purge, but
+    // it does not make the rows malformed.
+    if attempt.claimed_at > checkpoint.created_at {
+        return Ok(None);
     }
     let mut outcomes = maintenance
         .query::<AiRunAttemptOutcomeRecord>()
@@ -251,11 +297,12 @@ async fn validate_attempt_and_outcome(
         || outcome.outcome_code.len() > 200
         || outcome.outcome_code.chars().any(char::is_control)
         || outcome.finished_at < attempt.claimed_at
-        || outcome.finished_at < checkpoint.created_at
         || !matches!(
             outcome_state,
             AiRunState::Queued
                 | AiRunState::RetryScheduled
+                | AiRunState::WaitingApproval
+                | AiRunState::WaitingSubscription
                 | AiRunState::RecoveryRequired
                 | AiRunState::Completed
                 | AiRunState::Failed
@@ -263,6 +310,14 @@ async fn validate_attempt_and_outcome(
         )
     {
         return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
+    // An adopted subscription outcome is written after its attempt ended in the
+    // wait.
+    if outcome.finished_at < checkpoint.created_at
+        && !(checkpoint.checkpoint_kind == SUBSCRIPTION_WAIT_ADOPTED
+            && outcome_state == AiRunState::WaitingSubscription)
+    {
+        return Ok(None);
     }
     Ok(Some(outcome))
 }

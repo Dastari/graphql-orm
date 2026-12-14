@@ -8,7 +8,8 @@ use graphql_orm::graphql::orm::{
 use uuid::Uuid;
 
 use super::super::service::OrmAiSessionRetentionService;
-use super::super::support::DeletingRunCheckpointPurgeOutcome;
+use super::super::support::{DeletingRunCheckpointPurgeOutcome, checkpoint_attempts};
+use super::super::validation::checkpoint_fits_attempt;
 use super::context::{DeletingCheckpointLimits, load_deleting_checkpoint_target};
 use super::prerequisites::verify_session_content_purged;
 use super::run_graph::verify_run_tool_graph;
@@ -105,10 +106,15 @@ async fn execute_deleting_checkpoint_purge(
         .fetch_all()
         .await
         .map_err(OrmPublicError::from)?;
+    let attempts = checkpoint_attempts!(maintenance, &checkpoints);
     let mut checkpoint_ids = Vec::with_capacity(checkpoints.len());
     for checkpoint in checkpoints {
         if checkpoint.id.is_nil()
-            || run_fences.get(&checkpoint.run_id) != Some(&checkpoint.lease_generation)
+            || !run_fences
+                .get(&checkpoint.run_id)
+                .is_some_and(|generation| {
+                    checkpoint_fits_attempt(&checkpoint, *generation, &attempts)
+                })
             || checkpoint.attempt_id.is_nil()
             || checkpoint.checkpoint_kind.trim().is_empty()
             || checkpoint.checkpoint_kind.len() > 128
