@@ -1278,6 +1278,29 @@ async fn native_coordinator_lifecycle(scenario: CallbackScenario) {
             ))
         );
         assert!(calls.iter().all(|call| call.completed_at.is_some()));
+        // Every mutation the provider started is on the run, also one that
+        // came through the broker or was refused later. A refusal before the
+        // start is not.
+        let run = AiRunRecord::find_by_id(&fixture.database, &fixture.lease.run_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            run.effect_free_generation,
+            Some(
+                if matches!(
+                    scenario,
+                    CallbackScenario::ReadOnlyCompleted
+                        | CallbackScenario::EmptyCompleted
+                        | CallbackScenario::MfaPreflightCompleted
+                        | CallbackScenario::DeniedPreflightCompleted
+                ) {
+                    run.lease_generation
+                } else {
+                    0
+                }
+            )
+        );
         let rows = crate::persistence::AiRunCheckpointRecord::query(fixture.database.pool())
             .fetch_all()
             .await
