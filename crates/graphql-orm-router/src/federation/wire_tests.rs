@@ -388,7 +388,7 @@ impl RouterPlugin for WireProofPlugin {
         &'execution self,
         payload: &mut OnGraphqlAnalysisHookPayload<'execution>,
     ) -> OnGraphqlAnalysisHookResult {
-        let name = payload.client_request_details.operation.name.as_deref();
+        let name = payload.client_request_details.operation.name;
         if name == Some(REFUSED_LATER_OPERATION) {
             let refused = crate::document_limits::DocumentRefusal::Fields;
             return OnGraphqlAnalysisHookResult::EndWithResponse(
