@@ -139,35 +139,27 @@ async fn cancelled_close_scenario(
     let handle = open_file(client, held, false).await?;
 
     // A read whose credit charge the connection can never grant waits at the
-    // head of the fair credit semaphore; every later request queues behind it.
+    // head of the fair credit semaphore; polling it first in a biased select
+    // guarantees it queues before `handle.close()` enters the semaphore.
     let stall = Arc::new(open_file(client, staller, false).await?);
-    let stalled_read = tokio::spawn({
-        let stall = stall.clone();
-        async move {
-            let mut buffer = vec![0u8; STALLED_READ_BYTES];
-            stall.read_block(&mut buffer, 0, None, false).await
-        }
-    });
-    sleep(Duration::from_millis(500)).await;
-    if stalled_read.is_finished() {
-        return Err(failure(
-            "precondition: the oversized read was expected to wait for credits",
-        ));
-    }
-
-    // The close waits for a credit and is cancelled before CLOSE is sent.
-    if timeout(Duration::from_secs(1), handle.close())
-        .await
-        .is_ok()
+    let mut buffer = vec![0u8; STALLED_READ_BYTES];
     {
-        return Err(failure(
-            "precondition: close was expected to wait for a credit behind the stalled read",
-        ));
-    }
-
-    stalled_read.abort();
-    if !stalled_read.await.is_err_and(|error| error.is_cancelled()) {
-        return Err(failure("the stalled read was expected to be cancelled"));
+        let mut stalled_read = std::pin::pin!(stall.read_block(&mut buffer, 0, None, false));
+        tokio::select! {
+            biased;
+            result = &mut stalled_read => {
+                return Err(failure(&format!(
+                    "precondition: the oversized read was expected to wait for credits ({result:?})"
+                )));
+            }
+            closed = timeout(Duration::from_secs(1), handle.close()) => {
+                if closed.is_ok() {
+                    return Err(failure(
+                        "precondition: close was expected to wait for a credit behind the stalled read",
+                    ));
+                }
+            }
+        }
     }
 
     // The cancelled close never reached the server: the handle is still open.
@@ -183,7 +175,7 @@ async fn cancelled_close_scenario(
 
     // Dropping the handle after the cancelled close must release it.
     drop(handle);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(15);
     let exclusive = loop {
         match open_file(client, held, true).await {
             Ok(file) => break file,
@@ -328,32 +320,26 @@ fn samba_a_handle_dropped_outside_any_runtime_after_a_cancelled_close_is_release
         Ok::<_, Box<dyn Error>>((handle, stall))
     })?;
 
-    // Inside block_on: the close waits for a credit and is cancelled before
-    // CLOSE is sent, which leaves the handle open.
+    // Inside block_on: the close waits for a credit behind the oversized read
+    // and is cancelled before CLOSE is sent, which leaves the handle open.
     runtime.block_on(async {
-        let stalled_read = tokio::spawn({
-            let stall = stall.clone();
-            async move {
-                let mut buffer = vec![0u8; STALLED_READ_BYTES];
-                stall.read_block(&mut buffer, 0, None, false).await
+        let mut buffer = vec![0u8; STALLED_READ_BYTES];
+        let mut stalled_read = std::pin::pin!(stall.read_block(&mut buffer, 0, None, false));
+        tokio::select! {
+            biased;
+            result = &mut stalled_read => {
+                return Err(failure(&format!(
+                    "precondition: the oversized read was expected to wait for credits ({result:?})"
+                )));
             }
-        });
-        sleep(Duration::from_millis(500)).await;
-        if stalled_read.is_finished() {
-            return Err(failure(
-                "precondition: the oversized read was expected to wait for credits",
-            ));
+            closed = timeout(Duration::from_secs(1), handle.close()) => {
+                if closed.is_ok() {
+                    return Err(failure(
+                        "precondition: close was expected to wait for a credit behind the stalled read",
+                    ));
+                }
+            }
         }
-        if timeout(Duration::from_secs(1), handle.close())
-            .await
-            .is_ok()
-        {
-            return Err(failure(
-                "precondition: close was expected to wait for a credit behind the stalled read",
-            ));
-        }
-        stalled_read.abort();
-        let _ = stalled_read.await;
         Ok(())
     })?;
 
@@ -363,7 +349,7 @@ fn samba_a_handle_dropped_outside_any_runtime_after_a_cancelled_close_is_release
     // Once the connection's runtime runs again, its cleanup queue sends the
     // CLOSE, and an exclusive open on the same session succeeds.
     runtime.block_on(async {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         let exclusive = loop {
             match open_file(&client, &held, true).await {
                 Ok(file) => break file,

@@ -39,12 +39,13 @@ pub(super) struct PreparedCancellation {
     pub(super) final_inbox_payload: serde_json::Value,
     pub(super) now_unix: i64,
     pub(super) maximum_active_tool_calls: usize,
+    pub(super) filtering_excluded: bool,
 }
 
 pub(super) async fn commit_cancellation(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     prepared: PreparedCancellation,
-) -> Result<AiRunCancellationView, OrmPublicError> {
+) -> Result<(AiRunCancellationView, Vec<MissingLinkedRow>), OrmPublicError> {
     let PreparedCancellation {
         session_id,
         run_id,
@@ -62,6 +63,7 @@ pub(super) async fn commit_cancellation(
         final_inbox_payload,
         now_unix,
         maximum_active_tool_calls,
+        filtering_excluded,
     } = prepared;
 
     if let Some(existing) = crate::orm_support::heap_future(|| {
@@ -89,13 +91,16 @@ pub(super) async fn commit_cancellation(
         {
             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
         }
-        return Ok(AiRunCancellationView {
-            session_id,
-            run_id,
-            client_request_id,
-            state: existing.outcome_state,
-            requested_at: existing.requested_at,
-        });
+        return Ok((
+            AiRunCancellationView {
+                session_id,
+                run_id,
+                client_request_id,
+                state: existing.outcome_state,
+                requested_at: existing.requested_at,
+            },
+            Vec::new(),
+        ));
     }
 
     let session = crate::orm_support::heap_future(|| tx.find_by_id::<AiSessionRecord>(&session_id))
@@ -194,6 +199,15 @@ pub(super) async fn commit_cancellation(
     ) {
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
+    let effect_uncertain = missing_rows
+        .iter()
+        .any(|row| row.reason_code == "owner_cancelled_tool_call_missing")
+        || (run.lease_generation > 0 && !filtering_excluded);
+    let run_error_code = if effect_uncertain {
+        crate::orm_runs::OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE
+    } else {
+        "owner_cancelled"
+    };
     if !matches!(
         crate::orm_support::heap_future(|| tx.compare_and_swap::<AiRunRecord>(
             &run.id,
@@ -211,7 +225,7 @@ pub(super) async fn commit_cancellation(
                 lease_expires_at: Some(None),
                 lease_heartbeat_at: Some(None),
                 next_attempt_at: Some(None),
-                error_code: Some(Some("owner_cancelled".to_owned())),
+                error_code: Some(Some(run_error_code.to_owned())),
                 cancellation_request_id: Some(Some(client_request_id)),
                 cancellation_requested_at: Some(Some(now_unix)),
                 ..Default::default()
@@ -328,14 +342,7 @@ pub(super) async fn commit_cancellation(
     })
     .await
     .map_err(OrmPublicError::from)?;
-    for missing in missing_rows {
-        tracing::warn!(
-            run_id = %run_id,
-            resource_kind = missing.resource_kind,
-            resource_reference = %missing.resource_reference,
-            reason_code = missing.reason_code,
-            "AI run cancellation skipped a missing linked row"
-        );
+    for missing in &missing_rows {
         crate::orm_support::heap_future(|| {
             tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
                 actor_principal_kind: principal_kind.clone(),
@@ -353,11 +360,14 @@ pub(super) async fn commit_cancellation(
         .await
         .map_err(OrmPublicError::from)?;
     }
-    Ok(AiRunCancellationView {
-        session_id,
-        run_id,
-        client_request_id,
-        state: AiRunState::Cancelled.as_str().to_owned(),
-        requested_at: now_unix,
-    })
+    Ok((
+        AiRunCancellationView {
+            session_id,
+            run_id,
+            client_request_id,
+            state: AiRunState::Cancelled.as_str().to_owned(),
+            requested_at: now_unix,
+        },
+        missing_rows,
+    ))
 }

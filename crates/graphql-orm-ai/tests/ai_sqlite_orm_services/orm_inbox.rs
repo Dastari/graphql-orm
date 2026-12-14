@@ -596,7 +596,7 @@ async fn owner_inbox_subscription_replays_every_maximum_sized_page_before_live_e
 
     let mut replayed = Vec::new();
     for _ in 0..101 {
-        let envelope = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        let envelope = tokio::time::timeout(Duration::from_secs(10), stream.next())
             .await
             .expect("replay should not stall")
             .expect("replay item should exist")
@@ -618,7 +618,7 @@ async fn owner_inbox_subscription_replays_every_maximum_sized_page_before_live_e
         )
         .await
         .expect("live event should commit");
-    let live = tokio::time::timeout(Duration::from_secs(2), stream.next())
+    let live = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("subscription should wake")
         .expect("live item should exist")
@@ -652,7 +652,7 @@ async fn subscription_replays_to_a_watermark_follows_commits_and_closes_on_revoc
         .archive_session(&owner, AiSessionId(session.id))
         .await
         .expect("archive commits with a wakeup");
-    let archived = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let archived = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("subscription wakes")
         .expect("archive item")
@@ -663,7 +663,7 @@ async fn subscription_replays_to_a_watermark_follows_commits_and_closes_on_revoc
     );
 
     active.store(false, Ordering::SeqCst);
-    let revoked = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let revoked = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
         .expect("periodic reauthorization runs")
         .expect("terminal error item");

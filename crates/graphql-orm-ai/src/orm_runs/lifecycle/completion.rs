@@ -6,9 +6,9 @@ use time::{Duration, OffsetDateTime};
 
 use crate::orm_runs::fencing::{persisted_state, valid_safe_code};
 use crate::orm_runs::{
-    AiRunCompletion, AiRunLease, OrmAiRunService, append_attempt_outcome,
-    append_terminal_run_event_with_filtering, canonical_second, exact_state,
-    load_and_validate_active_lease, recovery_filtering_excluded, retry_transaction,
+    AiRunCompletion, AiRunLease, MissingToolStepPolicy, OrmAiRunService, append_attempt_outcome,
+    append_terminal_run_event_with_step_policy, canonical_second, exact_state,
+    load_and_validate_active_lease, retry_transaction,
 };
 use crate::orm_support::map_transaction;
 use crate::persistence::{AiRunRecord, UpdateAiRunRecordInput};
@@ -31,7 +31,11 @@ impl OrmAiRunService {
         completion: AiRunCompletion,
     ) -> Result<(), AiError> {
         let now = canonical_second(self.clock.now());
-        let filtering_excluded = recovery_filtering_excluded(&self.database).await;
+        let filtering_excluded = if completion.final_state == AiRunState::Cancelled {
+            crate::orm_runs::recovery_filtering_excluded(&self.database).await
+        } else {
+            false
+        };
         retry_transaction(self.limits.maximum_transaction_retries, || {
             self.finish_once_with_filtering(
                 lease.clone(),
@@ -118,12 +122,18 @@ impl OrmAiRunService {
                         now,
                     )
                     .await?;
-                    append_terminal_run_event_with_filtering(
+                    append_terminal_run_event_with_step_policy(
                         tx,
                         &current,
                         completion.final_state,
                         terminal_error_code.as_deref(),
                         now,
+                        MissingToolStepPolicy::SkipAndAudit {
+                            actor_principal_kind: "ai_worker",
+                            actor_subject: &lease.worker_id,
+                            action: "ai.run.finish.tool_step_missing",
+                            reason_code: "finish_tool_step_missing",
+                        },
                         filtering_excluded,
                     )
                     .await

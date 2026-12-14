@@ -321,11 +321,11 @@ async fn listing_entry_limit_bounds_a_flooding_directory() {
     assert_eq!(source.directories_listed.load(Ordering::SeqCst), 4);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn listing_deadline_bounds_a_slow_endless_listing() {
     let mut source = FakeListing::new(|_| vec![("loop".to_string(), true)]);
     source.delay = Duration::from_millis(5);
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let error = bounded_listing(
         &source,
         String::new(),
@@ -450,10 +450,10 @@ async fn listing_keys_are_relative_to_the_root_prefix() {
     assert_eq!(files, ["a/one.bin", "top.bin"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_deadline_covers_the_listing_retry() {
     let attempts = AtomicU64::new(0);
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let result: Result<(), StorageError> = within_listing_deadline(
         Duration::from_millis(150),
         retry_listing_once(|| async {
@@ -2002,7 +2002,7 @@ fn reads_respect_the_negotiated_maximum_and_memory_cap() {
     assert!(read_request_limit(0).is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pipelined_writes_bound_concurrency_and_preserve_out_of_order_bytes() {
     use std::sync::atomic::AtomicUsize;
 
@@ -2057,16 +2057,20 @@ async fn pipelined_writes_bound_concurrency_and_preserve_out_of_order_bytes() {
     };
 
     let cancelled_in_flight = AtomicBool::new(false);
-    let outcome = write_stream_to_writer(
-        &writer,
-        StorageByteStream::from_bytes(Bytes::from(input.clone())),
-        BLOCK,
-        write::WRITE_PIPELINE_DEPTH,
-        &SmbDiagnosticCounters::default(),
-        None,
-        &cancelled_in_flight,
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(10),
+        write_stream_to_writer(
+            &writer,
+            StorageByteStream::from_bytes(Bytes::from(input.clone())),
+            BLOCK,
+            write::WRITE_PIPELINE_DEPTH,
+            &SmbDiagnosticCounters::default(),
+            None,
+            &cancelled_in_flight,
+        ),
     )
     .await
+    .expect("pipelined upload must saturate the barrier without stalling")
     .expect("pipelined upload");
     assert!(!cancelled_in_flight.load(Ordering::Acquire));
 
@@ -2081,7 +2085,7 @@ async fn pipelined_writes_bound_concurrency_and_preserve_out_of_order_bytes() {
     assert_eq!(writer.in_flight.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pipelined_writes_drain_on_non_retryable_and_stream_errors_only() {
     use std::sync::atomic::AtomicUsize;
 
@@ -2131,16 +2135,20 @@ async fn pipelined_writes_drain_on_non_retryable_and_stream_errors_only() {
     };
     let payload = Bytes::from(vec![9_u8; 4 * 1024 * write::WRITE_PIPELINE_DEPTH]);
     let cancelled_in_flight = AtomicBool::new(false);
-    let failure = write_stream_to_writer(
-        &non_retryable,
-        StorageByteStream::from_bytes(payload.clone()),
-        4 * 1024,
-        write::WRITE_PIPELINE_DEPTH,
-        &SmbDiagnosticCounters::default(),
-        None,
-        &cancelled_in_flight,
+    let failure = tokio::time::timeout(
+        Duration::from_secs(10),
+        write_stream_to_writer(
+            &non_retryable,
+            StorageByteStream::from_bytes(payload.clone()),
+            4 * 1024,
+            write::WRITE_PIPELINE_DEPTH,
+            &SmbDiagnosticCounters::default(),
+            None,
+            &cancelled_in_flight,
+        ),
     )
     .await
+    .expect("non-retryable failure must not stall at barrier")
     .expect_err("non-retryable failure");
     assert!(!failure.error.is_retryable());
     assert!(
@@ -2163,7 +2171,7 @@ async fn pipelined_writes_drain_on_non_retryable_and_stream_errors_only() {
     };
     let cancelled_in_flight = AtomicBool::new(false);
     let failure = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(10),
         write_stream_to_writer(
             &retryable,
             StorageByteStream::from_bytes(payload),
@@ -2228,7 +2236,7 @@ async fn pipelined_writes_drain_on_non_retryable_and_stream_errors_only() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mixed_non_retryable_and_retryable_drain_signals_connection_recovery() {
     use std::sync::atomic::AtomicUsize;
 
@@ -2282,7 +2290,7 @@ async fn mixed_non_retryable_and_retryable_drain_signals_connection_recovery() {
     let final_payload = Bytes::from(vec![7_u8; 4 * 1024 * write::WRITE_PIPELINE_DEPTH]);
     let cancelled = AtomicBool::new(false);
     let failure = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(10),
         write_stream_to_writer(
             &final_drain_writer,
             StorageByteStream::from_bytes(final_payload),
@@ -2314,7 +2322,7 @@ async fn mixed_non_retryable_and_retryable_drain_signals_connection_recovery() {
     let mid_payload = Bytes::from(vec![8_u8; 4 * 1024 * (write::WRITE_PIPELINE_DEPTH + 2)]);
     let cancelled = AtomicBool::new(false);
     let failure = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(10),
         write_stream_to_writer(
             &mid_stream_writer,
             StorageByteStream::from_bytes(mid_payload),
@@ -2378,7 +2386,7 @@ async fn mixed_non_retryable_and_retryable_drain_signals_connection_recovery() {
     ])));
     let cancelled = AtomicBool::new(false);
     let failure = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(10),
         write_stream_to_writer(
             &source_drain_writer,
             failing_stream,
@@ -2449,7 +2457,7 @@ async fn dropping_upload_mid_pipeline_marks_recovery_while_idle_drop_does_not() 
         )
         .await;
     });
-    tokio::time::timeout(Duration::from_secs(2), writer.all_in_flight.notified())
+    tokio::time::timeout(Duration::from_secs(10), writer.all_in_flight.notified())
         .await
         .expect("all pipeline slots entered write_block");
     assert!(
@@ -2486,7 +2494,7 @@ async fn dropping_upload_mid_pipeline_marks_recovery_while_idle_drop_does_not() 
         )
         .await;
     });
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while idle_diagnostics.bytes_uploaded.load(Ordering::Relaxed) == 0 {
             tokio::task::yield_now().await;
         }
@@ -2539,7 +2547,7 @@ async fn dropped_mid_pipeline_cleanup_recovers_connection_without_waiting_for_st
 
     // Connection recovery must complete immediately even while `close` is
     // stalled waiting for a credit on the exhausted connection.
-    tokio::time::timeout(Duration::from_secs(2), recovered_rx)
+    tokio::time::timeout(Duration::from_secs(10), recovered_rx)
         .await
         .expect("recovery must not wait behind a stalled close")
         .expect("recovery signal");

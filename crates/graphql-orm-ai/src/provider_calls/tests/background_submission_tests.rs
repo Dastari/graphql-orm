@@ -294,6 +294,7 @@ async fn background_submission_requires_an_explicit_output_ceiling() {
 #[tokio::test]
 async fn background_submission_heartbeats_while_waiting_for_acknowledgement() {
     let now = OffsetDateTime::now_utc().unix_timestamp();
+    let release_background = Arc::new(tokio::sync::Notify::new());
     let mock = MockProvider::new(Vec::new())
         .with_kind(ProviderKind::OpenAi)
         .with_capabilities(ProviderCapabilities {
@@ -303,7 +304,7 @@ async fn background_submission_heartbeats_while_waiting_for_acknowledgement() {
             ..ProviderCapabilities::default()
         })
         .with_background_submission("resp_background_heartbeat_1", "queued", now)
-        .with_background_delay(std::time::Duration::from_millis(1_200));
+        .with_background_gate(release_background.clone());
     let fixture = fixture_with_provider(mock).await;
     let before = AiRunRecord::find_by_id(&fixture.database, &fixture.lease.run_id().0)
         .await
@@ -323,10 +324,33 @@ async fn background_submission_heartbeats_while_waiting_for_acknowledgement() {
         Arc::new(SystemClock),
     );
 
-    service
-        .submit(&fixture.lease, background_plan(&fixture))
+    let database = fixture.database.clone();
+    let run_id = fixture.lease.run_id().0;
+    let target_version = before.row_version + 2;
+    // Hold the provider acknowledgement open until at least one durable
+    // heartbeat advances the run's row version past the pre-submit fence.
+    let wait_for_heartbeat = async move {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let current = AiRunRecord::find_by_id(&database, &run_id)
+                    .await
+                    .expect("run lookup should succeed")
+                    .expect("run should exist");
+                if current.row_version >= target_version {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
         .await
-        .expect("slow acknowledgement should retain its exact fence");
+        .expect("background submission must renew its lease while waiting");
+        release_background.notify_one();
+    };
+    let (submitted, ()) = tokio::join!(
+        service.submit(&fixture.lease, background_plan(&fixture)),
+        wait_for_heartbeat,
+    );
+    submitted.expect("slow acknowledgement should retain its exact fence");
     assert_eq!(fixture.mock.request_count(), 1);
     let after = AiRunRecord::find_by_id(&fixture.database, &fixture.lease.run_id().0)
         .await

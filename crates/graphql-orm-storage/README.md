@@ -3,12 +3,21 @@ title: "graphql-orm-storage"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-storage
+
+Version 0.35.2 moves repeated inline manifest dependencies to workspace
+inheritance with identical resolved dependencies and packaged requirements
+(#1539; **No action**).
+
+Version 0.35.1 replaces fixed-time waits and tight fixed timeouts in
+`graphql-orm-storage` tests with paused Tokio clocks, explicit signals, and
+generous deadlines (#1542; test-only change, no API or runtime behavior change).
+[Migration](MIGRATION.md#0350-to-0351-replace-fixed-waits-and-tight-timeouts-in-tests-1542).
 
 Version 0.35.0 explicitly enables `rustls/prefer-post-quantum` under the `s3`
 feature so `S3StorageBackend` prefers hybrid post-quantum `X25519MLKEM768` TLS

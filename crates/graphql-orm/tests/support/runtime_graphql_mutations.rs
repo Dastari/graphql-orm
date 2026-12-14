@@ -118,18 +118,28 @@ async fn guarded_journal_failure_and_whole_request_cancellation_roll_back() {
     let mut events = f.db.ensure_event_sender::<u32>().subscribe();
     for pending in [false, true] {
         let staged = Arc::new(AtomicBool::new(false));
+        let hanging = Arc::new(tokio::sync::Notify::new());
         let hook = Arc::new(JournalHook {
             staged: staged.clone(),
+            hanging: hanging.clone(),
             pending,
             fail: !pending,
         });
         let request = request(&f, CREATE).data(context(&f).with_mutation_hook(hook));
         if pending {
-            assert!(
-                tokio::time::timeout(Duration::from_millis(150), api.execute(request))
-                    .await
-                    .is_err()
-            );
+            // Drop the request only once the hook reaches its hanging point.
+            // The deadline only stops a hung test run.
+            tokio::time::timeout(Duration::from_secs(60), async {
+                tokio::select! {
+                    biased;
+                    response = api.execute(request) => {
+                        panic!("pending hook never completes: {response:?}");
+                    }
+                    () = hanging.notified() => {}
+                }
+            })
+            .await
+            .expect("request reaches the hanging before_commit hook");
         } else {
             assert!(!api.execute(request).await.errors.is_empty());
         }
@@ -140,6 +150,7 @@ async fn guarded_journal_failure_and_whole_request_cancellation_roll_back() {
     }
     let request = request(&f, CREATE).data(context(&f).with_mutation_hook(Arc::new(JournalHook {
         staged: Arc::new(AtomicBool::new(false)),
+        hanging: Arc::new(tokio::sync::Notify::new()),
         pending: false,
         fail: false,
     })));
@@ -231,6 +242,7 @@ struct OutputRead {
     mode: u8,
     delete: bool,
     calls: Arc<std::sync::atomic::AtomicUsize>,
+    hanging: Arc<tokio::sync::Notify>,
 }
 impl RuntimeReadAuthority for OutputRead {
     fn authorize<'a>(
@@ -279,7 +291,10 @@ impl RuntimeReadAuthority for OutputRead {
                 0 => Ok(()),
                 1 => Err(RuntimeGraphqlError::denied()),
                 2 => Err(RuntimeGraphqlError::unavailable()),
-                3 => std::future::pending().await,
+                3 => {
+                    self.hanging.notify_one();
+                    std::future::pending().await
+                }
                 _ => unreachable!(),
             }
         })
@@ -335,6 +350,7 @@ async fn post_commit_withheld_records_are_null_and_committed() {
         .with_write_authority(Arc::new(f.authority()))
         .with_mutation_hook(Arc::new(JournalHook {
             staged: Arc::new(AtomicBool::new(false)),
+            hanging: Arc::new(tokio::sync::Notify::new()),
             pending: false,
             fail: false,
         }));
@@ -368,10 +384,12 @@ async fn post_commit_allow_denial_error_timeout_and_deleted_preimages() {
         for mode in 0..6 {
             let f = Fixture::new().await;
             let mut options = RuntimeGraphqlMutationOptions::default();
-            options.output_authorization_timeout = if mode == 5 {
-                Duration::from_secs(10)
-            } else {
+            // Only mode 3 tests the output authorization timeout itself; keep
+            // the other modes generous so runner load never hits a 30 ms limit.
+            options.output_authorization_timeout = if mode == 3 {
                 Duration::from_millis(30)
+            } else {
+                Duration::from_secs(10)
             };
             let module = RuntimeGraphqlModule::compile(
                 Arc::new(f.schema().clone()),
@@ -392,6 +410,7 @@ async fn post_commit_allow_denial_error_timeout_and_deleted_preimages() {
                 f.run(f.create(1), f.authority()).await.unwrap();
             }
             let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let hanging = Arc::new(tokio::sync::Notify::new());
             let read: Arc<dyn RuntimeReadAuthority> = if mode == 4 {
                 Arc::new(Read)
             } else {
@@ -400,6 +419,7 @@ async fn post_commit_allow_denial_error_timeout_and_deleted_preimages() {
                     mode: if mode == 5 { 3 } else { mode },
                     delete,
                     calls: calls.clone(),
+                    hanging: hanging.clone(),
                 })
             };
             let context = RuntimeGraphqlRequest::new(
@@ -412,6 +432,7 @@ async fn post_commit_allow_denial_error_timeout_and_deleted_preimages() {
             .with_write_authority(Arc::new(f.authority()))
             .with_mutation_hook(Arc::new(JournalHook {
                 staged: Arc::new(AtomicBool::new(false)),
+                hanging: Arc::new(tokio::sync::Notify::new()),
                 pending: false,
                 fail: false,
             }));
@@ -421,14 +442,19 @@ async fn post_commit_allow_denial_error_timeout_and_deleted_preimages() {
                 r#"mutation($schema:String!){createRecord(input:{id:"1",tenant:"north",label:"initial"},expectedSchema:$schema){copy:record{caption:label}}}"#
             };
             if mode == 5 {
-                assert!(
-                    tokio::time::timeout(
-                        Duration::from_millis(150),
-                        api.execute(request(&f, query).data(context))
-                    )
-                    .await
-                    .is_err()
-                );
+                // Drop the request only once output authorization reaches its
+                // hanging point. The deadline only stops a hung test run.
+                tokio::time::timeout(Duration::from_secs(60), async {
+                    tokio::select! {
+                        biased;
+                        response = api.execute(request(&f, query).data(context)) => {
+                            panic!("hanging output authorization never completes: {response:?}");
+                        }
+                        () = hanging.notified() => {}
+                    }
+                })
+                .await
+                .expect("request reaches hanging output authorization");
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
                 assert_eq!(f.count().await, if delete { 0 } else { 1 });
                 assert_eq!(Journal::count_all(&f.db).await.unwrap(), 1);
@@ -514,6 +540,7 @@ async fn precommit_projection_and_result_checks_remain_required() {
         mode: 0,
         delete: false,
         calls: calls.clone(),
+        hanging: Arc::new(tokio::sync::Notify::new()),
     });
     let mut write = f.authority();
     write.deny_result = true;
@@ -539,6 +566,7 @@ struct GroupProbe {
     projections: std::sync::Mutex<Vec<Vec<String>>>,
     released: std::sync::Mutex<Vec<(RuntimeMutationAction, String)>>,
     hooks: std::sync::Mutex<Vec<RuntimeMutationAction>>,
+    hanging: tokio::sync::Notify,
 }
 struct GroupRead {
     probe: Arc<GroupProbe>,
@@ -594,7 +622,10 @@ impl RuntimeReadAuthority for GroupRead {
             match self.mode {
                 1 => Err(RuntimeGraphqlError::denied()),
                 2 => Err(RuntimeGraphqlError::unavailable()),
-                3 => std::future::pending().await,
+                3 => {
+                    self.probe.hanging.notify_one();
+                    std::future::pending().await
+                }
                 _ => Ok(()),
             }
         })
@@ -659,7 +690,10 @@ impl RuntimeMutationHook<Backend> for GroupJournal {
                 1 => Err(RuntimeMutationError::new(
                     RuntimeMutationErrorCode::HookFailed,
                 )),
-                2 => std::future::pending().await,
+                2 => {
+                    self.probe.hanging.notify_one();
+                    std::future::pending().await
+                }
                 _ => Ok(()),
             }
         })
@@ -821,11 +855,17 @@ async fn distinct_aliases_keep_document_order_and_reserve_separate_transactions(
     f.finish().await;
 }
 
-struct CancelFirstRoot;
-struct CancelRootExtension(AtomicBool);
+struct CancelFirstRoot(Arc<GroupProbe>);
+struct CancelRootExtension {
+    cancelled: AtomicBool,
+    probe: Arc<GroupProbe>,
+}
 impl graphql_orm::async_graphql::extensions::ExtensionFactory for CancelFirstRoot {
     fn create(&self) -> Arc<dyn graphql_orm::async_graphql::extensions::Extension> {
-        Arc::new(CancelRootExtension(AtomicBool::new(false)))
+        Arc::new(CancelRootExtension {
+            cancelled: AtomicBool::new(false),
+            probe: self.0.clone(),
+        })
     }
 }
 #[async_trait::async_trait]
@@ -836,21 +876,29 @@ impl graphql_orm::async_graphql::extensions::Extension for CancelRootExtension {
         info: graphql_orm::async_graphql::extensions::ResolveInfo<'_>,
         next: graphql_orm::async_graphql::extensions::NextResolve<'_>,
     ) -> graphql_orm::async_graphql::ServerResult<Option<graphql_orm::async_graphql::Value>> {
-        if info.parent_type == "Mutation" && !self.0.swap(true, Ordering::SeqCst) {
-            tokio::time::timeout(Duration::from_millis(500), next.run(ctx, info))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(graphql_orm::async_graphql::ServerError::new(
-                        "host_timeout",
-                        None,
-                    ))
-                })
+        if info.parent_type == "Mutation" && !self.cancelled.swap(true, Ordering::SeqCst) {
+            // Cancel the first root occurrence only once it reaches its
+            // hanging hook or output check. The deadline only stops a hung run.
+            tokio::time::timeout(Duration::from_secs(60), async {
+                tokio::select! {
+                    biased;
+                    result = next.run(ctx, info) => result,
+                    () = self.probe.hanging.notified() => {
+                        Err(graphql_orm::async_graphql::ServerError::new(
+                            "host_timeout",
+                            None,
+                        ))
+                    }
+                }
+            })
+            .await
+            .expect("first root occurrence reaches its hanging point")
         } else {
             next.run(ctx, info).await
         }
     }
 }
-fn group_api(f: &Fixture, cancel: bool, timeout: Duration) -> Schema {
+fn group_api(f: &Fixture, cancel: Option<Arc<GroupProbe>>, timeout: Duration) -> Schema {
     let mut options = RuntimeGraphqlMutationOptions::default();
     options.output_authorization_timeout = timeout;
     let module = RuntimeGraphqlModule::compile(
@@ -866,8 +914,8 @@ fn group_api(f: &Fixture, cancel: bool, timeout: Duration) -> Schema {
         .unwrap()
         .install(module)
         .unwrap();
-    if cancel {
-        composer.extension(CancelFirstRoot).finish().unwrap()
+    if let Some(probe) = cancel {
+        composer.extension(CancelFirstRoot(probe)).finish().unwrap()
     } else {
         composer.finish().unwrap()
     }
@@ -886,7 +934,12 @@ async fn repeated_groups_cache_rejections_and_post_commit_denial_error_timeout()
                 f.run(f.create(1), f.authority()).await.unwrap();
             }
             let probe = Arc::new(GroupProbe::default());
-            let response = group_api(&f, false, Duration::from_millis(25))
+            let timeout = if output == 3 {
+                Duration::from_millis(25)
+            } else {
+                Duration::from_secs(10)
+            };
+            let response = group_api(&f, None, timeout)
                 .execute(request(&f, &repeated(field)).data(group_context(
                     &f,
                     &probe,
@@ -974,7 +1027,7 @@ async fn canceled_occurrence_is_terminal_while_the_executor_continues_repeats() 
                 f.run(f.create(1), f.authority()).await.unwrap();
             }
             let probe = Arc::new(GroupProbe::default());
-            let response = group_api(&f, true, Duration::from_secs(10))
+            let response = group_api(&f, Some(probe.clone()), Duration::from_secs(10))
                 .execute(request(&f, &repeated(field)).data(group_context(
                     &f,
                     &probe,

@@ -927,6 +927,38 @@ async fn malformed_or_expired_accepted_references_deny() {
 
 // These exercise the S007 per-event hook with the real current-authority
 // adapter. Generate witnessed events through mutations rather than raw senders.
+async fn wait_for_authority_check_without_event<S>(
+    stream: &mut std::pin::Pin<Box<S>>,
+    checks: &std::sync::atomic::AtomicUsize,
+    before: usize,
+    message: &str,
+) where
+    S: graphql_orm::futures::Stream + ?Sized,
+    S::Item: std::fmt::Debug,
+{
+    use graphql_orm::futures::StreamExt;
+    use tokio::time::{Duration, timeout};
+    let wait_check = async {
+        while checks.load(Ordering::SeqCst) <= before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            item = stream.next() => panic!("{message}: unexpected item {item:?}"),
+            () = wait_check => {}
+        }
+    })
+    .await
+    .expect("subscription should run the per-event authority check");
+    assert!(
+        timeout(Duration::from_millis(100), stream.next())
+            .await
+            .is_err(),
+        "{message}"
+    );
+}
+
 #[tokio::test]
 async fn subscription_event_revalidates_status_and_current_grants() {
     use graphql_orm::futures::{StreamExt, future::poll_fn};
@@ -956,7 +988,7 @@ async fn subscription_event_revalidates_status_and_current_grants() {
             control.data.into_json().unwrap()["createSecureRecord"]["success"],
             true
         );
-        let released = timeout(Duration::from_secs(2), stream.next())
+        let released = timeout(Duration::from_secs(5), stream.next())
             .await
             .unwrap()
             .unwrap();
@@ -982,12 +1014,13 @@ async fn subscription_event_revalidates_status_and_current_grants() {
             };
             user.scopes.clear();
         }
-        assert!(
-            timeout(Duration::from_millis(100), stream.next())
-                .await
-                .is_err(),
-            "event admitted before authority changed escaped the per-event check"
-        );
+        wait_for_authority_check_without_event(
+            &mut stream,
+            &host.checks,
+            before_release,
+            "event admitted before authority changed escaped the per-event check",
+        )
+        .await;
         assert!(
             host.checks.load(Ordering::SeqCst) > before_release,
             "subscription reused its admission status decision"
@@ -999,7 +1032,6 @@ async fn subscription_event_revalidates_status_and_current_grants() {
 async fn subscription_event_rechecks_expiry_after_async_binding() {
     use graphql_orm::futures::{StreamExt, future::poll_fn};
     use std::task::Poll;
-    use tokio::time::{Duration, timeout};
     // A row provider admits the create's written row; see the test above.
     let (schema, host, bundle) = fixture_config(principal(), None, false, Some(false)).await;
     let mut stream = Box::pin(schema.execute_stream(request(
@@ -1020,12 +1052,13 @@ async fn subscription_event_rechecks_expiry_after_async_binding() {
     );
     let before_release = host.checks.load(Ordering::SeqCst);
     host.binding_advance.store(101, Ordering::SeqCst);
-    assert!(
-        timeout(Duration::from_millis(100), stream.next())
-            .await
-            .is_err(),
-        "credential expired during event binding checks but an event escaped"
-    );
+    wait_for_authority_check_without_event(
+        &mut stream,
+        &host.checks,
+        before_release,
+        "credential expired during event binding checks but an event escaped",
+    )
+    .await;
     assert!(host.checks.load(Ordering::SeqCst) > before_release);
 }
 
@@ -1174,7 +1207,7 @@ async fn deleted_preimage_opt_in_still_requires_immediate_current_authority() {
             _ => {}
         }
         if mode == 0 {
-            let event = timeout(Duration::from_secs(2), stream.next())
+            let event = timeout(Duration::from_secs(5), stream.next())
                 .await
                 .unwrap()
                 .unwrap();
@@ -1183,12 +1216,13 @@ async fn deleted_preimage_opt_in_still_requires_immediate_current_authority() {
             assert_eq!(data["secureRecordChanged"]["id"], "record-1");
             assert_eq!(data["secureRecordChanged"]["secureRecord"]["value"], "safe");
         } else {
-            assert!(
-                timeout(Duration::from_millis(100), stream.next())
-                    .await
-                    .is_err(),
-                "deleted preimage escaped authority/default-deny check in mode {mode}"
-            );
+            wait_for_authority_check_without_event(
+                &mut stream,
+                &host.checks,
+                before_release,
+                &format!("deleted preimage escaped authority/default-deny check in mode {mode}"),
+            )
+            .await;
         }
         assert!(host.checks.load(Ordering::SeqCst) > before_release);
     }

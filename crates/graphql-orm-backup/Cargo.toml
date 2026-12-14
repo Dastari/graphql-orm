@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-backup"
-version = "0.44.1"
+version = "0.45.3"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Dastari/graphql-orm"
@@ -19,38 +19,40 @@ workspace = true
 default = ["local"]
 local = ["tokio/fs", "graphql-orm-storage/local"]
 smb = ["graphql-orm-storage/smb"]
-# Select orm-sqlite or orm-postgres in applications. Using orm directly
+# Select one orm-sqlite or orm-postgres* feature in applications. Using orm directly
 # uses graphql-orm's default backend, so it is only correct when that is
 # SQLite or PostgreSQL and no other ORM backend is unified into the build.
 orm = ["dep:graphql-orm"]
 orm-sqlite = ["orm", "graphql-orm/sqlite"]
 orm-postgres = ["orm", "graphql-orm/postgres"]
+# The same adapter over graphql-orm's hybrid post-quantum TLS selection.
+orm-postgres-hybrid-tls = ["orm", "graphql-orm/postgres-hybrid-tls"]
 # Exact JSON float decoding preserves the binary identity across restore.
 canonical-journal-keys = ["serde_json/float_roundtrip"]
 
 [dependencies]
-async-trait = "0.1"
-bytes = "1"
+async-trait = { workspace = true }
+bytes = { workspace = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 graphql-orm = { workspace = true, optional = true }
 graphql-orm-storage = { workspace = true }
 hkdf = "0.12"
-hmac = "0.12"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-thiserror = "2"
+hmac = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
 # `rt` enables `Handle::try_current().spawn_blocking(...)` for off-worker payload
 # compression/decompression; `local` adds `fs` for local repository checks.
 tokio = { version = "1", default-features = false, features = ["rt"] }
-uuid = { version = "1", features = ["serde", "v4"] }
+uuid = { workspace = true, features = ["serde"] }
 zeroize = "1"
 zstd = "0.13"
 
 [dev-dependencies]
-secrecy = "0.10"
-tempfile = "3"
-tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread"] }
+secrecy = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
 
 [[test]]
 name = "backup_local"

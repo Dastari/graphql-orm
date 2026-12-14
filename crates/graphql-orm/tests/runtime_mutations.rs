@@ -201,6 +201,7 @@ impl Fixture {
             deny_result: false,
             pending_result: false,
             staged: Arc::new(AtomicBool::new(false)),
+            hanging: Arc::new(tokio::sync::Notify::new()),
             wrong_return: false,
         }
     }
@@ -274,6 +275,7 @@ struct Authority {
     deny_result: bool,
     pending_result: bool,
     staged: Arc<AtomicBool>,
+    hanging: Arc<tokio::sync::Notify>,
     wrong_return: bool,
 }
 impl RuntimeWriteAuthority<Backend> for Authority {
@@ -326,6 +328,7 @@ impl RuntimeWriteAuthority<Backend> for Authority {
                 })?;
                 tx.queue_event(19u32);
                 self.staged.store(true, Ordering::SeqCst);
+                self.hanging.notify_one();
                 std::future::pending::<()>().await;
             }
             if self.deny_result {
@@ -341,6 +344,7 @@ impl RuntimeWriteAuthority<Backend> for Authority {
 }
 struct JournalHook {
     staged: Arc<AtomicBool>,
+    hanging: Arc<tokio::sync::Notify>,
     pending: bool,
     fail: bool,
 }
@@ -362,6 +366,7 @@ impl RuntimeMutationHook<Backend> for JournalHook {
             tx.queue_event(20u32);
             self.staged.store(true, Ordering::SeqCst);
             if self.pending {
+                self.hanging.notify_one();
                 std::future::pending::<()>().await;
             }
             if self.fail {
@@ -438,18 +443,24 @@ async fn caught_result_timeout_rolls_back_record_journal_events_and_reuses_conne
     let mut authority = f.authority();
     authority.pending_result = true;
     let staged = authority.staged.clone();
+    let hanging = authority.hanging.clone();
     let mut events = f.db.ensure_event_sender::<u32>().subscribe();
     let result =
         f.db.transaction(TransactionMode::StateMachine, move |tx| {
             Box::pin(async move {
-                assert!(
-                    tokio::time::timeout(
-                        Duration::from_millis(150),
-                        tx.mutate_runtime(&environment, &request, &authority)
-                    )
-                    .await
-                    .is_err()
-                );
+                // Drop the future only once authorize_result reaches its
+                // hanging point. The deadline only stops a hung test run.
+                tokio::time::timeout(Duration::from_secs(60), async {
+                    tokio::select! {
+                        biased;
+                        result = tx.mutate_runtime(&environment, &request, &authority) => {
+                            panic!("authorize_result never completes: {result:?}");
+                        }
+                        () = hanging.notified() => {}
+                    }
+                })
+                .await
+                .expect("mutate_runtime reaches the hanging result check");
                 Ok(())
             })
         })
@@ -477,17 +488,30 @@ async fn caught_hook_timeout_and_error_poison_successful_mutations() {
                     let effect = tx
                         .mutate_runtime(&environment, &request, &authority)
                         .await?;
+                    let hanging = Arc::new(tokio::sync::Notify::new());
                     let hook = JournalHook {
                         staged: Arc::new(AtomicBool::new(false)),
+                        hanging: hanging.clone(),
                         pending,
                         fail: !pending,
                     };
-                    let result = tokio::time::timeout(
-                        Duration::from_millis(150),
-                        tx.run_runtime_before_commit(&hook, &effect),
-                    )
-                    .await;
-                    assert!(result.is_err() || result.unwrap().is_err());
+                    if pending {
+                        // Drop the future only once the hook reaches its
+                        // hanging point. The deadline only stops a hung test run.
+                        tokio::time::timeout(Duration::from_secs(60), async {
+                            tokio::select! {
+                                biased;
+                                result = tx.run_runtime_before_commit(&hook, &effect) => {
+                                    panic!("pending hook never completes: {result:?}");
+                                }
+                                () = hanging.notified() => {}
+                            }
+                        })
+                        .await
+                        .expect("before_commit hook reaches its hanging point");
+                    } else {
+                        assert!(tx.run_runtime_before_commit(&hook, &effect).await.is_err());
+                    }
                     assert!(hook.staged.load(Ordering::SeqCst));
                     Ok(())
                 })
@@ -545,6 +569,7 @@ async fn journal_success_and_propagated_failure_are_atomic() {
                     tx.run_runtime_before_commit(
                         &JournalHook {
                             staged: Arc::new(AtomicBool::new(false)),
+                            hanging: Arc::new(tokio::sync::Notify::new()),
                             pending: false,
                             fail: false,
                         },
@@ -795,11 +820,20 @@ async fn whole_transaction_cancellation_after_staged_work_rolls_back() {
     let mut authority = f.authority();
     authority.pending_result = true;
     let staged = authority.staged.clone();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), f.run(f.create(1), authority))
-            .await
-            .is_err()
-    );
+    let hanging = authority.hanging.clone();
+    // Drop the transaction only once staged work reached the hanging result check.
+    // The deadline only stops a hung test run.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::select! {
+            biased;
+            result = f.run(f.create(1), authority) => {
+                panic!("pending result never completes: {result:?}");
+            }
+            () = hanging.notified() => {}
+        }
+    })
+    .await
+    .expect("transaction reaches the hanging result check");
     assert!(staged.load(Ordering::SeqCst));
     assert_eq!(f.count().await, 0);
     assert_eq!(Journal::count_all(&f.db).await.unwrap(), 0);
@@ -1121,14 +1155,17 @@ async fn referenced_restrict_delete_is_a_rolled_back_constraint_violation() {
     f.finish().await;
 }
 
-struct PendingIntent;
+struct PendingIntent(Arc<tokio::sync::Notify>);
 impl RuntimeWriteAuthority<Backend> for PendingIntent {
     fn authorize_intent<'a>(
         &'a self,
         _: RuntimeWriteIntent<'a>,
         _: &'a mut MutationContext<'_, Backend>,
     ) -> BoxFuture<'a, Result<RuntimeWriteGrant, RuntimeMutationError>> {
-        Box::pin(std::future::pending())
+        Box::pin(async move {
+            self.0.notify_one();
+            std::future::pending().await
+        })
     }
     fn authorize_preimage<'a>(
         &'a self,
@@ -1158,14 +1195,21 @@ async fn cancellation_before_dml_also_poisons_preceding_host_journal_work() {
                     message: "staged".into(),
                 })
                 .await?;
-                assert!(
-                    tokio::time::timeout(
-                        Duration::from_millis(50),
-                        tx.mutate_runtime(&environment, &request, &PendingIntent)
-                    )
-                    .await
-                    .is_err()
-                );
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let intent = PendingIntent(entered.clone());
+                // Drop mutate_runtime only once authorize_intent hangs. The
+                // deadline only stops a hung test run.
+                tokio::time::timeout(Duration::from_secs(60), async {
+                    tokio::select! {
+                        biased;
+                        result = tx.mutate_runtime(&environment, &request, &intent) => {
+                            panic!("pending intent never completes: {result:?}");
+                        }
+                        () = entered.notified() => {}
+                    }
+                })
+                .await
+                .expect("mutate_runtime reaches authorize_intent");
                 Ok(())
             })
         })

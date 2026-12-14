@@ -39,9 +39,19 @@ The rules are:
   `self-hosted` or custom runner labels).
 - `ci.yml` keeps an unfiltered `pull_request` trigger and sets neither
   `BASH_ENV` nor a default shell.
-- Every filtered `cargo test` invocation in workflows uses the reviewed
-  `scripts/run-filtered-cargo-test.sh` wrapper (or `cargo nextest run` without
-  weakening `--no-tests`), so a filter matching zero tests always fails.
+- Every filtered `cargo test` invocation in workflows and called scripts uses
+  the reviewed `scripts/run-filtered-cargo-test.sh` wrapper (or `cargo nextest
+  run` without weakening options such as `--no-tests`, `--no-run`, `--list`,
+  `--partition`, or config overrides), so a filter matching zero tests always
+  fails. `.config/nextest.toml` may not set `default-filter` or weaken
+  `no-tests`.
+- Workflow-called shell scripts must enable `set -euo pipefail` (without
+  disabling `errexit` or `pipefail` via `set`, `builtin set`, or `shopt`), must
+  not write `GITHUB_ENV` or `GITHUB_PATH`, must not run indirect shells (`eval`,
+  `sh`/`bash`/`dash` `-c`, heredoc, here-string, or piped stdin), must not
+  suppress test command or test-wrapper failure (`||`, `!`, `if`, `&`, or a
+  `trap` that exits `0`), and may set only reviewed Cargo/environment variables.
+  Self-checking test runners are digest-pinned.
 - Each lane that has no counterpart in the qualified release runs its named
   commands. CI runs this check and its tests.
 - Container images used by tests and local compose files are pinned by digest,
@@ -66,6 +76,7 @@ import hashlib
 import re
 import shlex
 import sys
+import tomllib
 from pathlib import Path
 
 import reviewed_release_steps
@@ -129,19 +140,64 @@ CARGO_TEST_ALLOWED_VALUE_OPTS = {
 }
 LIBTEST_ALLOWED_FLAGS = {"--include-ignored", "--nocapture"}
 LIBTEST_ALLOWED_VALUE_OPTS = {"--test-threads"}
-NEXTEST_ALLOWED_FLAGS = {"--locked", "--no-default-features", "--lib"}
+NEXTEST_ALLOWED_FLAGS = {
+    "--locked", "--frozen", "--offline", "--no-default-features",
+    "--workspace", "--lib", "--bins", "--tests", "--examples", "--benches",
+    "--all-targets", "--release", "-r",
+    "--no-fail-fast", "--fail-fast", "--no-capture", "--nocapture",
+    "--ignore-default-filter", "--hide-progress-bar",
+    "-v", "--verbose", "-q", "--quiet", "--cargo-verbose", "--cargo-quiet",
+}
 NEXTEST_ALLOWED_VALUE_OPTS = {
-    "-p", "--package", "--features", "--manifest-path", "--target-dir", "--test",
-    "--profile", "--run-ignored", "--test-threads", "-E", "--cargo-message-format", "--no-tests",
+    "-p", "--package", "--exclude", "--features", "--manifest-path", "--target-dir", "--target",
+    "--test", "--bin", "--example", "--bench",
+    "--profile", "--cargo-profile", "--run-ignored", "--test-threads", "-j", "--jobs",
+    "--retries", "--max-fail", "-E", "--filterset",
+    "--cargo-message-format", "--no-tests",
+    "--color", "--status-level", "--final-status-level",
+    "--failure-output", "--success-output", "--show-progress",
 }
-NEXTEST_AFTER_DD_FLAGS = {"--ignored"}
+NEXTEST_WEAKENING_OPTS = {
+    "--no-run", "--list", "--partition",
+    "--config-file", "--tool-config-file", "--user-config-file",
+}
+NEXTEST_ALLOWED_VAR_ARGS = {("scripts/check-ai-provider-lanes.sh", "${filter}")}
+SHELL_INTERPRETERS = {"sh", "bash", "dash", "ash", "ksh", "zsh"}
+NEXTEST_AFTER_DD_FLAGS = {
+    "--ignored", "--include-ignored", "--exact", "--nocapture",
+    "--show-output", "--quiet", "-q",
+}
+NEXTEST_AFTER_DD_VALUE_OPTS = {"--skip", "--test-threads", "--color", "--format"}
+NEXTEST_AFTER_DD_WEAKENING_OPTS = {"--list"}
 # Workflow-called scripts that already verify a nonzero passing-test count themselves.
+# Each entry pins its SHA-256 digest and required check patterns.
 SELF_CHECKING_TEST_SCRIPTS = {
-    "scripts/run-owned-s3-security-tests.sh": ("^test result: ok\\. [1-9][0-9]* passed;", "--no-tests fail"),
-    "scripts/run-security-test-targets.sh": ("^test result: ok\\. [1-9][0-9]* passed;",),
+    "scripts/run-owned-s3-security-tests.sh": (
+        "2657ad7eb38ccca176f0b8e73683a0d23ce080058090d38cf73cf0bd625bf5eb",
+        ("^test result: ok\\. [1-9][0-9]* passed;", "--no-tests fail"),
+    ),
+    "scripts/run-security-test-targets.sh": (
+        "5c4f3ba2eb567ca1778234abc0b2e1716165d27be5994527781103f2783a6998",
+        ("^test result: ok\\. [1-9][0-9]* passed;",),
+    ),
 }
-# Workflow-called scripts that forward `"$@"` to unfiltered `cargo test` (never called with a filter).
-PASSTHROUGH_CARGO_SCRIPTS = {"scripts/check-ai-provider-lanes.sh", "scripts/test-smb-vendor.sh"}
+# Reviewed extra arguments that check-ai-provider-lanes.sh may pass to `run_tests`.
+AI_RUN_TESTS_ALLOWED_EXTRA = {"--message-format=json", "--cargo-message-format=json"}
+# Reviewed Cargo variables that workflow-called scripts may set.
+SCRIPT_CARGO_ENV = {
+    "CARGO_BUILD_JOBS", "CARGO_INCREMENTAL",
+    "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG",
+    "CARGO_TERM_COLOR", "CARGO_TARGET_DIR",
+}
+# Shell, loader, and compiler override variables forbidden in workflow-called scripts.
+SCRIPT_DISALLOWED_ENV = {
+    "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PATH",
+    "GITHUB_ENV", "GITHUB_PATH",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+    "PYTHONPATH", "PYTHONSTARTUP",
+    "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTUP_TOOLCHAIN",
+}
+SCRIPT_RUSTFLAGS_ALLOWED = {"crates/graphql-orm-router/fuzz/run.sh"}
 SHELL_SEPARATORS = {";", ";;", "&", "&&", "|", "||", "(", ")", "{", "}", "then", "do", "else", "elif"}
 # The variables a lane may set. Others, such as BASH_ENV or PATH, can replace or
 # skip the commands that follow.
@@ -159,7 +215,7 @@ CI_ENV = LANE_ENV | {
 OTHER_WORKFLOW_ENV = CI_ENV | {"SMB_TEST_PULL_POLICY"}
 INLINE_WORKFLOW_ENV = CI_ENV | {"PR_BODY", "SOURCE_DATE_EPOCH"}
 # Other rustdoc flags can skip the doctests.
-DENIED_LINTS = re.compile(r"-D [a-z_:]+( -D [a-z_:]+)*")
+DENIED_LINTS = re.compile(r"-D\s*[a-z_:]+(?:\s+-D\s*[a-z_:]+)*")
 # A lane may unset only the linker choice that CI's test tools make. Unsetting another
 # variable, such as a naming choice, would change what the next command tests.
 UNSETTABLE = {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"}
@@ -284,8 +340,10 @@ LANE_COMMANDS = {
         "cargo test -p graphql-orm --locked --no-default-features --features postgres --test mutation_hook_public_errors"
         " --test write_scope_contracts --test ordered_sort --test internal_relation_keys --test principal_bound_upserts"
         " --test server_only_relation_keys -- --include-ignored --test-threads=1",
+        "scripts/run-owned-database-lanes.sh postgres-client-tls",
         "cargo test -p graphql-orm --locked --no-default-features --features mssql --lib"
         " --test complete_group_pages_unsupported",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,chrono --lib chrono",
         "scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono",
         "cargo test -p graphql-orm --locked --no-default-features --features mssql-rustls --lib",
         "for backend in mssql mssql-rustls; do\n"
@@ -1026,8 +1084,11 @@ def heredoc_delimiter(line):
     """Return the heredoc delimiter opened by an unquoted `<<` token, or None."""
     if not line.strip() or line.lstrip(" ").startswith("#"):
         return None
+    # Strip arithmetic expansions (`$((...))` and `((...))`) so bit shifts like `1<<2`
+    # are not mistaken for heredocs.
+    cleaned = re.sub(r"\$?\(\([^)]*\)\)", "__ARITH__", line)
     try:
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer = shlex.shlex(cleaned, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         lexer.commenters = "#"
         tokens = list(lexer)
@@ -1037,6 +1098,8 @@ def heredoc_delimiter(line):
         if token == "<<" and i + 1 < len(tokens):
             if tokens[i + 1] == "-" and i + 2 < len(tokens):
                 return tokens[i + 2]
+            if tokens[i + 1].startswith("-") and len(tokens[i + 1]) > 1:
+                return tokens[i + 1][1:]
             return tokens[i + 1]
     return None
 
@@ -1069,37 +1132,238 @@ def join_shell_lines(script):
     return found
 
 
-def shell_subcommands(script):
-    commands = []
-    separators = SHELL_SEPARATORS | {"if", "!", "while", "until"}
+def strip_command_substitutions(line):
+    """Return (line_without_substitutions, [inner_command, ...]).
+
+    Extracts both unquoted and double-quoted `$(...)` and backtick substitutions
+    while skipping single-quoted literals and arithmetic `$((...))`.
+    """
+    out, substs = [], []
+    i, n, in_double = 0, len(line), False
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(line[i:i + 2])
+            i += 2
+            continue
+        if not in_double and ch == "'":
+            end = line.find("'", i + 1)
+            if end == -1:
+                out.append(line[i:])
+                break
+            out.append(line[i:end + 1])
+            i = end + 1
+            continue
+        if ch == '"':
+            in_double = not in_double
+            out.append(ch)
+            i += 1
+            continue
+        if not in_double and ch == "#" and (i == 0 or line[i - 1] in " \t;|&()"):
+            break
+        if ch == "$" and i + 1 < n and line[i + 1] == "(":
+            if i + 2 < n and line[i + 2] == "(":
+                depth, j = 2, i + 3
+                while j < n and depth > 0:
+                    if line[j] == "(":
+                        depth += 1
+                    elif line[j] == ")":
+                        depth -= 1
+                    j += 1
+                out.append(line[i:j])
+                i = j
+                continue
+            depth, j, q = 1, i + 2, None
+            while j < n and depth > 0:
+                c = line[j]
+                if q == "'":
+                    if c == "'":
+                        q = None
+                elif q == '"':
+                    if c == "\\" and j + 1 < n:
+                        j += 1
+                    elif c == '"':
+                        q = None
+                else:
+                    if c == "\\" and j + 1 < n:
+                        j += 1
+                    elif c in {"'", '"'}:
+                        q = c
+                    elif c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                substs.append(line[i + 2:j - 1])
+                out.append("__SUBST__")
+                i = j
+                continue
+        if ch == "`":
+            j = i + 1
+            while j < n:
+                if line[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if line[j] == "`":
+                    break
+                j += 1
+            if j < n and line[j] == "`":
+                substs.append(line[i + 1:j])
+                out.append("__SUBST__")
+                i = j + 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out), substs
+
+
+def tokenize_shell_stream(script):
+    """Return (tokens_with_newlines, [inner_subst_script, ...])."""
+    tokens, substs = [], []
     for line in join_shell_lines(script):
         if not line:
             continue
+        outer, line_substs = strip_command_substitutions(line)
+        substs.extend(line_substs)
         try:
-            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer = shlex.shlex(outer, posix=True, punctuation_chars=True)
             lexer.whitespace_split = True
-            lexer.commenters = "#"
-            tokens = list(lexer)
+            lexer.commenters = ""
+            line_tokens = list(lexer)
         except ValueError:
-            tokens = line.split()
-        current = []
-        for token in tokens:
-            if token in separators:
-                if current:
-                    commands.append(current)
-                    current = []
-            else:
-                current.append(token)
-        if current:
-            commands.append(current)
-    return commands
+            line_tokens = outer.split()
+        if line_tokens:
+            tokens.extend(line_tokens)
+            tokens.append("\n")
+    return tokens, substs
 
 
-def check_cargo_command(path, owner, rest, allow_passthrough, fail):
+def shell_commands_with_pipe(script):
+    """Yield (words, piped_in) for each simple command in script and its substitutions."""
+    tokens, substs = tokenize_shell_stream(script)
+    separators = SHELL_SEPARATORS | {"\n", "if", "!", "while", "until", "fi", "done", "esac"}
+    current = []
+    piped_in = False
+    case_depth = 0
+    awaiting_case_in = False
+    in_case_pattern = False
+    for token in tokens:
+        if token == "case" and not current:
+            case_depth += 1
+            awaiting_case_in = True
+            continue
+        if token == "in" and awaiting_case_in and current:
+            current = []
+            awaiting_case_in = False
+            in_case_pattern = True
+            continue
+        if token == "esac":
+            case_depth = max(0, case_depth - 1)
+            awaiting_case_in = False
+            in_case_pattern = False
+            current = []
+            piped_in = False
+            continue
+        if in_case_pattern:
+            if token == ")":
+                in_case_pattern = False
+                current = []
+                piped_in = False
+            continue
+        if token == ";;" and case_depth > 0:
+            if current:
+                yield current, piped_in
+                current = []
+            piped_in = False
+            in_case_pattern = True
+            continue
+        if token in separators:
+            if current:
+                yield current, piped_in
+                current = []
+            piped_in = (token == "|")
+        else:
+            current.append(token)
+    if current:
+        yield current, piped_in
+    for inner in substs:
+        yield from shell_commands_with_pipe(inner)
+
+
+def shell_subcommands(script):
+    return [words for words, _ in shell_commands_with_pipe(script)]
+
+
+def is_indirect_shell(words, piped_in=False):
+    if not words:
+        return False
+    base = words[0].rsplit("/", 1)[-1]
+    if base == "eval":
+        return True
+    if base not in SHELL_INTERPRETERS:
+        return False
+    if piped_in:
+        return True
+    args = words[1:]
+    if any(tok in {"<<", "<<<", "<"} for tok in args):
+        return True
+    i = 0
+    has_script_arg = False
+    while i < len(args):
+        tok = args[i]
+        if tok in {"--version", "--help"}:
+            return False
+        if tok == "--":
+            has_script_arg = i + 1 < len(args)
+            break
+        if tok in {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}:
+            i += 2
+            continue
+        if tok.startswith("-") or tok.startswith("+"):
+            if tok.startswith("-") and re.fullmatch(r"-[A-Za-z]*[cs][A-Za-z]*", tok):
+                return True
+            i += 1
+            continue
+        has_script_arg = True
+        break
+    return not has_script_arg
+
+
+def is_cargo_token(token):
+    base = token.rsplit("/", 1)[-1]
+    return base == "cargo"
+
+
+def is_cargo_nextest_binary(token):
+    return token.rsplit("/", 1)[-1] == "cargo-nextest"
+
+
+def is_dynamic_cargo_test(rest):
+    if len(rest) < 2 or not ("__SUBST__" in rest[0] or "$" in rest[0]):
+        return False
+    i = 1
+    while i < len(rest):
+        tok = rest[i]
+        if tok.startswith("+"):
+            i += 1
+            continue
+        if tok in {"-C", "--config", "-Z", "--color", "--explain", "--manifest-path", "--target-dir"}:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok in {"test", "nextest", "t"}
+    return False
+
+
+def check_cargo_command(path, owner, rest, fail):
     """Positive check for every `cargo` command in workflows, actions and called scripts."""
+    prefix = f"{owner}: " if owner else ""
     rendered = " ".join(rest)
     if len(rest) < 2 or rest[1] not in REVIEWED_CARGO_SUBCOMMANDS:
-        fail(path, f"{owner}: cargo command must use a reviewed subcommand"
+        fail(path, f"{prefix}cargo command must use a reviewed subcommand"
              f" (REVIEWED_CARGO_SUBCOMMANDS in {THIS_SCRIPT}): {rendered}")
         return
     sub = rest[1]
@@ -1114,9 +1378,6 @@ def check_cargo_command(path, owner, rest, allow_passthrough, fail):
                 i += 1
                 continue
             if not after_dd:
-                if allow_passthrough and token == "$@":
-                    i += 1
-                    continue
                 if token in CARGO_TEST_ALLOWED_FLAGS:
                     i += 1
                     continue
@@ -1126,8 +1387,9 @@ def check_cargo_command(path, owner, rest, allow_passthrough, fail):
                 if "=" in token and token.partition("=")[0] in CARGO_TEST_ALLOWED_VALUE_OPTS:
                     i += 1
                     continue
-                fail(path, f"{owner}: filtered or unreviewed cargo test must use {FILTERED_TEST_SCRIPT}"
-                     f" or cargo nextest run: {rendered}")
+                fail(path, f"{prefix}filtered or unreviewed cargo test must use {FILTERED_TEST_SCRIPT}"
+                     f" or cargo nextest run (CARGO_TEST_ALLOWED_FLAGS / CARGO_TEST_ALLOWED_VALUE_OPTS"
+                     f" in {THIS_SCRIPT}): {rendered}")
                 return
             if token in LIBTEST_ALLOWED_FLAGS:
                 i += 1
@@ -1138,12 +1400,13 @@ def check_cargo_command(path, owner, rest, allow_passthrough, fail):
             if "=" in token and token.partition("=")[0] in LIBTEST_ALLOWED_VALUE_OPTS:
                 i += 1
                 continue
-            fail(path, f"{owner}: filtered or unreviewed cargo test must use {FILTERED_TEST_SCRIPT}"
-                 f" or cargo nextest run: {rendered}")
+            fail(path, f"{prefix}filtered or unreviewed cargo test must use {FILTERED_TEST_SCRIPT}"
+                 f" or cargo nextest run (LIBTEST_ALLOWED_FLAGS / LIBTEST_ALLOWED_VALUE_OPTS"
+                 f" in {THIS_SCRIPT}): {rendered}")
             return
     elif sub == "nextest":
         if len(rest) < 3 or rest[2] != "run":
-            fail(path, f"{owner}: cargo nextest must invoke `run` directly: {rendered}")
+            fail(path, f"{prefix}cargo nextest must invoke `run` directly: {rendered}")
             return
         args = rest[3:]
         after_dd = False
@@ -1155,43 +1418,182 @@ def check_cargo_command(path, owner, rest, allow_passthrough, fail):
                 i += 1
                 continue
             if not after_dd:
-                if allow_passthrough and token == "$@":
-                    i += 1
-                    continue
                 if token == "--no-tests":
                     value = args[i + 1] if i + 1 < len(args) else ""
                     if value != "fail":
-                        fail(path, f"{owner}: cargo nextest run must not weaken --no-tests: {rendered}")
+                        fail(path, f"{prefix}cargo nextest run must not weaken --no-tests: {rendered}")
                         return
                     i += 2
                     continue
                 if token.startswith("--no-tests="):
                     if token.partition("=")[2] != "fail":
-                        fail(path, f"{owner}: cargo nextest run must not weaken --no-tests: {rendered}")
+                        fail(path, f"{prefix}cargo nextest run must not weaken --no-tests: {rendered}")
                         return
                     i += 1
                     continue
-                if token in NEXTEST_ALLOWED_FLAGS:
+                opt_name = token.partition("=")[0]
+                if opt_name in NEXTEST_WEAKENING_OPTS:
+                    fail(path, f"{prefix}cargo nextest run must not use weakening option {opt_name}: {rendered}")
+                    return
+                if token in NEXTEST_ALLOWED_FLAGS or re.fullmatch(r"-j\d+", token):
                     i += 1
                     continue
                 if token in NEXTEST_ALLOWED_VALUE_OPTS and i + 1 < len(args):
                     i += 2
                     continue
-                if "=" in token and token.partition("=")[0] in NEXTEST_ALLOWED_VALUE_OPTS:
+                if "=" in token and opt_name in NEXTEST_ALLOWED_VALUE_OPTS:
                     i += 1
                     continue
+                if ("$" in token or "__SUBST__" in token) and (path, token) not in NEXTEST_ALLOWED_VAR_ARGS:
+                    fail(path, f"{prefix}cargo nextest run must not forward unchecked parameter"
+                         f" {token}: {rendered}")
+                    return
                 if token.startswith("-"):
-                    fail(path, f"{owner}: cargo nextest run uses an unreviewed option {token}: {rendered}")
+                    fail(path, f"{prefix}cargo nextest run uses an unreviewed option {token}"
+                         f" (NEXTEST_ALLOWED_FLAGS / NEXTEST_ALLOWED_VALUE_OPTS in {THIS_SCRIPT}): {rendered}")
                     return
                 i += 1
                 continue
+            opt_name = token.partition("=")[0]
+            if opt_name in NEXTEST_AFTER_DD_WEAKENING_OPTS:
+                fail(path, f"{prefix}cargo nextest run must not use weakening test option {opt_name}: {rendered}")
+                return
             if token in NEXTEST_AFTER_DD_FLAGS:
                 i += 1
                 continue
+            if token in NEXTEST_AFTER_DD_VALUE_OPTS and i + 1 < len(args):
+                i += 2
+                continue
+            if "=" in token and opt_name in NEXTEST_AFTER_DD_VALUE_OPTS:
+                i += 1
+                continue
+            if ("$" in token or "__SUBST__" in token) and (path, token) not in NEXTEST_ALLOWED_VAR_ARGS:
+                fail(path, f"{prefix}cargo nextest run must not forward unchecked parameter"
+                     f" {token}: {rendered}")
+                return
             if token.startswith("-"):
-                fail(path, f"{owner}: cargo nextest run uses an unreviewed test option {token}: {rendered}")
+                fail(path, f"{prefix}cargo nextest run uses an unreviewed test option {token}"
+                     f" (NEXTEST_AFTER_DD_FLAGS / NEXTEST_AFTER_DD_VALUE_OPTS in {THIS_SCRIPT}): {rendered}")
                 return
             i += 1
+
+
+def check_test_runner_command(path, owner, rest, fail):
+    """Inspect a simple command after prefix stripping for cargo / cargo-nextest / dynamic cargo."""
+    if not rest:
+        return
+    prefix = f"{owner}: " if owner else ""
+    if is_cargo_token(rest[0]):
+        check_cargo_command(path, owner, rest, fail)
+        return
+    if is_cargo_nextest_binary(rest[0]):
+        normalized = ["cargo", *rest[1:]] if len(rest) > 1 and rest[1] == "nextest" else ["cargo", "nextest", *rest[1:]]
+        check_cargo_command(path, owner, normalized, fail)
+        return
+    if is_dynamic_cargo_test(rest):
+        fail(path, f"{prefix}test runner binary must be a literal `cargo` command,"
+             f" not a substitution or variable: {' '.join(rest)}")
+        return
+    for pos in range(len(rest)):
+        if rest[pos] == "cargo":
+            check_cargo_command(path, owner, rest[pos:], fail)
+            return
+
+
+def command_start(words):
+    """Return (index_of_command, inline_assignments, is_query_command)."""
+    i = 0
+    assignments = []
+    query_command = False
+    while i < len(words):
+        token = words[i]
+        base = token.rsplit("/", 1)[-1]
+        if base in {"env", "time", "command", "builtin", "exec", "nohup", "nice"}:
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                if base == "command" and any(ch in words[i][1:] for ch in ("v", "V")):
+                    query_command = True
+                i += 2 if words[i] in {"-u", "--unset", "-C", "--chdir", "-n", "--adjustment"} else 1
+            continue
+        if base == "timeout":
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if words[i] in {"-k", "--kill-after", "-s", "--signal"} else 1
+            if i < len(words):
+                i += 1  # duration
+            continue
+        if assign := re.match(r"([A-Z][A-Z0-9_]*)\+?=(.*)", token, re.S):
+            assignments.append((assign[1], assign[2]))
+            i += 1
+            continue
+        break
+    return i, assignments, query_command
+
+
+def check_github_env_writes(path, owner, script, fail):
+    """Reject redirection or tee/dd writes to GITHUB_ENV or GITHUB_PATH without matching plain echo strings."""
+    tokens, substs = tokenize_shell_stream(script)
+    prefix = f"{owner}: workflow step " if owner else "script "
+    for idx, tok in enumerate(tokens):
+        if tok in {">", ">>", ">|", ">>|"} and idx + 1 < len(tokens):
+            if m := re.search(r"\b(GITHUB_(?:ENV|PATH))\b", tokens[idx + 1]):
+                fail(path, f"{prefix}may not write {m[1]}: {tok} {tokens[idx + 1]}")
+        elif tok.rsplit("/", 1)[-1] == "tee":
+            j = idx + 1
+            while j < len(tokens) and tokens[j] not in SHELL_SEPARATORS | {"\n"}:
+                if m := re.search(r"\b(GITHUB_(?:ENV|PATH))\b", tokens[j]):
+                    fail(path, f"{prefix}may not write {m[1]}: tee {tokens[j]}")
+                j += 1
+        elif tok.startswith("of=") and (m := re.search(r"\b(GITHUB_(?:ENV|PATH))\b", tok)):
+            fail(path, f"{prefix}may not write {m[1]}: {tok}")
+    for inner in substs:
+        check_github_env_writes(path, owner, inner, fail)
+
+
+def read_target_vars(args):
+    """Return variable names targeted by a shell `read` command."""
+    targets = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in {"<", "<<", "<<<"}:
+            break
+        if tok == "--":
+            i += 1
+            while i < len(args) and args[i] not in {"<", "<<", "<<<"}:
+                targets.append(args[i])
+                i += 1
+            break
+        if tok == "-a" and i + 1 < len(args):
+            targets.append(args[i + 1])
+            i += 2
+            continue
+        if tok in {"-p", "-d", "-n", "-N", "-t", "-u", "-i"}:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        targets.append(tok)
+        i += 1
+    return targets
+
+
+def check_script_variable(script_path, var_name, value, fail):
+    """Variable rules for workflow-called shell scripts."""
+    if var_name.startswith("NEXTEST_"):
+        fail(script_path, f"script may not set the variable {var_name}; NEXTEST_* overrides are forbidden")
+    elif var_name == "CARGO" or (var_name.startswith("CARGO_") and var_name not in SCRIPT_CARGO_ENV):
+        fail(script_path, f"script may not set the variable {var_name};"
+             f" reviewed Cargo variables are in SCRIPT_CARGO_ENV in {THIS_SCRIPT}")
+    elif var_name in SCRIPT_DISALLOWED_ENV:
+        fail(script_path, f"script may not set the variable {var_name};"
+             f" disallowed names are in SCRIPT_DISALLOWED_ENV in {THIS_SCRIPT}")
+    elif var_name == "RUSTFLAGS" and script_path not in SCRIPT_RUSTFLAGS_ALLOWED:
+        fail(script_path, f"script may not set the variable RUSTFLAGS;"
+             f" reviewed scripts are in SCRIPT_RUSTFLAGS_ALLOWED in {THIS_SCRIPT}")
+    elif var_name == "RUSTDOCFLAGS" and not DENIED_LINTS.fullmatch(value or ""):
+        fail(script_path, f"RUSTDOCFLAGS may only deny lints: {value}")
 
 
 def check_filtered_tests(path, document, fail):
@@ -1211,50 +1613,44 @@ def check_filtered_tests(path, document, fail):
             if variants[0] == variants[1]:
                 variants = [variants[0]]
             for expanded in variants:
-                for line in join_shell_lines(expanded):
-                    if re.search(r"\bGITHUB_ENV\b", line):
-                        fail(path, f"{job_name}: workflow step may not write GITHUB_ENV: {line}")
-                for words in shell_subcommands(expanded):
+                check_github_env_writes(path, job_name, expanded, fail)
+                allowed_inline = (INLINE_WORKFLOW_ENV | {"LC_ALL", "IFS"}
+                                  if path.endswith("/release.yml") and job_name in PUBLISHERS
+                                  else INLINE_WORKFLOW_ENV)
+                for words, piped_in in shell_commands_with_pipe(expanded):
                     if not words:
                         continue
-                    head = words[0]
+                    cmd_idx, assignments, query_command = command_start(words)
+                    for var_name, _ in assignments:
+                        if var_name not in allowed_inline:
+                            fail(path, f"{job_name}: may not set the variable {var_name};"
+                                 f" reviewed names are in CI_ENV in {THIS_SCRIPT}")
+                    if query_command or cmd_idx >= len(words):
+                        continue
+                    rest = words[cmd_idx:]
+                    head = rest[0]
                     if head in {"export", "declare", "typeset", "local", "readonly"}:
-                        for token in words[1:]:
+                        for token in rest[1:]:
                             if token.startswith("-"):
                                 continue
-                            var_name = token.partition("=")[0]
-                            if re.fullmatch(r"[A-Z][A-Z0-9_]*", var_name) and var_name not in INLINE_WORKFLOW_ENV:
+                            name_part = token.split("+=", 1)[0].split("=", 1)[0]
+                            if "$" in name_part or "__SUBST__" in name_part:
+                                fail(path, f"{job_name}: workflow step may not assign a dynamic variable name: {token}")
+                                continue
+                            if re.fullmatch(r"[A-Z][A-Z0-9_]*", name_part) and name_part not in INLINE_WORKFLOW_ENV:
+                                fail(path, f"{job_name}: may not set the variable {name_part};"
+                                     f" reviewed names are in CI_ENV in {THIS_SCRIPT}")
+                        continue
+                    if head == "read":
+                        for var_name in read_target_vars(rest[1:]):
+                            if re.fullmatch(r"[A-Z][A-Z0-9_]*", var_name) and var_name not in allowed_inline:
                                 fail(path, f"{job_name}: may not set the variable {var_name};"
                                      f" reviewed names are in CI_ENV in {THIS_SCRIPT}")
                         continue
-                    if head == "eval" or (head in {"bash", "sh"} and any(t == "-c" or t.startswith("-c") for t in words[1:])):
+                    if is_indirect_shell(rest, piped_in=piped_in):
                         fail(path, f"{job_name}: workflow step may not run an indirect shell command: {' '.join(words)}")
                         continue
-                    allowed_inline = (INLINE_WORKFLOW_ENV | {"LC_ALL", "IFS"}
-                                      if path.endswith("/release.yml") and job_name in PUBLISHERS
-                                      else INLINE_WORKFLOW_ENV)
-                    i = 0
-                    while i < len(words):
-                        token = words[i]
-                        if token in {"env", "time", "command"}:
-                            i += 1
-                            while i < len(words) and words[i].startswith("-"):
-                                i += 2 if words[i] in {"-u", "--unset", "-C", "--chdir"} else 1
-                            continue
-                        if token == "timeout":
-                            i += 2
-                            continue
-                        if assign := re.match(r"([A-Z][A-Z0-9_]*)=", token):
-                            if assign[1] not in allowed_inline:
-                                fail(path, f"{job_name}: may not set the variable {assign[1]};"
-                                     f" reviewed names are in CI_ENV in {THIS_SCRIPT}")
-                            i += 1
-                            continue
-                        break
-                    for pos, token in enumerate(words):
-                        if token == "cargo":
-                            check_cargo_command(path, job_name, words[pos:], False, fail)
-                            break
+                    check_test_runner_command(path, job_name, rest, fail)
 
 
 def check_filtered_test_script(root, fail):
@@ -1268,8 +1664,420 @@ def check_filtered_test_script(root, fail):
              f" set FILTERED_TEST_SCRIPT_SHA256 in {THIS_SCRIPT} to {digest}")
 
 
+def check_nextest_config(root, fail):
+    """Guard .config/nextest.toml against filter or no-tests weakening."""
+    config_path = root / ".config/nextest.toml"
+    if not config_path.is_file():
+        return
+    rel = ".config/nextest.toml"
+    data = tomllib.loads(config_path.read_text())
+    for profile_name, profile in (data.get("profile") or {}).items():
+        if not isinstance(profile, dict):
+            continue
+        if "default-filter" in profile:
+            fail(rel, f"nextest profile {profile_name} may not set default-filter")
+        if "no-tests" in profile and profile["no-tests"] != "fail":
+            fail(rel, f"nextest profile {profile_name} may not weaken no-tests to {profile['no-tests']!r}")
+        for override in profile.get("overrides") or []:
+            if not isinstance(override, dict):
+                continue
+            if "default-filter" in override:
+                fail(rel, f"nextest profile {profile_name} override may not set default-filter")
+            if "no-tests" in override and override["no-tests"] != "fail":
+                fail(rel, f"nextest profile {profile_name} override may not weaken no-tests")
+
+
+def is_direct_test_command(rest):
+    if not rest:
+        return False
+    base = rest[0].rsplit("/", 1)[-1]
+    if base == "cargo" and len(rest) >= 2 and rest[1] in {"test", "nextest", "t"}:
+        return True
+    if base == "cargo-nextest" or is_dynamic_cargo_test(rest):
+        return True
+    if base == "run-filtered-cargo-test.sh":
+        return True
+    return rest[0] in SELF_CHECKING_TEST_SCRIPTS or any(rest[0].endswith("/" + s) for s in SELF_CHECKING_TEST_SCRIPTS)
+
+
+def extract_shell_functions(text):
+    """Return {name: body_text} for top-level shell function definitions."""
+    functions = {}
+    lines = join_shell_lines(text)
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = (re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)\s*(\{)?\s*(.*)$", line)
+             or re.match(r"^function\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\(\s*\))?\s*(\{)?\s*(.*)$", line))
+        if not m:
+            i += 1
+            continue
+        name = m[1]
+        has_brace = bool(m[2])
+        tail = m[3]
+        if not has_brace:
+            if i + 1 < len(lines) and lines[i + 1].lstrip().startswith("{"):
+                i += 1
+                tail = lines[i].lstrip()[1:]
+            else:
+                i += 1
+                continue
+        depth = 1
+        body = []
+        chunk = tail
+        while True:
+            in_sq = in_dq = False
+            j = 0
+            while j < len(chunk):
+                ch = chunk[j]
+                if ch == "\\" and not in_sq:
+                    j += 2
+                    continue
+                if ch == "'" and not in_dq:
+                    in_sq = not in_sq
+                elif ch == '"' and not in_sq:
+                    in_dq = not in_dq
+                elif not in_sq and not in_dq:
+                    if ch == "#":
+                        break
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            body.append(chunk[:j])
+                            break
+                j += 1
+            if depth == 0:
+                break
+            body.append(chunk)
+            i += 1
+            if i >= len(lines):
+                break
+            chunk = lines[i]
+        functions[name] = "\n".join(body)
+        i += 1
+    return functions
+
+
+def collect_test_wrappers(text):
+    """Return (wrappers, single_cmd_wrappers) for shell functions invoking test commands.
+
+    `single_cmd_wrappers` contains only wrappers whose body is a single direct
+    test command with no compound lists or control flow, because Bash disables
+    `errexit` inside a function called on the left of `||`.
+    """
+    functions = extract_shell_functions(text)
+    wrappers = set()
+    single_cmd_wrappers = set()
+    compound_tokens = {";", ";;", "&", "&&", "||", "|", "(", ")", "{", "}", "if", "for", "while", "until", "case", "!"}
+    for name, body in functions.items():
+        toks, substs = tokenize_shell_stream(body)
+        cmds = shell_subcommands(body)
+        if not substs and len(cmds) == 1 and not any(t in compound_tokens for t in toks):
+            idx, _, query = command_start(cmds[0])
+            if not query and idx < len(cmds[0]) and is_direct_test_command(cmds[0][idx:]):
+                single_cmd_wrappers.add(name)
+                wrappers.add(name)
+    changed = True
+    while changed:
+        changed = False
+        for name, body in functions.items():
+            if name in wrappers:
+                continue
+            for words in shell_subcommands(body):
+                cmd_idx, _, query = command_start(words)
+                if query or cmd_idx >= len(words):
+                    continue
+                rest = words[cmd_idx:]
+                if is_direct_test_command(rest) or rest[0] in wrappers:
+                    wrappers.add(name)
+                    changed = True
+                    break
+    return wrappers, single_cmd_wrappers
+
+
+def is_nonzero_exit_code(token):
+    return bool(re.fullmatch(r"[0-9]+", token)) and 1 <= int(token) <= 255
+
+
+def is_nonzero_abort_rhs(rhs_tokens):
+    """Return True only when an `||` handler unconditionally exits/returns 1..255."""
+    tokens = [t for t in rhs_tokens if t != "\n"]
+    if not tokens:
+        return False
+    if len(tokens) == 2 and tokens[0] in {"return", "exit"} and is_nonzero_exit_code(tokens[1]):
+        return True
+    if tokens[0] == "{" and tokens[-1] == "}":
+        inner = tokens[1:-1]
+        if any(tok in {"&&", "||"} for tok in inner):
+            return False
+        stmts, cur = [], []
+        for tok in inner:
+            if tok == ";":
+                if cur:
+                    stmts.append(cur)
+                    cur = []
+            else:
+                cur.append(tok)
+        if cur:
+            stmts.append(cur)
+        if not stmts:
+            return False
+        for stmt in stmts:
+            if stmt[0] in {"return", "exit"} and (len(stmt) < 2 or not is_nonzero_exit_code(stmt[1])):
+                return False
+        last = stmts[-1]
+        return len(last) == 2 and last[0] in {"return", "exit"} and is_nonzero_exit_code(last[1])
+    return False
+
+
+def extract_or_rhs(tokens, start):
+    """Return tokens of the command or brace group immediately following `||`."""
+    n = len(tokens)
+    i = start
+    while i < n and tokens[i] == "\n":
+        i += 1
+    if i >= n:
+        return []
+    if tokens[i] == "{":
+        depth = 0
+        rhs = []
+        while i < n:
+            tok = tokens[i]
+            rhs.append(tok)
+            if tok == "{":
+                depth += 1
+            elif tok == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        return rhs
+    stop = {"\n", ";", ";;", "&", "&&", "||", "|", ")", "}", "then", "do", "fi", "done", "else", "elif"}
+    rhs = []
+    while i < n and tokens[i] not in stop:
+        rhs.append(tokens[i])
+        i += 1
+    return rhs
+
+
+def check_script_failure_suppression(script_path, text, wrappers, single_cmd_wrappers, fail):
+    """Reject failure suppression (||, !, if, &, trap exit 0, set +e, shopt) around test commands and wrappers."""
+    tokens, substs = tokenize_shell_stream(text)
+    msg_hint = (
+        "(let set -e stop the script; || return 1 / || exit 1 is allowed only on"
+        " a single direct test command, not on a multi-command wrapper or group)"
+    )
+
+    def is_test_or_wrapper(rest):
+        return is_direct_test_command(rest) or (bool(rest) and rest[0] in wrappers)
+
+    def mark_groups_has_test(stack):
+        for frame in reversed(stack):
+            if frame["is_func_body"]:
+                break
+            frame["has_test"] = True
+
+    n = len(tokens)
+    i = 0
+    cond_depth = 0
+    negated = False
+    pipeline_has_test = False
+    pipeline_allows_abort = True
+    pipeline_preview = ""
+    group_stack = []
+    case_depth = 0
+    awaiting_case_in = False
+    in_case_pattern = False
+    cur = []
+
+    def check_simple(words, next_tok, next_idx):
+        nonlocal negated, pipeline_has_test, pipeline_allows_abort, pipeline_preview
+        if not words:
+            return
+        cmd_idx, _, query = command_start(words)
+        if query or cmd_idx >= len(words):
+            return
+        rest = words[cmd_idx:]
+        head = rest[0]
+        if head == "set":
+            for idx, tok in enumerate(rest[1:], 1):
+                if (re.fullmatch(r"\+[A-Za-z]*e[A-Za-z]*", tok)
+                        or (tok == "+o" and idx + 1 < len(rest) and rest[idx + 1] in {"errexit", "pipefail"})):
+                    fail(script_path, f"script may not disable errexit or pipefail: {' '.join(words)}")
+                    break
+        elif head == "shopt":
+            if any(t.startswith("-u") for t in rest[1:]) and any(t in {"errexit", "pipefail"} for t in rest[1:]):
+                fail(script_path, f"script may not disable errexit or pipefail: {' '.join(words)}")
+        elif head == "trap" and len(rest) >= 2:
+            handler = None
+            for tok in rest[1:]:
+                if tok in {"-p", "-l", "--"}:
+                    continue
+                handler = tok
+                break
+            if handler is not None and handler != "-" and re.search(r"\b(?:exit|return)\s+0\b", handler):
+                fail(script_path, f"script may not install a trap that exits 0: {' '.join(words)}")
+        if is_test_or_wrapper(rest):
+            rendered = " ".join(words)
+            mark_groups_has_test(group_stack)
+            if not (is_direct_test_command(rest) or rest[0] in single_cmd_wrappers):
+                pipeline_allows_abort = False
+            pipeline_has_test = True
+            pipeline_preview = rendered
+            if cond_depth > 0 or negated:
+                fail(script_path, f"script may not suppress test command failure {msg_hint}: {rendered}")
+
+    def check_pipeline_end(sep_tok, sep_idx):
+        nonlocal pipeline_has_test, pipeline_allows_abort, pipeline_preview, negated
+        if pipeline_has_test:
+            if sep_tok == "&":
+                fail(script_path, f"script may not suppress test command failure {msg_hint}: {pipeline_preview} &")
+            elif sep_tok == "||":
+                rhs = extract_or_rhs(tokens, sep_idx + 1)
+                if not (pipeline_allows_abort and is_nonzero_abort_rhs(rhs)):
+                    fail(script_path, f"script may not suppress test command failure {msg_hint}: {pipeline_preview} || {' '.join(rhs)}")
+        if sep_tok != "|":
+            pipeline_has_test = False
+            pipeline_allows_abort = True
+            pipeline_preview = ""
+            negated = False
+
+    while i < n:
+        tok = tokens[i]
+        # Skip case pattern headers cleanly.
+        if tok == "case" and not cur:
+            case_depth += 1
+            awaiting_case_in = True
+            i += 1
+            continue
+        if tok == "in" and awaiting_case_in and cur:
+            cur = []
+            awaiting_case_in = False
+            in_case_pattern = True
+            i += 1
+            continue
+        if tok == "esac":
+            case_depth = max(0, case_depth - 1)
+            awaiting_case_in = False
+            in_case_pattern = False
+            cur = []
+            pipeline_has_test = False
+            pipeline_allows_abort = True
+            negated = False
+            i += 1
+            continue
+        if in_case_pattern:
+            if tok == ")":
+                in_case_pattern = False
+                cur = []
+            i += 1
+            continue
+        if tok == ";;" and case_depth > 0:
+            check_simple(cur, tok, i)
+            cur = []
+            check_pipeline_end(tok, i)
+            in_case_pattern = True
+            i += 1
+            continue
+
+        # Detect shell function definitions: `name() {` or `function name [()] {`.
+        if not cur and i + 1 < n and tokens[i + 1] == "()":
+            j = i + 2
+            while j < n and tokens[j] == "\n":
+                j += 1
+            if j < n and tokens[j] == "{":
+                group_stack.append({"opener": "{", "is_func_body": True, "has_test": False, "in_cond": False, "negated": False})
+                i = j + 1
+                continue
+        if not cur and i + 2 < n and tokens[i + 1] == "(" and tokens[i + 2] == ")":
+            j = i + 3
+            while j < n and tokens[j] == "\n":
+                j += 1
+            if j < n and tokens[j] == "{":
+                group_stack.append({"opener": "{", "is_func_body": True, "has_test": False, "in_cond": False, "negated": False})
+                i = j + 1
+                continue
+        if not cur and tok == "function" and i + 1 < n:
+            j = i + 2
+            if j < n and tokens[j] == "()":
+                j += 1
+            elif j + 1 < n and tokens[j] == "(" and tokens[j + 1] == ")":
+                j += 2
+            while j < n and tokens[j] == "\n":
+                j += 1
+            if j < n and tokens[j] == "{":
+                group_stack.append({"opener": "{", "is_func_body": True, "has_test": False, "in_cond": False, "negated": False})
+                i = j + 1
+                continue
+
+        if tok in {"if", "elif", "while", "until"} and not cur:
+            cond_depth += 1
+            negated = False
+            i += 1
+            continue
+        if tok in {"then", "do"}:
+            check_simple(cur, tok, i)
+            cur = []
+            check_pipeline_end(tok, i)
+            cond_depth = max(0, cond_depth - 1)
+            i += 1
+            continue
+        if tok in {"else", "fi", "done"} and not cur:
+            pipeline_has_test = False
+            pipeline_allows_abort = True
+            negated = False
+            i += 1
+            continue
+        if tok == "!" and not cur:
+            negated = True
+            i += 1
+            continue
+        if tok in {"{", "("} and not cur:
+            group_stack.append({
+                "opener": tok,
+                "is_func_body": False,
+                "has_test": False,
+                "in_cond": cond_depth > 0,
+                "negated": negated,
+            })
+            negated = False
+            i += 1
+            continue
+        if tok in {"}", ")"}:
+            check_simple(cur, tok, i)
+            cur = []
+            check_pipeline_end(tok, i)
+            opener = "{" if tok == "}" else "("
+            if group_stack and group_stack[-1]["opener"] == opener:
+                frame = group_stack.pop()
+                if not frame["is_func_body"] and frame["has_test"]:
+                    if frame["in_cond"] or frame["negated"]:
+                        fail(script_path, f"script may not suppress test command failure {msg_hint}: {opener} ... {tok}")
+                    mark_groups_has_test(group_stack)
+                    pipeline_has_test = True
+                    pipeline_allows_abort = False
+                    pipeline_preview = f"{opener} ... {tok}"
+            i += 1
+            continue
+        if tok in {"\n", ";", "&", "&&", "||", "|"}:
+            check_simple(cur, tok, i)
+            cur = []
+            check_pipeline_end(tok, i)
+            i += 1
+            continue
+        cur.append(tok)
+        i += 1
+    if cur:
+        check_simple(cur, "\n", n)
+        check_pipeline_end("\n", n)
+    for inner in substs:
+        check_script_failure_suppression(script_path, inner, wrappers, single_cmd_wrappers, fail)
+
+
 def check_called_scripts(root, files, fail):
-    """Every shell script called by a workflow or action follows the cargo test/nextest rules."""
+    """Every shell script called by a workflow or action follows cargo, shell-construct and env rules."""
     called = sorted({
         match[0]
         for file in files
@@ -1283,16 +2091,57 @@ def check_called_scripts(root, files, fail):
             continue
         text = file.read_text()
         if script_path in SELF_CHECKING_TEST_SCRIPTS:
-            for pattern in SELF_CHECKING_TEST_SCRIPTS[script_path]:
+            expected_digest, patterns = SELF_CHECKING_TEST_SCRIPTS[script_path]
+            for pattern in patterns:
                 if pattern not in text:
                     fail(script_path, f"self-checking test runner is missing required check: {pattern}")
+            digest = hashlib.sha256(file.read_bytes()).hexdigest()
+            if digest != expected_digest:
+                fail(script_path, f"self-checking test runner differs from the reviewed one; after review,"
+                     f" set its digest in SELF_CHECKING_TEST_SCRIPTS in {THIS_SCRIPT} to {digest}")
             continue
-        allow_passthrough = script_path in PASSTHROUGH_CARGO_SCRIPTS
-        for words in shell_subcommands(text):
-            for pos, token in enumerate(words):
-                if token == "cargo":
-                    check_cargo_command(script_path, script_path, words[pos:], allow_passthrough, fail)
-                    break
+        if not re.search(r"(?m)^set -(?:[A-Za-z]*e[A-Za-z]*u|[A-Za-z]*u[A-Za-z]*e)[A-Za-z]*o pipefail$", text):
+            fail(script_path, "script must enable set -euo pipefail")
+        check_github_env_writes(script_path, None, text, fail)
+        wrappers, single_cmd_wrappers = collect_test_wrappers(text)
+        check_script_failure_suppression(script_path, text, wrappers, single_cmd_wrappers, fail)
+        for words, piped_in in shell_commands_with_pipe(text):
+            if not words:
+                continue
+            cmd_idx, assignments, query_command = command_start(words)
+            for var_name, value in assignments:
+                check_script_variable(script_path, var_name, value, fail)
+            if query_command or cmd_idx >= len(words):
+                continue
+            rest = words[cmd_idx:]
+            head = rest[0]
+            if head in {"export", "declare", "typeset", "local", "readonly"}:
+                for token in rest[1:]:
+                    if token.startswith("-"):
+                        continue
+                    name_part = token.split("+=", 1)[0].split("=", 1)[0]
+                    if "$" in name_part or "__SUBST__" in name_part:
+                        fail(script_path, f"script may not assign a dynamic variable name: {token}")
+                        continue
+                    sep = "+=" if "+=" in token else ("=" if "=" in token else "")
+                    value = token.split(sep, 1)[1] if sep else None
+                    if re.fullmatch(r"[A-Z][A-Z0-9_]*", name_part):
+                        check_script_variable(script_path, name_part, value, fail)
+                continue
+            if head == "read":
+                for var_name in read_target_vars(rest[1:]):
+                    if re.fullmatch(r"[A-Z][A-Z0-9_]*", var_name):
+                        check_script_variable(script_path, var_name, None, fail)
+                continue
+            if is_indirect_shell(rest, piped_in=piped_in):
+                fail(script_path, f"script may not run an indirect shell command: {' '.join(words)}")
+                continue
+            if script_path == "scripts/check-ai-provider-lanes.sh" and head == "run_tests" and len(rest) > 1:
+                extra = rest[2:]
+                if any(arg not in AI_RUN_TESTS_ALLOWED_EXTRA for arg in extra):
+                    fail(script_path, f"run_tests may only receive reviewed format options"
+                         f" (AI_RUN_TESTS_ALLOWED_EXTRA in {THIS_SCRIPT}): {' '.join(rest)}")
+            check_test_runner_command(script_path, None, rest, fail)
 
 
 def check_scoped_commands(path, document, documents, fail):
@@ -1673,6 +2522,7 @@ def check_workflows(root, fail):
     check_self_checks(documents, fail)
     check_schema_export_script(root, fail)
     check_filtered_test_script(root, fail)
+    check_nextest_config(root, fail)
     check_called_scripts(root, files, fail)
     check_ai_parity_script(root, fail)
     return len(files)

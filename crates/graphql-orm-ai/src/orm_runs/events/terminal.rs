@@ -9,9 +9,9 @@ use uuid::Uuid;
 use super::metadata::terminal_event_metadata;
 use crate::orm_inbox::{PreparedAiInboxEvent, append_inbox_event};
 use crate::orm_runs::{
-    AiRunLease, abandon_native_approval_candidates, close_open_tool_calls_of_run,
-    close_run_dependents, run_consequential_tool_dispatch_possible, run_produced_assistant_output,
-    run_provider_dispatch_possible,
+    AiRunLease, MissingToolStepPolicy, abandon_native_approval_candidates,
+    close_open_tool_calls_of_run, close_run_dependents, run_consequential_tool_dispatch_possible,
+    run_produced_assistant_output, run_provider_dispatch_possible,
 };
 use crate::persistence::{
     AiRunAttemptOutcomeRecord, AiRunRecord, AiSessionEventRecord, AiSessionRecord,
@@ -112,6 +112,29 @@ pub(crate) async fn append_terminal_run_event_with_filtering(
     now: OffsetDateTime,
     missing_row_is_defect: bool,
 ) -> Result<(), OrmPublicError> {
+    append_terminal_run_event_with_step_policy(
+        tx,
+        run,
+        final_state,
+        outcome_code,
+        now,
+        MissingToolStepPolicy::from_filtering_excluded(missing_row_is_defect),
+        missing_row_is_defect,
+    )
+    .await
+}
+
+/// Appends the canonical session and owner-inbox terminal event with an
+/// explicit [`MissingToolStepPolicy`] for closing still-open tool calls.
+pub(crate) async fn append_terminal_run_event_with_step_policy(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    run: &AiRunRecord,
+    final_state: AiRunState,
+    outcome_code: Option<&str>,
+    now: OffsetDateTime,
+    missing_step_policy: MissingToolStepPolicy<'_>,
+    filtering_excluded: bool,
+) -> Result<(), OrmPublicError> {
     abandon_native_approval_candidates(tx, run.id, final_state, now.unix_timestamp()).await?;
     close_run_dependents(tx, run).await?;
     let terminal = AiRunTerminalEvent::from_run_state(final_state)
@@ -167,7 +190,9 @@ pub(crate) async fn append_terminal_run_event_with_filtering(
                 .await?,
                 provider_dispatch_possible: run_provider_dispatch_possible(tx, run.id).await?,
                 consequential_tool_dispatch_possible: run_consequential_tool_dispatch_possible(
-                    tx, run.id,
+                    tx,
+                    run,
+                    filtering_excluded,
                 )
                 .await?,
             };
@@ -184,7 +209,7 @@ pub(crate) async fn append_terminal_run_event_with_filtering(
             run.id,
             reason,
             now.unix_timestamp(),
-            missing_row_is_defect,
+            missing_step_policy,
         )
         .await?;
     }

@@ -10,6 +10,33 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.37.4 to 0.37.5: inherit workspace dependencies (#1539)
+
+**No action.** Moves repeated inline manifest dependencies to
+`{ workspace = true }` with identical resolved dependencies, features, and
+equivalent packaged manifest requirements. No API, configuration, or
+wire-format change.
+
+## 0.37.3 to 0.37.4: router cache and panic-containment follow-ups (#1551)
+
+**No action.** No API, configuration, dependency, or wire-format change.
+Refresh consumer lockfiles with `graphql-orm-router` `0.37.4`.
+
+- A long-lived WebSocket connection now restores one private-transport
+  replacement (out of 3) for each quiet period of at least 60 seconds (or
+  `idleTimeoutMs`, whichever is longer) without a failure. Connections that
+  keep failing still close with `1011`. See
+  [unexpected panics](docs/operations.md#unexpected-panics).
+- Already-measured parsed documents stay cached instead of being re-parsed
+  after a contained panic in cache-memory accounting, and an entry whose size
+  measurement panics is removed so the round continues enforcing the budget.
+
+## 0.37.2 to 0.37.3: replace fixed waits, tight timeouts and port-reuse checks in router tests (#1542)
+
+**No action.** Only test code changes: no API, configuration, dependency, or
+wire-format change. Refresh consumer lockfiles with `graphql-orm-router`
+`0.37.3` if desired.
+
 ## 0.37.1 to 0.37.2: bound cache memory and contain panics
 
 **No action.** The release has no API, configuration or message-format change, and

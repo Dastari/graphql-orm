@@ -3,12 +3,32 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-backup
+
+Version 0.45.3 moves repeated inline manifest dependencies to workspace
+inheritance with identical resolved dependencies and equivalent packaged
+requirements (#1539; **No action**).
+
+Version 0.45.2 starts SQLite `OrmBackupAdapter::clear_restore_target` write
+transactions with `BEGIN IMMEDIATE`, finishes rollback before returning errors,
+guards cancelled or stuck connections from leaking `PRAGMA foreign_keys = OFF`,
+and awaits `ROLLBACK` on the read-only transaction in `restore_target_is_empty`
+before returning (#1534).
+[Migration](MIGRATION.md#0451-to-0452-take-sqlite-write-locks-immediately-and-guard-cancellation-in-clear_restore_target-1534).
+
+Version 0.45.1 replaces fixed waits in the concurrent restore test and the
+owned PostgreSQL test helper with an explicit barrier and connection readiness
+polling (#1542; test-only change, no API or behavior change).
+[Migration](MIGRATION.md#0450-to-0451-replace-fixed-waits-in-restore-and-postgres-test-helpers-1542).
+
+Version 0.45.0 adds the opt-in `orm-postgres-hybrid-tls` feature: the PostgreSQL
+adapter with hybrid post-quantum TLS (refs #1467).
+[Migration](MIGRATION.md#0441-to-0450-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
 
 Version 0.44.1 orders a timing-dependent restore scheduling test by explicit
 signals (#1536; no API or behavior change).
@@ -318,6 +338,7 @@ cargo test -p graphql-orm-backup --test backup_core full_backup_creation::
 | `smb` | No | Native SMB transport through storage; no backup-owned SMB code. |
 | `orm` | No | Lower-level host-selected ORM integration. |
 | `orm-sqlite` / `orm-postgres` | No | One explicit ready-made ORM adapter lane. |
+| `orm-postgres-hybrid-tls` | No | The PostgreSQL adapter with [hybrid post-quantum TLS](../../docs/reference/graphql-orm/backends.md#opting-in-on-postgresql); select it instead of `orm-postgres`. |
 
 The backup repository is untrusted storage. Manifests are sealed with
 HMAC-SHA256 under the host's `ManifestKey`, bound to their snapshot path, and

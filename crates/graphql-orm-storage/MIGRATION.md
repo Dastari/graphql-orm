@@ -3,12 +3,25 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.35.1 to 0.35.2: inherit workspace dependencies (#1539)
+
+**No action.** Moves repeated inline manifest dependencies to
+`{ workspace = true }` with identical resolved dependencies, features, and
+packaged manifest requirements. No public API, storage layout, or runtime
+behavior changes.
+
+## 0.35.0 to 0.35.1: replace fixed waits and tight timeouts in tests (#1542)
+
+**No action.** Test-only release removing fixed-time waits and tight fixed
+timeouts from `graphql-orm-storage` unit and integration tests. No public API,
+storage layout, or runtime behavior changes.
 
 ## 0.34.0 to 0.35.0: prefer hybrid post-quantum `X25519MLKEM768` TLS key exchange (#1463)
 

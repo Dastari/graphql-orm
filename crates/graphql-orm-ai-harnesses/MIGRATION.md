@@ -3,12 +3,30 @@ title: "graphql-orm-ai-harnesses migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.9.1 to 0.9.2: inherit workspace dependencies (#1539)
+
+**No action.** Moves repeated inline manifest dependencies to
+`{ workspace = true }` with identical resolved dependencies, features, and
+packaged manifest requirements. No public API or runtime behavior changes.
+
+## 0.9.0 to 0.9.1: replace tight timeouts and short polling windows in tests (#1542)
+
+**No action.** Test-only release raising tight timeouts and short polling
+windows in `graphql-orm-ai-harnesses` unit and integration tests. No public API
+or runtime behavior changes.
+
+## 0.9.0: opt-in hybrid post-quantum TLS for PostgreSQL (#1467)
+
+**No action.** Existing features are unchanged. To opt in, replace `postgres` with
+`postgres-hybrid-tls` and follow the
+[workspace migration guide](../../MIGRATION.md#03300-opt-in-hybrid-post-quantum-tls-for-postgresql-1467).
 
 ## 0.8.0: adopt `agql-auth` `v0.29.0` (#1462)
 

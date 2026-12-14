@@ -118,6 +118,7 @@ pub(in crate::orm_session_retention) fn tool_call_state_is_terminal(state: &str)
         state,
         "completed"
             | "cancelled"
+            | "failed"
             | "control_blocked"
             | "execution_failed"
             | "egress_denied"
@@ -141,6 +142,10 @@ pub(in crate::orm_session_retention) fn run_owner_matches_session(
         Ok(reference) => {
             reference_principal_kind(&reference) == session.owner_principal_kind
                 && reference.subject == session.owner_subject
+                && reference
+                    .tenant_id
+                    .as_ref()
+                    .is_none_or(|tenant_id| session.tenant_id.as_ref() == Some(tenant_id))
         }
         // An unreadable legacy/damaged principal reference on a deleting
         // session does not prove two different owners (#1531); a readable one
@@ -191,6 +196,7 @@ pub(in crate::orm_session_retention) fn tool_approval_states_match(
         Some("consumed") => matches!(
             call.state.as_str(),
             "completed"
+                | "failed"
                 | "execution_failed"
                 | "egress_denied"
                 | "egress_audit_failed"

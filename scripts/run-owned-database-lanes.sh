@@ -2,13 +2,13 @@
 set -euo pipefail
 
 if [[ $# -gt 1 ]]; then
-  echo "usage: scripts/run-owned-database-lanes.sh [index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|keyset-index-order|sort-normalizer-parity|all]" >&2
+  echo "usage: scripts/run-owned-database-lanes.sh [index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-client-tls|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|keyset-index-order|sort-normalizer-parity|all]" >&2
   exit 2
 fi
 
 lane=${1:-all}
 case "${lane}" in
-  index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|keyset-index-order|sort-normalizer-parity|all) ;;
+  index-introspection|unique-index-preflight|time-host-fields|sqlite|postgres|postgres-client-tls|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-sqlite|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|default-sort|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|keyset-index-order|sort-normalizer-parity|all) ;;
   *)
     echo "owned-database-lanes: unsupported lane: ${lane}" >&2
     exit 2
@@ -104,7 +104,7 @@ run_keyset_decimals() {
 
 run_keyset_index_order() {
   cargo test -p graphql-orm --locked --no-default-features --features "$1" \
-    --test keyset_index_order -- --include-ignored --test-threads=1
+    --test keyset_index_order --test keyset_cursor_equality --test null_column_decode -- --include-ignored --test-threads=1
 }
 
 run_sort_normalizer_parity() {
@@ -149,6 +149,12 @@ run_postgres() {
     -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,chrono \
     --test temporal_bind_compatibility -- --include-ignored --test-threads=1
+  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,chrono \
+    --test filter_spatial_and_redaction_contracts derived_scalar_filters::derived_scalar_string_and_datetext_parity \
+    -- --include-ignored --test-threads=1
+  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,chrono \
+    --test filter_spatial_and_redaction_contracts derived_scalar_filters::derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable \
+    -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql \
     --test runtime_many_to_many -- --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres \
@@ -173,6 +179,33 @@ run_postgres() {
     crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml \
     --no-default-features --features postgres --locked --test owned_backend --test portable_groups --test host_timestamps --test host_integer_key \
     -- --ignored --test-threads=1
+}
+
+# Client TLS with each provider selection, and the refusal of a mixed build.
+run_postgres_client_tls() {
+  local output
+  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres-hybrid-tls \
+    --lib db::postgres_hybrid_tls::
+  # Two selections compile both rustls providers: `rustls/aws-lc-rs` stands for
+  # an HTTPS client beside `postgres`, and `mssql-rustls` brings ring.
+  for features in postgres postgres,rustls/aws-lc-rs postgres-hybrid-tls postgres-hybrid-tls,mssql-rustls; do
+    cargo test -p graphql-orm --locked --no-default-features --features "${features}" \
+      --test postgres_client_tls -- --test-threads=1
+    scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features "${features}" \
+      --test postgres_client_tls a_provider_installed_by_the_application_is_kept -- --ignored
+  done
+  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres-hybrid-tls,sqlx/runtime-tokio-rustls \
+    --test postgres_client_tls a_classical_build_is_refused_before_connecting -- --ignored
+  if output=$(cargo check -p graphql-orm --locked --no-default-features --features postgres,postgres-hybrid-tls 2>&1); then
+    echo 'a build with both PostgreSQL TLS features unexpectedly succeeded' >&2
+    return 1
+  fi
+  if ! grep -Fq 'Enable only one PostgreSQL TLS feature' <<<"${output}"; then
+    printf '%s\n' "${output}" >&2
+    return 1
+  fi
+  cargo check -p graphql-orm-ai -p graphql-orm-ai-harnesses -p graphql-orm-backup --locked --no-default-features \
+    --features graphql-orm-ai/postgres-hybrid-tls,graphql-orm-ai/provider-openai,graphql-orm-ai-harnesses/postgres-hybrid-tls,graphql-orm-backup/local,graphql-orm-backup/orm-postgres-hybrid-tls
 }
 
 run_postgres_legacy() {
@@ -353,6 +386,7 @@ case "${lane}" in
       run_nested_create "${backend}"
     done
     ;;
+  postgres-client-tls) run_postgres_client_tls ;;
   dependent-deletes) run_dependent_deletes ;;
   notify-bulk)
     for backend in sqlite postgres mssql; do

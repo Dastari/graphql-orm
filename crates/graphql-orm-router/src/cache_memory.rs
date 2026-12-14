@@ -82,6 +82,10 @@ struct NewDocument {
 pub(crate) struct CacheMemorySnapshot {
     pub(crate) retained_bytes: usize,
     pub(crate) removed_entries: u64,
+    #[cfg(test)]
+    pub(crate) rounds: u64,
+    #[cfg(test)]
+    pub(crate) panics: u64,
 }
 
 /// Accounts for the memory held by Hive's operation caches and keeps it below
@@ -92,6 +96,8 @@ pub(crate) struct CacheMemory {
     missed: Notify,
     used: AtomicBool,
     latest: Mutex<CacheMemorySnapshot>,
+    #[cfg(test)]
+    panic_next_round: AtomicBool,
 }
 
 impl Default for CacheMemory {
@@ -108,6 +114,8 @@ impl CacheMemory {
             missed: Notify::new(),
             used: AtomicBool::new(false),
             latest: Mutex::default(),
+            #[cfg(test)]
+            panic_next_round: AtomicBool::new(false),
         }
     }
 
@@ -142,6 +150,12 @@ impl CacheMemory {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
+    pub(crate) fn panic_next_round(&self) {
+        self.panic_next_round.store(true, Ordering::Release);
+        self.missed.notify_one();
+    }
+
     /// Keeps the caches within the budget until the router stops.
     pub(crate) async fn run(
         self: Arc<Self>,
@@ -155,23 +169,25 @@ impl CacheMemory {
                 () = time::sleep(UNREPORTED_MISS_INTERVAL) => false,
             };
             if self.used.swap(false, Ordering::Relaxed) || reported {
-                let round = self.round(&mut sizes, &shared_state, &schema_state);
-                // A failed round must not end the accounting: without it the
-                // caches would be limited by entry count only.
-                if let Err(panic) = AssertUnwindSafe(round).catch_unwind().await {
-                    crate::containment::report("operation cache accounting", panic);
-                    sizes.clear();
-                }
+                self.run_round(
+                    &mut sizes,
+                    |key| shared_state.parse_cache.contains_key(&key),
+                    async |known| self.round(known, &shared_state, &schema_state).await,
+                )
+                .await;
             }
             time::sleep(ROUND_INTERVAL).await;
         }
     }
 
-    async fn round(
+    fn ingest_parsed_documents(&self, known: &mut Sizes) {
+        self.ingest_parsed_documents_with(known, parsed_bytes);
+    }
+
+    fn ingest_parsed_documents_with(
         &self,
         known: &mut Sizes,
-        shared_state: &RouterSharedState,
-        schema_state: &SchemaState,
+        mut measure: impl FnMut(&ParsedDocument, usize) -> usize,
     ) {
         let new_documents = std::mem::take(
             &mut *self
@@ -180,12 +196,67 @@ impl CacheMemory {
                 .unwrap_or_else(PoisonError::into_inner),
         );
         for new in new_documents {
-            if let Some(document) = new.document.upgrade() {
-                let bytes = parsed_bytes(&document, new.source_bytes);
+            if let Some(document) = new.document.upgrade()
+                && let Some(bytes) =
+                    crate::containment::contain_now("operation cache accounting", || {
+                        measure(&document, new.source_bytes)
+                    })
+            {
                 known.insert(Slot::Parsed(new.key), Some(bytes));
             }
         }
+    }
 
+    /// Runs one accounting round and contains any unexpected panic.
+    ///
+    /// `work` borrows `sizes` immutably and returns the replacement map only on
+    /// completion, so a panic cannot leave `sizes` half-changed. After a panic,
+    /// parsed-document entries that were already measured safely and are still
+    /// present in Hive's parse cache are kept because Hive does not expose
+    /// cached ASTs for re-measurement; evicted parsed entries and all other
+    /// cache slots are dropped.
+    async fn run_round<F>(
+        &self,
+        sizes: &mut Sizes,
+        mut parsed_still_cached: impl FnMut(u64) -> bool,
+        work: F,
+    ) where
+        F: AsyncFnOnce(&Sizes) -> Sizes,
+    {
+        self.ingest_parsed_documents(sizes);
+        // A failed round must not end the accounting: without it the caches
+        // would be limited by entry count only.
+        match AssertUnwindSafe(work(sizes)).catch_unwind().await {
+            Ok(live) => *sizes = live,
+            Err(panic) => {
+                crate::containment::report("operation cache accounting", panic);
+                if crate::containment::contain_now("operation cache accounting", || {
+                    sizes.retain(|slot, _| match *slot {
+                        Slot::Parsed(key) => parsed_still_cached(key),
+                        _ => false,
+                    });
+                })
+                .is_none()
+                {
+                    sizes.clear();
+                }
+                #[cfg(test)]
+                {
+                    self.latest
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .panics += 1;
+                }
+            }
+        }
+    }
+
+    async fn round(
+        &self,
+        known: &Sizes,
+        shared_state: &RouterSharedState,
+        schema_state: &SchemaState,
+    ) -> Sizes {
         // Cloning a cache clones a handle to it.
         let parsed = &shared_state.parse_cache;
         let mut runtimes = Vec::new();
@@ -213,19 +284,22 @@ impl CacheMemory {
                 live.insert(slot, size.flatten());
             }
         }
+        #[cfg(test)]
+        assert!(
+            !self.panic_next_round.swap(false, Ordering::AcqRel),
+            "synthetic cache accounting failure"
+        );
         for (runtime, validated, normalized, planned) in &runtimes {
             let runtime = *runtime;
-            let mut measure = |slot, measured: &dyn Fn() -> usize| {
-                let size = known.get(&slot).copied().flatten().unwrap_or_else(measured);
-                live.insert(slot, Some(size));
-            };
             for (key, errors) in validated.iter() {
                 let slot = Slot::Validated { runtime, key: *key };
-                measure(slot, &|| validated_bytes(&errors));
+                measure_slot(known, &mut live, &mut unreported, slot, || {
+                    validated_bytes(&errors)
+                });
             }
             for (key, operation) in normalized.iter() {
                 let slot = Slot::Normalized { runtime, key: *key };
-                measure(slot, &|| {
+                measure_slot(known, &mut live, &mut unreported, slot, || {
                     let introspection = operation.operation_for_introspection.as_deref();
                     structure_bytes(&*operation.operation_for_plan)
                         + introspection.map_or(0, structure_bytes)
@@ -234,7 +308,9 @@ impl CacheMemory {
             }
             for (key, operation) in planned.iter() {
                 let slot = Slot::Planned { runtime, key: *key };
-                measure(slot, &|| structure_bytes(&*operation.plan));
+                measure_slot(known, &mut live, &mut unreported, slot, || {
+                    structure_bytes(&*operation.plan)
+                });
             }
         }
 
@@ -277,10 +353,14 @@ impl CacheMemory {
                 "operation caches exceeded their memory budget; removed the largest entries"
             );
         }
-        *known = live;
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         latest.retained_bytes = retained;
         latest.removed_entries += removed.len() as u64;
+        #[cfg(test)]
+        {
+            latest.rounds += 1;
+        }
+        live
     }
 }
 
@@ -289,6 +369,27 @@ fn parse_cache_key(query: &Option<String>) -> u64 {
     let mut hasher = xxhash_rust::xxh3::Xxh3::new();
     query.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Reuses a known size for `slot` or measures it behind panic containment.
+/// An entry whose measurement panics is queued for removal so it cannot stay
+/// outside the budget or break later rounds.
+fn measure_slot(
+    known: &Sizes,
+    live: &mut Sizes,
+    unmeasurable: &mut Vec<Slot>,
+    slot: Slot,
+    measure: impl FnOnce() -> usize,
+) {
+    if let Some(size) = known.get(&slot).copied().flatten() {
+        live.insert(slot, Some(size));
+    } else if let Some(size) =
+        crate::containment::contain_now("operation cache accounting", measure)
+    {
+        live.insert(slot, Some(size));
+    } else {
+        unmeasurable.push(slot);
+    }
 }
 
 /// Picks the entries to remove, largest first, and the bytes that remain.
@@ -591,5 +692,97 @@ mod tests {
         let few = projection(&sdl, "{ few { id } }");
         let many = projection(&sdl, "{ many { id } }");
         assert!(many > few + NAMES * "Member000".len(), "{few} {many}");
+    }
+
+    #[test]
+    fn ingest_parsed_documents_contains_a_panic_and_keeps_other_documents() {
+        let cache_memory = CacheMemory::default();
+        let existing_query = Some("query Existing { hello }".to_owned());
+        let bad_query = Some("query Panicking { hello }".to_owned());
+        let good_query = Some("query Healthy { hello }".to_owned());
+        let bad_doc = Arc::new(parse_operation(bad_query.as_deref().unwrap()));
+        let good_doc = Arc::new(parse_operation(good_query.as_deref().unwrap()));
+        let existing_key = parse_cache_key(&existing_query);
+        let bad_key = parse_cache_key(&bad_query);
+        let good_key = parse_cache_key(&good_query);
+
+        cache_memory.document_parsed(&bad_query, &bad_doc);
+        cache_memory.document_parsed(&good_query, &good_doc);
+
+        let mut sizes = Sizes::from([(Slot::Parsed(existing_key), Some(1_024))]);
+        let bad_ptr = Arc::as_ptr(&bad_doc);
+        cache_memory.ingest_parsed_documents_with(&mut sizes, |doc, source_bytes| {
+            assert!(
+                !std::ptr::eq(doc, bad_ptr),
+                "synthetic single-document measurement failure"
+            );
+            parsed_bytes(doc, source_bytes)
+        });
+
+        assert_eq!(sizes.get(&Slot::Parsed(existing_key)), Some(&Some(1_024)));
+        assert!(!sizes.contains_key(&Slot::Parsed(bad_key)));
+        assert!(
+            matches!(sizes.get(&Slot::Parsed(good_key)), Some(Some(bytes)) if *bytes > 0),
+            "other parsed documents must still be measured after one panics: {sizes:?}"
+        );
+    }
+
+    #[test]
+    fn measure_slot_contains_a_panic_and_marks_only_that_entry_for_removal() {
+        let known = Sizes::new();
+        let mut live = Sizes::new();
+        let mut unmeasurable = Vec::new();
+        let failing = Slot::Planned { runtime: 1, key: 1 };
+        let healthy = Slot::Planned { runtime: 1, key: 2 };
+
+        measure_slot(&known, &mut live, &mut unmeasurable, failing, || {
+            panic!("synthetic entry measurement failure");
+        });
+        measure_slot(&known, &mut live, &mut unmeasurable, healthy, || 4_096);
+
+        assert_eq!(unmeasurable, vec![failing]);
+        assert!(!live.contains_key(&failing));
+        assert_eq!(live.get(&healthy), Some(&Some(4_096)));
+    }
+
+    #[test]
+    fn run_round_keeps_parsed_sizes_and_clears_other_slots_after_a_panic() {
+        let cache_memory = CacheMemory::default();
+        let query = Some("query Kept { hello }".to_owned());
+        let evicted_query = Some("query Evicted { hello }".to_owned());
+        let document = Arc::new(parse_operation(query.as_deref().unwrap()));
+        let parsed_key = parse_cache_key(&query);
+        let evicted_key = parse_cache_key(&evicted_query);
+        cache_memory.document_parsed(&query, &document);
+
+        let mut sizes = Sizes::from([
+            (Slot::Parsed(evicted_key), Some(2_048)),
+            (Slot::Validated { runtime: 1, key: 1 }, Some(512)),
+            (Slot::Normalized { runtime: 1, key: 2 }, Some(4_096)),
+            (Slot::Planned { runtime: 1, key: 3 }, Some(8_192)),
+        ]);
+
+        futures::executor::block_on(cache_memory.run_round(
+            &mut sizes,
+            |key| key == parsed_key,
+            async |_| {
+                panic!("synthetic size calculation failure");
+            },
+        ));
+
+        assert!(
+            matches!(sizes.get(&Slot::Parsed(parsed_key)), Some(Some(bytes)) if *bytes > 0),
+            "parsed document size must survive a contained round panic: {sizes:?}"
+        );
+        assert!(
+            !sizes.contains_key(&Slot::Parsed(evicted_key)),
+            "evicted parsed document sizes must be dropped on a contained panic: {sizes:?}"
+        );
+        assert_eq!(
+            sizes.len(),
+            1,
+            "evicted parsed and non-parsed slots must be cleared: {sizes:?}"
+        );
+        assert_eq!(cache_memory.latest().panics, 1);
     }
 }

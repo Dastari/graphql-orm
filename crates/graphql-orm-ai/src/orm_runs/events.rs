@@ -16,5 +16,5 @@ pub(crate) use metadata::{
 pub(crate) use terminal::session_accepts_terminal_event;
 pub(crate) use terminal::{
     append_attempt_outcome, append_terminal_run_event, append_terminal_run_event_with_filtering,
-    terminal_event_session,
+    append_terminal_run_event_with_step_policy, terminal_event_session,
 };

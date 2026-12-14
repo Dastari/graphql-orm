@@ -3012,6 +3012,195 @@ mod tests {
         }
     }
 
+    #[ntex::test]
+    async fn private_connection_replacement_limit_recovers_one_per_quiet_period() {
+        hive_router::tokio::time::pause();
+
+        let gateway_with_idle = |idle_timeout: Duration| {
+            SubscriptionGateway::new(
+                SubscriptionConfig::default().with_idle_timeout(idle_timeout),
+                Arc::new(UnusedAuthentication),
+                InternalSubscriptionEndpoint::generate().unwrap(),
+                "127.0.0.1:12345".parse().unwrap(),
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+                DocumentLimits::default(),
+                None,
+            )
+        };
+
+        // Default idle_timeout (60 s): one replacement is restored for each
+        // full 60 s quiet period, not the full burst of three.
+        {
+            let gateway = test_gateway();
+            let period = gateway.config.idle_timeout;
+            let state = operation_test_state(gateway);
+            state.borrow_mut().recovery.bearer = Some("bearer-token".to_owned());
+            let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
+            let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
+            let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
+
+            let attempt = |operation: u64| {
+                let sink = sink.clone();
+                let state = state.clone();
+                async move {
+                    state.borrow_mut().next_operation = operation;
+                    assert!(!replace_private_connection(&sink, &state).await);
+                    state.borrow_mut().recovery.acknowledged.take().is_some()
+                }
+            };
+
+            // Failures spaced closer than the period still exhaust the limit
+            // even when the span from the first failure exceeds the period.
+            assert!(attempt(1).await);
+            hive_router::tokio::time::advance(period / 2).await;
+            assert!(attempt(2).await);
+            hive_router::tokio::time::advance(period / 2).await;
+            assert!(attempt(3).await);
+            hive_router::tokio::time::advance(period - Duration::from_secs(1)).await;
+            assert!(
+                !attempt(4).await,
+                "a connection that keeps failing before a full quiet period must still close"
+            );
+
+            // Completing one quiet period restores exactly one replacement.
+            hive_router::tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(
+                attempt(5).await,
+                "one quiet period must restore one replacement"
+            );
+            assert!(
+                !attempt(6).await,
+                "a single quiet period must not restore more than one replacement"
+            );
+
+            // Two quiet periods restore two replacements.
+            hive_router::tokio::time::advance(period * 2).await;
+            assert!(attempt(7).await);
+            assert!(attempt(8).await);
+            assert!(
+                !attempt(9).await,
+                "two quiet periods must restore exactly two replacements"
+            );
+        }
+
+        // A short idle_timeout is clamped to the 60-second lower limit.
+        {
+            let state = operation_test_state(gateway_with_idle(Duration::from_secs(5)));
+            state.borrow_mut().recovery.bearer = Some("bearer-token".to_owned());
+            let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
+            let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
+            let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
+            for op in 1..=3 {
+                state.borrow_mut().next_operation = op;
+                assert!(!replace_private_connection(&sink, &state).await);
+                assert!(state.borrow_mut().recovery.acknowledged.take().is_some());
+            }
+            hive_router::tokio::time::advance(Duration::from_secs(10)).await;
+            state.borrow_mut().next_operation = 4;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(
+                state.borrow_mut().recovery.acknowledged.take().is_none(),
+                "a short idle_timeout must not shorten the recovery period below 60 seconds"
+            );
+            hive_router::tokio::time::advance(Duration::from_secs(50)).await;
+            state.borrow_mut().next_operation = 5;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(
+                state.borrow_mut().recovery.acknowledged.take().is_some(),
+                "60 quiet seconds must restore one replacement"
+            );
+            state.borrow_mut().next_operation = 6;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(state.borrow_mut().recovery.acknowledged.take().is_none());
+        }
+
+        // A longer idle_timeout requires the full configured idle_timeout.
+        {
+            let state = operation_test_state(gateway_with_idle(Duration::from_secs(120)));
+            state.borrow_mut().recovery.bearer = Some("bearer-token".to_owned());
+            let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
+            let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
+            let sink = PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new());
+            for op in 1..=3 {
+                state.borrow_mut().next_operation = op;
+                assert!(!replace_private_connection(&sink, &state).await);
+                assert!(state.borrow_mut().recovery.acknowledged.take().is_some());
+            }
+            hive_router::tokio::time::advance(Duration::from_secs(60)).await;
+            state.borrow_mut().next_operation = 4;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(
+                state.borrow_mut().recovery.acknowledged.take().is_none(),
+                "a longer idle_timeout must still wait the full idle_timeout"
+            );
+            hive_router::tokio::time::advance(Duration::from_secs(60)).await;
+            state.borrow_mut().next_operation = 5;
+            assert!(!replace_private_connection(&sink, &state).await);
+            assert!(
+                state.borrow_mut().recovery.acknowledged.take().is_some(),
+                "120 quiet seconds must restore one replacement"
+            );
+        }
+    }
+
+    #[ntex::test]
+    async fn spawn_connection_task_closes_connection_with_1011_after_panic() {
+        let gateway = test_gateway();
+        let state = operation_test_state(gateway.clone());
+        let (client, server) = hive_router::ntex::io::testing::IoTest::create();
+        client.remote_buffer_cap(64 * 1024);
+        let client_io = hive_router::ntex::io::Io::new(client, SharedCfg::default());
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+
+        // A task that finishes without panicking leaves the connection ready.
+        let (done_tx, done_rx) = hive_router::tokio::sync::oneshot::channel();
+        spawn_connection_task(
+            "test healthy connection task",
+            Rc::downgrade(&state),
+            sink.clone(),
+            async move {
+                let _ = done_tx.send(());
+            },
+        );
+        hive_router::tokio::time::timeout(Duration::from_secs(5), done_rx)
+            .await
+            .expect("healthy connection task should complete")
+            .expect("completion channel should receive");
+        assert_eq!(state.borrow().phase, ConnectionPhase::Ready);
+
+        // A task that panics is contained and closes the public socket with 1011.
+        spawn_connection_task(
+            "test panicking connection task",
+            Rc::downgrade(&state),
+            sink,
+            async {
+                panic!("synthetic connection task failure");
+            },
+        );
+
+        let client_codec = ntex_ws::Codec::new().client_mode();
+        let frame = hive_router::tokio::time::timeout(
+            Duration::from_secs(5),
+            client_io.recv(&client_codec),
+        )
+        .await
+        .expect("panicking connection task must send a close frame")
+        .expect("client codec should decode the close frame")
+        .expect("client should receive a close frame before EOF");
+        let ws::Frame::Close(Some(reason)) = frame else {
+            panic!("expected close frame 1011, got {frame:?}");
+        };
+        assert_eq!(u16::from(reason.code), 1011);
+        assert_eq!(reason.description.as_deref(), Some("Internal server error"));
+        assert_eq!(state.borrow().phase, ConnectionPhase::Closed);
+        assert!(state.borrow().operations.is_empty());
+        assert_eq!(gateway.active_operations.load(Ordering::Acquire), 0);
+        drop((client_io, server_io));
+    }
+
     fn next_message(id: &str, state: &SharedConnectionState) -> Value {
         serde_json::from_str(
             &public_server_message(
@@ -3612,11 +3801,16 @@ mod tests {
             PublicWsSink::new(io.get_ref(), ntex_ws::Codec::new())
         };
 
-        // Failed connect against an unbound loopback port must clean up the token map.
-        let closed_port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap()
+        // Failed connect against a bound-but-not-listening loopback socket must
+        // clean up the token map. Holding the socket reserves the port so no
+        // parallel test can reuse it; on Linux connections are refused at once
+        // and on macOS/BSD they time out at connection_init_timeout.
+        let _closed_socket = {
+            let socket = hive_router::tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            socket
         };
+        let closed_port = _closed_socket.local_addr().unwrap();
         let failing_gateway = SubscriptionGateway::new(
             SubscriptionConfig::default().with_connection_init_timeout(Duration::from_millis(200)),
             Arc::new(UnusedAuthentication),
@@ -3653,12 +3847,24 @@ mod tests {
             None,
         );
         let state = operation_test_state(hanging_gateway.clone());
-        let timed_out = hive_router::tokio::time::timeout(
-            Duration::from_millis(50),
-            connect_internal(&hanging_gateway, "bearer-token", dummy_public_sink(), state),
-        )
-        .await;
-        assert!(timed_out.is_err(), "silent peer should stall handshake");
+        // Drop the connect future only once it has registered its pending token
+        // and stalled on the silent peer. The deadline only stops a hung run.
+        let registered = async {
+            while endpoint.pending_connection_count() == 0 {
+                hive_router::tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        hive_router::tokio::time::timeout(Duration::from_secs(10), async {
+            hive_router::tokio::select! {
+                biased;
+                result = connect_internal(&hanging_gateway, "bearer-token", dummy_public_sink(), state) => {
+                    panic!("silent peer should stall handshake, got {result:?}");
+                }
+                () = registered => {}
+            }
+        })
+        .await
+        .expect("connect_internal should register its pending token while stalled");
         assert_eq!(
             endpoint.pending_connection_count(),
             0,
@@ -3994,18 +4200,19 @@ mod tests {
             "successful connect must leave token map empty"
         );
 
-        let init = hive_router::tokio::time::timeout(Duration::from_secs(2), frame_rx.recv())
+        let init = hive_router::tokio::time::timeout(Duration::from_secs(10), frame_rx.recv())
             .await
             .expect("init frame timeout")
             .expect("init frame");
         assert_eq!(init["type"], "connection_init");
         // Wait for `connection_ack` to flip the connection phase to Ready.
-        for _ in 0..50 {
-            if state.borrow().phase == ConnectionPhase::Ready {
-                break;
+        hive_router::tokio::time::timeout(Duration::from_secs(10), async {
+            while state.borrow().phase != ConnectionPhase::Ready {
+                hive_router::tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            hive_router::tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        })
+        .await
+        .expect("connection_ack should advance phase to Ready");
         assert_eq!(state.borrow().phase, ConnectionPhase::Ready);
 
         let reply = forward_subscribe(
@@ -4043,13 +4250,13 @@ mod tests {
         );
 
         let forwarded_sub =
-            hive_router::tokio::time::timeout(Duration::from_secs(2), frame_rx.recv())
+            hive_router::tokio::time::timeout(Duration::from_secs(10), frame_rx.recv())
                 .await
                 .unwrap()
                 .unwrap();
         assert_eq!(forwarded_sub["type"], "subscribe");
         let forwarded_complete =
-            hive_router::tokio::time::timeout(Duration::from_secs(2), frame_rx.recv())
+            hive_router::tokio::time::timeout(Duration::from_secs(10), frame_rx.recv())
                 .await
                 .unwrap()
                 .unwrap();
@@ -4195,12 +4402,13 @@ mod tests {
         assert_eq!(gateway.active_operations.load(Ordering::Acquire), 0);
     }
 
-    #[ntex::test]
-    async fn shared_authority_monitor_wakes_all_subscribers_immediately_and_exits_when_idle() {
+    #[test]
+    fn shared_authority_monitor_wakes_all_subscribers_immediately_and_exits_when_idle() {
         #[derive(Debug)]
         struct PushAuthProvider {
             generation: std::sync::atomic::AtomicU64,
             changes: hive_router::tokio::sync::watch::Sender<u64>,
+            watch_enters: hive_router::tokio::sync::watch::Sender<usize>,
         }
 
         impl AuthenticationProvider for PushAuthProvider {
@@ -4221,304 +4429,409 @@ mod tests {
 
             fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
                 let mut rx = self.changes.subscribe();
+                let watch_enters = self.watch_enters.clone();
                 Some(Box::pin(async move {
+                    watch_enters.send_modify(|count| *count += 1);
                     let _ = rx.changed().await;
                 }))
             }
         }
 
-        let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
-        let provider = Arc::new(PushAuthProvider {
-            generation: std::sync::atomic::AtomicU64::new(1),
-            changes,
-        });
-        let gateway = SubscriptionGateway::new(
-            SubscriptionConfig::default(),
-            provider.clone(),
-            InternalSubscriptionEndpoint::generate().unwrap(),
-            "127.0.0.1:4000".parse().unwrap(),
-            Arc::new(RouterMetrics::default()),
-            None,
-            false,
-            DocumentLimits::default(),
-            None,
-        );
+        let runtime = hive_router::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("paused tokio runtime should build");
 
-        let mut rx1 = gateway.subscribe_authority_watch();
-        let mut rx2 = gateway.subscribe_authority_watch();
-        let mut rx3 = gateway.subscribe_authority_watch();
-        assert!(gateway.authority_watch_started());
+        runtime.block_on(async {
+            let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+            let (watch_enters, mut watch_rx) = hive_router::tokio::sync::watch::channel(0_usize);
+            let provider = Arc::new(PushAuthProvider {
+                generation: std::sync::atomic::AtomicU64::new(1),
+                changes,
+                watch_enters,
+            });
+            let gateway = SubscriptionGateway::new(
+                SubscriptionConfig::default(),
+                provider.clone(),
+                InternalSubscriptionEndpoint::generate().unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+                DocumentLimits::default(),
+                None,
+            );
 
-        // Yield briefly so the single shared monitor enters its select! wait.
-        hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
-        provider.generation.store(2, Ordering::Release);
-        provider.changes.send_modify(|n| *n += 1);
+            let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
+            let monitor = monitor.expect("first subscriber must spawn monitor");
+            let mut rx2 = gateway.subscribe_authority_watch();
+            let mut rx3 = gateway.subscribe_authority_watch();
+            assert!(gateway.authority_watch_started());
 
-        // All subscribers wake far faster than AUTHORITY_GENERATION_POLL (500 ms).
-        for rx in [&mut rx1, &mut rx2, &mut rx3] {
-            hive_router::tokio::time::timeout(Duration::from_millis(150), rx.changed())
-                .await
-                .expect("shared watch must wake all subscribers immediately")
-                .expect("watch channel must remain open");
-        }
-
-        // Dropping all receivers lets the single monitor exit cleanly, and a
-        // subsequent subscriber restarts it cleanly.
-        drop((rx1, rx2, rx3));
-        hive_router::tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!gateway.authority_watch_started());
-
-        let mut rx4 = gateway.subscribe_authority_watch();
-        assert!(gateway.authority_watch_started());
-        hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
-        provider.generation.store(3, Ordering::Release);
-        provider.changes.send_modify(|n| *n += 1);
-        hive_router::tokio::time::timeout(Duration::from_millis(150), rx4.changed())
-            .await
-            .expect("restarted monitor must wake new subscriber immediately")
-            .expect("watch channel must remain open");
-    }
-
-    #[ntex::test]
-    async fn shared_authority_monitor_catches_rotation_before_first_poll() {
-        #[derive(Debug)]
-        struct PushAuthProvider {
-            generation: std::sync::atomic::AtomicU64,
-            changes: hive_router::tokio::sync::watch::Sender<u64>,
-        }
-
-        impl AuthenticationProvider for PushAuthProvider {
-            fn authenticate_bearer(
-                &self,
-                _token: &str,
-            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
-                crate::AuthenticatedPrincipal::new(
-                    "subject",
-                    ["scope"],
-                    SystemTime::now().checked_add(Duration::from_secs(60)),
-                )
-            }
-
-            fn verification_generation(&self) -> Option<u64> {
-                Some(self.generation.load(Ordering::Acquire))
-            }
-
-            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
-                let mut rx = self.changes.subscribe();
-                Some(Box::pin(async move {
-                    let _ = rx.changed().await;
-                }))
-            }
-        }
-
-        let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
-        let provider = Arc::new(PushAuthProvider {
-            generation: std::sync::atomic::AtomicU64::new(1),
-            changes,
-        });
-        let gateway = SubscriptionGateway::new(
-            SubscriptionConfig::default(),
-            provider.clone(),
-            InternalSubscriptionEndpoint::generate().unwrap(),
-            "127.0.0.1:4000".parse().unwrap(),
-            Arc::new(RouterMetrics::default()),
-            None,
-            false,
-            DocumentLimits::default(),
-            None,
-        );
-
-        // Subscribe at generation 1, record generation 1, and rotate to 2 +
-        // notify BEFORE yielding so the spawned monitor has not been polled yet.
-        let mut rx = gateway.subscribe_authority_watch();
-        assert_eq!(provider.verification_generation(), Some(1));
-        provider.generation.store(2, Ordering::Release);
-        provider.changes.send_modify(|n| *n += 1);
-
-        hive_router::tokio::time::timeout(Duration::from_millis(250), rx.changed())
-            .await
-            .expect(
-                "subscriber must wake promptly for rotation committed before monitor first poll",
+            // Wait until the monitor has entered its select! wait on push changes.
+            hive_router::tokio::time::timeout(
+                Duration::from_secs(5),
+                watch_rx.wait_for(|&count| count >= 1),
             )
-            .expect("watch channel must remain open");
-    }
-
-    #[ntex::test]
-    async fn shared_authority_monitor_cancellation_resets_started_flag_and_allows_respawn() {
-        #[derive(Debug)]
-        struct PushAuthProvider {
-            generation: std::sync::atomic::AtomicU64,
-            changes: hive_router::tokio::sync::watch::Sender<u64>,
-        }
-
-        impl AuthenticationProvider for PushAuthProvider {
-            fn authenticate_bearer(
-                &self,
-                _token: &str,
-            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
-                crate::AuthenticatedPrincipal::new(
-                    "subject",
-                    ["scope"],
-                    SystemTime::now().checked_add(Duration::from_secs(60)),
-                )
-            }
-
-            fn verification_generation(&self) -> Option<u64> {
-                Some(self.generation.load(Ordering::Acquire))
-            }
-
-            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
-                let mut rx = self.changes.subscribe();
-                Some(Box::pin(async move {
-                    let _ = rx.changed().await;
-                }))
-            }
-        }
-
-        let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
-        let provider = Arc::new(PushAuthProvider {
-            generation: std::sync::atomic::AtomicU64::new(1),
-            changes,
-        });
-        let gateway = SubscriptionGateway::new(
-            SubscriptionConfig::default(),
-            provider.clone(),
-            InternalSubscriptionEndpoint::generate().unwrap(),
-            "127.0.0.1:4000".parse().unwrap(),
-            Arc::new(RouterMetrics::default()),
-            None,
-            false,
-            DocumentLimits::default(),
-            None,
-        );
-
-        let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
-        let monitor = monitor.expect("first subscriber must spawn monitor");
-        assert!(gateway.authority_watch_started());
-
-        // Let the monitor enter its select! wait, then abort it to simulate
-        // worker cancellation while a receiver is still open.
-        hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
-        monitor.abort();
-        let _ = monitor.await;
-        assert!(
-            !gateway.authority_watch_started(),
-            "cancelling the monitor task must clear authority_watch_state"
-        );
-
-        // A subsequent subscriber must respawn the monitor, and rotations must
-        // wake both existing and new receivers.
-        let (mut rx2, respawned) = gateway.subscribe_authority_watch_with_handle();
-        assert!(
-            respawned.is_some(),
-            "subsequent subscriber must respawn monitor"
-        );
-        assert!(gateway.authority_watch_started());
-
-        provider.generation.store(2, Ordering::Release);
-        provider.changes.send_modify(|n| *n += 1);
-
-        for rx in [&mut rx1, &mut rx2] {
-            hive_router::tokio::time::timeout(Duration::from_millis(250), rx.changed())
-                .await
-                .expect("respawned monitor must deliver generation-change wakeups")
-                .expect("watch channel must remain open");
-        }
-    }
-
-    #[ntex::test]
-    async fn shared_authority_monitor_respawn_wakes_existing_receivers_after_missed_rotation() {
-        #[derive(Debug)]
-        struct PushAuthProvider {
-            generation: std::sync::atomic::AtomicU64,
-            changes: hive_router::tokio::sync::watch::Sender<u64>,
-        }
-
-        impl AuthenticationProvider for PushAuthProvider {
-            fn authenticate_bearer(
-                &self,
-                _token: &str,
-            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
-                crate::AuthenticatedPrincipal::new(
-                    "subject",
-                    ["scope"],
-                    SystemTime::now().checked_add(Duration::from_secs(60)),
-                )
-            }
-
-            fn verification_generation(&self) -> Option<u64> {
-                Some(self.generation.load(Ordering::Acquire))
-            }
-
-            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
-                let mut rx = self.changes.subscribe();
-                Some(Box::pin(async move {
-                    let _ = rx.changed().await;
-                }))
-            }
-        }
-
-        let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
-        let provider = Arc::new(PushAuthProvider {
-            generation: std::sync::atomic::AtomicU64::new(1),
-            changes,
-        });
-        let gateway = SubscriptionGateway::new(
-            SubscriptionConfig::default(),
-            provider.clone(),
-            InternalSubscriptionEndpoint::generate().unwrap(),
-            "127.0.0.1:4000".parse().unwrap(),
-            Arc::new(RouterMetrics::default()),
-            None,
-            false,
-            DocumentLimits::default(),
-            None,
-        );
-
-        let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
-        let monitor = monitor.expect("first subscriber must spawn monitor");
-
-        // Let the monitor enter its select! wait, then abort it abnormally
-        // while `rx1` remains subscribed.
-        hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
-        monitor.abort();
-        let _ = monitor.await;
-
-        // Rotate while no monitor is running; `rx1` has not observed this yet.
-        provider.generation.store(2, Ordering::Release);
-        provider.changes.send_modify(|n| *n += 1);
-
-        // A new socket subscribes and respawns the monitor. Even though the
-        // respawned monitor observes generation 2 as its baseline, the
-        // already-open receiver `rx1` must wake promptly so it re-checks its
-        // recorded generation against current provider state.
-        let (mut rx2, respawned) = gateway.subscribe_authority_watch_with_handle();
-        assert!(
-            respawned.is_some(),
-            "subsequent subscriber must respawn monitor"
-        );
-
-        hive_router::tokio::time::timeout(Duration::from_millis(150), rx1.changed())
             .await
-            .expect(
-                "respawning monitor while receivers exist must wake already-open receivers for missed rotations",
-            )
-            .expect("watch channel must remain open");
+            .expect("monitor should enter push wait")
+            .expect("watch_enters channel must stay open");
+            let started = hive_router::tokio::time::Instant::now();
+            provider.generation.store(2, Ordering::Release);
+            provider.changes.send_modify(|n| *n += 1);
 
-        // The newly subscribed receiver starts at the current baseline and
-        // wakes when a subsequent rotation occurs.
-        assert!(
-            !rx2.has_changed().expect("watch channel must remain open"),
-            "new receiver should not spuriously wake on respawn broadcast"
-        );
-        provider.generation.store(3, Ordering::Release);
-        provider.changes.send_modify(|n| *n += 1);
-        for rx in [&mut rx1, &mut rx2] {
-            hive_router::tokio::time::timeout(Duration::from_millis(250), rx.changed())
+            // All subscribers wake via push notification before AUTHORITY_GENERATION_POLL (500 ms).
+            for rx in [&mut rx1, &mut rx2, &mut rx3] {
+                hive_router::tokio::time::timeout(Duration::from_secs(5), rx.changed())
+                    .await
+                    .expect("shared watch must wake all subscribers immediately")
+                    .expect("watch channel must remain open");
+            }
+            assert!(
+                started.elapsed() < AUTHORITY_GENERATION_POLL,
+                "push wakeups must not wait for AUTHORITY_GENERATION_POLL, elapsed={:?}",
+                started.elapsed()
+            );
+
+            // Dropping all receivers lets the single monitor exit cleanly, and a
+            // subsequent subscriber restarts it cleanly.
+            drop((rx1, rx2, rx3));
+            hive_router::tokio::time::timeout(Duration::from_secs(5), monitor)
                 .await
-                .expect("respawned monitor must deliver subsequent rotations")
+                .expect("monitor should exit promptly once all receivers drop")
+                .expect("monitor must not panic");
+            assert!(!gateway.authority_watch_started());
+
+            // Record the watch-enter count after the first monitor exits so the
+            // second phase waits for the restarted monitor's own push registration.
+            let before_restart = *watch_rx.borrow_and_update();
+            let mut rx4 = gateway.subscribe_authority_watch();
+            assert!(gateway.authority_watch_started());
+            hive_router::tokio::time::timeout(
+                Duration::from_secs(5),
+                watch_rx.wait_for(|&count| count > before_restart),
+            )
+            .await
+            .expect("restarted monitor should enter push wait")
+            .expect("watch_enters channel must stay open");
+            let started = hive_router::tokio::time::Instant::now();
+            provider.generation.store(3, Ordering::Release);
+            provider.changes.send_modify(|n| *n += 1);
+            hive_router::tokio::time::timeout(Duration::from_secs(5), rx4.changed())
+                .await
+                .expect("restarted monitor must wake new subscriber immediately")
                 .expect("watch channel must remain open");
+            assert!(
+                started.elapsed() < AUTHORITY_GENERATION_POLL,
+                "restarted monitor must wake via push, elapsed={:?}",
+                started.elapsed()
+            );
+        });
+    }
+
+    #[test]
+    fn shared_authority_monitor_catches_rotation_before_first_poll() {
+        #[derive(Debug)]
+        struct PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64,
+            changes: hive_router::tokio::sync::watch::Sender<u64>,
         }
+
+        impl AuthenticationProvider for PushAuthProvider {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+
+            fn verification_generation(&self) -> Option<u64> {
+                Some(self.generation.load(Ordering::Acquire))
+            }
+
+            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
+                let mut rx = self.changes.subscribe();
+                Some(Box::pin(async move {
+                    let _ = rx.changed().await;
+                }))
+            }
+        }
+
+        let runtime = hive_router::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("paused tokio runtime should build");
+
+        runtime.block_on(async {
+            let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+            let provider = Arc::new(PushAuthProvider {
+                generation: std::sync::atomic::AtomicU64::new(1),
+                changes,
+            });
+            let gateway = SubscriptionGateway::new(
+                SubscriptionConfig::default(),
+                provider.clone(),
+                InternalSubscriptionEndpoint::generate().unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+                DocumentLimits::default(),
+                None,
+            );
+
+            // Subscribe at generation 1, record generation 1, and rotate to 2 +
+            // notify BEFORE yielding so the spawned monitor has not been polled yet.
+            let mut rx = gateway.subscribe_authority_watch();
+            assert_eq!(provider.verification_generation(), Some(1));
+            let started = hive_router::tokio::time::Instant::now();
+            provider.generation.store(2, Ordering::Release);
+            provider.changes.send_modify(|n| *n += 1);
+
+            hive_router::tokio::time::timeout(Duration::from_secs(5), rx.changed())
+                .await
+                .expect(
+                    "subscriber must wake promptly for rotation committed before monitor first poll",
+                )
+                .expect("watch channel must remain open");
+            assert!(
+                started.elapsed() < AUTHORITY_GENERATION_POLL,
+                "pre-poll rotation must wake immediately without polling fallback, elapsed={:?}",
+                started.elapsed()
+            );
+        });
+    }
+
+    #[test]
+    fn shared_authority_monitor_cancellation_resets_started_flag_and_allows_respawn() {
+        #[derive(Debug)]
+        struct PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64,
+            changes: hive_router::tokio::sync::watch::Sender<u64>,
+            watching: Arc<hive_router::tokio::sync::Notify>,
+        }
+
+        impl AuthenticationProvider for PushAuthProvider {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+
+            fn verification_generation(&self) -> Option<u64> {
+                Some(self.generation.load(Ordering::Acquire))
+            }
+
+            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
+                let mut rx = self.changes.subscribe();
+                let watching = self.watching.clone();
+                Some(Box::pin(async move {
+                    watching.notify_one();
+                    let _ = rx.changed().await;
+                }))
+            }
+        }
+
+        let runtime = hive_router::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("paused tokio runtime should build");
+
+        runtime.block_on(async {
+            let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+            let watching = Arc::new(hive_router::tokio::sync::Notify::new());
+            let provider = Arc::new(PushAuthProvider {
+                generation: std::sync::atomic::AtomicU64::new(1),
+                changes,
+                watching: watching.clone(),
+            });
+            let gateway = SubscriptionGateway::new(
+                SubscriptionConfig::default(),
+                provider.clone(),
+                InternalSubscriptionEndpoint::generate().unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+                DocumentLimits::default(),
+                None,
+            );
+
+            let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
+            let monitor = monitor.expect("first subscriber must spawn monitor");
+            assert!(gateway.authority_watch_started());
+
+            // Wait until the monitor enters its select! wait, then abort it to
+            // simulate worker cancellation while a receiver is still open.
+            hive_router::tokio::time::timeout(Duration::from_secs(5), watching.notified())
+                .await
+                .expect("monitor should enter push wait");
+            monitor.abort();
+            let _ = monitor.await;
+            assert!(
+                !gateway.authority_watch_started(),
+                "cancelling the monitor task must clear authority_watch_state"
+            );
+
+            // A subsequent subscriber must respawn the monitor, and rotations must
+            // wake both existing and new receivers.
+            let (mut rx2, respawned) = gateway.subscribe_authority_watch_with_handle();
+            assert!(
+                respawned.is_some(),
+                "subsequent subscriber must respawn monitor"
+            );
+            assert!(gateway.authority_watch_started());
+
+            let started = hive_router::tokio::time::Instant::now();
+            provider.generation.store(2, Ordering::Release);
+            provider.changes.send_modify(|n| *n += 1);
+
+            for rx in [&mut rx1, &mut rx2] {
+                hive_router::tokio::time::timeout(Duration::from_secs(5), rx.changed())
+                    .await
+                    .expect("respawned monitor must deliver generation-change wakeups")
+                    .expect("watch channel must remain open");
+            }
+            assert!(
+                started.elapsed() < AUTHORITY_GENERATION_POLL,
+                "respawned monitor must wake via push, elapsed={:?}",
+                started.elapsed()
+            );
+        });
+    }
+
+    #[test]
+    fn shared_authority_monitor_respawn_wakes_existing_receivers_after_missed_rotation() {
+        #[derive(Debug)]
+        struct PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64,
+            changes: hive_router::tokio::sync::watch::Sender<u64>,
+            watching: Arc<hive_router::tokio::sync::Notify>,
+        }
+
+        impl AuthenticationProvider for PushAuthProvider {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+
+            fn verification_generation(&self) -> Option<u64> {
+                Some(self.generation.load(Ordering::Acquire))
+            }
+
+            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
+                let mut rx = self.changes.subscribe();
+                let watching = self.watching.clone();
+                Some(Box::pin(async move {
+                    watching.notify_one();
+                    let _ = rx.changed().await;
+                }))
+            }
+        }
+
+        let runtime = hive_router::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("paused tokio runtime should build");
+
+        runtime.block_on(async {
+            let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+            let watching = Arc::new(hive_router::tokio::sync::Notify::new());
+            let provider = Arc::new(PushAuthProvider {
+                generation: std::sync::atomic::AtomicU64::new(1),
+                changes,
+                watching: watching.clone(),
+            });
+            let gateway = SubscriptionGateway::new(
+                SubscriptionConfig::default(),
+                provider.clone(),
+                InternalSubscriptionEndpoint::generate().unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+                DocumentLimits::default(),
+                None,
+            );
+
+            let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
+            let monitor = monitor.expect("first subscriber must spawn monitor");
+
+            // Wait until the monitor enters its select! wait, then abort it
+            // abnormally while `rx1` remains subscribed.
+            hive_router::tokio::time::timeout(Duration::from_secs(5), watching.notified())
+                .await
+                .expect("monitor should enter push wait");
+            monitor.abort();
+            let _ = monitor.await;
+
+            // Rotate while no monitor is running; `rx1` has not observed this yet.
+            provider.generation.store(2, Ordering::Release);
+            provider.changes.send_modify(|n| *n += 1);
+
+            // A new socket subscribes and respawns the monitor. Even though the
+            // respawned monitor observes generation 2 as its baseline, the
+            // already-open receiver `rx1` must wake promptly so it re-checks its
+            // recorded generation against current provider state.
+            let started = hive_router::tokio::time::Instant::now();
+            let (mut rx2, respawned) = gateway.subscribe_authority_watch_with_handle();
+            assert!(
+                respawned.is_some(),
+                "subsequent subscriber must respawn monitor"
+            );
+
+            hive_router::tokio::time::timeout(Duration::from_secs(5), rx1.changed())
+                .await
+                .expect(
+                    "respawning monitor while receivers exist must wake already-open receivers for missed rotations",
+                )
+                .expect("watch channel must remain open");
+            assert!(
+                started.elapsed() < AUTHORITY_GENERATION_POLL,
+                "respawn wakeup must be immediate, elapsed={:?}",
+                started.elapsed()
+            );
+
+            // The newly subscribed receiver starts at the current baseline and
+            // wakes when a subsequent rotation occurs.
+            assert!(
+                !rx2.has_changed().expect("watch channel must remain open"),
+                "new receiver should not spuriously wake on respawn broadcast"
+            );
+            let started = hive_router::tokio::time::Instant::now();
+            provider.generation.store(3, Ordering::Release);
+            provider.changes.send_modify(|n| *n += 1);
+            for rx in [&mut rx1, &mut rx2] {
+                hive_router::tokio::time::timeout(Duration::from_secs(5), rx.changed())
+                    .await
+                    .expect("respawned monitor must deliver subsequent rotations")
+                    .expect("watch channel must remain open");
+            }
+            assert!(
+                started.elapsed() < AUTHORITY_GENERATION_POLL,
+                "subsequent rotation must wake via push, elapsed={:?}",
+                started.elapsed()
+            );
+        });
     }
 
     #[test]
@@ -4527,6 +4840,7 @@ mod tests {
         struct PushAuthProvider {
             generation: std::sync::atomic::AtomicU64,
             changes: hive_router::tokio::sync::watch::Sender<u64>,
+            watching: Arc<hive_router::tokio::sync::Notify>,
         }
 
         impl AuthenticationProvider for PushAuthProvider {
@@ -4547,7 +4861,9 @@ mod tests {
 
             fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
                 let mut rx = self.changes.subscribe();
+                let watching = self.watching.clone();
                 Some(Box::pin(async move {
+                    watching.notify_one();
                     let _ = rx.changed().await;
                 }))
             }
@@ -4561,9 +4877,11 @@ mod tests {
 
         runtime.block_on(async {
             let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+            let watching = Arc::new(hive_router::tokio::sync::Notify::new());
             let provider = Arc::new(PushAuthProvider {
                 generation: std::sync::atomic::AtomicU64::new(1),
                 changes,
+                watching: watching.clone(),
             });
             let gateway = SubscriptionGateway::new(
                 SubscriptionConfig::default(),
@@ -4584,7 +4902,9 @@ mod tests {
             // release both simultaneously.
             let (rx1, first_monitor) = gateway.subscribe_authority_watch_with_handle();
             let first_monitor = first_monitor.expect("first subscriber must spawn monitor");
-            hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
+            hive_router::tokio::time::timeout(Duration::from_secs(10), watching.notified())
+                .await
+                .expect("first monitor should enter its select! wait");
 
             let (sub_tx, sub_rx) = hive_router::tokio::sync::oneshot::channel();
             {
@@ -4594,15 +4914,27 @@ mod tests {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 drop(rx1);
                 let gateway_clone = gateway.clone();
+                let sub_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let sub_started_clone = sub_started.clone();
                 hive_router::tokio::spawn(async move {
+                    sub_started_clone.store(true, Ordering::Release);
                     let result = gateway_clone.subscribe_authority_watch_with_handle();
                     let _ = sub_tx.send(result);
                 });
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !sub_started.load(Ordering::Acquire) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "concurrent subscriber task did not start"
+                    );
+                    std::thread::yield_now();
+                }
+                // Brief contention window so both tasks park on `_handover_lock`.
                 std::thread::sleep(Duration::from_millis(15));
             }
 
             let (mut rx2, maybe_respawned) =
-                hive_router::tokio::time::timeout(Duration::from_millis(250), sub_rx)
+                hive_router::tokio::time::timeout(Duration::from_secs(10), sub_rx)
                     .await
                     .expect("concurrent subscriber must complete once handover lock drops")
                     .expect("subscriber task must not panic");
@@ -4614,7 +4946,7 @@ mod tests {
             let mut generation = 2_u64;
             provider.generation.store(generation, Ordering::Release);
             provider.changes.send_modify(|n| *n += 1);
-            hive_router::tokio::time::timeout(Duration::from_millis(250), rx2.changed())
+            hive_router::tokio::time::timeout(Duration::from_secs(10), rx2.changed())
                 .await
                 .expect("subscriber must never be stranded after shutdown handover")
                 .expect("watch channel must remain open");
@@ -4623,12 +4955,12 @@ mod tests {
             // the repeated concurrent handover stress loop.
             drop(rx2);
             if let Some(respawned) = maybe_respawned {
-                hive_router::tokio::time::timeout(Duration::from_millis(250), respawned)
+                hive_router::tokio::time::timeout(Duration::from_secs(10), respawned)
                     .await
                     .expect("respawned monitor must exit cleanly")
                     .expect("respawned monitor must not panic");
             }
-            hive_router::tokio::time::timeout(Duration::from_millis(250), first_monitor)
+            hive_router::tokio::time::timeout(Duration::from_secs(10), first_monitor)
                 .await
                 .expect("initial monitor must exit cleanly")
                 .expect("initial monitor must not panic");
@@ -4663,14 +4995,14 @@ mod tests {
                 generation += 1;
                 provider.generation.store(generation, Ordering::Release);
                 provider.changes.send_modify(|n| *n += 1);
-                hive_router::tokio::time::timeout(Duration::from_millis(250), active_rx.changed())
+                hive_router::tokio::time::timeout(Duration::from_secs(10), active_rx.changed())
                     .await
                     .expect("surviving receiver must wake promptly on rotation after handover")
                     .expect("watch channel must remain open");
             }
 
             drop(active_rx);
-            hive_router::tokio::time::timeout(Duration::from_millis(250), async {
+            hive_router::tokio::time::timeout(Duration::from_secs(10), async {
                 while gateway.authority_watch_started() {
                     hive_router::tokio::time::sleep(Duration::from_millis(5)).await;
                 }
@@ -4680,8 +5012,8 @@ mod tests {
         });
     }
 
-    #[ntex::test]
-    async fn watched_connection_subscribe_catches_pre_subscribe_rotation_and_skips_unwatched() {
+    #[test]
+    fn watched_connection_subscribe_catches_pre_subscribe_rotation_and_skips_unwatched() {
         #[derive(Debug)]
         struct PushAuthProvider {
             generation: std::sync::atomic::AtomicU64,
@@ -4712,41 +5044,57 @@ mod tests {
             }
         }
 
-        let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
-        let provider = Arc::new(PushAuthProvider {
-            generation: std::sync::atomic::AtomicU64::new(1),
-            changes,
+        let runtime = hive_router::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("paused tokio runtime should build");
+
+        runtime.block_on(async {
+            let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+            let provider = Arc::new(PushAuthProvider {
+                generation: std::sync::atomic::AtomicU64::new(1),
+                changes,
+            });
+            let gateway = SubscriptionGateway::new(
+                SubscriptionConfig::default(),
+                provider.clone(),
+                InternalSubscriptionEndpoint::generate().unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+                Arc::new(RouterMetrics::default()),
+                None,
+                false,
+                DocumentLimits::default(),
+                None,
+            );
+
+            let principal = provider.authenticate_bearer("token").unwrap();
+            // An unwatched principal produces `None` and never spawns the monitor.
+            assert!(ConnectionAuthority::from_principal("token", &principal, None).is_none());
+            assert!(!gateway.authority_watch_started());
+
+            // Simulate a rotation landing after authenticating at gen 1 and before
+            // subscribing to the shared monitor.
+            let authority = ConnectionAuthority::from_principal("token", &principal, Some(1))
+                .expect("tracked verification generation produces ConnectionAuthority");
+            provider.generation.store(2, Ordering::Release);
+            provider.changes.send_modify(|n| *n += 1);
+
+            let mut rx = gateway.subscribe_authority_watch_for(&authority);
+            assert!(gateway.authority_watch_started());
+            let started = hive_router::tokio::time::Instant::now();
+            hive_router::tokio::time::timeout(Duration::from_secs(5), rx.changed())
+                .await
+                .expect(
+                    "rotation between auth and subscribe must immediately mark receiver changed",
+                )
+                .expect("watch channel must remain open");
+            assert_eq!(
+                started.elapsed(),
+                Duration::ZERO,
+                "pre-subscribe rotation must mark receiver changed immediately"
+            );
         });
-        let gateway = SubscriptionGateway::new(
-            SubscriptionConfig::default(),
-            provider.clone(),
-            InternalSubscriptionEndpoint::generate().unwrap(),
-            "127.0.0.1:4000".parse().unwrap(),
-            Arc::new(RouterMetrics::default()),
-            None,
-            false,
-            DocumentLimits::default(),
-            None,
-        );
-
-        let principal = provider.authenticate_bearer("token").unwrap();
-        // An unwatched principal produces `None` and never spawns the monitor.
-        assert!(ConnectionAuthority::from_principal("token", &principal, None).is_none());
-        assert!(!gateway.authority_watch_started());
-
-        // Simulate a rotation landing after authenticating at gen 1 and before
-        // subscribing to the shared monitor.
-        let authority = ConnectionAuthority::from_principal("token", &principal, Some(1))
-            .expect("tracked verification generation produces ConnectionAuthority");
-        provider.generation.store(2, Ordering::Release);
-        provider.changes.send_modify(|n| *n += 1);
-
-        let mut rx = gateway.subscribe_authority_watch_for(&authority);
-        assert!(gateway.authority_watch_started());
-        hive_router::tokio::time::timeout(Duration::from_millis(100), rx.changed())
-            .await
-            .expect("rotation between auth and subscribe must immediately mark receiver changed")
-            .expect("watch channel must remain open");
     }
 
     #[test]

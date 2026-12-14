@@ -3,7 +3,7 @@ title: "Recovery, Retention, Backup, and Restore"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -72,6 +72,9 @@ contradict each other are a defect everywhere.
 | Approval-wait reconciliation | Run closes as `recovery_required` | Wait is skipped |
 | Provider-session cleanup | Parked session is deleted at the provider | Parked session is kept until its wait or binding expires; cleanup goes on with the ones behind it |
 | Background reconciliation | Submission is postponed | Submission is refused; see [OpenAI background runs](openai-background.md) |
+| Restore closure (`reconcile_restore`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.runtime_recovery.restore_tool_step_missing`) | Same for a missing step on an open tool call; other damaged runs still fail `reconcile_restore` as a whole (missing step or call on a prepared native approval, unreadable `principal_reference` on an active/archived session, session/run owner or tenant disagreement, or a missing session row) |
+| Active worker completion (`finish`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.finish.tool_step_missing`) | Same: the active lease holder closes the run and call and audits the skipped step |
+| Session retention (`prune_session_content`) | Skips proven-absent steps, approvals, or checkpoints of closed non-completed runs; closes leftover open calls, steps, prepared native approval candidates, and orphaned unconsumed approvals of closed runs so deleting-session and raw-payload retention can finish | Blocks the tool-payload phase without mutating open rows or failing (`sessions_failed` stays 0 during the tool phase; with a row policy or active row security, a session whose linked row is really gone stays blocked in that phase, and under an ORM row policy later checkpoint reads can still fail on subsequent passes) |
 
 `claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
 claimed nothing and a candidate failed this way. Work continues with the next
@@ -97,7 +100,7 @@ expired approval does not close the run either. What is left depends on the row:
 
 | Missing row | Way out |
 |---|---|
-| Approval, step, tool call, budget reservation, latest checkpoint, or attempt | The owner cancels the run (`OrmAiRunCancellationService::request_cancellation`). Cancellation closes the run and every linked row it can read, and records each missing row as an `ai.run.cancel.linked_row_missing` audit event. If a hidden row later becomes visible, the cancelled run still refuses approval decisions, approved-handoff claims, and approval consumption. |
+| Approval, step, tool call, prepared native approval candidate, latest checkpoint, or attempt | The owner cancels the run (`OrmAiRunCancellationService::request_cancellation`). Cancellation closes the run and every linked row it can read, records each missing row as an `ai.run.cancel.linked_row_missing` audit event (budget reservations are not read by cancellation and are settled by existing budget settlement), and marks `error_code = "owner_cancelled_effect_uncertain"` on the run when a tool call is missing or when row filtering cannot be excluded for a started run. If a hidden row later becomes visible, the cancelled run still refuses approval decisions, approved-handoff claims, and approval consumption, and session retention closes leftover open rows of closed non-completed runs once visible. |
 | Run or session | None: there is nothing that could be cancelled |
 
 On SQLite and PostgreSQL, one pass by a worker that reads every row, without a
@@ -106,96 +109,137 @@ SQL Server it stays open until the owner cancels the run.
 
 ### Known gaps
 
-This keeps work open, or a deleted session from being purged, for another
-reason:
+These keep work open, or a deleted session from being purged, for other reasons:
 
 - [#1527](https://github.com/Dastari/graphql-orm/issues/1527): an identity outage
   or a failed adoption closes a subscription wait or a run, and a claimed
   subscription wait with a permanently hidden row never reaches its timeout.
+- Checkpoints from an earlier `lease_generation` (for example after a run retry
+  or a restore closure that increments `run.lease_generation`) are still held
+  back by retention's checkpoint generation check and tracked separately.
 
 ## Sessions whose owner differs from a run
 
 Automatic reconciliation and session retention refuse whenever a session's
-`owner_principal_kind` or `owner_subject` disagrees with a readable
-`principal_reference` on one of its runs, or with one of its approvals or inbox
-events. That disagreement is never resolved automatically: retention counts the
-session in `sessions_failed`, logs a `WARN` event with `session_id` (and without
-content, principal data, or tokens), and continues with the rest of the page.
+`owner_principal_kind`, `owner_subject`, or `tenant_id` disagrees with a
+readable `principal_reference` on one of its runs, or when the session owner
+disagrees with one of its approvals or inbox events. That disagreement is never
+resolved automatically: retention counts the session in `sessions_failed`, logs
+a `WARN` event with `session_id` (and without content, principal data, or
+tokens), and continues with the rest of the page.
 
 To find affected sessions on **SQLite**:
 
 ```sql
-SELECT DISTINCT s.id AS session_id
+SELECT s.id AS session_id
 FROM graphql_orm_ai_sessions s
-LEFT JOIN graphql_orm_ai_runs r ON r.session_id = s.id
-LEFT JOIN graphql_orm_ai_inbox_events i ON i.session_id = s.id
-LEFT JOIN graphql_orm_ai_approvals a ON a.session_id = s.id
 WHERE s.state IN ('active', 'archived', 'deleting')
   AND (
-    (r.id IS NOT NULL
-      AND json_valid(r.principal_reference)
-      AND json_type(r.principal_reference) = 'object'
-      AND json_extract(r.principal_reference, '$.subject') IS NOT NULL
-      AND (
-        json_extract(r.principal_reference, '$.subject') <> s.owner_subject
-        OR (
-          CASE json_extract(r.principal_reference, '$.kind.kind')
-            WHEN 'user_session' THEN 'user'
-            WHEN 'api_token' THEN 'api_token:' || json_extract(r.principal_reference, '$.kind.principal_kind')
-            ELSE NULL
-          END
-        ) <> s.owner_principal_kind
-      ))
-    OR (i.id IS NOT NULL
-      AND (i.principal_subject <> s.owner_subject
-        OR i.principal_kind <> s.owner_principal_kind))
-    OR (a.id IS NOT NULL
-      AND a.principal_subject <> s.owner_subject)
+    EXISTS (
+      SELECT 1
+      FROM graphql_orm_ai_runs r
+      WHERE r.session_id = s.id
+        AND json_valid(r.principal_reference)
+        AND json_type(r.principal_reference) = 'object'
+        AND json_extract(r.principal_reference, '$.subject') IS NOT NULL
+        AND (
+          json_extract(r.principal_reference, '$.subject') <> s.owner_subject
+          OR (
+            CASE json_extract(r.principal_reference, '$.kind.kind')
+              WHEN 'user_session' THEN 'user'
+              WHEN 'api_token' THEN 'api_token:' || json_extract(r.principal_reference, '$.kind.principal_kind')
+              ELSE NULL
+            END
+          ) <> s.owner_principal_kind
+          OR (
+            json_extract(r.principal_reference, '$.tenant_id') IS NOT NULL
+            AND (
+              s.tenant_id IS NULL
+              OR json_extract(r.principal_reference, '$.tenant_id') <> s.tenant_id
+            )
+          )
+        )
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM graphql_orm_ai_inbox_events i
+      WHERE i.session_id = s.id
+        AND (i.principal_subject <> s.owner_subject
+          OR i.principal_kind <> s.owner_principal_kind)
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM graphql_orm_ai_approvals a
+      WHERE a.session_id = s.id
+        AND a.principal_subject <> s.owner_subject
+    )
   );
 ```
 
 To find affected sessions on **PostgreSQL**:
 
 ```sql
-SELECT DISTINCT s.id AS session_id
+SELECT s.id AS session_id
 FROM graphql_orm_ai_sessions s
-LEFT JOIN graphql_orm_ai_runs r ON r.session_id = s.id
-LEFT JOIN graphql_orm_ai_inbox_events i ON i.session_id = s.id
-LEFT JOIN graphql_orm_ai_approvals a ON a.session_id = s.id
 WHERE s.state IN ('active', 'archived', 'deleting')
   AND (
-    (r.id IS NOT NULL
-      AND jsonb_typeof(r.principal_reference) = 'object'
-      AND r.principal_reference->>'subject' IS NOT NULL
-      AND (
-        r.principal_reference->>'subject' <> s.owner_subject
-        OR (
-          CASE r.principal_reference->'kind'->>'kind'
-            WHEN 'user_session' THEN 'user'
-            WHEN 'api_token' THEN 'api_token:' || (r.principal_reference->'kind'->>'principal_kind')
-            ELSE NULL
-          END
-        ) <> s.owner_principal_kind
-      ))
-    OR (i.id IS NOT NULL
-      AND (i.principal_subject <> s.owner_subject
-        OR i.principal_kind <> s.owner_principal_kind))
-    OR (a.id IS NOT NULL
-      AND a.principal_subject <> s.owner_subject)
+    EXISTS (
+      SELECT 1
+      FROM graphql_orm_ai_runs r
+      WHERE r.session_id = s.id
+        AND jsonb_typeof(r.principal_reference) = 'object'
+        AND r.principal_reference->>'subject' IS NOT NULL
+        AND (
+          r.principal_reference->>'subject' <> s.owner_subject
+          OR (
+            CASE r.principal_reference->'kind'->>'kind'
+              WHEN 'user_session' THEN 'user'
+              WHEN 'api_token' THEN 'api_token:' || (r.principal_reference->'kind'->>'principal_kind')
+              ELSE NULL
+            END
+          ) <> s.owner_principal_kind
+          OR (
+            r.principal_reference->>'tenant_id' IS NOT NULL
+            AND (
+              s.tenant_id IS NULL
+              OR r.principal_reference->>'tenant_id' <> s.tenant_id
+            )
+          )
+        )
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM graphql_orm_ai_inbox_events i
+      WHERE i.session_id = s.id
+        AND (i.principal_subject <> s.owner_subject
+          OR i.principal_kind <> s.owner_principal_kind)
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM graphql_orm_ai_approvals a
+      WHERE a.session_id = s.id
+        AND a.principal_subject <> s.owner_subject
+    )
   );
 ```
 
 To settle an affected session after taking a full backup:
 
 1. Inspect the session row and its linked runs, approvals, and inbox events to
-   confirm why ownership drifted and verify that all runs, approvals, and inbox
-   events for that `session_id` belong to one rightful owner
-   (`<verified_owner_principal_kind>`, `<verified_owner_subject>`). If rows
-   belong to two different principals, do not overwrite ownership in place;
-   review both principals' records before deciding how to settle the session.
-2. When the session row drifted from the single verified owner recorded on its
-   runs, approvals, and inbox events, restore the session owner with this
-   idempotent statement (supported on SQLite and PostgreSQL):
+   confirm why ownership or tenant drifted and verify that all runs, approvals,
+   and inbox events for that `session_id` belong to one rightful owner
+   (`<verified_owner_principal_kind>`, `<verified_owner_subject>`). If a run row
+   itself carries the wrong owner or tenant, or if rows belong to two different
+   principals, there is no documented SQL settlement step: do not overwrite
+   ownership in place; review the audit trail and affected records before
+   deciding how to settle the session.
+2. When only the session row's owner (`owner_principal_kind` or
+   `owner_subject`) drifted from the single verified owner recorded on its
+   runs, approvals, and inbox events — and its `tenant_id` already agrees —
+   restore the session owner with this idempotent statement (supported on
+   SQLite and PostgreSQL). This statement **cannot repair a drifted session
+   `tenant_id`** because tenant scope also governs `scope_key` and scope-bound
+   policy rows; investigate tenant mismatches without overwriting them in place:
 
 ```sql
 UPDATE graphql_orm_ai_sessions

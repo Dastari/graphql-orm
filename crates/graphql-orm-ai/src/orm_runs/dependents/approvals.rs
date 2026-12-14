@@ -12,6 +12,41 @@ use crate::persistence::{
     AiToolCallRecordWhereInput, CreateAiAuditEventRecordInput, UpdateAiApprovalRecordInput,
 };
 
+/// Expires one unconsumed approval via CAS and returns the updated record.
+pub(crate) async fn expire_approval_record(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    approval: &AiApprovalRecord,
+    session_id_filter: Option<Uuid>,
+) -> Result<AiApprovalRecord, OrmPublicError> {
+    let expired = crate::orm_support::heap_future(|| {
+        tx.compare_and_swap::<AiApprovalRecord>(
+            &approval.id,
+            approval.row_version,
+            AiApprovalRecordWhereInput {
+                session_id: session_id_filter.map(|session_id| UuidFilter {
+                    eq: Some(session_id),
+                    ..Default::default()
+                }),
+                state: Some(StringFilter {
+                    eq: Some(approval.state.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            UpdateAiApprovalRecordInput {
+                state: Some("expired".to_owned()),
+                ..Default::default()
+            },
+        )
+    })
+    .await
+    .map_err(OrmPublicError::from)?;
+    let ConditionalUpdateOutcome::Updated(updated) = expired else {
+        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+    };
+    Ok(updated)
+}
+
 /// Expires every unconsumed (`pending`, `approved` or `resume_claimed`)
 /// approval of a run that is closing for good, in the caller's transaction.
 ///
@@ -65,27 +100,7 @@ pub(crate) async fn expire_open_approvals_of_run(
         {
             continue;
         }
-        let expired = tx
-            .compare_and_swap::<AiApprovalRecord>(
-                &approval.id,
-                approval.row_version,
-                AiApprovalRecordWhereInput {
-                    state: Some(StringFilter {
-                        eq: Some(approval.state.clone()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                UpdateAiApprovalRecordInput {
-                    state: Some("expired".to_owned()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(OrmPublicError::from)?;
-        if !matches!(expired, ConditionalUpdateOutcome::Updated(_)) {
-            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-        }
+        expire_approval_record(tx, &approval, None).await?;
     }
     Ok(())
 }
