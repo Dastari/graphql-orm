@@ -124,16 +124,29 @@ When you change a shared lane:
   matches zero tests always fails.
 
 These rules apply to every workflow step and script that runs tests, also outside
-the shared lanes:
+the shared lanes. They stop careless or accidental weakening in changes that are
+reviewed. They do not stop someone who hides a command on purpose, so review each
+change to a workflow or script as well.
 
 - A step that mentions a test runner contains only plain commands: one `cargo`,
   `echo`, `printf`, `unset` or repository script per line, and `for` loops over
   literal words. Put anything else, such as a pipe or a condition, in another step.
   A prefix such as `timeout` or `env` is not plain either.
+- A step that runs tests, also through a local action, may not set `if`,
+  `continue-on-error` or `working-directory`. No job may set `continue-on-error` or
+  `defaults`, and a job's `if` must be one of the forms in `JOB_CONDITIONS`.
+- A test command may contain only the matrix keys in `MATRIX_KEYS`, and their values
+  are plain names. Other `${{ … }}` values are refused, and so is `matrix.exclude`.
+- Call a shell or Python script by its literal path in the repository, such as
+  `scripts/name.sh`. The path may start with `${repository_root}/`. Python may also
+  read a quoted heredoc. The check refuses every other form.
+- `.config/nextest.toml` may use only the keys in `NEXTEST_CONFIG_KEYS` and the lists
+  next to it. Do not commit another nextest configuration or a `.cargo/config.toml`.
 - A script that runs tests is pinned by its SHA-256 digest in
   [`config/test-script-digests.sha256`](../../config/test-script-digests.sha256).
   After each change to one, check that the change skips no test and hides no
-  failure. Then run this command, and commit the new digest with the script:
+  failure. Then run this command, and commit the new digest with the script. It
+  changes no digest while another rule fails:
 
   ```sh
   python3 scripts/check-workflow-supply-chain.py --update-digests
@@ -142,8 +155,20 @@ the shared lanes:
   When two branches change the same script, their digests conflict. Merge the
   script first, then run the command again.
 - To let a new script run tests, add it to `PINNED_SCRIPTS` in
-  `scripts/check-workflow-supply-chain.py`. The check refuses a test command or an
-  indirect shell in any other script that a workflow reaches.
+  `scripts/check-workflow-supply-chain.py`. In any other script that a workflow
+  reaches, the check refuses a test command, the name of a pinned script, and changes
+  to `GITHUB_ENV` or to the nextest and Cargo configuration. A Python script that
+  only contains such text as data belongs in `SCRIPTS_ABOUT_TESTS`.
+
+Known limits, which a reviewer must cover:
+
+- The check searches text. It does not find a command that is assembled from parts,
+  or a test that a program other than a shell, Python or Cargo starts.
+- It finds called scripts by their literal paths. It does not follow a Python
+  `import` or a path that Python computes, such as `Path(__file__).with_name(…)`.
+- In a pinned script, only the digest shows that the result of a function or block
+  that runs tests is ignored, as in `run_tests || true`.
+- Scripts in `SCRIPTS_ABOUT_TESTS` are not searched.
 
 `scripts/check-workflow-supply-chain.py` enforces the security rules for shared
 lanes and for every release lane; see the

@@ -45,18 +45,22 @@ The rules are:
   over literal words and reviewed variables. Pipes, lists, conditions,
   substitutions, redirects and prefixes such as `timeout` can hide a failure, so
   they are refused, not analyzed. A step that runs tests cannot be skipped or
-  tolerated either.
+  tolerated either, and a job is conditional only in the forms of JOB_CONDITIONS.
+- A matrix excludes no leg. Only the keys in MATRIX_KEYS reach a test command, and
+  their values are plain names.
 - `cargo test` and `cargo nextest run` use only reviewed options. A filtered
   `cargo test` runs through `scripts/run-filtered-cargo-test.sh`, so a filter that
-  matches no test fails. `.config/nextest.toml` may not set `default-filter` or
-  weaken `no-tests`.
+  matches no test fails. `.config/nextest.toml` sets only reviewed keys, and no
+  other nextest or Cargo configuration is committed.
 - Each script that runs tests is listed in PINNED_SCRIPTS and pinned by digest in
   PIN_FILE, so every change to it needs a visible update in the same change. Its
-  plain test commands follow the same option rules, and it uses no indirect shell
-  whatever its digest is. Every other script that a
-  workflow reaches enables `set -euo pipefail` and contains nothing from UNPLAIN.
-  This is a text search. It finds accidents and ordinary spellings, not a
-  command that is assembled from parts to avoid it.
+  test commands stay plain and follow the same option rules, and it uses no indirect
+  shell whatever its digest is. Every other shell script that a workflow reaches
+  enables `set -euo pipefail` and contains nothing from UNPLAIN, and every other
+  Python script contains nothing from PYTHON_UNPLAIN.
+- These rules stop careless or accidental weakening in changes that are reviewed.
+  They are text searches, so they do not find a command that is assembled from parts
+  to avoid them (docs/development/testing.md lists the known limits).
 - Each lane that has no counterpart in the qualified release runs its named
   commands. CI runs this check and its tests.
 - Container images used by tests and local compose files are pinned by digest,
@@ -78,6 +82,7 @@ the commands.
 
 import argparse
 import hashlib
+import os
 import re
 import shlex
 import sys
@@ -150,10 +155,25 @@ PINNED_SCRIPTS = {
     "scripts/test-smb-vendor.sh": (FILTERED_TEST_SCRIPT,),
 }
 PIN_FILE = "config/test-script-digests.sha256"
+CHANGED_PIN = f"this script runs tests and differs from its reviewed digest in {PIN_FILE}."
 UPDATE_PINS = f"python3 {THIS_SCRIPT} --update-digests"
-# These contain test commands as data and run none.
-SCRIPTS_ABOUT_TESTS = {THIS_SCRIPT, "scripts/test-workflow-supply-chain.py"}
-CALLED_SCRIPT = re.compile(r"(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+[A-Za-z0-9_.-]+\.(?:sh|py)")
+# These contain test commands as data, or run a pinned script with a fake `cargo`.
+SCRIPTS_ABOUT_TESTS = {
+    THIS_SCRIPT, "scripts/test-workflow-supply-chain.py", "scripts/check-ci-orm-split.py",
+    "scripts/check-replay-release-positive.py", "scripts/test-msrv-gate.py",
+    "scripts/test-release-workflow-contract.py", "crates/graphql-orm-storage/tests/samba/test_run.py",
+}
+# The matrix keys that a command may contain, and the plain names that they may hold.
+# A name has no leading `-`, space or operator. Only `targets` is a list of names.
+MATRIX_KEYS = {"backend": r"\w[\w.-]*", "target": r"\w[\w.-]*", "targets": r"\w[\w.-]*( \w[\w.-]*)*"}
+# The only nextest configuration and its keys. Other keys can filter or replace tests.
+NEXTEST_CONFIG = ".config/nextest.toml"
+NEXTEST_CONFIG_KEYS = {"nextest-version", "test-groups", "profile"}
+NEXTEST_GROUP_KEYS = {"max-threads"}
+NEXTEST_PROFILE_KEYS = {"retries", "overrides"}
+NEXTEST_OVERRIDE_KEYS = {"filter", "test-group"}
+SCRIPT_PATH = r"(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+[A-Za-z0-9_.-]+\.(?:sh|py)"
+CALLED_SCRIPT = re.compile(SCRIPT_PATH)
 # Positive allowlists for the plain `cargo` commands of steps and pinned scripts.
 # Bare `cargo test` may only be unfiltered and use reviewed options; any test filter,
 # `--ignored`, `--skip`, or unreviewed option must use FILTERED_TEST_SCRIPT or nextest.
@@ -193,36 +213,56 @@ NEXTEST_AFTER_DD_FLAGS = {
     "--show-output", "--quiet", "-q",
 }
 NEXTEST_AFTER_DD_VALUE_OPTS = {"--skip", "--test-threads", "--color", "--format"}
+# Other rustdoc flags can skip the doctests.
+DENIED_LINTS = re.compile(r"-D\s*[a-z_:]+(?:\s+-D\s*[a-z_:]+)*")
 # What a step that is not plain, and a script that is not pinned, may not contain.
 # The patterns see joined lines without comment lines. COMMAND is where a command starts.
-COMMAND = (r"(?m:^|[;&|(){}!]|\b(?:then|do|else|if|while|until|env|time|timeout \S+|exec|command|builtin|nohup|sudo)\s)"
+COMMAND = (r"(?m:^|[;&|(){!]|\b(?:then|do|else|if|while|until|env|time|timeout \S+|exec|command|builtin|nohup|sudo)\s)"
            r"\s*")
+# Variables that replace the programs of later commands.
+TOOL_VARIABLE = r"(?:PATH|ENV|CARGO|CARGO_(?!BUILD_JOBS|INCREMENTAL|PROFILE_(?:DEV|TEST)_DEBUG|TERM_COLOR|TARGET_DIR)\w+)"
+INDIRECT_CALL = "a shell, Python or program call without the literal path of a .sh or .py script"
 UNPLAIN = {name: re.compile(pattern) for name, pattern in {
-    "a test command": r"\bcargo\b[^\n]*?(?<![\w./-])(?:test|t)(?![\w./-])|(?<![\w./])(?:cargo-)?nextest(?![\w./-])",
+    "a test command": r"\bcargo\b[^\n;&|]*?(?<![\w./-])(?:test|t)(?![\w./-])|(?<![\w./])(?:cargo-)?nextest(?![\w./-])",
     # `$cargo test`, `"${CARGO:-cargo}" test` and `$(command -v cargo) +stable test`.
     "a computed test runner": r"(?:\$\w+|[)}`])[\"']?[ \t]+(?:[+-]\S+[ \t]+)*(?:test|t)(?![\w./=-])",
     "a pinned test script": "|".join(re.escape(name.rsplit("/", 1)[-1]) for name in PINNED_SCRIPTS),
-    "an indirect shell": r"(?m)(?<![\w.-])(?:ba|da|a|k|z)?sh(?=\s*$|[ \t]+[-+<]|[ \t]*[|;&)])",
+    # Python may also read a quoted heredoc, whose text these patterns see.
+    INDIRECT_CALL: r"(?m)(?<![\w.$-])(?:(?:ba|da|a|k|z)?sh|python[\d.]*)(?:(?=\s*$|[ \t]*[|;&)<])|[ \t]+"
+                   rf"(?![\"']?(?:\$\{{?(?:repository_)?root\}}?/)?{SCRIPT_PATH}(?![\w./-])|-[ \t][^\n]*<<'\w+')\S+)"
+                   rf"|{COMMAND}(?!{SCRIPT_PATH}(?![\w./-]))(?:[\w.-]+/)+[\w.-]+(?=\s|$)"
+                   # A computed directory, such as `"$(dirname "$0")/inner.sh"`.
+                   r"|(?:\$\{?(?!(?:repository_)?root\b)\w+\}?|\))[\"']?/[\w./-]+\.(?:sh|py)\b",
     "an indirect command": COMMAND + r"(?:alias|eval|source|\.|just|make|npm|sudo|xargs)(?=[ \t]+[^\s=])"
-                           r"|\bpython[\d.]*[ \t]+-c\b|\s-(?:exec|ok)(?:dir)?\s",
-    "disabled error handling": r"\bset[ \t][^\n;]*\+[A-Za-z]|\bshopt\b|\btrap\b[^\n]*\b(?:exit|return)[ \t]+0\b",
+                           r"|\s-(?:exec|ok)(?:dir)?\s",
+    "disabled error handling": r"\bset[ \t][^\n;]*\+[A-Za-z]|\bshopt\b"
+                               r"|\btrap\b[^\n]*\b(?:exit|return)\b(?![ \t]+(?:[1-9]\d?|1\d\d)\b)",
     "a variable or file that changes what runs":
-        r"\.config/nextest\.toml|\.cargo/config|\b(?:NEXTEST_\w+|RUSTFLAGS|RUSTDOCFLAGS|RUSTC\w*|RUSTUP_\w+|BASH_ENV|BASHOPTS|SHELLOPTS|LD_[A-Z_]+|DYLD_\w+"
-        r"|PYTHONPATH|PYTHONSTARTUP|GITHUB_ENV|GITHUB_PATH)\b|(?<![\w$])(?:PATH|ENV|CARGO|CARGO_(?!BUILD_JOBS|INCREMENTAL"
-        r"|PROFILE_(?:DEV|TEST)_DEBUG|TERM_COLOR|TARGET_DIR)\w+)\+?="
+        r"\.config/nextest\.toml|\.cargo/config|\b(?:NEXTEST_\w+|RUSTFLAGS|RUSTC\w*|RUSTUP_\w+|BASH_ENV|BASHOPTS|SHELLOPTS|LD_[A-Z_]+|DYLD_\w+"
+        r"|PYTHONPATH|PYTHONSTARTUP|GITHUB_ENV|GITHUB_PATH)\b"
+        rf"|\bRUSTDOCFLAGS\b(?!=\"{DENIED_LINTS.pattern}\"\s)|(?<![\w$]){TOOL_VARIABLE}\+?=|\bread\b[^\n;|&]*[ \t]{TOOL_VARIABLE}\b"
         r"|\b(?:export|declare|local|readonly|typeset)[ \t]+(?:-\w+[ \t]+)*[\"']?\$|\bprintf[ \t]+-v\b",
 }.items()}
-# A pinned script runs tests, but the other patterns still apply to it, except for
-# these reviewed uses.
+# A pinned script runs tests, but the other patterns still apply to it. These are the
+# reviewed exceptions.
 TEST_RULES = {"a test command", "a computed test runner", "a pinned test script"}
 REVIEWED_USES = {
     "crates/graphql-orm-router/fuzz/run.sh": "RUSTFLAGS",
     "crates/graphql-orm-storage/tests/samba/run.sh": "python3 -c",
-    "scripts/check-ai-provider-lanes.sh": "RUSTDOCFLAGS",
+    "scripts/test-skill-install.sh": 'sh "${installer}"',
 }
-# A Python script that starts a test runner has these words as separate arguments.
-PYTHON_TEST = re.compile(r"""\bcargo["']?\s*(?:,|\(|\+\s*\[)[^\]]{0,200}["'](?:test|nextest)["']"""
-                         r"|\bshell\s*=\s*True|\bos\.(?:system|popen)\b")
+# What a Python script that is not pinned may not contain outside its comments. The words
+# of a test command may be one string, separate arguments or a later `append`.
+PYTHON_UNPLAIN = {
+    "a test command": re.compile(
+        r"""\bcargo\b(?:[^\n]*?|["']?\s*(?:,|\(|\+\s*\[)[^\]]{0,200})(?<![\w./-])(?:test|t|nextest)(?![\w./-])"""
+        r"|\bcargo-nextest\b|\bshell\s*=\s*True|\bos\.(?:system|popen)\b"),
+    "a pinned test script": UNPLAIN["a pinned test script"],
+    "a variable or file that changes what runs": re.compile(
+        r"\bGITHUB_(?:ENV|PATH)\b|\bNEXTEST_|\.cargo/config|nextest\.toml"),
+}
+# A line that only prints a message, such as the usage of a script.
+USAGE_LINE = re.compile(r'echo "(?:[^"`$\\]|\$\{\w+\})*" >&2')
 # The variables a lane may set. Others, such as BASH_ENV or PATH, can replace or
 # skip the commands that follow.
 LANE_ENV = {
@@ -237,8 +277,6 @@ CI_ENV = LANE_ENV | {
     "PR_NUMBER", "REPOSITORY",
 }
 OTHER_WORKFLOW_ENV = CI_ENV | {"SMB_TEST_PULL_POLICY"}
-# Other rustdoc flags can skip the doctests.
-DENIED_LINTS = re.compile(r"-D\s*[a-z_:]+(?:\s+-D\s*[a-z_:]+)*")
 # A lane may unset only the linker choice that CI's test tools make. Unsetting another
 # variable, such as a naming choice, would change what the next command tests.
 UNSETTABLE = {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"}
@@ -253,6 +291,11 @@ RELEASE_STEP_ENV = LANE_ENV | {
 RELEASE_VALIDATORS = {
     "inputs.validation_profile == 'full'": "validate",
     "inputs.validation_profile == 'replay-scoped-positive-v1'": "replay-scoped-validate",
+}
+# The only conditions that a job may have.
+JOB_CONDITIONS = RELEASE_VALIDATORS.keys() | {
+    "github.event_name != 'schedule'", "github.event_name == 'pull_request'",
+    "github.event_name == 'push' && github.ref == 'refs/heads/main'",
 }
 # Each publisher's bundle job and the directory it verifies.
 PUBLISHERS = {
@@ -871,8 +914,8 @@ def command_problem(script):
 
 
 def expanded_scripts(script):
-    """What a step runs for CI and for a release, with matrix values as plain text."""
-    return list(dict.fromkeys(re.sub(r"\$\{\{ matrix\.[a-z]+ \}\}", "expression",
+    """What a step runs for CI and for a release, with the values that check_matrix limits as plain text."""
+    return list(dict.fromkeys(re.sub(rf"\$\{{\{{ matrix\.(?:{'|'.join(MATRIX_KEYS)}) \}}\}}", "expression",
                                      CI_SWITCH.sub(lambda match: match[group], script)) for group in (1, 2)))
 
 
@@ -1154,26 +1197,37 @@ def check_test_command(path, owner, words, fail):
     for args, flags, valued, lists in [
             (options[1:], NEXTEST_ALLOWED_FLAGS, NEXTEST_ALLOWED_VALUE_OPTS, "NEXTEST_ALLOWED"),
             (test_options, NEXTEST_AFTER_DD_FLAGS, NEXTEST_AFTER_DD_VALUE_OPTS, "NEXTEST_AFTER_DD")]:
-        filters = {arg for arg in args if re.fullmatch(r"[\w:]+", arg) or (path, arg) in NEXTEST_ALLOWED_VAR_ARGS}
+        filters = {arg for arg in args if re.fullmatch(r"[\w:]+|-j\d+", arg) or (path, arg) in NEXTEST_ALLOWED_VAR_ARGS}
         option = unreviewed_option(args, flags | filters, valued)
         if option is not None:
             fail(path, f"{prefix}cargo nextest run uses an unreviewed argument {option}"
                  f" ({lists}_FLAGS / {lists}_VALUE_OPTS in {THIS_SCRIPT}): {rendered}")
 
 
-def unplain(text, pinned=None):
-    """What a text contains that only a plain step or a pinned script may, or None.
-
-    With the path of a pinned script, what even that script may not contain.
-    """
+def unplain(text, path=None):
+    """What a step, or the script at `path`, contains that only a plain step or a pinned script may, or None."""
     lines = shell_lines(text)
     if lines is None:
         return "an unclear line continuation"
     for name, pattern in UNPLAIN.items():
-        for match in pattern.finditer("\n".join(lines)) if not pinned or name not in TEST_RULES else ():
-            if not pinned or match[0] != REVIEWED_USES.get(pinned):
+        for match in pattern.finditer("\n".join(lines)) if path not in PINNED_SCRIPTS or name not in TEST_RULES else ():
+            if match[0] != REVIEWED_USES.get(path):
                 return f"{name}: {match[0].strip()}"
     return None
+
+
+def check_matrix(path, name, job, fail):
+    """A matrix runs every leg that it lists, and puts only plain names into commands."""
+    matrix = (job.get("strategy") or {}).get("matrix") or {}
+    if not isinstance(matrix, dict) or isinstance(matrix.get("include"), str):
+        fail(path, f"{name}: matrix must list its values")
+        return
+    if "exclude" in matrix:
+        fail(path, f"{name}: matrix may not exclude a leg")
+    for location, value in strings(matrix):
+        key = [part for part in location if isinstance(part, str)][-1].lower()
+        if key in MATRIX_KEYS and not re.fullmatch(MATRIX_KEYS[key], value):
+            fail(path, f"{name}: matrix value of {key} is not a plain name (MATRIX_KEYS in {THIS_SCRIPT}): {value}")
 
 
 def check_test_steps(path, document, fail):
@@ -1186,12 +1240,18 @@ def check_test_steps(path, document, fail):
             fail(path, f"{owner}: must not tolerate a failed job")
         if "defaults" in node:
             fail(path, f"{owner}: job may not set defaults")
+    for name, job in document.get("jobs", {}).items():
+        check_matrix(path, name, job, fail)
+        if job.get("if", "github.event_name != 'schedule'") not in JOB_CONDITIONS:
+            fail(path, f"{name}: job may be skipped (JOB_CONDITIONS in {THIS_SCRIPT}): if: {job['if']}")
     for name, job_steps in steps_by_job(document).items():
         if path.endswith("/release.yml") and name == "guard":
             continue  # check_release_workflow compares it with GUARD_STEPS.
         for step in job_steps:
             if step.get("shell", "bash") != "bash":
                 fail(path, f"{name}: step may not override shell: {step['shell']}")
+            # A local action without a setup digest runs tests.
+            runs_tests = LOCAL_ACTIONS.get(step.get("uses"), "") is None
             for script in expanded_scripts(step.get("run") or ""):
                 if line := command_problem(script):
                     if found := unplain(script):
@@ -1201,10 +1261,10 @@ def check_test_steps(path, document, fail):
                 commands = [words for line in shell_lines(script) if (words := plain_words(line))]
                 for words in commands:
                     check_test_command(path, name, words, fail)
-                if any(words[:2] in (["cargo", "test"], ["cargo", "nextest"]) or set(words[:2]) & PINNED_SCRIPTS.keys()
-                       for words in commands):
-                    for key in sorted(step.keys() & {"if", "continue-on-error", "working-directory"}):
-                        fail(path, f"{name}: a step that runs tests may not set {key}")
+                runs_tests |= any(words[:2] in (["cargo", "test"], ["cargo", "nextest"])
+                                  or bool(set(words[:2]) & PINNED_SCRIPTS.keys()) for words in commands)
+            for key in sorted(step.keys() & {"if", "continue-on-error", "working-directory"}) if runs_tests else ():
+                fail(path, f"{name}: a step that runs tests may not set {key}")
 
 
 def read_pins(root):
@@ -1226,8 +1286,7 @@ def check_pinned_scripts(root, fail):
             continue
         content = (root / path).read_bytes()
         if pins.get(path) != hashlib.sha256(content).hexdigest():
-            fail(path, f"this script runs tests and differs from its reviewed digest in {PIN_FILE}."
-                 f" Check that the change skips no test and hides no failure, then run: {UPDATE_PINS}")
+            fail(path, f"{CHANGED_PIN} Check that the change skips no test and hides no failure, then run: {UPDATE_PINS}")
         text = content.decode()
         for pattern in patterns:
             if pattern not in text:
@@ -1239,7 +1298,9 @@ def check_pinned_scripts(root, fail):
             fail(path, f"pinned test script may not contain {found} (UNPLAIN and REVIEWED_USES in {THIS_SCRIPT})")
         # A self-checking runner counts the passed tests of its filtered commands.
         for line in [] if PASSED_TEST in patterns else shell_lines(text) or []:
-            if re.match(r"(?:[A-Z0-9_]+\+?=\S+ +)*(?:cargo +(?:test|nextest)|scripts/run-filtered-cargo-test\.sh)\b", line):
+            line = line.replace(f'"${{repository_root}}/{FILTERED_TEST_SCRIPT}"', FILTERED_TEST_SCRIPT)
+            if ((UNPLAIN["a test command"].search(line) or FILTERED_TEST_SCRIPT in line)
+                    and not USAGE_LINE.fullmatch(line)):
                 words = plain_words(line)
                 if words:
                     check_test_command(path, None, words, fail)
@@ -1268,35 +1329,34 @@ def check_called_scripts(root, files, fail):
         waiting += CALLED_SCRIPT.findall(text)
         if path.endswith(".sh"):
             check_error_handling(path, text, fail)
-            found = unplain(text)
+            found = unplain(text, path)
         else:
-            found = (match := PYTHON_TEST.search(text)) and f"a test command: {match[0][-40:]!r}"
+            found = next((f"{name}: {match[0][-40:]!r}" for name, pattern in PYTHON_UNPLAIN.items()
+                          if (match := pattern.search(strip_comments(text)))), None)
         if found:
             fail(path, f"a script with {found} must be reviewed and pinned: add it to PINNED_SCRIPTS in {THIS_SCRIPT},"
                  f" then run: {UPDATE_PINS}")
 
 
-def check_nextest_config(root, fail):
-    """Guard .config/nextest.toml against filter or no-tests weakening."""
-    config_path = root / ".config/nextest.toml"
-    if not config_path.is_file():
+def check_tool_config(root, fail):
+    """Only the reviewed nextest configuration exists, with reviewed keys, and no Cargo configuration."""
+    for directory, names, _ in os.walk(root):
+        names[:] = [name for name in names if name not in {".git", "target"}]
+        for file in [Path(directory, holder, name) for holder in {".cargo", ".config"}.intersection(names)
+                     for name in ["config", "config.toml", "nextest.toml"]]:
+            path = file.relative_to(root).as_posix()
+            if path != NEXTEST_CONFIG and file.is_file():
+                fail(path, "this configuration can replace or skip tests, so it may not be in the repository")
+    if not (root / NEXTEST_CONFIG).is_file():
         return
-    rel = ".config/nextest.toml"
-    data = tomllib.loads(config_path.read_text())
-    for profile_name, profile in (data.get("profile") or {}).items():
-        if not isinstance(profile, dict):
-            continue
-        if "default-filter" in profile:
-            fail(rel, f"nextest profile {profile_name} may not set default-filter")
-        if "no-tests" in profile and profile["no-tests"] != "fail":
-            fail(rel, f"nextest profile {profile_name} may not weaken no-tests to {profile['no-tests']!r}")
-        for override in profile.get("overrides") or []:
-            if not isinstance(override, dict):
-                continue
-            if "default-filter" in override:
-                fail(rel, f"nextest profile {profile_name} override may not set default-filter")
-            if "no-tests" in override and override["no-tests"] != "fail":
-                fail(rel, f"nextest profile {profile_name} override may not weaken no-tests")
+    data = tomllib.loads((root / NEXTEST_CONFIG).read_text())
+    check_keys(NEXTEST_CONFIG, "nextest configuration", data, NEXTEST_CONFIG_KEYS, fail)
+    for name, group in data.get("test-groups", {}).items():
+        check_keys(NEXTEST_CONFIG, f"test group {name}", group, NEXTEST_GROUP_KEYS, fail)
+    for name, profile in data.get("profile", {}).items():
+        check_keys(NEXTEST_CONFIG, f"nextest profile {name}", profile, NEXTEST_PROFILE_KEYS, fail)
+        for override in profile.get("overrides", []):
+            check_keys(NEXTEST_CONFIG, f"nextest profile {name} override", override, NEXTEST_OVERRIDE_KEYS, fail)
 
 
 def check_scoped_commands(path, document, documents, fail):
@@ -1457,6 +1517,8 @@ def check_self_checks(documents, fail):
 
 def check_schema_export_script(root, fail):
     script_path = "scripts/check-schema-export.sh"
+    if not (root / script_path).is_file():
+        return  # check_pinned_scripts reports it.
     script = (root / script_path).read_text()
     for command in SCHEMA_EXPORT_MACROS_TESTS:
         if command not in script:
@@ -1465,6 +1527,8 @@ def check_schema_export_script(root, fail):
 
 def check_ai_parity_script(root, fail):
     script_path = "scripts/run-owned-database-lanes.sh"
+    if not (root / script_path).is_file():
+        return  # check_pinned_scripts reports it.
     script = (root / script_path).read_text()
     match = re.search(r"(?ms)^run_ai_parity\(\) \{\n(.*?)^\}\n", script)
     if not match:
@@ -1513,6 +1577,8 @@ def check_compose(root, fail):
 
 def check_image_defaults(root, fail):
     for path, pattern in IMAGE_DEFAULTS.items():
+        if not (root / path).is_file():
+            continue  # check_pinned_scripts reports it.
         match = pattern.search((root / path).read_text())
         if not match:
             fail(path, "default test image declaration is missing")
@@ -1677,7 +1743,7 @@ def check_workflows(root, fail):
     check_self_checks(documents, fail)
     check_schema_export_script(root, fail)
     check_pinned_scripts(root, fail)
-    check_nextest_config(root, fail)
+    check_tool_config(root, fail)
     check_called_scripts(root, files, fail)
     check_ai_parity_script(root, fail)
     return len(files)
@@ -1715,9 +1781,14 @@ def main():
     parser.add_argument("--update-digests", action="store_true",
                         help="record the reviewed content of the scripts that run tests")
     args = parser.parse_args()
+    root = args.root.resolve()
+    messages, count = check(root)
     if args.update_digests:
-        write_pins(args.root.resolve())
-    messages, count = check(args.root.resolve())
+        messages = [message for message in messages if CHANGED_PIN not in message]
+        if messages:
+            print("workflow-supply-chain: no digest was updated; correct these first:", file=sys.stderr)
+        else:
+            write_pins(root)
     if messages:
         for message in messages:
             print(f"workflow-supply-chain: {message}", file=sys.stderr)

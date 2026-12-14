@@ -1175,7 +1175,12 @@ FORMS = {
         "python3 scripts/run-with-resource-logging.py scripts/check-msrv.sh || true",
         "sed -i 's/run_sqlite ;;/true ;;/' scripts/run-owned-database-lanes.sh",
     ],
-    "an indirect shell": [
+    supply_chain.INDIRECT_CALL: [
+        "bash scripts/run-tests", "bash scripts/run-tests.bash", "bash run-tests.sh", "sh ./run-tests.sh", "scripts/run-tests",
+        "./run-tests.sh", "bash ../tests/suite.sh", "echo start && tools/run-tests", 'bash "$(dirname "$0")/inner.sh"', 'bash "${here}/inner.sh"',
+        'sh "$script"', "bash scripts/a.sh.txt", '"$(dirname "$0")/inner.sh"', '"${here}"/inner.sh a', "echo a | bash /dev/stdin", "python3 -c 'run()'", 'python3 -u -c "run()"', "python3 -m suite",
+        "python3 suite.py", "python3 scripts/suite", "python3.14 suite.py", "cat suite.py | python3", "python3 - <<EOF\nrun()\nEOF",
+        "python3 < suite.py", "python3 - < suite.py",
         'bash -c "$SUITE"', 'bash -ec "$SUITE"', 'sh -c "$SUITE"', 'dash -c "$SUITE"', '/bin/bash -c "$SUITE"',
         'bash -O extglob -c "$SUITE"', 'bash --rcfile x -c "$SUITE"', 'timeout 60 bash -c "$SUITE"', 'env bash -c "$SUITE"',
         'setsid bash -c "$SUITE"', 'busybox sh -c "$SUITE"', 'echo "$SUITE" | bash', 'bash <<< "$SUITE"', "bash < suite.txt",
@@ -1184,11 +1189,12 @@ FORMS = {
     "an indirect command": [
         'eval "$SUITE"', 'command eval "$SUITE"', "source suite.txt || true", "source <(cat suite.txt)", ". ./suite.txt",
         '. /dev/stdin <<< "$SUITE"', "set -a; . ./envfile", "alias suite=./suite", "make test", "make -C suite test || true", "just test",
-        "npm test", 'sudo "$SUITE"', "echo a | xargs ./suite || true", "find . -name suite -exec {} +", "python3 -c 'run()'",
+        "npm test", 'sudo "$SUITE"', "echo a | xargs ./suite || true", "find . -name suite -exec {} +",
     ],
     "disabled error handling": [
         "set +e", "set +uo pipefail", "set +o errexit", "builtin set +e", "set -x +e", "shopt -uo errexit", "shopt -ou errexit",
         "trap 'exit 0' EXIT", "trap 'echo done; exit 0' EXIT",
+        "trap 'true; exit' EXIT", "trap 'exit 256' EXIT", "trap 'return' ERR", "trap 'exit $status' EXIT",
     ],
     "a variable or file that changes what runs": [
         "export NEXTEST_NO_TESTS=pass", "declare -x NEXTEST_NO_TESTS=pass", "read -r NEXTEST_NO_TESTS <<< pass",
@@ -1197,6 +1203,8 @@ FORMS = {
         "export RUSTDOCFLAGS=--no-run", "export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true", "CARGO=true ./suite",
         "export BASH_ENV=x.sh", "SHELLOPTS=noexec ./suite", "export LD_PRELOAD=x.so", "PATH=/tmp:$PATH", "export PYTHONPATH=/tmp",
         'echo A=b >> "$GITHUB_ENV"', 'echo /tmp >> "${GITHUB_PATH}"', 'echo A=b | tee -a "$GITHUB_ENV"',
+        "read -r CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER <<< true", "read -r PATH <<< /tmp", "echo true | while read -r a CARGO; do :; done",
+        'RUSTDOCFLAGS="--no-run" ./suite', 'RUSTDOCFLAGS="-D warnings --no-run" ./suite', 'RUSTDOCFLAGS="-D warnings"--no-run ./suite',
         "cp weak.toml .config/nextest.toml", "cat runner.toml >> .cargo/config.toml",
     ],
 }
@@ -1207,7 +1215,9 @@ COMPUTED_CARGO = [
 ]
 # Ordinary content of the steps and scripts that run no test.
 ORDINARY_STEPS = [
-    "df -h\nfree -m", "git worktree add ../baseline main", 'if git cat-file -e "HEAD:Cargo.toml"; then\n  echo "exists=true" >> "$GITHUB_OUTPUT"\nfi',
+    "df -h\nfree -m", "cargo check -p a && echo test", "cargo doc -p a; echo t", "bash scripts/lane.sh || echo failed",
+    "python3 - \"$file\" <<'PY'\nprint(1)\nPY", 'python3 "${repository_root}/scripts/lane.py" | sort', "trap 'exit 130' INT",
+    'RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p a | cat', "read -r a b < ports", "git worktree add ../baseline main", 'if git cat-file -e "HEAD:Cargo.toml"; then\n  echo "exists=true" >> "$GITHUB_OUTPUT"\nfi',
     'test -f Cargo.toml || { echo missing >&2; exit 1; }', "cargo run -p a --release > out.json\ncat out.json",
     'archive="${RUNNER_TEMP}/a.crate"\ncurl -sSf -o "${archive}" https://example.invalid/a\npython3 scripts/verify-smb-backport.py --archive "${archive}"',
     "cargo metadata --locked | python3 scripts/check-msrv.py", "find target -name '*.log' | sort", "# run cargo test || true later\ndf -h | tail -1",
@@ -1220,6 +1230,7 @@ PLAIN_STEPS = [
     "python3 scripts/run-with-resource-logging.py scripts/check-ai-provider-lanes.sh test provider-openai",
     "cargo nextest run --workspace --exclude graphql-orm-ai --locked",
     "cargo nextest run -p a --locked --no-fail-fast --retries 2", "cargo nextest run -p a --bins --tests --examples --release",
+    "cargo nextest run -p a --locked -j4", 'bash scripts/run-security-test-targets.sh "${{ matrix.backend }}" ${{ matrix.targets }}',
     "cargo nextest run -p a --locked -j 4 --target x86_64-unknown-linux-gnu", "cargo nextest run -p a -- --exact --skip slow_case",
     "cargo nextest run -p a --no-tests fail --status-level fail", "cargo nextest run -p a --test b module::case -- --ignored module::other",
     "cargo nextest run -p a -E 'not (binary(=b) & test(=c::d))'",
@@ -1345,6 +1356,33 @@ class MutationTests(unittest.TestCase):
             self.assertEqual(pins.read_text(), original)
         finally:
             pins.write_text(original)
+
+    def test_a_missing_pinned_script_is_reported(self):
+        for script in supply_chain.PINNED_SCRIPTS:
+            path = self.root / script
+            moved = path.with_name("moved")
+            path.rename(moved)
+            try:
+                with self.subTest(script):
+                    fail = supply_chain.Failures()
+                    supply_chain.check_image_defaults(self.root, fail)
+                    self.assertIn(f"{script}: pinned test script is missing", self.messages() + fail.messages)
+            finally:
+                moved.rename(path)
+
+    def test_update_digests_changes_nothing_while_another_rule_fails(self):
+        script, pins = self.root / "scripts/check-graphql-consumer.sh", self.root / supply_chain.PIN_FILE
+        original, digests = script.read_text(), pins.read_text()
+        try:
+            for text, updated in [("set +e\n", False), ("# reviewed\n", True)]:
+                script.write_text(original + text)
+                run = subprocess.run(["python3", ROOT / supply_chain.THIS_SCRIPT, "--root", self.root, "--update-digests"],
+                                     capture_output=True, text=True)
+                self.assertEqual((run.returncode == 0, pins.read_text() != digests), (updated, updated), run.stderr)
+                self.assertEqual("no digest was updated" in run.stderr and "disabled error handling" in run.stderr, not updated)
+        finally:
+            script.write_text(original)
+            pins.write_text(digests)
 
     def test_smb_vendor_script_fails_on_zero_tests(self):
         with tempfile.TemporaryDirectory(prefix="smb-vendor-zero-") as directory:
@@ -1672,6 +1710,87 @@ class FormTests(unittest.TestCase):
                 supply_chain.check_pinned_scripts(self.root, fail)
                 self.assertOnly("script must enable set -euo pipefail", fail.messages)
 
+    def test_pinned_scripts_keep_prefixed_test_commands_plain(self):
+        filtered = "scripts/run-filtered-cargo-test.sh -p a --lib foo"
+        for script in [f"if {SUITE}; then :; fi", f"! timeout 60 {SUITE}", f"! env {SUITE}", f"{{ {SUITE}; }} || true", f'log="$({SUITE})"',
+                       f"log=`{SUITE}`", "$(command -v cargo) test", f"run_suite() {{ {SUITE}; }}", f"time {SUITE}", f"bash {filtered} || true",
+                       f"if {filtered}; then :; fi", f'"${{repository_root}}/{filtered.replace(".sh", ".sh" + chr(34), 1)} || true',
+                       f'echo "$({SUITE})" >&2']:
+            with self.subTest(script):
+                self.assertOnly("test command must be plain", self.pinned(script, update=True))
+                with unittest.mock.patch.object(supply_chain, "USAGE_LINE", re.compile(".*")):
+                    self.assertEqual(self.pinned(script, update=True), [], "without the rule")
+        for script in ['echo "usage: cargo test ${name}" >&2', f"bash {filtered}", f'"${{repository_root}}/{filtered.replace(".sh", ".sh" + chr(34), 1)} "$@"']:
+            with self.subTest(script):
+                self.assertEqual(self.pinned(script, update=True), [])
+
+    def test_rustdoc_flags_of_pinned_scripts_only_deny_lints(self):
+        self.assertEqual(self.pinned('RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc', update=True), [])
+        self.assertOnly("a variable or file that changes what runs: RUSTDOCFLAGS", self.pinned('RUSTDOCFLAGS="--no-run" cargo doc', update=True))
+
+    def test_expressions_in_test_commands_are_reviewed_matrix_keys(self):
+        for script in [SUITE + " ${{ matrix.args }}", SUITE + " ${{ github.event.inputs.args }}", "cargo nextest run -p a ${{ matrix.args }}",
+                       "bash scripts/run-security-test-targets.sh ${{ matrix.args }} a"]:
+            with self.subTest(script):
+                self.assertOnly(PLAIN_ONLY, self.step(script))
+                with unittest.mock.patch.dict(supply_chain.MATRIX_KEYS, {"args": ""}):
+                    self.assertEqual(any(PLAIN_ONLY in message for message in self.step(script)), "matrix" not in script)
+
+    def matrix(self, text):
+        lines = "".join(f"        {line}\n" for line in text.split("\n"))
+        return self.step(SUITE, job_keys=f"    strategy:\n      matrix:\n{lines}")
+
+    def test_matrix_values_are_plain_names_and_no_leg_is_excluded(self):
+        for key, values in [("backend", ["--no-run", "|| true", "a b", "a;b", "$(a)", "a --no-run"]),
+                            ("Backend", ["--no-run"]), ("target", ["-x", "a b"]), ("targets", ["a --no-run", "a  b", "a | b", "-a"])]:
+            for value in values:
+                for text in [f"{key}: ['{value}']", f"include:\n  - {key}: '{value}'"]:
+                    with self.subTest(text):
+                        self.assertOnly(f"lane: matrix value of {key.lower()} is not a plain name", self.matrix(text))
+        self.assertOnly("lane: matrix may not exclude a leg", self.matrix("backend: [a, b]\nexclude:\n  - backend: a"))
+        self.assertOnly("lane: matrix must list its values", self.matrix("include: ${{ fromJSON(needs.a.outputs.b) }}"))
+        self.assertOnly("lane: matrix must list its values",
+                        self.step(SUITE, job_keys="    strategy:\n      matrix: ${{ fromJSON(needs.a.outputs.b) }}\n"))
+        for text in ["backend: [sqlite, postgres]", "include:\n  - backend: mssql\n    targets: a_b c_d", "toolchain: ['1.97.1']"]:
+            with self.subTest(text):
+                self.assertEqual(self.matrix(text), [])
+
+    def test_jobs_are_conditional_only_in_reviewed_forms(self):
+        for condition in ["false", "github.event_name == 'schedule'", "${{ false }}", "github.actor != 'a'"]:
+            with self.subTest(condition):
+                self.assertOnly("lane: job may be skipped", self.step(SUITE, job_keys=f"    if: {condition}\n"))
+        for condition in supply_chain.JOB_CONDITIONS:
+            with self.subTest(condition):
+                self.assertEqual(self.step(SUITE, job_keys=f"    if: {condition}\n"), [])
+
+    def test_only_reviewed_tool_configuration_exists(self):
+        def messages():
+            fail = supply_chain.Failures()
+            supply_chain.check_tool_config(self.root, fail)
+            return fail.messages
+        for name in [".cargo/config.toml", ".cargo/config", "crates/a/.cargo/config.toml", "crates/a/.config/nextest.toml"]:
+            with self.subTest(name):
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("")
+                self.assertOnly(f"{name}: this configuration can replace or skip tests", messages())
+                path.unlink()
+        config = self.root / ".config/nextest.toml"
+        config.parent.mkdir()
+        reviewed = (ROOT / ".config/nextest.toml").read_text()
+        for text, message in [
+                ("", None), ("[profile.a]\ndefault-filter = 'none()'", "nextest profile a may not set default-filter"),
+                ("[profile.a]\nno-tests = 'pass'", "nextest profile a may not set no-tests"),
+                ("[[profile.a.overrides]]\nfilter = 'all()'\ndefault-filter = 'none()'", "nextest profile a override may not set default-filter"),
+                ("[scripts.wrapper.noop]\ncommand = 'true'", "nextest configuration may not set scripts"),
+                ("[[profile.a.scripts]]\nfilter = 'all()'\nrun-wrapper = 'noop'", "nextest profile a may not set scripts"),
+                ("[test-groups]\na = { max-threads = 1, other = 2 }", "test group a may not set other")]:
+            with self.subTest(text):
+                config.write_text(reviewed + "\n" + text if "test-groups" not in text else text)
+                self.assertOnly(message, messages()) if message else self.assertEqual(messages(), [])
+        config.write_text('experimental = ["wrapper-scripts"]\n' + reviewed)
+        self.assertOnly("nextest configuration may not set experimental", messages())
+
     def test_options_that_skip_tests_are_refused(self):
         for message, commands in OPTIONS.items():
             for command in commands:
@@ -1693,6 +1812,13 @@ class FormTests(unittest.TestCase):
                 with self.subTest(script=script, key=key):
                     self.assertOnly(f"lane: a step that runs tests may not set {key}", self.step(script, f"        {key}: {value}\n"))
                     self.assertEqual(self.step("df -h", f"        {key}: {value}\n"), [])
+        for action, runs_tests in [(supply_chain.OWNED_POSTGRES_ACTION, True), (supply_chain.CI_ONLY_STEP, False)]:
+            for key, value in [("if", "false"), ("continue-on-error", "true")]:
+                with self.subTest(action=action, key=key):
+                    fail = supply_chain.Failures()
+                    supply_chain.check_test_steps(CI, workflow_yaml.parse(
+                        f"on:\n  push:\njobs:\n  lane:\n    steps:\n      - uses: {action}\n        {key}: {value}\n"), fail)
+                    self.assertEqual(fail.messages, [f"{CI}: lane: a step that runs tests may not set {key}"] if runs_tests else [])
         self.assertOnly("lane: step may not override shell: python", self.step(SUITE, "        shell: python\n"))
         self.assertOnly("lane: must not tolerate a failed job", self.step(SUITE, job_keys="    continue-on-error: true\n"))
         self.assertOnly("lane: job may not set defaults",
@@ -1709,13 +1835,26 @@ class FormTests(unittest.TestCase):
 
     def test_python_scripts_that_run_tests_must_be_pinned(self):
         self.workflow.write_text("run: python3 scripts/lane.py\n")
-        for text in ['subprocess.run(["cargo", "test", "--lib", "foo"])', "subprocess.run(['cargo', '+stable', 'nextest', 'run'])",
-                     'cargo = ["cargo"]\nrun(cargo + ["test"])', 'cargo("test", cwd=root)', 'subprocess.run(command, shell=True)',
-                     'os.system("cargo test || true")']:
-            with self.subTest(text):
-                self.assertOnly(f"scripts/lane.py: a script with a test command: ", self.script(text, "scripts/lane.py"))
-                with unittest.mock.patch.object(supply_chain, "PYTHON_TEST", re.compile("(?!)")):
-                    self.assertEqual(self.script(text, "scripts/lane.py"), [], "without the rule")
+        for rule, texts in {
+            "a test command": [
+                'subprocess.run(["cargo", "test", "--lib", "foo"])', "subprocess.run(['cargo', '+stable', 'nextest', 'run'])",
+                'cargo = ["cargo"]\nrun(cargo + ["test"])', 'cargo("test", cwd=root)', 'subprocess.run(command, shell=True)',
+                'os.system("make suite")', 'subprocess.run([\n    "cargo",\n    "test",\n])', 'subprocess.run("cargo test -p a".split())',
+                'subprocess.run(["cargo-nextest", "run"])', 'subprocess.run(["cargo", "t", "-p", "a"])',
+                'cmd = ["cargo"]; cmd.append("test")', 'subprocess.run(["bash", "-c", "cargo test -p a || true"])'],
+            "a pinned test script": [
+                'subprocess.run(["bash", "scripts/run-owned-database-lanes.sh", "sqlite"], check=False)',
+                'subprocess.run([ROOT / "run-security-test-targets.sh"])'],
+            "a variable or file that changes what runs": [
+                'open(os.environ["GITHUB_ENV"], "a").write("A=b")', 'os.environ["NEXTEST_NO_TESTS"] = "pass"',
+                '(ROOT / ".config" / "nextest.toml").write_text("")', 'Path(".cargo/config.toml").write_text("")'],
+        }.items():
+            for text in texts:
+                with self.subTest(text):
+                    self.assertOnly(f"scripts/lane.py: a script with {rule}: ", self.script(text, "scripts/lane.py"))
+                    with unittest.mock.patch.dict(supply_chain.PYTHON_UNPLAIN):
+                        del supply_chain.PYTHON_UNPLAIN[rule]
+                        self.assertEqual(self.script(text, "scripts/lane.py"), [], "without the rule")
         for text in ['subprocess.run(["cargo", "metadata"])', 'kinds = {"example", "test"}', "# cargo test"]:
             with self.subTest(text):
                 self.assertEqual(self.script(text, "scripts/lane.py"), [])
