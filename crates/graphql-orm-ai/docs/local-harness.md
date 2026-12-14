@@ -133,8 +133,10 @@ ordered sequence of:
 Every line, total stdout, discarded stderr, frame count, startup, turn, and
 shutdown is bounded. A partial line, malformed JSON, excessive counter,
 duplicate/out-of-order terminal or tool event, unknown/unoffered tool ID,
-response ID, reasoning event, citation, built-in request, unknown event, output
-overrun, timeout, or unsuccessful exit fails closed. Raw stderr and
+response ID, reasoning event, citation, built-in request, output overrun,
+timeout, or unsuccessful exit fails closed. An event of an unknown type ends the
+turn too, unless it is informational by the rule in
+[Unknown protocol content](#unknown-protocol-content). Raw stderr and
 process/request content are never placed in a `ProviderError`.
 
 Tool-capable registrations must set both `custom_tools` and
@@ -197,9 +199,112 @@ let provider = AiLocalHarnessProvider::new(registry, driver);
 # }
 ```
 
-Register the provider under `ProviderKind::LocalHarness`. The request model is
+Register the provider with `AiRuntimeBuilder::provider`. As built above it is the
+only `ProviderKind::LocalHarness` adapter of its runtime; see
+[Several harnesses in one runtime](#several-harnesses-in-one-runtime) for more
+than one. The request model is
 the logical registration name, never an executable path. Do not expose the
 registration getters to GraphQL or model-authored configuration.
+
+## Several harnesses in one runtime
+
+Every adapter has a `ProviderAdapterId`: its provider kind and, for an adapter
+that serves one provider profile, the ID of that profile. One runtime can hold
+any number of local harnesses when each is bound to its own profile:
+
+| Adapter | Identity |
+| --- | --- |
+| `AiCodexAppServerProvider` | `LocalHarness` and the `provider_profile_id` of its registration |
+| `AiGrokAcpProvider` | `LocalHarness` and the `provider_profile_id` of its registration |
+| `AiLocalHarnessProvider::new(..)` | `LocalHarness` for every profile; the only harness of its runtime |
+| `AiLocalHarnessProvider::new(..).with_provider_profile(id)?` | `LocalHarness` and `id` |
+| The HTTP adapters | their kind for every profile |
+
+```rust,ignore
+let runtime = AiRuntime::builder()
+    // ... policies, executor and egress as before ...
+    .provider(Arc::new(codex))?   // registration profile "codex-local"
+    .provider(Arc::new(grok))?    // registration profile "grok-local"
+    // Only for a session routing name that is not itself a provider profile:
+    .execution_route("fast", grok_id)?
+    .build()?;
+```
+
+**How a call finds its adapter.** The egress manifest of a call and the
+descriptor of a retained session already carry the provider kind and the provider
+profile ID. The runtime looks up the adapter with exactly these two values. There
+is no default, no order of preference and no second try:
+
+- A profile that no adapter serves is refused with `ProviderError::UnknownAdapter`
+  before a budget is reserved or a request is sent. The executor reports
+  `AiError::PreTransportProviderFailed`.
+- Two adapters with one identity, or a kind-wide adapter beside a profile-bound
+  one of the same kind, are refused when they are registered.
+- The profile of an `AiSessionExecutionSelection` is a host routing name. When it
+  differs from the provider profile and several harnesses are registered, give it
+  a route with `execution_route`. A tool call whose turn came from another adapter
+  than the one that its session selected is refused with `AiError::Conflict`.
+  `AiRuntime::provider_adapter_for_selection` returns the adapter of a selection.
+
+**A retained session stays with its adapter.** The binding row holds the profile
+of the adapter that created the session. After a restart the same profile resolves
+to the same adapter, in whatever order adapters are registered. A turn that is
+planned for another profile does not resume the session: the binding goes to
+cleanup and the turn is deferred, as for any changed descriptor. Pass the cleanup
+worker an `AiProviderSessionDeletionRouter` with one deletion service per adapter,
+so that each session is deleted by the harness that owns it. A session whose
+adapter is no longer configured stays in cleanup; it is never sent to another one.
+
+**What is not per adapter.** Budgets, pricing, usage rows and rollups, telemetry
+and the model catalogue keep the provider kind and model, so two harnesses that
+offer the same model name share those figures. Give each harness its own logical
+model names, or at least its own pricing policy version, when they must be told
+apart. Provider profiles, egress manifests and audit facts already name the
+profile.
+
+Never reuse a profile ID for another harness, state directory or account. Stored
+sessions would then resolve to it, and only the registration fingerprint would
+refuse them.
+
+## Unknown protocol content
+
+Harnesses gain fields and notifications between releases. The Codex app-server
+adapter, the Grok ACP adapter and the JSON Lines adapter share one rule for what
+they do not know:
+
+1. **A message that expects an answer is refused** when the adapter does not know
+   it, whatever it is called. An unknown field in a known tool request is refused
+   too. (For Grok this is the strict broker contract, for Codex `item/tool/call`.)
+2. **An unknown field of a known message is dropped when its name is
+   informational**, for example `displayLabel` or `emittedBy`. It is refused when
+   its name, a name nested in it, or the value of a nested `type`, `status` or
+   similar field has a word for an effect, a permission, a tool, model input or
+   output, a destination, a model or configuration change, accounting, or a failed
+   outcome. A field that names a thread or session, such as `threadId`, is refused
+   as well. `null` counts as absent.
+3. **An unknown notification is dropped under the same rule**, when it is at most
+   8 KiB, has an object payload, names no other thread or session, and its name
+   says nothing about a turn, an item, or the start or end of an activity. At most
+   256 are dropped in one turn; the next one ends it.
+4. **Everything that is known keeps its reviewed rule.** Unknown item types,
+   unknown values of a known status, notifications that the adapter opted out of,
+   and Codex thread deletion and absence proofs are refused as before. The read
+   marker of Codex still needs its
+   [own opt-in](provider-sessions-and-hosted-activity.md#optional-read-marker-notification-policy).
+
+An added token counter in Codex usage is dropped only while the reported total
+still equals input plus output. Otherwise tokens would be lost to accounting, and
+the turn is refused.
+
+The word lists are deliberately broad: a false refusal costs one turn, a false
+acceptance would hide an effect. A new release of a harness can therefore still
+need a new version of this crate. The rule does not replace executable pinning,
+version admission, isolation or the tool and egress checks, all of which are
+unchanged.
+
+Dropped content goes nowhere. Events, errors, logs and stored rows contain neither
+the name nor the value. At debug level a fixed line says that a notification was
+dropped.
 
 ## Deterministic conformance
 

@@ -1882,9 +1882,11 @@ let mut actor = AiCodexAppServerProtocolActor::new(maximum_frame_bytes)?
 let ignored = actor.ignored_notification_count();
 ```
 
-Only the closed `thread/readState/changed` read-marker shape qualifies. Unknown
-methods, requests, item kinds, moderation metadata and malformed frames still
-reject; cleanup stays strict. The lifetime cap is 32 ignored frames, with
+Only the closed `thread/readState/changed` read-marker shape qualifies for this
+opt-in. Unknown requests, item kinds, moderation metadata and malformed frames
+reject; cleanup stays strict. Unknown informational notifications and fields
+follow the shared
+[rule for unknown protocol content](docs/local-harness.md#unknown-protocol-content). The lifetime cap is 32 ignored frames, with
 method-only tracing warnings and a bounded counter. Initialization bytes,
 budgets, effect replay and version readiness (Related to #333) are unchanged.
 No data migration. See the [migration guide](MIGRATION.md) and

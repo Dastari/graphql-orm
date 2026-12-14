@@ -804,10 +804,13 @@ empty disposable home, clears environment and runs only `--version`.
 AI 0.124.0 adds an actor-policy opt-in for ignored read-marker notifications (issue #369).
 `AiCodexAppServerProtocolActor::with_ignored_read_state_notifications()` admits only
 `thread/readState/changed` with the reviewed, closed read-marker payload for the
-current fully bound thread. This is a narrow compatibility exception, not tolerance
-for arbitrary future methods. Unknown requests, item kinds, methods (including new
-`item/*` and `turn/*`), moderation metadata, extra payload fields and malformed or
-oversized frames remain refused. Deletion and absence scans remain strict.
+current fully bound thread. Both initialize frames opt out of this method, so it is
+a known message with its own rule. The
+[rule for unknown protocol content](local-harness.md#unknown-protocol-content),
+which drops informational notifications since AI 0.420.0, does not apply to it, nor to
+the other methods that initialization opts out of, such as moderation metadata.
+Unknown requests, item kinds, `item/*` and `turn/*` methods, extra payload fields and
+malformed or oversized frames remain refused. Deletion and absence scans remain strict.
 
 Default admission and both initialize frames are unchanged. Process adapters may
 opt in when constructing their turn actor and must discard
@@ -831,7 +834,7 @@ satisfy any tool, usage or completion requirement. By contrast,
 `TurnModerationMetadataNotification.metadata` is unconstrained JSON and is excluded.
 PR #305 observed both methods in live traffic despite opt-out. The generated
 interactive client discards all unknown notifications; that rule is too broad for
-this actor's usage and effect accounting.
+this actor's usage and effect accounting, so only informational ones are dropped.
 
 Threat review: putting tool arguments, usage, outcomes or approval fields into the
 read-marker object rejects on unknown fields; new marker kinds reject. Duplicate

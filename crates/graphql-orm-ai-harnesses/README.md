@@ -95,9 +95,10 @@ capability is not verified or implemented rather than faking success.
   change and 64-char hex binary SHA-256, and re-checks live usage consent after
   probes so concurrent revocation cannot repopulate cached quotas.
 - **Narrow crate-local seam (`LocalHarnessDriver`, `LocalHarnessDriverRegistry`,
-  `ReviewedCliCommands`)**: intentionally crate-local so future `#1036`
-  registry consolidation can adopt or replace it without altering
-  `graphql-orm-ai`.
+  `ReviewedCliCommands`)**: intentionally crate-local. It manages installed CLIs
+  and is separate from the provider adapters of `graphql-orm-ai`, which run turns
+  and are registered by `ProviderAdapterId`
+  ([several harnesses in one runtime](../graphql-orm-ai/docs/local-harness.md#several-harnesses-in-one-runtime)).
 - **Deferred opt-in `local-transcript-scan` Cargo feature** (off by default):
   reachable exclusively through
   `LocalHarnessControlPlaneHost::scan_instance_transcripts` (policy-gated,
