@@ -10,6 +10,37 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.37.5 to 0.37.6: load the role-scope catalogue at start (#1573)
+
+**No action.** No API, configuration, dependency, or wire-format change. Refresh
+consumer lockfiles with `graphql-orm-router` `0.37.6`. Only `auth-agql` builds
+with `roleScopeCatalogue` behave differently.
+
+Earlier routers fetched the catalogue when the first request needed it, and
+refused that request. Now the router loads the catalogue at start, after the
+signing keys and before it opens its listener, so the first request from a user
+whose permissions come only from authorization roles is served.
+
+What an operator can newly meet:
+
+- **A longer start while the catalogue is slow or down.** The router makes one
+  attempt and waits for it at most `requestTimeoutMs` (5 seconds by default),
+  then starts without the catalogue. A separate administrative provider with its
+  own catalogue adds its own attempt. `--check` makes the same attempt. If the
+  catalogue is unavailable, it prints a warning to standard error and succeeds.
+- **A warning `starting without a role-scope catalogue`.** The first load failed
+  and role-bearing credentials are refused until a retry succeeds.
+- **Catalogue requests without role traffic.** After a failed first load, the
+  router retries on its own, from `retryBackoffSeconds` up to
+  `maximumRetryBackoffSeconds` apart, until a load succeeds.
+- **`role_scope_refresh_failure_total` can rise during start.** A failed first
+  load counts like any other failed refresh.
+
+Unchanged: `/readiness` does not depend on the catalogue. Until a load succeeds,
+role-bearing credentials are refused (HTTP 503, WebSocket close `4401`) and
+credentials with only direct scopes are served. See
+[starting without the catalogue](docs/operations.md#starting-without-the-role-scope-catalogue).
+
 ## 0.37.4 to 0.37.5: inherit workspace dependencies (#1539)
 
 **No action.** Moves repeated inline manifest dependencies to

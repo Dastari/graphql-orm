@@ -180,10 +180,10 @@ class RouterNoticeTests(unittest.TestCase):
         self.assertEqual(len(result['packages']), 1)
 
     def test_router_code_only_version_bump_stays_valid(self):
-        new_router_id = f'path+file://{self.router_dir}#0.37.5'
-        self.write_lock(router_version='0.37.5')
+        new_router_id = f'path+file://{self.router_dir}#0.37.6'
+        self.write_lock(router_version='0.37.6')
         self.metadata['packages'][0]['id'] = new_router_id
-        self.metadata['packages'][0]['version'] = '0.37.5'
+        self.metadata['packages'][0]['version'] = '0.37.6'
         self.metadata['resolve']['nodes'][0]['id'] = new_router_id
         notices.validate_review(self.root, self.metadata, self.review)
         self.generate()

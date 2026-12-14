@@ -33,6 +33,9 @@ use sha1::{Digest, Sha1};
 
 #[path = "fixtures/ordinary_operations.rs"]
 mod ordinary_operations;
+#[cfg(feature = "auth-agql")]
+#[path = "binary_smoke/role_scopes_at_start.rs"]
+mod role_scopes_at_start;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const SDL: &str = r#"
@@ -606,18 +609,22 @@ fn bearer_token() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
+    signed_token(&json!({
+        "sub": "binary-smoke-client",
+        "iss": TOKEN_ISSUER,
+        "aud": [TOKEN_AUDIENCE],
+        "nbf": now.saturating_sub(10),
+        "exp": now + 3_600,
+        "scope": "router.smoke"
+    }))
+}
+
+fn signed_token(claims: &Value) -> String {
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some(TOKEN_KID.to_owned());
     encode(
         &header,
-        &json!({
-            "sub": "binary-smoke-client",
-            "iss": TOKEN_ISSUER,
-            "aud": [TOKEN_AUDIENCE],
-            "nbf": now.saturating_sub(10),
-            "exp": now + 3_600,
-            "scope": "router.smoke"
-        }),
+        claims,
         &EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY.as_bytes()).unwrap(),
     )
     .unwrap()

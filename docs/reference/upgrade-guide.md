@@ -70,8 +70,15 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.0**; **`graphql-orm-macros` 0.333.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; **`graphql-orm-backup` 0.45.4**; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.413.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.5.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.0**; **`graphql-orm-macros` 0.333.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; **`graphql-orm-backup` 0.45.4**; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.413.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.6**.
 
+- **No action** (router 0.37.6, #1573): `auth-agql` routers with
+  `roleScopeCatalogue` now load the catalogue at start, so users whose
+  permissions come only from authorization roles are served from the first
+  request. If the catalogue is slow or down, the start takes at most one
+  `requestTimeoutMs` longer, the router starts without it and retries in the
+  background, and `/readiness` is unaffected.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0375-to-0376-load-the-role-scope-catalogue-at-start-1573)
 - **No action** (ORM/macros 0.333.0, #1571). Test only: a PostgreSQL planner test
   allows longer setup on slow runners.
   [Changelog](../../CHANGELOG.md#unreleased---03330)
