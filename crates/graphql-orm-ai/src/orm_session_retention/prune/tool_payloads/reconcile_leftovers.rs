@@ -297,9 +297,6 @@ pub(super) async fn reconcile_leftover_open_rows(
                 *call =
                     close_tool_call_record(tx, call, "cancelled", "native_approval_abandoned", now)
                         .await?;
-                if deleting {
-                    collected.eligible_call_ids.insert(call.id);
-                }
                 audit
                     .append(
                         tx,
@@ -375,9 +372,6 @@ pub(super) async fn reconcile_leftover_open_rows(
             .unwrap_or("run_closed_recovery_required");
         if is_leftover_open_call(call) {
             *call = close_tool_call_record(tx, call, "recovery_required", reason_code, now).await?;
-            if deleting {
-                collected.eligible_call_ids.insert(call.id);
-            }
             audit
                 .append(
                     tx,
@@ -405,9 +399,6 @@ pub(super) async fn reconcile_leftover_open_rows(
         } else if is_leftover_prepared_call(call) {
             *call = close_tool_call_record(tx, call, "cancelled", "native_approval_abandoned", now)
                 .await?;
-            if deleting {
-                collected.eligible_call_ids.insert(call.id);
-            }
             audit
                 .append(
                     tx,
