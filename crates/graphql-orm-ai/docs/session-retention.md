@@ -120,8 +120,13 @@ approval expires. An action that a native provider only prepared is abandoned: i
 needs an approval before it can run. In an active session the payload then
 expires with the ordinary cutoff, counted from this closure. In a deleted session
 retention also removes subscription waits whose outcome nothing can use any more.
-A run that is not closed, and a wait under a live claim, keep everything, and a
-deleted session waits while a linked row may only be hidden.
+A run that is not closed, and a wait under a live claim, keep everything. While
+the step, approval or prepared action of such a call may only be hidden, neither
+an active nor a deleted session is changed.
+
+SQL Server has no session retention: `prune_session_content` returns
+`InvalidConfiguration`, because it cannot purge the append-only checkpoints.
+Active and deleted sessions stay as they are there.
 
 Newer calls, nonterminal runs, and the pending/approved/resume-claimed approvals
 of runs that are not closed are
@@ -130,10 +135,13 @@ terminal subset from being scrubbed. Lookahead overflow or malformed eligible
 linkage blocks the age-based phase without a partial update. For closed
 runs, age-based raw-payload retention accepts `recovery_required`, `cancelled`, and `failed`
 calls, skips a step row that is proven absent when row filtering is excluded
-(`recovery_filtering_excluded`), blocks cleanly without failing while a step or
-candidate row may be hidden, and closes a reappearing open step or abandons a
-leftover `prepared` native approval candidate of an already-closed eligible
-call (recording `ai.session_retention.leftover_row_closed`). On a `deleting`
+(`recovery_filtering_excluded`), blocks cleanly without failing while a step,
+approval or candidate row may be hidden, and brings the rows of an
+already-closed eligible call in line once they are visible: an open step closes
+like its call, a cancelled step of a `recovery_required` call becomes
+`recovery_required`, an unused approval expires, and a `prepared` native approval
+candidate is abandoned (each recorded as
+`ai.session_retention.leftover_row_closed`). On a `deleting`
 session whose runs are all closed, retention similarly skips proven-absent
 steps, approvals, or checkpoints when row filtering is excluded, refuses without
 mutating open rows or failing while any linked row may be hidden, and once

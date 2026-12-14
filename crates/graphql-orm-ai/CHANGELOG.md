@@ -34,6 +34,12 @@ and purged by the next retention passes without a repair. See the
   the sessions that are stuck today. It also closes the open calls of closed runs
   in active sessions, so that their payload expires. A run that is not closed
   keeps everything.
+- **Fixed (#1559): active sessions settle hidden rows as deleted sessions do.**
+  An approval that was hidden when its call was closed, and became visible later,
+  blocked the expiry of raw payloads until the session was deleted. It now
+  expires. While a step, approval or prepared action may be hidden, retention
+  changes nothing and reports `raw_payload_purges_blocked`. It no longer fails
+  the session when the hidden step belongs to a call that completed normally.
 - **Fixed (#1559): an unused subscription wait no longer keeps its deleted
   session.** When the owner cancelled a run, a restore closed it, or it failed
   after the event of its wait had arrived but before the outcome was consumed,

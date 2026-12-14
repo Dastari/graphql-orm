@@ -49,16 +49,22 @@ attempt succeeded, finish in the next passes. So do sessions with a subscription
 wait whose outcome was never used because the owner cancelled the run, a restore
 closed it, or it failed. No manual repair is needed.
 
-In active sessions the open calls of closed runs are closed too. Their payload
-then expires `raw_payload_retention_seconds` after that. An action that was only
-prepared is the exception: an earlier version can have left it open after a
-retry, and it is closed when its session is deleted. Closed calls are recorded
-as `ai.session_retention.leftover_row_closed` audit events.
+In active sessions the open calls of closed runs are closed too, including
+actions that were only prepared. Their payload then expires
+`raw_payload_retention_seconds` after that. Closed rows are recorded as
+`ai.session_retention.leftover_row_closed` audit events. The owner can no longer
+retry a run after its prepared action was closed this way. That was already so
+when the run itself abandoned the action.
 
 **Hosts with an entity or row policy on the retention worker.** Besides the rows
 that 0.412.0 settles, the worker now updates open `AiToolCallRecord`,
-`AiRunStepRecord` and `AiApprovalRecord` rows of active sessions, and the open
-rows of completed runs.
+`AiRunStepRecord`, `AiApprovalRecord` and `AiNativeApprovalCandidateRecord` rows
+of active sessions, and the open rows of completed runs.
+
+If the policy or row-level security hides the step, approval or prepared action
+of such a call, or of a call whose payload has expired, the worker changes
+nothing and counts the session in `raw_payload_purges_blocked`. Other sessions
+go on. The session continues with the next pass after the rows are visible.
 
 Check also that the policy shows the worker either all `AiToolCallRecord` rows of
 a provider turn or none of them. This is not new in 0.414.0. Policies by tenant,
