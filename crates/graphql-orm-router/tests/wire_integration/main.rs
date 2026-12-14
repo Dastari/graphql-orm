@@ -5504,6 +5504,21 @@ fn operation_scoped_upstream_loss_leaves_other_subscribers_and_siblings_open() {
         over_limit_other["payload"][0]["extensions"]["code"], "SUBSCRIPTION_LIMIT_EXCEEDED",
         "{over_limit_other}"
     );
+    // The gateway measures an operation against the graph before it looks for a
+    // free slot, so this one never reaches Hive.
+    let fields = (0..600)
+        .map(|index| format!("a{index}: id "))
+        .collect::<String>();
+    unaffected.subscribe(
+        "too-many-fields",
+        &format!("subscription {{ productChanged(id: \"p1\") {{ {fields} }} }}"),
+    );
+    let refused = unaffected.next_message();
+    assert_eq!(refused["id"], "too-many-fields", "{refused}");
+    assert_eq!(
+        refused["payload"][0]["extensions"]["code"], "OPERATION_LIMIT_EXCEEDED",
+        "{refused}"
+    );
 
     // The affected subscriber's WebSocket stays open, admits a replacement
     // subscription immediately (no global 1-second admission gate), and still

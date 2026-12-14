@@ -59,6 +59,7 @@ use crate::{
     byte_route::{ByteRouteMiddleware, ByteRouteRuntime},
     federation::ActiveGraph,
     lifecycle::{FetchLimits, GraphLifecycle, RouterHandle, fetch_initial},
+    plan_limits::refusal_before_planning,
     subgraph_errors::{SubgraphErrorLogger, SubgraphErrorMasker, record_client_operation_name},
     subscriptions::{
         INTERNAL_SUBSCRIPTION_CONNECTION_HEADER, INTERNAL_SUBSCRIPTION_HEADER,
@@ -1437,6 +1438,21 @@ impl RouterPlugin for StaticGraphPlugin {
         &'execution self,
         payload: OnQueryPlanStartHookPayload<'execution>,
     ) -> OnQueryPlanStartHookResult<'execution> {
+        // Not earlier: this needs the planner, and only an authorized operation gets here.
+        if let Some(refused) = refusal_before_planning(
+            payload.planner.supergraph(),
+            payload.filtered_operation_for_plan,
+        ) {
+            return payload.end_with_response(
+                PlanExecutionOutput::from_graphql_errors_to_response(
+                    vec![self.refusal(GraphQLError::from_message_and_code(
+                        refused.message(),
+                        refused.code(),
+                    ))],
+                    hive_router::http::StatusCode::BAD_REQUEST,
+                ),
+            );
+        }
         payload.on_end(|payload| {
             if matches!(payload.cache_hint, CacheHint::Miss) {
                 self.runtime.cache_memory.operation_planned();

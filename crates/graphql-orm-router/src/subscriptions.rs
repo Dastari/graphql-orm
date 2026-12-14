@@ -3495,6 +3495,49 @@ mod tests {
     }
 
     #[test]
+    fn operation_selection_refuses_costly_operations_against_the_schema() {
+        let sdl = "type Query { item: Item } type Subscription { itemChanged: Item } \
+                   interface Item { id: ID! related: Item } \
+                   type Book implements Item { id: ID! related: Item } \
+                   type Film implements Item { id: ID! related: Item } \
+                   type Song implements Item { id: ID! related: Item }";
+        let subgraph = crate::federation::CandidateSubgraph::new(
+            "library",
+            "http://127.0.0.1:4200/graphql",
+            sdl,
+        );
+        let graph = crate::federation::build_active_graph(&[subgraph], 1).unwrap();
+        // Selected for every type and for one of them, at each level.
+        let item = |levels: usize| {
+            (0..levels).fold("id".to_owned(), |inner, _| {
+                format!("related {{ {inner} }} ... on Book {{ related {{ id }} }}")
+            })
+        };
+        let schema = Some(&*graph.document_schema);
+        for (kind, is_subscription) in [
+            ("query { item", false),
+            ("subscription { itemChanged", true),
+        ] {
+            let select = |levels| {
+                let query = format!("{kind} {{ {} }} }}", item(levels));
+                selected_subscription(
+                    &json!({"payload": {"query": query}}),
+                    DocumentLimits::default(),
+                    schema,
+                )
+            };
+            assert_eq!(select(3), Ok(is_subscription));
+            assert_eq!(
+                select(16),
+                Err((
+                    "GraphQL operation exceeds the size limit for expanded fragments",
+                    "OPERATION_LIMIT_EXCEEDED"
+                ))
+            );
+        }
+    }
+
+    #[test]
     fn terminal_error_releases_state_and_drops_late_frames_after_id_reuse() {
         assert_terminal_error(false);
     }

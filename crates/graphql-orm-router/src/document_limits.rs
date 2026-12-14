@@ -55,7 +55,7 @@ const COMPARISONS_PER_FIELD: u64 = 500;
 
 /// Most steps that comparing the copies of fields takes, and how far a raised
 /// `max_fields` can raise it. A million steps take up to four milliseconds.
-const COPY_STEPS: RangeInclusive<u64> = 50_000_000..=250_000_000;
+const COPY_STEPS: RangeInclusive<u64> = 50_000_000..=150_000_000;
 
 /// Steps allowed for each field of `max_fields`.
 const COPY_STEPS_PER_FIELD: u64 = 100_000;
@@ -87,10 +87,14 @@ pub(crate) enum DocumentRefusal {
     IntrospectionNesting,
     /// The configured `max_fields`.
     Fields,
+    /// [`crate::plan_limits::MAX_PLAN_PATHS`], checked just before planning.
+    MutationPlan,
+    /// [`crate::plan_limits::requires_with_different_keys`], checked just before planning.
+    RequiresPlan,
 }
 
 impl DocumentRefusal {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Nesting,
         Self::FragmentCycle,
         Self::ExpandedSize,
@@ -100,6 +104,8 @@ impl DocumentRefusal {
         Self::NameLength,
         Self::IntrospectionNesting,
         Self::Fields,
+        Self::MutationPlan,
+        Self::RequiresPlan,
     ];
 
     pub(crate) const fn message(self) -> &'static str {
@@ -113,6 +119,12 @@ impl DocumentRefusal {
             Self::NameLength => "GraphQL document contains a name that is too long",
             Self::IntrospectionNesting => "GraphQL introspection exceeds the nesting limit",
             Self::Fields => "GraphQL operation exceeds the configured field limit",
+            Self::MutationPlan => {
+                "GraphQL mutation has too many root fields that need several subgraph requests"
+            }
+            Self::RequiresPlan => {
+                "GraphQL operation selects a field with @requires on a type with different keys"
+            }
         }
     }
 
@@ -1241,7 +1253,7 @@ mod tests {
             (500, 80_000, 250_000, 50_000_000),
             (600, 96_000, 300_000, 60_000_000),
             (1_000, 160_000, 500_000, 100_000_000),
-            (1_000_000, 200_000, 500_000, 250_000_000),
+            (1_000_000, 200_000, 500_000, 150_000_000),
         ] {
             let limits = DocumentLimits::new(&RequestLimits::new().with_max_fields(configured));
             assert_eq!(limits.expansion, size, "{configured}");

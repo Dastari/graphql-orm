@@ -511,7 +511,7 @@ fn graceful_shutdown_ends_open_subscriptions() {
 /// second subgraph defines the interface without all of its fields.
 fn item_schemas() -> (String, String) {
     let link = "extend schema @link(url: \"https://specs.apollo.dev/federation/v2.7\", \
-                import: [\"@key\"])";
+                import: [\"@key\", \"@external\", \"@requires\"])";
     let objects = |fields: &str| {
         (0..5)
             .map(|index| {
@@ -523,12 +523,19 @@ fn item_schemas() -> (String, String) {
             .collect::<String>()
     };
     let items = format!(
-        "{link} type Query {{ item: Item }} type Subscription {{ itemChanged: Item }} \
+        "{link} type Query {{ item: Item }} \
+         type Mutation {{ changeReport: Report changeStock: Stock }} \
+         type Report @key(fields: \"id\") {{ id: ID! next: Report }} \
+         type Stock @key(fields: \"id\") {{ \
+             id: ID! sku: ID! count: Int @external value: Int @requires(fields: \"count\") }} \
+         type Subscription {{ itemChanged: Item }} \
          interface Item {{ id: ID! related: Item }}{}",
         objects("related: Item")
     );
     let ratings = format!(
-        "{link} interface Item {{ id: ID! rating: Int }}{}",
+        "{link} type Report @key(fields: \"id\") {{ id: ID! rating: Int }} \
+         type Stock @key(fields: \"sku\") {{ sku: ID! count: Int }} \
+         interface Item {{ id: ID! rating: Int }}{}",
         objects("rating: Int")
     );
     (items, ratings)
@@ -543,21 +550,32 @@ fn costly_operations_are_refused_before_authorization_and_planning() {
     let (items, ratings) = item_schemas();
     let products_sdl = LoopbackSdl::start(&items);
     let reviews_sdl = LoopbackSdl::start(&ratings);
-    let root = |root_type, field_name: &str| OperationDescriptor {
+    let write = AuthorizationRequirement::AllScopes {
+        scopes: vec![scope("products.write")],
+    };
+    let root = |root_type, field_name: &str, authorization| OperationDescriptor {
         root_type,
         field_name: field_name.to_owned(),
         arguments: Vec::new(),
-        authorization: AuthorizationRequirement::AllScopes {
-            scopes: vec![scope("products.write")],
-        },
+        authorization,
     };
     let products_protocol = LoopbackProtocol::start(protocol_descriptor(
         "products",
         products.endpoint(),
         products_sdl.endpoint(),
         vec![
-            root(RootOperationType::Query, "item"),
-            root(RootOperationType::Subscription, "itemChanged"),
+            root(RootOperationType::Query, "item", write.clone()),
+            root(RootOperationType::Subscription, "itemChanged", write),
+            root(
+                RootOperationType::Mutation,
+                "changeReport",
+                AuthorizationRequirement::Authenticated,
+            ),
+            root(
+                RootOperationType::Mutation,
+                "changeStock",
+                AuthorizationRequirement::Authenticated,
+            ),
         ],
     ));
     let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
@@ -597,8 +615,22 @@ fn costly_operations_are_refused_before_authorization_and_planning() {
             "} ".repeat(conditions)
         )
     };
+    // Conditional fragments in each other. The parser nests less than this, so
+    // they go on in other definitions.
+    let nested = |root: &str| {
+        let fragments = "... @include(if: $v) { ".repeat(30);
+        let end = "} ".repeat(30);
+        format!(
+            "{{ {root} {{ ...A }} }} \
+             fragment A on Item {{ {fragments} ...B {end} }} \
+             fragment B on Item {{ {fragments} ...C {end} }} \
+             fragment C on Item {{ {fragments} {} {end} }}",
+            "id ".repeat(1_000)
+        )
+    };
     let small = "item { related { id } }".to_owned();
     let costly = [
+        nested("item"),
         around(0, format!("item {}", item(6, 0))),
         around(10, format!("item {}", item(5, 0))),
         around(0, format!("item {}", item(5, 2))),
@@ -639,7 +671,10 @@ fn costly_operations_are_refused_before_authorization_and_planning() {
     for (index, (kind, selected)) in costly
         .iter()
         .map(|selected| ("query", selected.clone()))
-        .chain([("subscription", around(0, subscription))])
+        .chain([
+            ("subscription", around(0, subscription)),
+            ("subscription", nested("itemChanged")),
+        ])
         .enumerate()
     {
         let id = index.to_string();
@@ -656,8 +691,57 @@ fn costly_operations_are_refused_before_authorization_and_planning() {
     let response = socket.next_message();
     assert_eq!(response["id"], "small", "{response}");
     assert!(response.to_string().contains("FORBIDDEN"), "{response}");
-    socket.close();
 
+    assert_eq!(socket.next_message()["type"], "complete");
+
+    // What Hive cannot plan in a bounded time: too many ways through the
+    // requests of a mutation, and `@requires` on a type with different keys.
+    // This caller may run both mutations.
+    let mutation = |fields: usize, selected: &str| {
+        let fields = (0..fields)
+            .map(|index| format!("m{index}: changeReport {{ {selected} }} "))
+            .collect::<String>();
+        format!("mutation {{ {fields} }}")
+    };
+    let headers = [("authorization", "Bearer product-p1")];
+    for (id, query, refused) in [
+        (
+            "long",
+            mutation(20, "rating next { rating }"),
+            "GraphQL mutation has too many root fields that need several subgraph requests",
+        ),
+        (
+            "requires",
+            "mutation { changeStock { value } }".to_owned(),
+            "GraphQL operation selects a field with @requires on a type with different keys",
+        ),
+    ] {
+        let body = json!({"query": query});
+        let (status, response) = router.graphql_response_at("/api/graphql", body.clone(), &headers);
+        assert_eq!(status, 400, "{response}");
+        assert_eq!(response["errors"][0]["message"], refused, "{response}");
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "OPERATION_LIMIT_EXCEEDED",
+            "{response}"
+        );
+        // The caller still has to be allowed to run it.
+        let (_, response) = router.graphql_response_at("/api/graphql", body, &[]);
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "UNAUTHENTICATED",
+            "{response}"
+        );
+        socket.subscribe_with_variables(id, &query, json!({}));
+        let response = socket.next_message();
+        assert_eq!(response["id"], id, "{response}");
+        assert_eq!(response["type"], "error", "{response}");
+        assert_eq!(response["payload"][0]["message"], refused, "{response}");
+    }
+    socket.close();
     assert_eq!(products.opens() + reviews.opens(), opens_before);
+
+    // As many fields that need no other request go to the subgraph.
+    let short = mutation(20, "id");
+    router.graphql_response_at("/api/graphql", json!({"query": short}), &headers);
+    assert!(products.opens() > opens_before);
     router.stop();
 }

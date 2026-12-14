@@ -6,7 +6,7 @@
 //! selections are then merged. This module finds how large the operation gets
 //! on the way and how many fields are left, without building it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, hash_map::Entry};
 
 use hive_router::graphql_tools::parser::query::{
     Directive, Field, OperationDefinition, Selection, SelectionSet, TypeCondition, Value,
@@ -32,7 +32,9 @@ pub(crate) struct TypeExpansion {
 pub(crate) struct Expanded {
     pub(crate) size: u64,
     pub(crate) fields: usize,
-    /// Steps that comparing the copies of its fields takes.
+    /// Fields of the plan that shapes the response.
+    pub(crate) planned: usize,
+    /// Steps that the copies of its fields take.
     pub(crate) copy_steps: u64,
 }
 
@@ -177,7 +179,11 @@ impl TypeExpansion {
             copies: Vec::new(),
             path_indexes: HashMap::new(),
             paths: vec![ResponsePath::default()],
+            selected: Vec::new(),
+            roots: Vec::new(),
             remaining_steps: copy_steps,
+            compared: 0,
+            is_mutation: matches!(operation, OperationDefinition::Mutation(_)),
             sets: 0,
             fields: 0,
             max_fields,
@@ -187,9 +193,11 @@ impl TypeExpansion {
         if walk.merging() > allowed.saturating_mul(MERGING_PER_UNIT) {
             return Err(DocumentRefusal::ExpandedSize);
         }
+        let planned = walk.plan_response(root)?;
         Ok(Expanded {
             size: allowed - walk.remaining,
             fields: walk.fields,
+            planned,
             copy_steps: copy_steps - walk.remaining_steps,
         })
     }
@@ -282,6 +290,32 @@ const BYTES_PER_STEP: u64 = 16;
 /// Comparisons that take as long as recording what is around a new copy.
 const COMPARISONS_PER_COPY: u64 = 32;
 
+/// Steps that copying one unit of the size takes while the planner moves the
+/// conditions of a fragment onto the fragments in it.
+const STEPS_PER_COPIED_UNIT: u64 = 30;
+
+/// Units of the size that copying the type and conditions of a fragment takes
+/// on top of that.
+const UNITS_PER_FRAGMENT: u64 = 4;
+
+/// Steps that adding a selected field to the plan of the response takes.
+const STEPS_PER_PLANNED: u64 = 40;
+
+/// Steps that reading a field of that plan again takes, after another one was
+/// merged into one around it.
+const STEPS_PER_READ: u64 = 8;
+
+/// Steps that adding a field of an interface or union takes for each of its object types.
+const STEPS_PER_OUTPUT: u64 = 100;
+
+/// Steps that count for each object type of a place, whenever the planner merges a selection set
+/// there of which some is for one object type only. It lists and sorts them.
+const STEPS_PER_LISTED: u64 = 12;
+
+/// How often the plan that shapes the response may merge one field in one place. Hive joins the
+/// conditions of each, and follows them by recursion: about 10,000 use up the stack of a worker.
+const MAX_MERGED: u64 = 1_000;
+
 /// The place of a field in the response.
 #[derive(Default)]
 struct ResponsePath {
@@ -292,13 +326,40 @@ struct ResponsePath {
 }
 
 /// What is around the selections of one merged field.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Around {
     /// Index in [`Walk::paths`].
     path: usize,
     /// Steps that comparing the conditions and fragments around two copies
     /// takes.
     steps: u64,
+    /// Index in [`Walk::selected`], or none for the operation.
+    selected: Option<usize>,
+    /// Copies of the root field that the planner makes, at most.
+    copied: u64,
+}
+
+/// A field of the normalized operation, as the response plan reads it.
+struct Selected<'d> {
+    name: &'d str,
+    response_name: &'d str,
+    /// The object type of the fragments around it, up to the field above.
+    object: Option<usize>,
+    /// Steps that comparing the conditions around it takes.
+    steps: u64,
+    /// Copies of the root field around it.
+    copied: u64,
+    /// Indexes in [`Walk::selected`].
+    fields: Vec<usize>,
+}
+
+/// A field of the response plan.
+struct Planned {
+    above: Option<usize>,
+    /// Selected fields that were merged into it.
+    merged: u64,
+    /// Steps to merge the selection set below it once, without what is below that.
+    listing: u64,
 }
 
 /// A selection set below one merged field.
@@ -331,6 +392,12 @@ struct Member<'d> {
     /// place the first time. The second time inlines fragments on the object
     /// type.
     declared: Option<usize>,
+    /// Fragments around it, up to the operation, that the planner flattens for
+    /// the declared type and then again for each object type.
+    flattened_again: u64,
+    /// How often the planner copies it to move the conditions of the fragments
+    /// around it onto the fragments in those.
+    copied: u64,
 }
 
 /// A constant or variable condition of `@skip` or `@include`.
@@ -372,6 +439,41 @@ fn comparing(conditions: &[Condition<'_>]) -> u64 {
             }
         })
         .sum()
+}
+
+/// Most copies that Hive makes of one root field of a mutation. It refuses the
+/// operation when their conditions are more than that.
+const MAX_ROOT_COPIES: u64 = 1024;
+
+/// How many times Hive copies the selections of each root field of a mutation,
+/// at most. `fields` has the response name and steps of each selection that
+/// was not merged.
+///
+/// Root fields run in order, so where a field is selected under several
+/// conditions the planner writes out each way in which one of those selections
+/// is the first that applies. That multiplies by the conditions of each earlier
+/// selection.
+fn root_copies<'d>(fields: impl Iterator<Item = (&'d str, u64)>) -> HashMap<&'d str, u64> {
+    let mut selections = HashMap::<&str, (u64, u64)>::new();
+    for (response_name, steps) in fields {
+        let (count, conditions) = selections.entry(response_name).or_default();
+        *count += 1;
+        *conditions = (*conditions).max(steps / STEPS_PER_CONDITION);
+    }
+    selections
+        .into_iter()
+        .map(|(response_name, (count, conditions))| {
+            let (mut ways, mut copies) = (1_u64, 0_u64);
+            for _ in 0..count {
+                copies = copies.saturating_add(ways);
+                if copies >= MAX_ROOT_COPIES {
+                    break;
+                }
+                ways = ways.saturating_mul(conditions.max(1));
+            }
+            (response_name, copies.min(MAX_ROOT_COPIES))
+        })
+        .collect()
 }
 
 /// Most conditions that are read from one selection. A valid one has two.
@@ -430,6 +532,7 @@ struct FieldKey<'d> {
 /// Fields that normalization merges.
 #[derive(Default)]
 struct Merged<'d> {
+    name: &'d str,
     counted: bool,
     leaf: bool,
     selections: u64,
@@ -438,6 +541,7 @@ struct Merged<'d> {
 
 impl Merged<'_> {
     fn add(&mut self, mut other: Self) {
+        self.name = other.name;
         self.counted |= other.counted;
         self.leaf |= other.leaf;
         self.selections += other.selections;
@@ -484,6 +588,8 @@ struct Level<'d> {
     inlined: HashSet<usize>,
     /// Indexes in [`Walk::copies`] by copy and object type.
     copies: HashMap<(usize, Option<usize>), usize>,
+    /// Fragments that the planner does not merge, by the place around them.
+    kept: HashMap<Option<usize>, u64>,
     /// Whether the planner may keep a selection. It keeps some fragments even
     /// if nothing is left in them.
     keeps: bool,
@@ -683,8 +789,14 @@ struct Walk<'d> {
     /// Indexes in `paths` by the path around a field and its response name.
     path_indexes: HashMap<(usize, &'d str), usize>,
     paths: Vec<ResponsePath>,
+    /// Fields of the normalized operation, and the indexes of its root fields.
+    selected: Vec<Selected<'d>>,
+    roots: Vec<usize>,
     /// Steps left for comparing copies of fields.
     remaining_steps: u64,
+    /// Comparisons of selections with the others next to them.
+    compared: u64,
+    is_mutation: bool,
     sets: usize,
     fields: usize,
     max_fields: usize,
@@ -713,30 +825,40 @@ impl<'d> Walk<'d> {
     /// that field.
     fn count_copy(
         &mut self,
-        around: usize,
+        around: Around,
         response_name: &'d str,
         steps: u64,
     ) -> Result<usize, DocumentRefusal> {
         let next = self.paths.len();
         let index = *self
             .path_indexes
-            .entry((around, response_name))
+            .entry((around.path, response_name))
             .or_insert(next);
         if index == next {
             self.paths.push(ResponsePath {
-                depth: self.paths[around].depth + 1,
+                depth: self.paths[around.path].depth + 1,
                 copies: 0,
             });
         }
         let path = &mut self.paths[index];
-        let compared = path.copies.saturating_mul(steps + 1);
+        // With the copies before it and with the others of the same root field.
+        let compared = (path.copies + around.copied / 2).saturating_mul(steps + 1);
         let recorded = COMPARISONS_PER_COPY.saturating_mul(steps + path.depth);
-        path.copies += 1;
+        path.copies += around.copied;
+        self.spend_steps(
+            compared
+                .saturating_add(recorded)
+                .saturating_mul(around.copied),
+        )?;
+        Ok(index)
+    }
+
+    fn spend_steps(&mut self, steps: u64) -> Result<(), DocumentRefusal> {
         self.remaining_steps = self
             .remaining_steps
-            .checked_sub(compared.saturating_add(recorded))
+            .checked_sub(steps)
             .ok_or(DocumentRefusal::ExpandedSize)?;
-        Ok(index)
+        Ok(())
     }
 
     /// Counts the fields around a leaf, innermost first.
@@ -762,6 +884,9 @@ impl<'d> Walk<'d> {
         is_fragment: bool,
     ) -> Result<(), DocumentRefusal> {
         self.spend(size)?;
+        let units = size + UNITS_PER_FRAGMENT * u64::from(is_fragment);
+        let copied = units.saturating_mul(member.copied);
+        self.spend_steps(copied.saturating_mul(STEPS_PER_COPIED_UNIT))?;
         let next = self.copies.len();
         let index = *level.copies.entry((member.copy, object)).or_insert(next);
         if index == next {
@@ -776,10 +901,41 @@ impl<'d> Walk<'d> {
         Ok(())
     }
 
+    /// Counts the fragments that the planner puts around a fragment that is joined
+    /// with the ones around `position`, if their conditions cannot go on one
+    /// fragment. Each fragment that selects fields gets its own until they are
+    /// merged.
+    fn count_wrappers(
+        &mut self,
+        level: &mut Level<'d>,
+        member: Member<'d>,
+        position: Position,
+        inner: Position,
+    ) -> Result<(), DocumentRefusal> {
+        let is_field =
+            |selection: &Selection<'static, String>| matches!(selection, Selection::Field(_));
+        let Some(joins) = position
+            .joins
+            .filter(|_| member.set.items.iter().any(is_field))
+        else {
+            return Ok(());
+        };
+        let mut wrappers = 0;
+        let mut place = inner.place.and_then(|place| level.places[place].within);
+        while let Some(index) = place.filter(|_| place != joins.around) {
+            wrappers += 1;
+            place = level.places[index].within;
+        }
+        // The outer ones are in fewer of the fragments that are copied.
+        let copied = wrappers * member.copied / 2;
+        self.spend_steps(copied.saturating_mul(STEPS_PER_COPIED_UNIT))?;
+        self.spend(wrappers)
+    }
+
     /// Visits that merging equal selections takes. Each time one is merged into
     /// another, the planner reads the result again.
     fn merging(&self) -> u64 {
-        let mut visits = 0_u64;
+        let mut visits = self.compared / NAMES_PER_VISIT;
         // What contains a copy comes before it.
         let mut sizes = self
             .copies
@@ -806,6 +962,118 @@ impl<'d> Walk<'d> {
         visits
     }
 
+    /// Counts the fields of the plan that shapes the response. Where a field is
+    /// selected both for every object type and for some of them, the plan gets a
+    /// copy of it, and of everything below it, for each object type. Such copies
+    /// nest. Each time a field is merged into another, the planner reads the
+    /// result again.
+    fn plan_response(&mut self, root: Option<usize>) -> Result<usize, DocumentRefusal> {
+        let types = &self.expansion.types;
+        let selected = std::mem::take(&mut self.selected);
+        let output = |of_type: Option<usize>, name: &str| {
+            of_type
+                .and_then(|of_type| types[of_type].fields.get(name))
+                .and_then(|field| field.output)
+        };
+        let mut planned = Vec::<Planned>::new();
+        let mut pending = vec![(None, std::mem::take(&mut self.roots), root)];
+        while let Some((above, fields, of_type)) = pending.pop() {
+            let objects = of_type.map_or(&[][..], |of_type| &types[of_type].objects);
+            if let Some(above) = above
+                && fields.iter().any(|&field| selected[field].object.is_some())
+            {
+                let above: &mut Planned = &mut planned[above];
+                above.listing = objects.len() as u64 * STEPS_PER_LISTED;
+                let listed = above.merged.saturating_mul(above.listing);
+                self.spend_steps(listed)?;
+            }
+            let mut names = HashMap::<&str, Vec<usize>>::new();
+            for &field in &fields {
+                names
+                    .entry(selected[field].response_name)
+                    .or_default()
+                    .push(field);
+            }
+            for fields in names.into_values() {
+                // A field for the only object type there is applies to all.
+                let object_of =
+                    |field: usize| selected[field].object.filter(|object| objects != [*object]);
+                let some = fields.iter().filter(|&&field| object_of(field).is_some());
+                let variants = match some.count() {
+                    0 => vec![(of_type, fields)],
+                    count if count == fields.len() => {
+                        let mut variants = HashMap::<_, Vec<usize>>::new();
+                        for field in fields {
+                            variants.entry(object_of(field)).or_default().push(field);
+                        }
+                        variants.into_iter().collect()
+                    }
+                    _ => {
+                        // What is below was copied for the declared type first.
+                        self.spend_steps((objects.len() * fields.len()) as u64)?;
+                        objects
+                            .iter()
+                            .map(|object| {
+                                let applies = |field: &usize| {
+                                    object_of(*field).is_none_or(|narrowed| narrowed == *object)
+                                };
+                                let fields = fields.iter().copied().filter(applies);
+                                (of_type, fields.collect())
+                            })
+                            .collect()
+                    }
+                };
+                for (of_type, fields) in variants {
+                    let steps = fields
+                        .iter()
+                        .map(|&field| {
+                            let steps = selected[field].steps + STEPS_PER_PLANNED;
+                            steps.saturating_mul(selected[field].copied)
+                        })
+                        .fold(0, u64::saturating_add);
+                    self.spend_steps(steps)?;
+                    let index = planned.len();
+                    let merged = fields
+                        .iter()
+                        .map(|&field| selected[field].copied)
+                        .fold(0, u64::saturating_add);
+                    if merged > MAX_MERGED {
+                        return Err(DocumentRefusal::ExpandedSize);
+                    }
+                    let outputs = output(of_type, selected[fields[0]].name)
+                        .map_or(0, |of_type| types[of_type].objects.len() as u64);
+                    if outputs > 1 {
+                        self.spend_steps(merged.saturating_mul(outputs * STEPS_PER_OUTPUT))?;
+                    }
+                    planned.push(Planned {
+                        above,
+                        merged,
+                        listing: 0,
+                    });
+                    let below = fields
+                        .iter()
+                        .flat_map(|&field| &selected[field].fields)
+                        .copied()
+                        .collect::<Vec<_>>();
+                    if !below.is_empty() {
+                        let of_type = output(of_type, selected[fields[0]].name);
+                        pending.push((Some(index), below, of_type));
+                    }
+                }
+            }
+        }
+        // What contains a field comes before it.
+        let mut reads = vec![0_u64; planned.len()];
+        for (index, field) in planned.iter().enumerate().rev() {
+            let read = reads[index] + STEPS_PER_READ + field.listing;
+            self.spend_steps((field.merged - 1).saturating_mul(read))?;
+            if let Some(above) = field.above {
+                reads[above] = reads[above].saturating_add(read);
+            }
+        }
+        Ok(planned.len())
+    }
+
     /// Visits every copy of every selection, so the size bounds the work.
     fn check(
         &mut self,
@@ -824,8 +1092,16 @@ impl<'d> Walk<'d> {
             is_nested: false,
             condition: None,
             declared: None,
+            flattened_again: 0,
+            copied: 0,
         };
-        let mut pending = vec![(None::<usize>, Around::default(), vec![root])];
+        let around = Around {
+            path: 0,
+            steps: 0,
+            selected: None,
+            copied: 1,
+        };
+        let mut pending = vec![(None::<usize>, around, vec![root])];
         while let Some((above, around, members)) = pending.pop() {
             let mut level = Level::default();
             // The object type is set below a fragment that narrows the type.
@@ -872,13 +1148,21 @@ impl<'d> Walk<'d> {
             }
             fields.entry(key).or_default().add(merged);
         }
-        let mut names = HashMap::<Option<usize>, u64>::new();
+        // What the planner compares each selection with.
+        let mut names = std::mem::take(&mut level.kept);
         for key in fields.keys() {
             *names.entry(key.place).or_default() += 1;
+        }
+        for (key, merged) in &fields {
+            let compared = merged.selections.saturating_mul(names[&key.place]);
+            self.compared = self.compared.saturating_add(compared);
         }
         // A fragment comes after the one around it.
         let mut parents = vec![None; level.places.len()];
         let mut steps = vec![around.steps; level.places.len()];
+        let mut objects = vec![None; level.places.len()];
+        // Places that differ in nothing but their fragments count as one copy.
+        let mut alike = (0..level.places.len()).map(Some).collect::<Vec<_>>();
         for (index, place) in level.places.iter().enumerate() {
             let above = match place.within {
                 Some(within) if !level.inlined.contains(&within) => parents[within],
@@ -886,6 +1170,11 @@ impl<'d> Walk<'d> {
             };
             if let Some(within) = place.within {
                 steps[index] = steps[within];
+                objects[index] = objects[within];
+            }
+            objects[index] = place.object.or(objects[index]);
+            if place.object.is_none() && place.conditions == 0 {
+                alike[index] = place.within.and_then(|within| alike[within]);
             }
             steps[index] += u64::from(place.object.is_some())
                 + comparing(level.condition_list(place.conditions));
@@ -903,11 +1192,43 @@ impl<'d> Walk<'d> {
                 self.parents[parent].visits += names + names * names / NAMES_PER_VISIT;
             }
         }
+        let steps_of = |key: &FieldKey<'d>| {
+            key.place.map_or(around.steps, |place| steps[place])
+                + comparing(level.condition_list(key.conditions))
+        };
+        let mut copied = HashMap::<&str, u64>::new();
+        if self.is_mutation && around.selected.is_none() {
+            copied = root_copies(fields.keys().map(|key| (key.response_name, steps_of(key))));
+        }
+        let mut copies = HashMap::new();
         for (key, merged) in fields {
             let above = parent_of(key.place);
-            let steps = key.place.map_or(around.steps, |place| steps[place])
-                + comparing(level.condition_list(key.conditions));
-            let path = self.count_copy(around.path, key.response_name, steps)?;
+            let steps = steps_of(&key);
+            let around = Around {
+                copied: *copied.get(key.response_name).unwrap_or(&around.copied),
+                ..around
+            };
+            let place = key.place.and_then(|place| alike[place]);
+            let copy = copies.entry((place, key.response_name, key.conditions));
+            let path = match copy {
+                Entry::Occupied(path) => *path.get(),
+                Entry::Vacant(path) => {
+                    *path.insert(self.count_copy(around, key.response_name, steps)?)
+                }
+            };
+            let selected = self.selected.len();
+            self.selected.push(Selected {
+                name: merged.name,
+                response_name: key.response_name,
+                object: key.place.and_then(|place| objects[place]),
+                steps,
+                copied: around.copied,
+                fields: Vec::new(),
+            });
+            match around.selected {
+                Some(above) => self.selected[above].fields.push(selected),
+                None => self.roots.push(selected),
+            }
             if merged.leaf {
                 self.count_parents(above)?;
                 self.count_field()?;
@@ -920,7 +1241,13 @@ impl<'d> Walk<'d> {
                     selections: merged.selections,
                     visits: 0,
                 });
-                pending.push((Some(parent), Around { path, steps }, merged.sets));
+                let around = Around {
+                    path,
+                    steps,
+                    selected: Some(selected),
+                    ..around
+                };
+                pending.push((Some(parent), around, merged.sets));
             }
         }
         Ok(())
@@ -1046,6 +1373,7 @@ impl<'d> Walk<'d> {
                 arguments: arguments.clone(),
             };
             let merged = level.fields.entry(key).or_default();
+            merged.name = &field.name;
             merged.counted |= counted;
             merged.leaf |= leaf;
             merged.selections += 1;
@@ -1063,6 +1391,8 @@ impl<'d> Walk<'d> {
                     condition: None,
                     declared: definition_on(member.declared)
                         .and_then(|definition| definition.output),
+                    flattened_again: member.flattened_again,
+                    copied: member.copied,
                 });
             }
         }
@@ -1137,16 +1467,29 @@ impl<'d> Walk<'d> {
             Some(TypeCondition::On(name)) => self.expansion.indexes.get(name).copied(),
             None => member.parent,
         };
-        let on = |parent| Member {
+        let own = conditions.unwrap_or_default();
+        let on = |member: Member<'d>, parent| Member {
             parent,
             expanded: parent,
             ..member
         };
-        let own = conditions.unwrap_or_default();
         let (Some(target), Some(parent)) = (target, member.parent) else {
+            // Introspection. The planner leaves the fragments in there as they
+            // are and merges only the fields.
             level.keeps = true;
-            self.spend_in(level, member, object, 1, true)?;
-            reading.push((on(target), position));
+            self.spend_in(level, member, object, 1, false)?;
+            let inner = Position {
+                place: Some(level.places.len()),
+                ..position
+            };
+            level.places.push(Place {
+                copy: member.copy,
+                within: position.place,
+                object: None,
+                conditions: own,
+            });
+            *level.kept.entry(position.place).or_default() += 1;
+            reading.push((on(member, target), inner));
             return Ok(());
         };
         let types = &self.expansion.types;
@@ -1158,6 +1501,16 @@ impl<'d> Walk<'d> {
             reading.push((member, position));
             return Ok(());
         }
+        let member = if own == 0 {
+            member
+        } else {
+            let again = condition.is_none() && (types[parent].is_abstract || on_interface);
+            Member {
+                flattened_again: member.flattened_again + u64::from(again),
+                copied: member.copied + member.flattened_again + 1,
+                ..member
+            }
+        };
         // Fields on the type the set already has are not narrowed.
         let narrowed = |copy| {
             if member.expanded == Some(copy) {
@@ -1177,6 +1530,7 @@ impl<'d> Walk<'d> {
             } else {
                 level.enter_at(member.copy, position, object, 0, false)
             };
+            self.count_wrappers(level, member, position, inner)?;
             let member = Member {
                 declared: declared.and(Some(target)),
                 ..member
@@ -1187,12 +1541,13 @@ impl<'d> Walk<'d> {
             level.keeps |= !flattened;
             self.spend_in(level, member, object, 1, true)?;
             let mut inner = level.enter_at(member.copy, position, object, own, false);
+            self.count_wrappers(level, member, position, inner)?;
             if flattened {
                 inner.joins = level.join(position, own, true);
             }
             let member = Member {
                 declared: declared.and(Some(target)),
-                ..on(Some(target))
+                ..on(member, Some(target))
             };
             reading.push((member, inner));
         } else if types[target].is_abstract {
@@ -1200,6 +1555,7 @@ impl<'d> Walk<'d> {
                 let object = narrowed(copy);
                 self.spend_in(level, member, object, 1, true)?;
                 let mut inner = level.enter_at(member.copy, position, object, own, is_own(object));
+                self.count_wrappers(level, member, position, inner)?;
                 if position.joins.is_none() || (on_interface && !is_declared) {
                     inner.joins = level.join(position, own, false);
                 }
@@ -1209,7 +1565,7 @@ impl<'d> Walk<'d> {
                         Some(_) if is_declared => declared,
                         Some(_) => Some(copy),
                     },
-                    ..on(Some(copy))
+                    ..on(member, Some(copy))
                 };
                 reading.push((member, inner));
             }
@@ -1221,6 +1577,7 @@ impl<'d> Walk<'d> {
             level.keeps |= object.is_some() || (conditions.is_some() && !flattened);
             self.spend_in(level, member, object, 1, true)?;
             let mut inner = level.enter_at(member.copy, position, object, own, is_own(object));
+            self.count_wrappers(level, member, position, inner)?;
             if flattened || (on_interface && condition.is_none()) {
                 inner.joins = level.join(position, own, flattened);
             }
@@ -1230,7 +1587,7 @@ impl<'d> Walk<'d> {
                 } else {
                     declared.and(Some(target))
                 },
-                ..on(Some(target))
+                ..on(member, Some(target))
             };
             reading.push((member, inner));
         }
@@ -1248,7 +1605,9 @@ mod tests {
         federation::{ActiveGraph, CandidateSubgraph, build_active_graph},
     };
     use hive_router::{
-        executor::introspection::partition::partition_operation,
+        executor::{
+            introspection::partition::partition_operation, projection::plan::ProjectionPlan,
+        },
         graphql_tools::parser::{parse_query, query::Document},
         query_planner::ast::normalization::normalize_operation,
     };
@@ -1561,10 +1920,10 @@ mod tests {
             (5, 4, 0, 2, 500, Ok(())),
             // Conditions around the copies take longer to compare.
             (5, 5, 0, 0, 500, Ok(())),
-            (5, 5, 3, 0, 500, Err(DocumentRefusal::ExpandedSize)),
+            (5, 5, 2, 0, 500, Err(DocumentRefusal::ExpandedSize)),
             (5, 5, 0, 2, 500, Err(DocumentRefusal::ExpandedSize)),
             // The limit follows the configured fields.
-            (5, 5, 3, 0, 2_000, Ok(())),
+            (5, 5, 2, 0, 2_000, Ok(())),
             (5, 5, 10, 0, 2_000, Err(DocumentRefusal::ExpandedSize)),
         ] {
             assert_eq!(
@@ -1634,6 +1993,283 @@ mod tests {
                 assert!(compared <= estimated, "{compared} > {estimated}: {query}");
             }
         }
+    }
+
+    fn expanded(graph: &ActiveGraph, query: &str) -> Result<Expanded, DocumentRefusal> {
+        DocumentLimits::default()
+            .expand(&document(query), None, Some(&graph.document_schema))
+            .map(|expansion| expansion.selected.unwrap_or_default())
+    }
+
+    /// Fragments without a type in each other, each with a condition of its own,
+    /// around `selected`. The parser nests less than this, so every 30th goes on
+    /// in a fragment definition.
+    fn nested_query(nested: usize, selected: &str) -> String {
+        let variables = (0..nested)
+            .map(|index| format!("$v{index}: Boolean! "))
+            .collect::<String>();
+        let mut query = format!("query({variables}) {{ item {{ ...F0 }} }} ");
+        for part in 0..nested.div_ceil(30) {
+            let conditions = part * 30..nested.min((part + 1) * 30);
+            let ends = " }".repeat(conditions.len() + 1);
+            let next = if conditions.end == nested {
+                selected.to_owned()
+            } else {
+                format!("...F{}", part + 1)
+            };
+            let fragments = conditions
+                .map(|index| format!("... @include(if: $v{index}) {{ "))
+                .collect::<String>();
+            query += &format!("fragment F{part} on Item {{ {fragments}{next}{ends} ");
+        }
+        query
+    }
+
+    #[test]
+    fn size_limit_covers_conditional_fragments_in_each_other() {
+        let refused = Some(DocumentRefusal::ExpandedSize);
+        let graph = copying_graph(4);
+        for (nested, fields, expected) in [
+            (1, 5_000, None),
+            (5, 1_000, None),
+            (20, 100, None),
+            (60, 1, None),
+            (20, 2_000, refused),
+            (90, 1_000, refused),
+        ] {
+            let query = nested_query(nested, &"id ".repeat(fields));
+            let result = expanded(&graph, &query).err();
+            assert_eq!(result, expected, "{nested} {fields}");
+        }
+        let fields = "id ".repeat(1_000);
+        // Side by side, they do not copy each other.
+        let apart = format!("... @include(if: $v) {{ {} }} ", "id ".repeat(30)).repeat(90);
+        let apart = format!("query($v: Boolean!) {{ item {{ {apart} }} }}");
+        assert_eq!(expanded(&graph, &apart).err(), None);
+        // With the type of the field, they are not flattened again for each
+        // object type.
+        let typed = nested_query(90, &fields).replace("... @", "... on Item @");
+        assert_eq!(expanded(&graph, &typed).err(), None);
+    }
+
+    /// The fragments left after the planner flattened the ones in `query`.
+    fn flattened_fragments(graph: &ActiveGraph, query: &str) -> u64 {
+        use hive_router::query_planner::ast::normalization::{
+            context::NormalizationContext,
+            pipeline::{drop_fragment_definitions, flatten_fragments, inline_fragment_spreads},
+        };
+        let supergraph: &SupergraphState = graph.hive.planner.supergraph();
+        let mut document = document(query);
+        let mut context = NormalizationContext {
+            supergraph,
+            operation_name: None,
+            document: &mut document,
+            root_types: supergraph.into(),
+            subgraph_name: None,
+        };
+        inline_fragment_spreads(&mut context).unwrap();
+        drop_fragment_definitions(&mut context).unwrap();
+        flatten_fragments(&mut context).unwrap();
+        fn count(set: &SelectionSet<'static, String>) -> u64 {
+            let count = |selection: &Selection<'static, String>| match selection {
+                Selection::Field(field) => count(&field.selection_set),
+                Selection::InlineFragment(fragment) => 1 + count(&fragment.selection_set),
+                Selection::FragmentSpread(_) => unreachable!("already inlined"),
+            };
+            set.items.iter().map(count).sum()
+        }
+        match &document.definitions[0] {
+            hive_router::graphql_tools::parser::query::Definition::Operation(operation) => {
+                count(selection_set(operation))
+            }
+            _ => unreachable!("fragment definitions were dropped"),
+        }
+    }
+
+    #[test]
+    fn size_covers_the_fragments_around_each_joined_one() {
+        let graph = copying_graph(3);
+        for nested in [1, 5, 20, 40] {
+            // Each level has fragments of its own next to the nested one.
+            let mut query = nested_query(nested, "id");
+            let level = ") { ... on Object0 { id } ... on Object1 { id } ... on Object2 { id } ";
+            query = query.replace(") { ... @", &format!("{level}... @"));
+            let size = expanded(&graph, &query).unwrap().size;
+            let fragments = flattened_fragments(&graph, &query);
+            assert!(fragments <= size, "{nested}: {fragments} > {size}");
+        }
+    }
+
+    #[test]
+    fn steps_count_each_part_of_a_comparison() {
+        let graph = copying_graph(2);
+        let steps = |query: &str| expanded(&graph, query).unwrap().copy_steps;
+        // Around one copy of `id` below `item`: what is recorded for both
+        // fields, and their place in the plan of the response, where
+        // `item` has two object types.
+        let planned = 2 * 40 + 2 * 100;
+        assert_eq!(steps("{ item { id } }"), 32 + 32 * 2 + planned);
+        // A fragment around `id`, and the planner lists both object types for it.
+        assert_eq!(
+            steps("{ item { ... on Object0 { id } } }"),
+            32 + 32 * 2 + (32 + 1) + planned + 2 * 12
+        );
+        // One condition around both.
+        assert_eq!(
+            steps("query($v: Boolean!) { item @include(if: $v) { id } }"),
+            32 * (10 + 1) + 32 * (10 + 2) + 10 + 10 + planned
+        );
+        // Sixteen bytes of its name take one more step.
+        let name = "v".repeat(32);
+        assert_eq!(
+            steps(&format!(
+                "query(${name}: Boolean!) {{ item @include(if: ${name}) {{ id }} }}"
+            )),
+            32 * (12 + 1) + 32 * (12 + 2) + 12 + 12 + planned
+        );
+        // Two copies of `id`, in either order. The second one is compared with
+        // the first one, and merging it in the plan reads the field again.
+        let copies = steps("query($v: Boolean!) { item { id id @include(if: $v) } }");
+        let recorded = 32 + 32 * 2 + 32 * (10 + 2);
+        let planned = 3 * 40 + 2 * 100 + 10 + 8;
+        let compared = copies - recorded - planned;
+        assert!([1, 10 + 1].contains(&compared), "{compared}");
+    }
+
+    /// The fields of the plan that Hive shapes the response with.
+    fn planned_fields(graph: &ActiveGraph, query: &str) -> usize {
+        let normalized =
+            normalize_operation(graph.hive.planner.supergraph(), &document(query), None).unwrap();
+        let (_, plan) = ProjectionPlan::from_operation(&normalized.operation, &graph.hive.metadata);
+        let is_field = |line: &&str| {
+            let line = line.trim();
+            line.ends_with(": {")
+        };
+        plan.to_string().lines().filter(is_field).count()
+    }
+
+    /// Selects `link` for every object type and for the first one, at each of
+    /// `levels`.
+    fn overlapping_query(levels: usize) -> String {
+        let selected = (0..levels).fold("name".to_owned(), |inner, _| {
+            format!("related {{ {inner} }} ... on Book {{ related {{ name }} }}")
+        });
+        format!("{{ named {{ {selected} }} }}")
+    }
+
+    #[test]
+    fn response_fields_match_the_plan() {
+        // Nothing here is copied before the response is planned.
+        let graph = graph(&[r#"
+            type Query { named: Named, item: Item, found: Found }
+            interface Named { name: String, related: Named }
+            interface Item { id: ID!, related: Named }
+            union Found = Book | Film
+            type Book implements Item & Named { id: ID!, name: String, related: Named, pages: Int }
+            type Film implements Item & Named { id: ID!, name: String, related: Film }
+            type Person implements Named { name: String, related: Named }
+        "#]);
+        for query in [
+            "{ named { name } }",
+            "{ named { name ... on Book { name pages } ... on Film { id } } }",
+            "{ named { related { name } ... on Book { related { name } } } }",
+            "{ named { related { name ... on Film { name } } ... on Film { related { id } } } }",
+            "{ found { ... on Book { related { name } } ... on Film { related { name } } } }",
+            "{ item { id related { name ... on Film { name id } } } }",
+            &overlapping_query(2),
+            &overlapping_query(6),
+        ] {
+            let (counted, planned) = (
+                expanded(&graph, query).unwrap().planned,
+                planned_fields(&graph, query),
+            );
+            assert!(planned <= counted, "{planned} > {counted}: {query}");
+            assert!(counted <= planned * 2, "{counted} > {planned} * 2: {query}");
+        }
+        let refused = Some(DocumentRefusal::ExpandedSize);
+        assert_eq!(expanded(&graph, &overlapping_query(18)).err(), refused);
+    }
+
+    #[test]
+    fn size_limit_covers_fragments_in_introspection() {
+        let graph = graph(&[LIBRARY]);
+        let query = |copies: usize| {
+            let types = "ofType { ... on __Type { name } } ".repeat(100);
+            format!(
+                "{{ __schema {{ queryType {{ {} }} }} }} fragment F on __Type {{ {types} }}",
+                "...F ".repeat(copies)
+            )
+        };
+        // Each is merged into one field, whose conditions Hive follows by recursion.
+        assert!(expanded(&graph, &query(10)).is_ok());
+        assert_eq!(
+            expanded(&graph, &query(11)).err(),
+            Some(DocumentRefusal::ExpandedSize)
+        );
+        // Fields that the planner merges before do not count.
+        let repeated = format!("{{ item {{ {} }} }}", "... on Item { id } ".repeat(600));
+        let twice = format!(
+            "{{ item {{ ...F ...F }} }} fragment F on Item {{ {} }}",
+            "... on Item { id } ".repeat(600)
+        );
+        for query in [repeated, twice] {
+            assert_eq!(expanded(&copying_graph(2), &query).err(), None);
+        }
+    }
+
+    /// Planning lists the object types of an interface for each copy of a field.
+    #[test]
+    fn size_limit_covers_object_types_of_repeated_fields() {
+        let query = |copies: usize| {
+            // Nothing is left in the innermost fragment, so few fields count.
+            let nothing = "... on Object0 { ... on Item { ... on Object1 { id } } }".to_owned();
+            let related = (0..15).fold(nothing, |inner, _| {
+                format!("... on Object0 {{ related {{ {inner} }} }}")
+            });
+            let item = format!("... on Object0 {{ related {{ {related} }} }} ");
+            format!(
+                "{{ item {{ {} }} }} fragment F on Item {{ {item} }}",
+                "...F ".repeat(copies)
+            )
+        };
+        for (types, copies, expected) in [
+            (2, 300, None),
+            (150, 10, None),
+            (150, 300, Some(DocumentRefusal::ExpandedSize)),
+        ] {
+            let result = expanded(&copying_graph(types), &query(copies)).err();
+            assert_eq!(result, expected, "{types} {copies}");
+        }
+    }
+
+    #[test]
+    fn size_limit_covers_copies_of_mutation_fields() {
+        let graph = graph(&[r#"
+            type Query { one: One }
+            type Mutation { one: One, two: One }
+            type One { id: ID!, one: One }
+        "#]);
+        let query = |fields: usize, between: &str| {
+            let variables = (0..fields)
+                .map(|index| format!("$v{index}: Boolean! "))
+                .collect::<String>();
+            let selected = (0..fields)
+                .map(|index| format!("one @include(if: $v{index}) {{ ...F }} {between} "))
+                .collect::<String>();
+            let below = "one { ".repeat(8);
+            let end = "} ".repeat(8);
+            format!(
+                "mutation({variables}) {{ {selected} }} fragment F on One {{ {below} id {end} }}"
+            )
+        };
+        // As a query, or with few of them, there are not many copies.
+        let as_query = query(44, "").replacen("mutation", "query", 1);
+        assert!(expanded(&graph, &as_query).is_ok());
+        assert!(expanded(&graph, &query(10, "two { id }")).is_ok());
+        assert_eq!(
+            expanded(&graph, &query(44, "two { id }")).err(),
+            Some(DocumentRefusal::ExpandedSize)
+        );
     }
 
     #[test]
