@@ -14,7 +14,7 @@ use super::super::validation::{checkpoint_fits_attempt, run_state_is_retention_c
 use super::context::ExpiredCheckpointLimits;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persistence::{
-    AiRunCheckpointRecordOrderField, AiRunCheckpointRecordWhereInput,
+    AiRunCheckpointRecord, AiRunCheckpointRecordOrderField, AiRunCheckpointRecordWhereInput,
     AiRunCheckpointRetentionProjection, AiRunRecord, AiRunRecordWhereInput,
 };
 use crate::{AiOrmBackend, AiRunState};
@@ -53,6 +53,123 @@ pub(super) async fn select_expired_checkpoints(
         TerminalRunScanOutcome::Early(outcome) => return Ok(CandidateSelection::Early(outcome)),
     };
     collect_eligible_checkpoints(maintenance, raw_cutoff, limits, scan).await
+}
+
+/// Read-only check used when an ORM row policy is registered (so projections
+/// cannot run): returns `true` only when an active/archived session actually
+/// has closed runs with expired protected checkpoints, parked approval waits,
+/// hidden current checkpoints, or a scan overflow that would need purging.
+pub(super) async fn has_expired_checkpoint_candidates_under_row_policy(
+    maintenance: &mut RetentionContext<'_, AiOrmBackend>,
+    session_id: Uuid,
+    raw_cutoff: i64,
+    limits: &ExpiredCheckpointLimits,
+) -> Result<bool, OrmPublicError> {
+    let maximum_runs = usize::try_from(limits.run_limit)
+        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    let runs = bounded_retention_rows!(
+        maintenance,
+        AiRunRecord,
+        AiRunRecordWhereInput {
+            session_id: Some(UuidFilter {
+                eq: Some(session_id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        maximum_runs,
+        limits.retention_query_page_size
+    );
+    if runs.overflowed {
+        return Ok(true);
+    }
+    let mut terminal_runs = HashMap::new();
+    let mut current_checkpoint_ids = HashSet::new();
+    for run in runs.rows {
+        let state = AiRunState::from_persisted(&run.state)
+            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        if run.id.is_nil()
+            || run.session_id != session_id
+            || run.lease_generation < 0
+            || run.latest_checkpoint_id.is_some_and(|id| id.is_nil())
+        {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        }
+        if let Some(checkpoint_id) = run.latest_checkpoint_id {
+            current_checkpoint_ids.insert(checkpoint_id);
+        }
+        if run_state_is_retention_closed(state) {
+            if let Some(checkpoint_id) = run.latest_checkpoint_id {
+                let current = maintenance
+                    .query::<AiRunCheckpointRecord>()
+                    .filter(AiRunCheckpointRecordWhereInput {
+                        id: Some(UuidFilter {
+                            eq: Some(checkpoint_id),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                    .internal_limit(2)
+                    .fetch_all()
+                    .await
+                    .map_err(OrmPublicError::from)?;
+                if current.len() != 1 || current[0].checkpoint_kind == PARKED_APPROVAL_WAIT_KIND {
+                    return Ok(true);
+                }
+            }
+            terminal_runs.insert(run.id, run.state);
+        }
+    }
+    if terminal_runs.is_empty() {
+        return Ok(false);
+    }
+    let terminal_run_ids = terminal_runs.keys().copied().collect::<Vec<_>>();
+    let protected_kinds = PROTECTED_RUN_CHECKPOINT_KINDS
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    for chunk in terminal_run_ids.chunks(RETENTION_BATCH_SIZE) {
+        let batch = maintenance
+            .query::<AiRunCheckpointRecord>()
+            .filter(AiRunCheckpointRecordWhereInput {
+                run_id: Some(UuidFilter {
+                    in_list: Some(chunk.to_vec()),
+                    ..Default::default()
+                }),
+                checkpoint_kind: Some(StringFilter {
+                    in_list: Some(protected_kinds.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .order_by_fields([
+                (
+                    AiRunCheckpointRecordOrderField::CreatedAt,
+                    OrderDirection::Asc,
+                ),
+                (AiRunCheckpointRecordOrderField::Id, OrderDirection::Asc),
+            ])
+            .internal_limit(limits.checkpoint_scan_limit)
+            .fetch_all()
+            .await
+            .map_err(OrmPublicError::from)?;
+        for checkpoint in batch {
+            if checkpoint.created_at > raw_cutoff {
+                break;
+            }
+            if current_checkpoint_ids.contains(&checkpoint.id) {
+                continue;
+            }
+            if native_checkpoints::is_native(&checkpoint.checkpoint_kind)
+                && terminal_runs.get(&checkpoint.run_id).map(String::as_str)
+                    == Some("recovery_required")
+            {
+                continue;
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn load_terminal_runs(

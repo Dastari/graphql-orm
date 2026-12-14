@@ -7,7 +7,10 @@ use super::super::checkpoints::purge_checkpoint_rows;
 use super::super::service::OrmAiSessionRetentionService;
 use super::super::support::{RETENTION_BATCH_SIZE, RawCheckpointPurgeOutcome};
 use super::context::{ExpiredCheckpointLimits, load_expired_checkpoint_target};
-use super::selection::{CandidateSelection, select_expired_checkpoints};
+use super::selection::{
+    CandidateSelection, has_expired_checkpoint_candidates_under_row_policy,
+    select_expired_checkpoints,
+};
 use super::validation::validate_expired_checkpoints;
 use crate::orm_support::map_transaction;
 use crate::persistence::{
@@ -24,6 +27,7 @@ impl OrmAiSessionRetentionService {
         filtering_excluded: bool,
     ) -> Result<RawCheckpointPurgeOutcome, AiError> {
         let limits = ExpiredCheckpointLimits::from_service(&self.database, &self.limits)?;
+        let row_policy_registered = self.database.row_policy().is_some();
         self.database
             .retention_transaction(move |maintenance| {
                 Box::pin(async move {
@@ -33,7 +37,31 @@ impl OrmAiSessionRetentionService {
                         return Ok(RawCheckpointPurgeOutcome::NotApplicable);
                     };
                     if !filtering_excluded {
-                        return Ok(RawCheckpointPurgeOutcome::Blocked);
+                        let has_work = if row_policy_registered {
+                            has_expired_checkpoint_candidates_under_row_policy(
+                                maintenance,
+                                session_id,
+                                target.raw_cutoff,
+                                &limits,
+                            )
+                            .await?
+                        } else {
+                            !matches!(
+                                select_expired_checkpoints(
+                                    maintenance,
+                                    session_id,
+                                    target.raw_cutoff,
+                                    &limits,
+                                )
+                                .await?,
+                                CandidateSelection::Early(RawCheckpointPurgeOutcome::Noop)
+                            )
+                        };
+                        return Ok(if has_work {
+                            RawCheckpointPurgeOutcome::Blocked
+                        } else {
+                            RawCheckpointPurgeOutcome::Noop
+                        });
                     }
                     let selected = match select_expired_checkpoints(
                         maintenance,

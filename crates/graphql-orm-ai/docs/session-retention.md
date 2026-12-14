@@ -64,13 +64,97 @@ PostgreSQL row-level security is **inactive on every AI table**
 exhaustion before clearing checkpoint pointers, deleting append-only
 checkpoints, or finalizing a deleted session shell, and it cannot distinguish a
 row that is absent from one that a row policy or row-level security hides. When
-filtering cannot be excluded—even if the active policy hides nothing—retention
-never clears checkpoint pointers, never deletes append-only checkpoints, and
-never finalizes a deleting session: affected sessions wait without failing
-(`sessions_failed` stays `0`), increment `run_checkpoint_purges_blocked` (for
-deleting sessions) or `raw_checkpoint_purges_blocked` (for active sessions),
-and emit a pass-level `WARN` naming the reason (`orm_row_policy` or
-`database_row_security`) so operators know what to change.
+filtering cannot be excluded—even if the active policy hides nothing—retention:
+
+- skips proposal payload purges (`proposal_payload_purges_blocked`), attachment
+  and artifact cleanup (`attachment_cleanups_blocked`), terminal subscription
+  waiter deletion (`tool_payload_purges_blocked`), checkpoint-pointer clearing,
+  append-only checkpoint deletion (`run_checkpoint_purges_blocked`), and
+  deleted-session finalization for deleting sessions past the cutoff;
+- blocks expired run-checkpoint purges on active or archived sessions only when
+  the session actually has expired checkpoint candidates, a parked approval
+  wait, a hidden current checkpoint, or a scan overflow
+  (`raw_checkpoint_purges_blocked`);
+- may still fail individual sessions (`sessions_failed`) when a hidden linked
+  row causes a validation failure (for example a hidden `AiMessageBlockRecord`
+  or `AiRunRecord`), report `sessions_not_ready` when `AiRetentionPolicyRecord`
+  cannot be read, or fail the pass with `Forbidden` when an ORM row policy
+  hides an `AiSessionRecord`; and
+- emits one pass-level `WARN` naming `orm_row_policy` or
+  `database_row_security` whenever filtering cannot be excluded (including on a
+  `Forbidden` pass failure) so operators know which handle or database role to
+  change.
+
+### Deleting-session phases and row-filtering dependencies
+
+While row filtering cannot be excluded, a pass must not take any step of a
+deleting session that a later unfiltered pass relies on to find remaining rows.
+The deleting path executes in the following order:
+
+| Phase | Step | Rows a later unfiltered pass relies on to find what is left | Behaviour when filtering cannot be excluded |
+|---|---|---|---|
+| 0 | Session candidate scan (`AiSessionRecord`) | `AiSessionRecord` (`state IN ('active', 'archived', 'deleting')`). | An ORM row policy hiding a session fails the pass with `Forbidden` (with a pass-level `WARN`); PostgreSQL RLS silently omits hidden sessions (with a pass-level `WARN`). |
+| 1 | Provider-session cleanup (`AiProviderSessionBindingRecord`) | `AiProviderSessionBindingRecord` has its own `session_id` and no child rows. | Safe if hidden: unseen binding stays untouched and a later unfiltered pass finds it by `session_id` and waits for confirmed provider absence (`deleted`) before removing the row. |
+| 2 | Stored provider-response release (`AiStoredProviderResponseRecord`) | `AiStoredProviderResponseRecord` has its own `session_id` and no child rows. | Safe if hidden: unseen rows stay `retained` until a later unfiltered pass releases them by `session_id`; external deletion runs in the stored-response worker. |
+| 3 | Session events, inbox events, and context checkpoints (`AiSessionEventRecord`, `AiInboxEventRecord`, `AiContextCheckpointRecord`) | Each table carries its own `session_id` and has no child rows discovered through it. | Safe if hidden: unseen rows remain in place and are found by `session_id` on the next unfiltered pass. |
+| 4 | Proposals and proposal items (`AiProposalRecord`, `AiProposalItemRecord`) | `AiProposalItemRecord` links only by `proposal_id` (no `session_id`); a later pass discovers items through `AiProposalRecord`. | Skipped whenever any proposal is visible (`proposal_payload_purges_blocked`); never marks `payload_purged_at` under filtering. A hidden `AiProposalRecord` keeps its `session_id` for the next unfiltered pass. On an unfiltered handle, item count is checked and any proposal already marked purged by an earlier version while items still hold protected fields has its items scrubbed. |
+| 5a | Tool calls, steps, approvals, and native approval candidates (`AiRunRecord`, `AiToolCallRecord`, `AiRunStepRecord`, `AiApprovalRecord`, `AiNativeApprovalCandidateRecord`) | Tool calls, steps, and candidates are found through `AiRunRecord.id` (`run_id`); approvals carry `session_id` and link `tool_call_id` / `approval_id`; native candidates share `AiToolCallRecord.id`. | Waits (`tool_payload_purges_blocked`) without mutating open rows or purging calls whenever any linked step, approval, or candidate is missing. A hidden `AiRunRecord` stays untouched so the next unfiltered pass discovers its tool calls, steps, and candidates. |
+| 5b | Terminal subscription waiters and adoptions (`AiSubscriptionWaiterRecord`, `AiSubscriptionWaitAdoptionRecord`) | `AiSubscriptionWaitAdoptionRecord` links by `waiter_id` and `run_id` (no `session_id`); normal waiter cleanup finds adoptions through `AiSubscriptionWaiterRecord`. | Skipped whenever any waiter is visible (`tool_payload_purges_blocked`); never deletes a waiter while an adoption may be hidden. A hidden `AiSubscriptionWaiterRecord` keeps its `session_id` for the next unfiltered pass. On an unfiltered handle, any orphaned adoption whose waiter was already removed by an earlier pass is discovered by `run_id`, settled if open, and deleted once its run is closed and tool call is purged. |
+| 6 | Attachments and attachment artifacts (`AiAttachmentRecord`, `AiAttachmentArtifactRecord`) | `AiAttachmentArtifactRecord` links **only** by `attachment_id` (no `session_id`). Deleting `AiAttachmentRecord` while an artifact is hidden orphans the artifact permanently from per-session queries. | Skipped whenever any attachment is visible (`attachment_cleanups_blocked`); never requests attachment cleanup or deletes attachment/artifact rows under filtering. A hidden `AiAttachmentRecord` keeps its `session_id` for the next unfiltered pass. |
+| 7 | Messages and message blocks (`AiMessageRecord`, `AiMessageBlockRecord`, plus `AiRunRecord`, `AiAttachmentRecord`, `AiContextCheckpointRecord`, `AiProviderSessionBindingRecord`) | `AiMessageBlockRecord` links by `message_id` (no `session_id`); `AiMessageRecord.block_count` checks the exact block set and `AiRunRecord` checks run closure. | A hidden `AiMessageBlockRecord` or `AiRunRecord` fails the session (`sessions_failed`, with pass-level `WARN`) without purging the message or deleting blocks. A hidden `AiMessageRecord`, `AiAttachmentRecord`, `AiContextCheckpointRecord`, or `AiProviderSessionBindingRecord` keeps its `session_id` for the next unfiltered pass, and finalization verifies all of them are exhausted. |
+| 8 | Clear run checkpoint pointers (`AiRunRecord.latest_checkpoint_id`) | `AiRunRecord` (`session_id`) -> `AiRunCheckpointRecord` (`run_id`). | Always skipped (`run_checkpoint_purges_blocked`) while filtering cannot be excluded. |
+| 9 | Purge append-only run checkpoints (`AiRunCheckpointRecord`) | `AiRunRecord` (`session_id`) -> `AiRunCheckpointRecord` (`run_id`) and `AiRunAttemptRecord`. | Always skipped (`run_checkpoint_purges_blocked`) while filtering cannot be excluded. |
+| 10 | Finalize deleted session (`AiSessionRecord`, title/triage/visit metadata) | Once `AiSessionRecord.state` becomes `"deleted"`, the candidate scan stops visiting the session. | Always skipped while filtering cannot be excluded; never deletes metadata or transitions to `"deleted"` until an unfiltered pass proves all dependencies exhausted. |
+
+### Repairing sessions damaged by earlier filtered passes
+
+When retention moves to a dedicated unfiltered handle:
+
+- **Proposals marked purged with unpurged items:** handled automatically. The
+  unfiltered pass detects items that still hold `protected_suggested_value`,
+  `protected_rationale`, `source_references`, or `protected_review_value` on an
+  already-purged terminal proposal, scrubs those items via CAS, and lets the
+  session finish.
+- **Orphaned subscription wait adoptions (waiter already deleted):** handled
+  automatically. The unfiltered pass scans `AiSubscriptionWaitAdoptionRecord` by
+  the deleting session's closed `run_id`s, settles any open orphaned adoption to
+  `recovery_required`, deletes orphaned adoptions once their run is closed and
+  tool call is purged, and lets the session finalize.
+- **Orphaned attachment artifacts (parent `AiAttachmentRecord` already deleted):**
+  `graphql_orm_ai_attachment_artifacts` has no `session_id` or `scope_key`
+  column in schema module `0.94.0`. Once an earlier filtered pass deleted the
+  parent `AiAttachmentRecord`, no per-session query can attribute the orphaned
+  artifact to a `deleting` or already-`deleted` session or check its scope's
+  `provider_file_delete_required` policy. Run this read-only query on an
+  unfiltered database handle to detect any orphaned artifact rows left by an
+  earlier release:
+
+  ```sql
+  SELECT art.id,
+         art.attachment_id,
+         art.artifact_kind,
+         art.cleanup_state,
+         art.blob_reference,
+         art.provider_kind,
+         art.provider_profile_id,
+         art.provider_reference,
+         art.created_at
+  FROM graphql_orm_ai_attachment_artifacts AS art
+  WHERE NOT EXISTS (
+      SELECT 1
+      FROM graphql_orm_ai_attachments AS att
+      WHERE att.id = art.attachment_id
+  )
+  ORDER BY art.created_at ASC, art.id ASC;
+  ```
+
+  For each returned row, confirm external cleanup first—delete any non-null
+  `blob_reference` from the attachment blob store and confirm absence, and
+  delete any non-null `provider_reference` from the named
+  `(provider_kind, provider_profile_id)` provider and confirm absence. Never
+  delete the database row while external cleanup is unconfirmed. Only after
+  every external object is confirmed absent, delete the orphaned row from
+  `graphql_orm_ai_attachment_artifacts` by exact `id` on an unfiltered handle.
 
 Use
 `new_with_context_checkpoints` when context summaries need a limit distinct
@@ -179,9 +263,15 @@ visible closes leftover open calls, steps, prepared native approval candidates,
 and unconsumed approvals of closed runs (as well as orphaned
 unconsumed approvals whose call is proven absent), recording each closure as
 `ai.session_retention.leftover_row_closed`. While row filtering cannot be
-excluded, deleting sessions never clear checkpoint pointers, never purge
-append-only checkpoints, and never finalize to `deleted`, and active sessions
-never purge expired run checkpoints; both wait without failing and report why. Provider adapters
+excluded, deleting sessions skip proposal purges, attachment/artifact cleanup,
+terminal waiter deletion, checkpoint-pointer clearing, append-only checkpoint
+deletion, and finalization to `deleted`, active sessions skip expired
+run-checkpoint purges (counting `raw_checkpoint_purges_blocked` only when
+candidates exist), and every pass emits a pass-level `WARN` naming
+`orm_row_policy` or `database_row_security` (hidden rows in other tables such
+as `AiMessageBlockRecord` or `AiRunRecord` can still count in `sessions_failed`,
+and a hidden `AiSessionRecord` under an ORM row policy fails the pass with
+`Forbidden`). Provider adapters
 normalize bounded responses and do not persist raw HTTP envelopes. Protected
 provider/tool continuation state in immutable coordinator checkpoints is a
 separate dependency and is not removed by this age-based phase.

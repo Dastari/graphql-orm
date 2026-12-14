@@ -89,7 +89,7 @@ pub(in crate::orm_session_retention::prune) async fn purge_tool_and_approval_pay
         }
     }
 
-    finish_subscription_waits(tx, target, limits, now, outcome).await
+    finish_subscription_waits(tx, target, limits, now, filtering_excluded, outcome).await
 }
 
 fn record_phase_blocked(outcome: &mut ToolPayloadPurgeOutcome, mode: ToolPayloadRetentionMode) {
@@ -108,6 +108,7 @@ async fn finish_subscription_waits(
     target: &SessionPruneTarget,
     limits: &PruneLimits,
     now: i64,
+    filtering_excluded: bool,
     mut outcome: ToolPayloadPurgeOutcome,
 ) -> Result<ToolPayloadPurgeOutcome, OrmPublicError> {
     if target.deletion_cutoff_reached
@@ -115,8 +116,10 @@ async fn finish_subscription_waits(
         && !purge_terminal_subscription_waits(
             tx,
             target.session.id,
+            limits.run_limit,
             limits.retention_query_page_size,
             now,
+            filtering_excluded,
         )
         .await?
     {

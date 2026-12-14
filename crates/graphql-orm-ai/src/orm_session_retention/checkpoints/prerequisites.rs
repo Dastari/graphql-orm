@@ -124,6 +124,13 @@ pub(super) async fn verify_session_content_purged(
         if items.overflowed {
             return Ok(false);
         }
+        let expected_items = usize::try_from(proposal.item_count)
+            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        if items.rows.len() > expected_items
+            || (!items.rows.is_empty() && items.rows.len() != expected_items)
+        {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        }
         items.rows.sort_by_key(|item| (item.item_index, item.id));
         proposal_item_count = proposal_item_count
             .checked_add(items.rows.len())

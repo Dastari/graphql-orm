@@ -1760,3 +1760,464 @@ mod runtime_schema {
         owned.finish();
     }
 }
+
+// ---- MutationQuery::after_primary_key regression tests (#1577 / M4) ----
+entity!(IntPkRow, "int_pk_rows", "IntPkRows", "id asc", {
+    #[primary_key] #[graphql_orm(auto_generated = false)] #[sortable] id: i64,
+    #[sortable] label: String,
+});
+entity!(FloatPkRow, "float_pk_rows", "FloatPkRows", "id asc", {
+    #[primary_key] #[graphql_orm(auto_generated = false)] #[sortable] id: f64,
+    #[sortable] label: String,
+});
+entity!(BoolPkRow, "bool_pk_rows", "BoolPkRows", "id asc", {
+    #[primary_key] #[graphql_orm(auto_generated = false)] #[sortable] id: bool,
+    #[sortable] label: String,
+});
+entity!(CompRow, "comp_rows", "CompRows", "a asc, b asc, c asc", {
+    #[primary_key] #[graphql_orm(auto_generated = false)] #[filterable(type = "number")] #[sortable] a: i64,
+    #[primary_key] #[graphql_orm(auto_generated = false)] #[filterable(type = "string")] #[sortable] b: String,
+    #[primary_key] #[graphql_orm(auto_generated = false)] #[filterable(type = "uuid")] #[sortable] c: Uuid,
+    #[filterable(type = "number")] #[sortable] v: i64,
+});
+
+macro_rules! assert_pk_pages {
+    ($db:expr, $entity:ty, $rows:expr, $context:expr, $id:expr, $vals:expr) => {{
+        let (db, context, expected_rows) = (&$db, $context, $rows);
+        let id = $id;
+        let full = db
+            .transaction(TransactionMode::StateMachine, |tx| {
+                Box::pin(async move {
+                    tx.query::<$entity>()
+                        .limit(100)
+                        .fetch_all()
+                        .await
+                        .map_err(graphql_orm::graphql::errors::OrmPublicError::from)
+                })
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{context} full read: {error:?}"));
+        let expected = full.iter().map(id).collect::<Vec<String>>();
+        assert_eq!(expected.len(), expected_rows, "{context}");
+        for size in [1_i64, 2, 3] {
+            let got = db
+                .transaction(TransactionMode::StateMachine, |tx| {
+                    Box::pin(async move {
+                        let mut seen: Vec<String> = Vec::new();
+                        let mut last: Option<$entity> = None;
+                        for _ in 0..(expected_rows + 5) {
+                            let mut q = tx.query::<$entity>().limit(size);
+                            if let Some(row) = &last {
+                                let vals: Vec<SqlValue> = $vals(row);
+                                q = q
+                                    .after_primary_key(&vals)
+                                    .map_err(graphql_orm::graphql::errors::OrmPublicError::from)?;
+                            }
+                            let page = q
+                                .fetch_all()
+                                .await
+                                .map_err(graphql_orm::graphql::errors::OrmPublicError::from)?;
+                            let done = (page.len() as i64) < size;
+                            seen.extend(page.iter().map($id));
+                            last = page.last().cloned().or(last);
+                            if done {
+                                break;
+                            }
+                        }
+                        Ok::<_, graphql_orm::graphql::errors::OrmPublicError>(seen)
+                    })
+                })
+                .await
+                .unwrap_or_else(|error| panic!("{context} size={size}: {error:?}"));
+            assert_eq!(
+                got, expected,
+                "after_primary_key must visit every row exactly once in ORDER BY order ({context}, page_size={size})"
+            );
+        }
+    }};
+}
+
+/// `MutationQuery::after_primary_key` agrees with `ORDER BY` across integer,
+/// UUID, text (mixed case and accents, including PostgreSQL `CITEXT`/`CHAR`/ICU
+/// and SQL Server `VARCHAR`/`NVARCHAR` collations), and composite keys on every
+/// backend, and refuses unsupported key types with `INVALID_INPUT` (#1577).
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "requires a disposable database container"
+)]
+async fn mutation_query_after_primary_key_matches_order_by_across_key_types() {
+    use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
+    use graphql_orm::graphql::filters::IntFilter;
+
+    let owned = Owned::start().await;
+    let db = &owned.db;
+
+    // 1. Integer primary key (negative, zero, positive).
+    let int_label = if cfg!(feature = "_mssql") {
+        "NVARCHAR(40)"
+    } else {
+        "TEXT"
+    };
+    execute(
+        db,
+        &format!(
+            "DROP TABLE IF EXISTS int_pk_rows;
+             CREATE TABLE int_pk_rows (id BIGINT NOT NULL PRIMARY KEY, label {int_label} NOT NULL);
+             INSERT INTO int_pk_rows VALUES (42, 'd'), (-10, 'a'), (0, 'b'), (7, 'c'), (1000, 'e')"
+        ),
+    )
+    .await;
+    assert_pk_pages!(
+        db,
+        IntPkRow,
+        5,
+        "integer pk",
+        |r: &IntPkRow| r.id.to_string(),
+        |r: &IntPkRow| vec![SqlValue::Int(r.id)]
+    );
+
+    // 2. Text primary keys with mixed case and accents across backend types/collations.
+    let n_prefix = if cfg!(feature = "_mssql") { "N" } else { "" };
+    let words = [
+        "'co-op'",
+        "'coop'",
+        "'co op'",
+        "'cop'",
+        "'Coz'",
+        "'a_b'",
+        "'ab'",
+        "'a-c'",
+        "'AA'",
+        "'b'",
+        "'B1'",
+        "'Zed'",
+        "'apple'",
+        &format!("{n_prefix}'café'"),
+        &format!("{n_prefix}'Café'"),
+        &format!("{n_prefix}'élan'"),
+        &format!("{n_prefix}'naïve'"),
+        &format!("{n_prefix}'résumé'"),
+    ];
+    // On case-insensitive collations, 'café' and 'Café' collide in a PRIMARY KEY;
+    // keep distinct keys for CI collations while keeping mixed case and accents.
+    let ci_words = [
+        "'co-op'",
+        "'coop'",
+        "'co op'",
+        "'cop'",
+        "'Coz'",
+        "'a_b'",
+        "'ab'",
+        "'a-c'",
+        "'AA'",
+        "'b'",
+        "'B1'",
+        "'Zed'",
+        "'apple'",
+        &format!("{n_prefix}'café'"),
+        &format!("{n_prefix}'Élan'"),
+        &format!("{n_prefix}'naïve'"),
+        &format!("{n_prefix}'Résumé'"),
+    ];
+    #[cfg(feature = "sqlite")]
+    let types: &[(&str, bool)] = &[
+        ("TEXT", false),
+        ("TEXT COLLATE NOCASE", true),
+        ("TEXT COLLATE RTRIM", false),
+    ];
+    #[cfg(feature = "postgres")]
+    let types: &[(&str, bool)] = &[
+        ("TEXT", false),
+        ("VARCHAR(20)", false),
+        ("CHAR(12)", false),
+        ("CITEXT", true),
+        ("TEXT COLLATE ci", true),
+        ("TEXT COLLATE \"C\"", false),
+    ];
+    #[cfg(feature = "_mssql")]
+    let types: &[(&str, bool)] = &[
+        ("NVARCHAR(40)", true),
+        ("NVARCHAR(40) COLLATE Latin1_General_BIN2", false),
+        ("VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS", true),
+        ("VARCHAR(40)", true),
+        ("VARCHAR(40) COLLATE Latin1_General_CI_AS", true),
+        ("VARCHAR(40) COLLATE Latin1_General_BIN2", false),
+    ];
+    #[cfg(feature = "postgres")]
+    execute(
+        db,
+        "CREATE EXTENSION IF NOT EXISTS citext; \
+         CREATE COLLATION IF NOT EXISTS ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+    )
+    .await;
+    for &(ty, case_insensitive) in types {
+        let keys: &[&str] = if case_insensitive { &ci_words } else { &words };
+        let rows = keys
+            .iter()
+            .map(|w| format!("({w}, 1, 'x')"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let label = if cfg!(feature = "_mssql") {
+            "NVARCHAR(40)"
+        } else {
+            "TEXT"
+        };
+        execute(
+            db,
+            &format!(
+                "DROP TABLE IF EXISTS text_rows; \
+                 CREATE TABLE text_rows (id {ty} NOT NULL PRIMARY KEY, scope BIGINT NOT NULL, label {label} NOT NULL); \
+                 INSERT INTO text_rows VALUES {rows}"
+            ),
+        )
+        .await;
+        assert_pk_pages!(
+            db,
+            TextRow,
+            keys.len(),
+            ty,
+            |r: &TextRow| r.id.clone(),
+            |r: &TextRow| vec![SqlValue::String(r.id.clone())]
+        );
+        #[cfg(feature = "_mssql")]
+        if ty.starts_with("VARCHAR") {
+            let rows = keys
+                .iter()
+                .map(|w| format!("({w}, 'x')"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            execute(
+                db,
+                &format!(
+                    "DROP TABLE IF EXISTS varchar_rows; \
+                     CREATE TABLE varchar_rows (id {ty} NOT NULL PRIMARY KEY, label VARCHAR(40) NOT NULL); \
+                     INSERT INTO varchar_rows VALUES {rows}"
+                ),
+            )
+            .await;
+            let ctx = format!("declared {ty}");
+            assert_pk_pages!(
+                db,
+                VarcharRow,
+                keys.len(),
+                &ctx,
+                |r: &VarcharRow| r.id.clone(),
+                |r: &VarcharRow| vec![SqlValue::String(r.id.clone())]
+            );
+        }
+    }
+
+    // 3. UUID primary key.
+    let uuid_ty = if cfg!(feature = "sqlite") {
+        "TEXT"
+    } else if cfg!(feature = "postgres") {
+        "UUID"
+    } else {
+        "UNIQUEIDENTIFIER"
+    };
+    let uuids = [
+        "01000000-0000-4000-8000-0000000000ff",
+        "ff000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-ffffffffffff",
+        "00000000-ffff-4000-8000-000000000002",
+        "12345678-1234-4234-8234-1234567890ab",
+        "abcdef00-0000-4000-bfff-000000000001",
+        "abcdef00-0000-4fff-8000-000000000001",
+    ];
+    let rows = uuids
+        .iter()
+        .enumerate()
+        .map(|(i, u)| format!("('{u}', {i})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    execute(
+        db,
+        &format!(
+            "DROP TABLE IF EXISTS uuid_rows; \
+             CREATE TABLE uuid_rows (id {uuid_ty} NOT NULL PRIMARY KEY, rank BIGINT NOT NULL); \
+             INSERT INTO uuid_rows VALUES {rows}"
+        ),
+    )
+    .await;
+    assert_pk_pages!(
+        db,
+        UuidRow,
+        uuids.len(),
+        "uuid",
+        |r: &UuidRow| r.id.to_string(),
+        |r: &UuidRow| vec![SqlValue::Uuid(r.id)]
+    );
+
+    // 4. Composite primary key (integer, text with mixed case and accents, UUID).
+    let b_ty = if cfg!(feature = "_mssql") {
+        "VARCHAR(40) COLLATE SQL_Latin1_General_CP1_CI_AS"
+    } else if cfg!(feature = "postgres") {
+        "CITEXT"
+    } else {
+        "TEXT COLLATE NOCASE"
+    };
+    let mut rows = Vec::new();
+    for a in [2_i64, 1] {
+        for b in [
+            format!("{n_prefix}'Élan'"),
+            "'beta'".to_owned(),
+            "'Alpha'".to_owned(),
+        ] {
+            for (idx, u) in uuids[..2].iter().enumerate() {
+                rows.push(format!("({a}, {b}, '{u}', {idx})"));
+            }
+        }
+    }
+    execute(
+        db,
+        &format!(
+            "DROP TABLE IF EXISTS comp_rows; \
+             CREATE TABLE comp_rows (a BIGINT NOT NULL, b {b_ty} NOT NULL, c {uuid_ty} NOT NULL, v BIGINT NOT NULL, PRIMARY KEY (a, b, c)); \
+             INSERT INTO comp_rows VALUES {}",
+            rows.join(", ")
+        ),
+    )
+    .await;
+    assert_pk_pages!(
+        db,
+        CompRow,
+        12,
+        "composite (i64, text, uuid)",
+        |r: &CompRow| format!("{}/{}/{}", r.a, r.b, r.c),
+        |r: &CompRow| vec![
+            SqlValue::Int(r.a),
+            SqlValue::String(r.b.clone()),
+            SqlValue::Uuid(r.c),
+        ]
+    );
+
+    // 5. Filter AND composite cursor: OR branches are grouped properly, and count() agrees.
+    let (filtered_len, filtered_count) = db
+        .transaction(TransactionMode::StateMachine, |tx| {
+            Box::pin(async move {
+                let filter = CompRowWhereInput {
+                    v: Some(IntFilter {
+                        eq: Some(1),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                let cursor = [
+                    SqlValue::Int(1),
+                    SqlValue::String("Alpha".into()),
+                    SqlValue::Uuid(Uuid::nil()),
+                ];
+                let rows = tx
+                    .query::<CompRow>()
+                    .filter(filter.clone())
+                    .after_primary_key(&cursor)
+                    .map_err(OrmPublicError::from)?
+                    .limit(100)
+                    .fetch_all()
+                    .await
+                    .map_err(OrmPublicError::from)?;
+                let count = tx
+                    .query::<CompRow>()
+                    .filter(filter)
+                    .after_primary_key(&cursor)
+                    .map_err(OrmPublicError::from)?
+                    .count()
+                    .await
+                    .map_err(OrmPublicError::from)?;
+                Ok::<_, OrmPublicError>((rows.len(), count))
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(filtered_len, 6);
+    assert_eq!(filtered_count, 6);
+
+    // 6. Explicit ordering after after_primary_key fails closed with INVALID_INPUT.
+    let order_err = db
+        .transaction(TransactionMode::StateMachine, |tx| {
+            Box::pin(async move {
+                tx.query::<UuidRow>()
+                    .after_primary_key(&[SqlValue::Uuid(Uuid::nil())])
+                    .map_err(OrmPublicError::from)?
+                    .default_order()
+                    .limit(2)
+                    .fetch_all()
+                    .await
+                    .map_err(OrmPublicError::from)
+            })
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(order_err.public_error().code, OrmErrorCode::InvalidInput);
+
+    // 7. Unsupported key types and mismatched value variants fail closed with INVALID_INPUT.
+    db.transaction(TransactionMode::StateMachine, |tx| {
+        Box::pin(async move {
+            let float_err = tx
+                .query::<FloatPkRow>()
+                .after_primary_key(&[SqlValue::Float(1.0)])
+                .err()
+                .expect("float primary key must be rejected");
+            assert_eq!(
+                OrmPublicError::from(float_err).code,
+                OrmErrorCode::InvalidInput
+            );
+
+            let bool_err = tx
+                .query::<BoolPkRow>()
+                .after_primary_key(&[SqlValue::Bool(false)])
+                .err()
+                .expect("bool primary key must be rejected");
+            assert_eq!(
+                OrmPublicError::from(bool_err).code,
+                OrmErrorCode::InvalidInput
+            );
+
+            let wrong_variant = tx
+                .query::<UuidRow>()
+                .after_primary_key(&[SqlValue::String(Uuid::nil().to_string())])
+                .err()
+                .expect("mismatched SqlValue variant must be rejected");
+            assert_eq!(
+                OrmPublicError::from(wrong_variant).code,
+                OrmErrorCode::InvalidInput
+            );
+
+            let wrong_int_variant = tx
+                .query::<IntPkRow>()
+                .after_primary_key(&[SqlValue::String("1".into())])
+                .err()
+                .expect("string for integer pk must be rejected");
+            assert_eq!(
+                OrmPublicError::from(wrong_int_variant).code,
+                OrmErrorCode::InvalidInput
+            );
+
+            let null_err = tx
+                .query::<IntPkRow>()
+                .after_primary_key(&[SqlValue::IntNull])
+                .err()
+                .expect("null pk must be rejected");
+            assert_eq!(
+                OrmPublicError::from(null_err).code,
+                OrmErrorCode::InvalidInput
+            );
+
+            let arity_err = tx
+                .query::<CompRow>()
+                .after_primary_key(&[SqlValue::Int(1)])
+                .err()
+                .expect("short composite key must be rejected");
+            assert_eq!(
+                OrmPublicError::from(arity_err).code,
+                OrmErrorCode::InvalidInput
+            );
+            Ok::<_, OrmPublicError>(())
+        })
+    })
+    .await
+    .unwrap();
+
+    owned.finish();
+}

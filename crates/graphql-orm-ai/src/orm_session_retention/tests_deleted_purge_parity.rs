@@ -55,6 +55,8 @@ mod leftovers;
 mod paging_limits;
 #[cfg(not(feature = "_mssql"))]
 mod row_policy_and_rls;
+#[cfg(not(feature = "_mssql"))]
+mod row_policy_phases_and_repair;
 #[cfg(feature = "_mssql")]
 mod sql_server;
 

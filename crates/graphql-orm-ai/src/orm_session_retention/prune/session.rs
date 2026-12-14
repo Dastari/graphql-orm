@@ -37,7 +37,14 @@ impl OrmAiSessionRetentionService {
                         && collected.inbox_events.is_empty()
                         && collected.context_checkpoint_ids.is_empty()
                     {
-                        purge_session_proposals(tx, &target.session, &limits, now).await?
+                        purge_session_proposals(
+                            tx,
+                            &target.session,
+                            &limits,
+                            now,
+                            filtering_excluded,
+                        )
+                        .await?
                     } else {
                         ProposalPurgeOutcome::default()
                     };
@@ -72,7 +79,13 @@ impl OrmAiSessionRetentionService {
                         && tools.candidate_payloads_purged == 0
                         && !tools.tool_payload_purge_blocked
                     {
-                        cleanup_session_attachments(tx, target.session.id, &limits).await?
+                        cleanup_session_attachments(
+                            tx,
+                            target.session.id,
+                            &limits,
+                            filtering_excluded,
+                        )
+                        .await?
                     } else {
                         AttachmentCleanupOutcome::default()
                     };

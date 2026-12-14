@@ -29,6 +29,7 @@ pub(super) async fn purge_session_proposals(
     session: &AiSessionRecord,
     limits: &PruneLimits,
     now: i64,
+    filtering_excluded: bool,
 ) -> Result<ProposalPurgeOutcome, OrmPublicError> {
     let mut outcome = ProposalPurgeOutcome::default();
     let maximum_proposals = usize::try_from(limits.proposal_limit)
@@ -48,6 +49,12 @@ pub(super) async fn purge_session_proposals(
     );
     if proposals.overflowed {
         outcome.blocked = true;
+        return Ok(outcome);
+    }
+    if !filtering_excluded {
+        if !proposals.rows.is_empty() {
+            outcome.blocked = true;
+        }
         return Ok(outcome);
     }
     let maximum_items = usize::try_from(limits.proposal_item_limit)
@@ -76,6 +83,13 @@ pub(super) async fn purge_session_proposals(
             outcome.blocked = true;
             break;
         }
+        let expected_items = usize::try_from(proposal.item_count)
+            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        if items.rows.len() > expected_items
+            || (!items.rows.is_empty() && items.rows.len() != expected_items)
+        {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        }
         items.rows.sort_by_key(|item| (item.item_index, item.id));
         item_count = item_count
             .checked_add(items.rows.len())
@@ -93,7 +107,7 @@ pub(super) async fn purge_session_proposals(
             .into_iter()
             .collect::<Vec<_>>();
         let proposal_runs_by_id = load_runs_by_id(tx, &proposal_run_ids).await?;
-        for (proposal, items) in &proposal_groups {
+        for (proposal, _items) in &proposal_groups {
             let Some(run) = proposal_runs_by_id.get(&proposal.run_id) else {
                 return Err(OrmPublicError::new(OrmErrorCode::InternalError));
             };
@@ -107,12 +121,6 @@ pub(super) async fn purge_session_proposals(
                 if proposal.protected_payload.is_some()
                     || proposal.source_references.is_some()
                     || !proposal_state_is_terminal(proposal, now)
-                    || items.iter().any(|item| {
-                        item.protected_suggested_value.is_some()
-                            || item.protected_rationale.is_some()
-                            || item.source_references.is_some()
-                            || item.protected_review_value.is_some()
-                    })
                 {
                     return Err(OrmPublicError::new(OrmErrorCode::InternalError));
                 }
@@ -130,33 +138,23 @@ pub(super) async fn purge_session_proposals(
     if !outcome.blocked {
         for (proposal, items) in proposal_groups {
             if proposal.payload_purged_at.is_some() {
+                // Repair a proposal marked purged by an earlier filtered pass
+                // while one or more item rows remained unpurged.
+                let mut repaired = false;
+                for item in items {
+                    if !proposal_item_has_protected_content(&item) {
+                        continue;
+                    }
+                    purge_proposal_item(tx, proposal.id, &item).await?;
+                    repaired = true;
+                }
+                if repaired {
+                    outcome.purged += 1;
+                }
                 continue;
             }
             for item in items {
-                let updated = tx
-                    .compare_and_swap::<AiProposalItemRecord>(
-                        &item.id,
-                        item.row_version,
-                        AiProposalItemRecordWhereInput {
-                            proposal_id: Some(UuidFilter {
-                                eq: Some(proposal.id),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        },
-                        UpdateAiProposalItemRecordInput {
-                            protected_suggested_value: Some(None),
-                            protected_rationale: Some(None),
-                            source_references: Some(None),
-                            protected_review_value: Some(None),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(OrmPublicError::from)?;
-                if !matches!(updated, ConditionalUpdateOutcome::Updated(_)) {
-                    return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                }
+                purge_proposal_item(tx, proposal.id, &item).await?;
             }
             let updated = tx
                 .compare_and_swap::<AiProposalRecord>(
@@ -186,4 +184,43 @@ pub(super) async fn purge_session_proposals(
         }
     }
     Ok(outcome)
+}
+
+fn proposal_item_has_protected_content(item: &AiProposalItemRecord) -> bool {
+    item.protected_suggested_value.is_some()
+        || item.protected_rationale.is_some()
+        || item.source_references.is_some()
+        || item.protected_review_value.is_some()
+}
+
+async fn purge_proposal_item(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    proposal_id: uuid::Uuid,
+    item: &AiProposalItemRecord,
+) -> Result<(), OrmPublicError> {
+    let updated = tx
+        .compare_and_swap::<AiProposalItemRecord>(
+            &item.id,
+            item.row_version,
+            AiProposalItemRecordWhereInput {
+                proposal_id: Some(UuidFilter {
+                    eq: Some(proposal_id),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            UpdateAiProposalItemRecordInput {
+                protected_suggested_value: Some(None),
+                protected_rationale: Some(None),
+                source_references: Some(None),
+                protected_review_value: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(OrmPublicError::from)?;
+    if !matches!(updated, ConditionalUpdateOutcome::Updated(_)) {
+        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+    }
+    Ok(())
 }

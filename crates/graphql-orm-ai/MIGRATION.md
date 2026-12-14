@@ -10,6 +10,61 @@ supersedes: []
 
 # Migration Guide
 
+## 0.415.0 to 0.416.0: session retention under row filtering and constant-size paging (#1568, #1577)
+
+**Action needed if** the retention worker's database handle has an ORM row
+policy, or its PostgreSQL role is subject to row-level security on an AI table.
+Otherwise **No action** beyond updating `graphql-orm` to `0.333.2`.
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"` with no schema migration, GraphQL
+SDL change, or Rust API change. Once schema module `0.94.0` is applied, workers
+on `0.415.0` and `0.416.0` can run together (do not mix `0.414.0` with
+`0.415.0` or `0.416.0`; see the `0.414.0` to `0.415.0` section below).
+
+### What operators newly see
+
+- **Dedicated unfiltered handle required for `OrmAiSessionRetentionService`:**
+  give the retention worker a dedicated database handle with **no ORM row
+  policy registered** and a database role for which PostgreSQL row-level
+  security is **inactive on every AI table** (`recovery_filtering_excluded` is
+  true). Under earlier versions, a handle with PostgreSQL row-level security or
+  an ORM row policy could purge a proposal while its item was hidden, delete an
+  attachment while its artifact was hidden, delete a waiter while its adoption
+  was hidden, or finalize a deleting session around hidden rows.
+- **Blocked phases and pass-level warning on filtered handles:** while row
+  filtering cannot be excluded—even when the active policy hides nothing—a
+  deleting session skips proposal payload purges
+  (`proposal_payload_purges_blocked`), attachment and artifact cleanup
+  (`attachment_cleanups_blocked`), terminal subscription waiter deletion
+  (`tool_payload_purges_blocked`), checkpoint-pointer clearing, append-only
+  checkpoint deletion (`run_checkpoint_purges_blocked`), and finalization to
+  `deleted`. Active and archived sessions skip expired run-checkpoint purges
+  and increment `raw_checkpoint_purges_blocked` only when candidates actually
+  exist to purge. Note that hidden rows in other tables (such as
+  `AiMessageBlockRecord` or `AiRunRecord`) can still increment
+  `sessions_failed`, a hidden `AiRetentionPolicyRecord` increments
+  `sessions_not_ready`, and an ORM row policy hiding an `AiSessionRecord` fails
+  the pass with `Forbidden`. Every pass where filtering cannot be excluded
+  emits one pass-level `WARN` naming `orm_row_policy` or
+  `database_row_security` so operators know which handle or database role to
+  change.
+- **Automatic repair on an unfiltered handle:** once retention moves to an
+  unfiltered handle, sessions previously damaged by an earlier filtered pass
+  automatically repair proposals marked `payload_purged_at` that still have
+  unpurged `AiProposalItemRecord` rows and settle/remove orphaned
+  `AiSubscriptionWaitAdoptionRecord` rows whose waiter was already deleted.
+- **Checking for orphaned attachment artifacts from earlier versions:** if
+  retention previously ran on a filtered handle, run the read-only SQL query in
+  [bounded session retention](docs/session-retention.md#repairing-sessions-damaged-by-earlier-filtered-passes)
+  on an unfiltered handle to detect any orphaned
+  `graphql_orm_ai_attachment_artifacts` rows whose parent `AiAttachmentRecord`
+  was already deleted, confirm external local-blob and provider-file deletion
+  first, and only then remove the orphaned metadata rows.
+- **Higher retention limits without SQLite parameter-limit errors (#1577):**
+  bounded whole-session retention scans now page by primary key inside the
+  transaction and chunk parent-ID lookups in fixed batches of 200, so limits
+  above 1,000 up to their documented maxima load or block cleanly on SQLite and
+  PostgreSQL instead of failing with `sessions_failed`.
+
 ## 0.414.0 to 0.415.0: retries of failed runs that changed something (#1576)
 
 **Action needed.** Apply AI schema module `0.94.0` (from `0.93.0`) before you
