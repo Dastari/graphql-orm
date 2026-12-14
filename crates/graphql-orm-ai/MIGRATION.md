@@ -50,8 +50,10 @@ wait whose outcome was never used because the owner cancelled the run, a restore
 closed it, or it failed. No manual repair is needed.
 
 In active sessions the open calls of closed runs are closed too. Their payload
-then expires `raw_payload_retention_seconds` after that. Each row that retention
-closes gets an `ai.session_retention.leftover_row_closed` audit event.
+then expires `raw_payload_retention_seconds` after that. An action that was only
+prepared is the exception: an earlier version can have left it open after a
+retry, and it is closed when its session is deleted. Closed calls are recorded
+as `ai.session_retention.leftover_row_closed` audit events.
 
 **Hosts with an entity or row policy on the retention worker.** Besides the rows
 that 0.412.0 settles, the worker now updates open `AiToolCallRecord`,
