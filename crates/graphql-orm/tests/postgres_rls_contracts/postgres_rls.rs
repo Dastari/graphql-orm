@@ -2,9 +2,7 @@
 #![cfg(all(feature = "postgres", not(feature = "sqlite")))]
 
 #[cfg(feature = "postgres")]
-#[allow(dead_code)]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 use async_graphql::{Request, Schema, SimpleObject};
 use graphql_orm::graphql::orm::{

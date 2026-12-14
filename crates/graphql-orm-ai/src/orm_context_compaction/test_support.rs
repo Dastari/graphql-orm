@@ -230,6 +230,7 @@ pub(super) async fn fixture() -> Fixture {
     AiRunRecord::insert(
         &database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: Some(execution_selection),
             id: Uuid::new_v4(),

@@ -1165,6 +1165,48 @@ fn a_clean_last_turn_does_not_prove_the_whole_run_was_unstarted() {
     }
 }
 
+/// A failure code describes the last turn only. Whatever it is, a consequential
+/// call anywhere in the run prevents the retry.
+#[test]
+fn no_failure_code_outweighs_a_possible_consequential_effect() {
+    for code in [
+        Some("provider_session_cleanup_unavailable"),
+        Some("provider_budget_denied"),
+        Some("provider_pre_transport_failed"),
+        Some("agent_rule_budget_exceeded"),
+        Some("agent_rule_changed_after_provider"),
+        Some("agent_turn_limit_reached"),
+        Some("provider_unavailable"),
+        Some("provider_rate_limited"),
+        Some("provider_request_rejected"),
+        Some("provider_native_item_rejected"),
+        Some("runtime_not_ready"),
+        Some("supervised_initial_plan_failed:egress_denied"),
+        Some("initial_plan_failed"),
+        Some("unclassified_failure"),
+        None,
+    ] {
+        for (produced_assistant_output, expected) in [
+            (false, AiRunRetryAdmission::RefusedUncertain),
+            (true, AiRunRetryAdmission::RefusedAlreadyAnswered),
+        ] {
+            assert_eq!(
+                classify_run_retry(
+                    AiRunRetryEvidence {
+                        terminal: AiRunTerminalEvent::Failed,
+                        produced_assistant_output,
+                        provider_dispatch_possible: false,
+                        consequential_tool_dispatch_possible: true,
+                    },
+                    code,
+                ),
+                expected,
+                "{code:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn delegated_request_principal_cannot_dispose_of_a_failure() {
     let fixture = fixture().await;

@@ -6,8 +6,9 @@ use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
 use crate::orm_inbox::{PreparedAiInboxEvent, append_inbox_event};
 use crate::orm_runs::fencing::persisted_state;
 use crate::orm_runs::{
-    AiRunLease, OrmAiRunService, PreparedApprovalConsumption, canonical_second, exact_state,
-    lease_from_record, load_and_validate_active_lease, retry_transaction,
+    AiRunLease, CONSEQUENTIAL_CALL_STARTED, OrmAiRunService, PreparedApprovalConsumption,
+    canonical_second, exact_state, lease_from_record, load_and_validate_active_lease,
+    retry_transaction,
 };
 use crate::orm_support::map_transaction;
 use crate::persisted_state::ToolCallState;
@@ -163,6 +164,9 @@ impl OrmAiRunService {
                                     lease_expires_at: Some(Some(expiry.unix_timestamp())),
                                     lease_heartbeat_at: Some(Some(now.unix_timestamp())),
                                     error_code: Some(None),
+                                    // The approved call may take effect as
+                                    // soon as this commits.
+                                    effect_free_generation: Some(Some(CONSEQUENTIAL_CALL_STARTED)),
                                     ..Default::default()
                                 },
                             )
