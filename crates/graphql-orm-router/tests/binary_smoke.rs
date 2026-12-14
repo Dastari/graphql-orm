@@ -238,6 +238,70 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
     assert_eq!(names(fields), ["hello", "slot", "item", "items"]);
     assert_eq!(names(&fields[1]["args"]), ["site", "name", "key"]);
 
+    // Browser-like HTML GET requests against /graphql and / must serve neither
+    // Hive Laboratory nor GraphiQL while laboratory is disabled.
+    for (path, accept, expected_status, expected_code) in [
+        (
+            "/graphql",
+            "text/html",
+            415,
+            Some("UNSUPPORTED_CONTENT_TYPE"),
+        ),
+        (
+            "/graphql",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            400,
+            Some("MISSING_QUERY_PARAM"),
+        ),
+        ("/", "text/html", 404, None),
+        (
+            "/",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            404,
+            None,
+        ),
+    ] {
+        let (status, content_type, body) = http_with_content_type(
+            router_address,
+            "GET",
+            path,
+            &[
+                ("accept", accept),
+                ("authorization", authorization.as_str()),
+            ],
+            &[],
+        )
+        .expect("browser GET response");
+        assert_eq!(
+            status,
+            expected_status,
+            "GET {path} Accept={accept}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let text = String::from_utf8_lossy(&body);
+        let lower = text.to_ascii_lowercase();
+        assert!(!lower.contains("<html"), "GET {path} returned HTML: {text}");
+        assert!(
+            !lower.contains("laboratory") && !lower.contains("graphiql"),
+            "GET {path} returned browser UI content: {text}"
+        );
+        if let Some(code) = expected_code {
+            assert!(
+                content_type.as_deref().is_some_and(|value| value
+                    .to_ascii_lowercase()
+                    .starts_with("application/json")),
+                "GET {path} Accept={accept} expected JSON content type, got {content_type:?}"
+            );
+            let parsed: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(parsed["errors"][0]["extensions"]["code"], code, "{parsed}");
+        } else {
+            assert!(
+                body.is_empty(),
+                "GET {path} expected empty 404 body: {text}"
+            );
+        }
+    }
+
     let mut websocket = TestWebSocket::connect(router_address);
     websocket.send_json(&json!({
         "type": "connection_init",
@@ -346,6 +410,108 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn executable_serves_neither_laboratory_nor_graphiql_to_browser_get() {
+    let subgraph = FixtureSubgraph::start();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::new(127, 0, 1, 4), 0))
+        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
+        .unwrap();
+    let router_address = listener.local_addr().unwrap();
+    // Use anonymous development mode so requests reach Hive's negotiation path
+    // directly without authentication rejecting them first.
+    let runtime_config = TemporaryConfig::new(format!(
+        r#"{{
+          "listener": "127.0.0.1:0",
+          "graphqlPath": "/graphql",
+          "anonymousDevelopment": true,
+          "introspection": true,
+          "gracefulShutdownTimeoutSeconds": 1,
+          "publicRequestTimeoutMs": 1000,
+          "subgraphRequestTimeoutMs": 100,
+          "subgraphs": [{{
+            "name": "hello",
+            "graphqlUrl": "{}/graphql",
+            "sdlUrl": "{}/sdl"
+          }}]
+        }}"#,
+        subgraph.origin(),
+        subgraph.origin(),
+    ));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
+        .arg("--listen-stdin")
+        .arg("--config")
+        .arg(runtime_config.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("router executable should start");
+
+    wait_until_ready(router_address, &mut child);
+    for (path, accept, expected_status, expected_code) in [
+        (
+            "/graphql",
+            "text/html",
+            415,
+            Some("UNSUPPORTED_CONTENT_TYPE"),
+        ),
+        (
+            "/graphql",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            400,
+            Some("MISSING_QUERY_PARAM"),
+        ),
+        ("/", "text/html", 404, None),
+        (
+            "/",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            404,
+            None,
+        ),
+    ] {
+        let (status, content_type, body) =
+            http_with_content_type(router_address, "GET", path, &[("accept", accept)], &[])
+                .expect("browser GET response");
+        assert_eq!(
+            status,
+            expected_status,
+            "GET {path} Accept={accept}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let text = String::from_utf8_lossy(&body);
+        let lower = text.to_ascii_lowercase();
+        assert!(!lower.contains("<html"), "GET {path} returned HTML: {text}");
+        assert!(
+            !lower.contains("laboratory") && !lower.contains("graphiql"),
+            "GET {path} returned browser UI content: {text}"
+        );
+        if let Some(code) = expected_code {
+            assert!(
+                content_type.as_deref().is_some_and(|value| value
+                    .to_ascii_lowercase()
+                    .starts_with("application/json")),
+                "GET {path} Accept={accept} expected JSON content type, got {content_type:?}"
+            );
+            let parsed: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(parsed["errors"][0]["extensions"]["code"], code, "{parsed}");
+        } else {
+            assert!(
+                body.is_empty(),
+                "GET {path} expected empty 404 body: {text}"
+            );
+        }
+    }
+
+    let signal = Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status()
+        .expect("SIGTERM command should run");
+    assert!(signal.success());
+    let status = wait_for_exit(&mut child);
+    assert!(status.success(), "router exited with {status}");
 }
 
 #[test]
@@ -554,6 +720,17 @@ fn http(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> std::io::Result<(u16, Vec<u8>)> {
+    let (status, _, body) = http_with_content_type(address, method, path, headers, body)?;
+    Ok((status, body))
+}
+
+fn http_with_content_type(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> std::io::Result<(u16, Option<String>, Vec<u8>)> {
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(1))?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     write!(
@@ -583,6 +760,7 @@ fn http(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|value| value.parse().ok())
         .ok_or_else(|| std::io::Error::other("HTTP response status is invalid"))?;
+    let content_type = header_value(head, "content-type").map(str::to_owned);
     let body = &bytes[split + 4..];
     let body = if head.lines().any(|line| {
         line.split_once(':').is_some_and(|(name, value)| {
@@ -601,7 +779,7 @@ fn http(
         });
         body[..length.unwrap_or(body.len()).min(body.len())].to_vec()
     };
-    Ok((status, body))
+    Ok((status, content_type, body))
 }
 
 fn bearer_token() -> String {

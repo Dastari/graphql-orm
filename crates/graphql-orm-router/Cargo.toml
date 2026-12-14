@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-router"
-version = "0.37.6"
+version = "0.37.7"
 edition = "2024"
 description = "Federated GraphQL router for graphql-orm and project-neutral subgraphs"
 license = "MIT"
@@ -31,7 +31,7 @@ futures = { workspace = true }
 getrandom = { workspace = true }
 graphql-composition = { workspace = true }
 graphql-orm-router-protocol = { workspace = true }
-hive-router = { workspace = true }
+hive-router = { workspace = true, features = ["graphiql"] }
 jsonwebtoken = { workspace = true }
 ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"], optional = true }
 opentelemetry = { version = "=0.32.0", default-features = false, features = ["metrics"] }
