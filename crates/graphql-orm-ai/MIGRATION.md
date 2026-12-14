@@ -51,10 +51,11 @@ steps above.
 
 **Going back to 0.414.0.** It ignores the column, so leave the column in place
 and do not apply a plan that removes it. Before you upgrade again, stop the
-workers and clear what 0.414.0 did not keep up to date:
+workers and hosts and clear what 0.414.0 did not keep up to date. A `0` stays: it
+records a call that may have changed something.
 
 ```sql
-UPDATE graphql_orm_ai_runs SET effect_free_generation = NULL WHERE lease_generation > 0;
+UPDATE graphql_orm_ai_runs SET effect_free_generation = NULL WHERE effect_free_generation > 0;
 ```
 
 **What owners will newly see refused.** `retryAiRun` on a failed run is now
