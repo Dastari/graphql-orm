@@ -22,6 +22,8 @@ supersedes: []
     with the configured backoff, without waiting for a request that needs it.
     Until a load succeeds, role users are refused and users with direct scopes
     are served, as before.
+  - The router logs a warning when it starts without a catalogue, and `--check`
+    prints the reason to standard error.
   - `/readiness` does not depend on the catalogue.
   [Migration](MIGRATION.md#0375-to-0376-load-the-role-scope-catalogue-at-start-1573)
 

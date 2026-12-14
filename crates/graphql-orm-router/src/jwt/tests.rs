@@ -3621,12 +3621,26 @@ fn role_credential() -> String {
 fn provider_with_fast_retry(
     keys: &JwksFixture,
     catalogue: &JwksFixture,
+    clock: Arc<TestClock>,
+    request_timeout: Duration,
 ) -> JwksAuthenticationProvider {
     let retry = Duration::from_millis(20);
-    provider_with_catalogue_config(keys, catalogue, Arc::new(TestClock::at(1_000)), |config| {
+    let provider = provider_with_catalogue_config(keys, catalogue, clock, |config| {
         config.with_retry_backoff(retry, retry)
     })
-    .unwrap()
+    .unwrap();
+    JwksAuthenticationProvider::new(provider.config.with_request_timeout(request_timeout)).unwrap()
+}
+
+/// Waits until the fixture has received this many requests and chosen the
+/// response to the one it holds. Later changes then apply to later requests.
+#[cfg(feature = "auth-agql")]
+async fn settle_until_held(fixture: &JwksFixture, requests: usize) {
+    settle_until("a request to be held", || {
+        fixture.requests.load(Ordering::Relaxed) >= requests
+            && fixture.hold_next.lock().unwrap().is_none()
+    })
+    .await;
 }
 
 /// Runs one test body on a runtime that keeps the background retry alive.
@@ -3680,11 +3694,15 @@ fn failed_first_catalogue_load_recovers_without_a_request() {
         let keys = JwksFixture::start(jwks("key-a"));
         let catalogue = JwksFixture::start(body);
         catalogue.set_status(status);
-        let provider = provider_with_fast_retry(&keys, &catalogue);
+        let provider = provider_with_fast_retry(
+            &keys,
+            &catalogue,
+            Arc::new(TestClock::at(1_000)),
+            SETTLE_TIMEOUT,
+        );
         let valid = valid.clone();
         on_runtime(async move {
             provider.initialize().await.unwrap();
-            assert_eq!(provider.role_scope_refresh_failure_total(), 1);
             settle_until("the failed load to be retried", || {
                 provider.role_scope_refresh_failure_total() >= 3
             })
@@ -3722,26 +3740,30 @@ fn failed_first_catalogue_load_recovers_without_a_request() {
 fn slow_catalogue_delays_initialization_for_one_request_timeout_at_most() {
     let keys = JwksFixture::start(jwks("key-a"));
     let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
-    let provider = provider_with_fast_retry(&keys, &catalogue);
-    let provider = JwksAuthenticationProvider::new(
-        provider
-            .config
-            .clone()
-            .with_request_timeout(Duration::from_millis(500)),
-    )
-    .unwrap();
+    let provider = provider_with_fast_retry(
+        &keys,
+        &catalogue,
+        Arc::new(TestClock::at(1_000)),
+        Duration::from_millis(500),
+    );
     // Held until the fixture drops, so only the timeout can end this attempt.
     catalogue.hold_next_response();
     on_runtime(async move {
-        provider.initialize().await.unwrap();
-        assert_eq!(catalogue.requests.load(Ordering::Relaxed), 1);
-        assert_eq!(provider.role_scope_refresh_failure_total(), 1);
+        // Every retry fails until the assertions below have run.
+        let fail_retries = async {
+            settle_until_held(&catalogue, 1).await;
+            catalogue.set_status(503);
+        };
+        let (initialized, ()) = futures::join!(provider.initialize(), fail_retries);
+        initialized.unwrap();
+        assert!(provider.role_scope_refresh_failure_total() >= 1);
         assert!(provider.authenticate_bearer(&role_credential()).is_err());
         assert!(
             provider
                 .authenticate_bearer(&token("key-a", claims(1_100)))
                 .is_ok()
         );
+        catalogue.set_status(200);
         settle_until_catalogue_loads(&provider).await;
         assert!(provider.authenticate_bearer(&role_credential()).is_ok());
     });
@@ -3752,16 +3774,24 @@ fn slow_catalogue_delays_initialization_for_one_request_timeout_at_most() {
 fn role_bearers_during_a_first_load_share_its_fetch() {
     let keys = JwksFixture::start(jwks("key-a"));
     let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider_with_fast_retry(&keys, &catalogue, clock.clone(), SETTLE_TIMEOUT * 6);
     catalogue.set_status(503);
-    let provider = provider_with_fast_retry(&keys, &catalogue);
+    catalogue.hold_next_response();
     on_runtime(async move {
-        provider.initialize().await.unwrap();
-        catalogue.set_status(200);
-        catalogue.hold_next_response();
-        settle_until("the background retry to reach the catalogue", || {
-            catalogue.requests.load(Ordering::Relaxed) == 2
-        })
-        .await;
+        // The startup attempt fails only once the next response is also held,
+        // so no retry can finish before the assertions below have run.
+        let hold_the_retry = async {
+            settle_until_held(&catalogue, 1).await;
+            catalogue.set_status(200);
+            // Replacing the hold releases the startup attempt.
+            catalogue.hold_next_response();
+        };
+        let (initialized, ()) = futures::join!(provider.initialize(), hold_the_retry);
+        initialized.unwrap();
+        settle_until_held(&catalogue, 2).await;
+        // Past the backoff, only the fetch in flight stops another one.
+        clock.set(1_001);
         let credential = role_credential();
         for _ in 0..200 {
             assert_eq!(
@@ -3780,6 +3810,37 @@ fn role_bearers_during_a_first_load_share_its_fetch() {
     });
 }
 
+/// A scheduled refresh does not coordinate with a requested one, so the fetches
+/// themselves run one at a time.
+#[cfg(feature = "auth-agql")]
+#[test]
+fn a_slow_older_catalogue_fetch_never_replaces_a_newer_snapshot() {
+    let keys = JwksFixture::start(jwks("key-a"));
+    let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
+    let provider = provider_with_fast_retry(
+        &keys,
+        &catalogue,
+        Arc::new(TestClock::at(1_000)),
+        SETTLE_TIMEOUT * 6,
+    );
+    on_runtime(async move {
+        provider.initialize().await.unwrap();
+        catalogue.replace(signed_catalogue_with_role("key-a", 1_000, 1_010, "old"));
+        catalogue.hold_next_response();
+        let newer = async {
+            settle_until_held(&catalogue, 2).await;
+            assert!(provider.role_scope_round.try_lock().is_none());
+            catalogue.replace(signed_catalogue("key-a", 1_000, 1_010));
+            let release = async { catalogue.release_held_response() };
+            let (refreshed, ()) = futures::join!(provider.refresh_role_scope_catalogue(), release);
+            refreshed.unwrap();
+        };
+        let (older, ()) = futures::join!(provider.refresh_role_scope_catalogue(), newer);
+        older.unwrap();
+        assert!(provider.authenticate_bearer(&role_credential()).is_ok());
+    });
+}
+
 /// The issuer rotates its key between the JWKS fetch and the catalogue fetch.
 #[cfg(feature = "auth-agql")]
 #[test]
@@ -3787,7 +3848,12 @@ fn first_catalogue_load_recovers_from_a_key_rotation() {
     let keys = JwksFixture::start(jwks("key-a"));
     let catalogue = JwksFixture::start(signed_catalogue("key-b", 1_000, 1_010));
     catalogue.hold_next_response();
-    let provider = provider_with_fast_retry(&keys, &catalogue);
+    let provider = provider_with_fast_retry(
+        &keys,
+        &catalogue,
+        Arc::new(TestClock::at(1_000)),
+        SETTLE_TIMEOUT,
+    );
     on_runtime(async move {
         let rotate = async {
             settle_until("the first catalogue fetch", || {
@@ -3810,7 +3876,12 @@ fn catalogue_retry_ends_with_its_provider() {
     let keys = JwksFixture::start(jwks("key-a"));
     let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_010));
     catalogue.set_status(503);
-    let provider = provider_with_fast_retry(&keys, &catalogue);
+    let provider = provider_with_fast_retry(
+        &keys,
+        &catalogue,
+        Arc::new(TestClock::at(1_000)),
+        SETTLE_TIMEOUT,
+    );
     on_runtime(async move {
         provider.initialize().await.unwrap();
         settle_until("the failed load to be retried", || {

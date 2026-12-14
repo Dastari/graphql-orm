@@ -712,6 +712,10 @@ pub struct JwksAuthenticationProvider {
     /// derived from and stored atomically with each accepted snapshot.
     #[cfg(feature = "auth-agql")]
     role_scope_commit: Arc<Mutex<()>>,
+    /// Serializes catalogue fetch-and-commit so a slow older fetch can never
+    /// replace a newer snapshot.
+    #[cfg(feature = "auth-agql")]
+    role_scope_round: Arc<futures::lock::Mutex<()>>,
     #[cfg(feature = "auth-agql")]
     role_scope_refresh_in_flight: Arc<AtomicBool>,
     #[cfg(feature = "auth-agql")]
@@ -774,6 +778,8 @@ impl JwksAuthenticationProvider {
             role_scope_cache: Arc::new(ArcSwapOption::empty()),
             #[cfg(feature = "auth-agql")]
             role_scope_commit: Arc::new(Mutex::new(())),
+            #[cfg(feature = "auth-agql")]
+            role_scope_round: Arc::new(futures::lock::Mutex::new(())),
             #[cfg(feature = "auth-agql")]
             role_scope_refresh_in_flight: Arc::new(AtomicBool::new(false)),
             #[cfg(feature = "auth-agql")]
@@ -879,6 +885,9 @@ impl JwksAuthenticationProvider {
         let Some(config) = &self.config.role_scope_catalogue else {
             return Ok(());
         };
+        // Startup, scheduled, and requested refreshes run one at a time, so the
+        // snapshot committed last is always the one fetched last.
+        let _round = self.role_scope_round.lock().await;
         let body = self
             .fetch_document(
                 config.url.clone(),
@@ -1071,6 +1080,7 @@ impl JwksAuthenticationProvider {
         } else {
             tracing::warn!(
                 error = %error,
+                audiences = ?self.config.audiences,
                 retry_delay_seconds = delay.as_secs(),
                 "role-scope catalogue could not be loaded; refusing credentials with authorization roles until a retry succeeds"
             );
@@ -1125,14 +1135,12 @@ impl JwksAuthenticationProvider {
         // The task must not keep alive the guard that stops it.
         provider.role_scope_load_retry = Arc::default();
         let task = handle.spawn(async move {
-            loop {
+            while provider.role_scope_cache.load().is_none() {
                 let failures = provider.role_scope_refresh_failures.load(Ordering::Acquire);
                 let delay = provider.role_scope_retry_delay(failures);
                 hive_router::tokio::time::sleep(delay).await;
-                if provider.role_scope_cache.load().is_some() {
-                    return;
-                }
-                // A request asked for an attempt meanwhile; wait out its backoff.
+                // A request asked for an attempt meanwhile. Either it loaded the
+                // catalogue, or its own backoff applies.
                 if provider.role_scope_refresh_failures.load(Ordering::Acquire) != failures {
                     continue;
                 }

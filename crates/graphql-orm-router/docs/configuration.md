@@ -323,7 +323,10 @@ closed as unavailable (HTTP 503 / WebSocket refusal) and increment
 credential also fails closed when no verified snapshot is available or its
 role remains unknown. Direct-scope-only credentials do not depend on the
 optional authority source. Every failed catalogue load or refresh
-increments `role_scope_refresh_failure_total` and logs its redacted reason.
+increments `role_scope_refresh_failure_total` and logs its redacted reason. The
+startup load is the exception: it runs before logging is set up, so the router
+logs a warning without the reason when it starts without a catalogue, and each
+failed retry logs the reason. `--check` prints the reason to standard error.
 
 Staleness is measured on a monotonic clock. When a snapshot is accepted, the
 router converts its signed expiry and soft age into a remaining lifetime once,

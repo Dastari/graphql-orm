@@ -26,8 +26,10 @@ What an operator can newly meet:
 - **A longer start while the catalogue is slow or down.** The router makes one
   attempt and waits for it at most `requestTimeoutMs` (5 seconds by default),
   then starts without the catalogue. A separate administrative provider with its
-  own catalogue adds its own attempt. `--check` makes the same attempt, and does
-  not fail if the catalogue is unavailable.
+  own catalogue adds its own attempt. `--check` makes the same attempt. If the
+  catalogue is unavailable, it prints a warning to standard error and succeeds.
+- **A warning `starting without a role-scope catalogue`.** The first load failed
+  and role-bearing credentials are refused until a retry succeeds.
 - **Catalogue requests without role traffic.** After a failed first load, the
   router retries on its own, from `retryBackoffSeconds` up to
   `maximumRetryBackoffSeconds` apart, until a load succeeds.
