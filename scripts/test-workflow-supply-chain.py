@@ -349,7 +349,8 @@ default = [
         ci = supply_chain.jobs((self.root / '.github/workflows/ci.yml').read_text())
         for script in ['check-workflow-supply-chain.py', 'test-workflow-supply-chain.py',
                        'test-release-workflow-contract.py', 'test-reviewed-cargo-tool.py',
-                       'check-replay-release-positive.py']:
+                       'check-replay-release-positive.py', 'test-router-notices.py',
+                       'generate-router-notices.py --check']:
             self.assertIn('          python3 scripts/' + script + '\n', ci['workspace-integrity'])
 
     def test_current_tree_passes(self):
@@ -1402,6 +1403,8 @@ class MutationTests(unittest.TestCase):
             'test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"',
             'if git show-ref --verify --quiet "refs/tags/${RELEASE_ID}"; then',
             '  python3 scripts/check-release-approval.py "${ROUTER_APPROVAL}"',
+            '  env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 -u GH_TOKEN \\',
+            '    python3 scripts/generate-router-notices.py --check',
             '    python3 scripts/check-release-approval.py "${RELEASE_APPROVAL}"',
         ]:
             with self.subTest(proof):

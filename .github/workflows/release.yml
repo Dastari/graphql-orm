@@ -115,6 +115,7 @@ jobs:
           header="AUTHORIZATION: basic ${encoded}"
           echo "::add-mask::${header}"
           printf 'header=%s\n' "${header}" >> "${GITHUB_OUTPUT}"
+      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
       - name: Prove the selected source is current main
         env:
           GIT_CONFIG_COUNT: "1"
@@ -145,6 +146,8 @@ jobs:
           fi
           if [[ "${INCLUDE_ROUTER}" == "true" ]]; then
             python3 scripts/check-release-approval.py "${ROUTER_APPROVAL}"
+            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 -u GH_TOKEN \
+              python3 scripts/generate-router-notices.py --check
           fi
           case "${VALIDATION_PROFILE}" in
             full) ;;
