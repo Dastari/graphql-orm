@@ -109,7 +109,13 @@ impl PurgeFixture {
             .transaction(TransactionMode::StateMachine, move |tx| {
                 let run = run.clone();
                 Box::pin(async move {
-                    crate::orm_runs::run_consequential_tool_dispatch_possible(tx, &run, true).await
+                    crate::orm_runs::run_consequential_tool_dispatch_possible(
+                        tx,
+                        &run,
+                        crate::AiRunTerminalEvent::Cancelled,
+                        true,
+                    )
+                    .await
                 })
             })
             .await

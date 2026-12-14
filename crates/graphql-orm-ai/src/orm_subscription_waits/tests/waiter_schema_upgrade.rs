@@ -33,6 +33,8 @@ const NEW_COLUMNS: [(&str, &str); 3] = [
     (SUBMISSIONS, "reconciliation_examine_after"),
     (SUBMISSIONS, "reconciliation_failure_kinds"),
 ];
+/// The column 0.94.0 adds. It is null for existing rows.
+const LATER_COLUMN: (&str, &str) = ("graphql_orm_ai_runs", "effect_free_generation");
 /// Every index 0.93.0 adds, as the migration guide lists them.
 #[cfg(not(feature = "_mssql"))]
 const NEW_INDEXES: &[(&str, &str, &str)] = &[
@@ -110,15 +112,16 @@ impl ReadQueryObserver for WaiterReads {
     }
 }
 
-/// The current schema without the 0.93.0 additions.
+/// The current schema without the additions since 0.92.0.
 fn schema_0_92_0() -> SchemaModel {
     let module = crate::AiSchemaModule;
     let mut descriptors = backup_descriptors_from_entities(module.entities());
     for entity in &mut descriptors {
         let table = entity.table_name.trim_matches(['[', ']']).to_owned();
-        entity
-            .columns
-            .retain(|column| !NEW_COLUMNS.contains(&(table.as_str(), column.column_name.as_str())));
+        entity.columns.retain(|column| {
+            let column = (table.as_str(), column.column_name.as_str());
+            !NEW_COLUMNS.contains(&column) && column != LATER_COLUMN
+        });
     }
     assert_eq!(
         stable_schema_module_fingerprint(
@@ -134,7 +137,7 @@ fn schema_0_92_0() -> SchemaModel {
         "removing the new columns must leave exactly the released 0.92.0 module"
     );
     let mut model = SchemaModel::from_entities(module.entities());
-    for (table, new) in NEW_COLUMNS {
+    for (table, new) in NEW_COLUMNS.into_iter().chain([LATER_COLUMN]) {
         table_mut(&mut model, table)
             .columns
             .retain(|column| column.name != new);
@@ -372,8 +375,16 @@ async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_ti
         .map(|step| match &step.step {
             MigrationStep::AddColumn {
                 table_name, column, ..
-            } if column.default.as_deref() == Some("0") && !column.nullable => {
-                (table_name.trim_matches(['[', ']']), column.name.as_str())
+            } => {
+                let added = (table_name.trim_matches(['[', ']']), column.name.as_str());
+                let later = added == LATER_COLUMN;
+                assert_eq!(column.nullable, later, "{added:?}");
+                assert_eq!(
+                    column.default.as_deref(),
+                    (!later).then_some("0"),
+                    "{added:?}"
+                );
+                added
             }
             MigrationStep::CreateIndex {
                 table_name, index, ..
@@ -384,6 +395,7 @@ async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_ti
     steps.sort_unstable();
     let mut expected = NEW_COLUMNS
         .into_iter()
+        .chain([LATER_COLUMN])
         .chain(NEW_INDEXES.iter().map(|(table, index, _)| (*table, *index)))
         .collect::<Vec<_>>();
     expected.sort_unstable();
@@ -583,6 +595,10 @@ async fn database_parity_schema_prepared_ahead_of_0_93_0_is_accepted() {
     columns.sort_unstable();
     assert_eq!(
         columns,
-        ["claim_failure_kinds", "reconciliation_failure_kinds"]
+        [
+            "claim_failure_kinds",
+            "effect_free_generation",
+            "reconciliation_failure_kinds"
+        ]
     );
 }

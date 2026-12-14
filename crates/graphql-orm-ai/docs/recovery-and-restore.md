@@ -110,6 +110,35 @@ On SQLite and PostgreSQL, one pass by a worker that reads every row, without a
 row policy or active row security, closes such a wait as `recovery_required`. On
 SQL Server it stays open until the owner cancels the run.
 
+### Retry of a failed run
+
+`retryAiRun` starts a new run over the same message, so it may request the same
+tools again. Mutations carry no key that would stop a second one. A failed run is
+therefore refused (`retryRefusal: "uncertain"`) when it started a tool call that
+is not read-only, before its failure code is looked at: the code describes only
+the last turn (#1576).
+
+The run row holds that evidence, in `graphql_orm_ai_runs.effect_free_generation`:
+
+| Value | Meaning | Retry of the failed run |
+|---|---|---|
+| Equal to `lease_generation` | No such call was started in any attempt | Decided by the failure code |
+| `0` | One was started. This never changes again | Refused |
+| `NULL`, or any other value | Not known: an attempt ran under a version before 0.415.0 | Decided by the tool calls, as for a cancelled run. Refused when a row may be hidden, and always on SQL Server |
+
+The value changes in the transaction that starts the call or uses its approval,
+before the call can have an effect. A worker that stops in the middle therefore
+leaves the right answer, and a hidden or missing call row does not change it. It
+is part of the ORM backup. A restore does not change it, and runs that a restore
+closes as `recovery_required` follow the rule for that state.
+
+Do not edit the column to make a run retryable. The owner can check what was
+changed and send a new message.
+
+A host that runs tools directly through `AiRuntime::execute_tool` or the other
+`AiRuntime` execution methods, instead of through the tool-call services, writes
+no tool call. Neither the run nor the retry knows about such an effect.
+
 ### Known gaps
 
 These keep work open, or a deleted session from being purged, for other reasons:

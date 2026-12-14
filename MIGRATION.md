@@ -3,26 +3,26 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
 
-## 0.334.0: primary-key paging for transaction queries (#1577)
+## 0.333.1: consolidate PostgreSQL owned-lane integration test binaries (#771)
 
 **No action** required for callers, schemas, or existing snapshots.
 
-- `MutationQuery::after_primary_key(&[SqlValue])` adds a primary-key lower-bound
-  predicate (`(pk1, ...) > (v1, ...)`) for transaction reads (`MutationContext`
-  and `RetentionContext`) so paging loops can advance by primary key in
-  constant-size queries rather than growing `not_in` exclusion lists.
-- The helper requires an exact primary-key value count, rejects `NULL` cursor
-  values, and fails closed with `OrmErrorCode::InvalidInput` if combined with an
-  explicit `order_by` clause so primary-key ascending order is preserved.
-- Entity policies, row policies, field-level read visibility, `VisibleRowScan`,
-  GraphQL SDL, and schema fingerprints are unchanged.
+- `graphql-orm` (`0.333.1`) and `graphql-orm-macros` (`0.333.1`) keep the same
+  public Rust APIs, macro code generation, GraphQL SDL, catalogues, and runtime
+  behavior.
+- Eighteen `crates/graphql-orm/tests/` integration test binaries that run on
+  PostgreSQL in the owned lanes are consolidated into four themed harnesses
+  (`postgres_rls_contracts`, `postgres_legacy_write_contracts`,
+  `postgres_legacy_policy_subscriptions`, and
+  `postgres_legacy_schema_relations`) with identical test coverage and updated
+  CI, release, and lane-runner references.
 
 ## 0.333.0: take SQLite write locks immediately in managed search and journal upgrades (#1554)
 

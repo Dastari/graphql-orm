@@ -45,6 +45,53 @@ CONSUMER_SPECIFIC_RE = re.compile(r"\b(?:GEMA|FAME|JIM|Digitise)\b", re.IGNORECA
 IMMUTABLE_HISTORICAL_EXCEPTIONS = {
     Path("docs/decisions/ADR-0007-seven-package-workspace-boundaries.md"),
 }
+UPGRADE_GUIDE_PATH = Path("docs/reference/upgrade-guide.md")
+UPGRADE_GUIDE_ALIASES = {
+    "orm/macros": "graphql-orm",
+    "orm": "graphql-orm",
+    "graphql-orm": "graphql-orm",
+    "macros": "graphql-orm-macros",
+    "graphql-orm-macros": "graphql-orm-macros",
+    "operation catalog": "graphql-orm-operation-catalog",
+    "operation catalogue": "graphql-orm-operation-catalog",
+    "operation-catalog": "graphql-orm-operation-catalog",
+    "catalog": "graphql-orm-operation-catalog",
+    "graphql-orm-operation-catalog": "graphql-orm-operation-catalog",
+    "storage": "graphql-orm-storage",
+    "graphql-orm-storage": "graphql-orm-storage",
+    "backup": "graphql-orm-backup",
+    "graphql-orm-backup": "graphql-orm-backup",
+    "ai tool profiles": "graphql-orm-ai-tool-profiles",
+    "ai-tool-profiles": "graphql-orm-ai-tool-profiles",
+    "tool profiles": "graphql-orm-ai-tool-profiles",
+    "tool-profiles": "graphql-orm-ai-tool-profiles",
+    "profiles": "graphql-orm-ai-tool-profiles",
+    "graphql-orm-ai-tool-profiles": "graphql-orm-ai-tool-profiles",
+    "ai": "graphql-orm-ai",
+    "graphql-orm-ai": "graphql-orm-ai",
+    "ai harnesses": "graphql-orm-ai-harnesses",
+    "ai-harnesses": "graphql-orm-ai-harnesses",
+    "harnesses": "graphql-orm-ai-harnesses",
+    "graphql-orm-ai-harnesses": "graphql-orm-ai-harnesses",
+    "router protocol": "graphql-orm-router-protocol",
+    "router-protocol": "graphql-orm-router-protocol",
+    "graphql-orm-router-protocol": "graphql-orm-router-protocol",
+    "router": "graphql-orm-router",
+    "graphql-orm-router": "graphql-orm-router",
+}
+UPGRADE_GUIDE_LABEL_VER_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])("
+    + "|".join(sorted((re.escape(k) for k in UPGRADE_GUIDE_ALIASES), key=len, reverse=True))
+    + r")\s+v?(\d+\.\d+\.\d+)\b"
+)
+UPGRADE_GUIDE_BULLET_RE = re.compile(
+    r"(?m)^-\s+\*\*[^*]+\*\*\s*(?:\(([^)]+)\)|[—–-]\s*([^\n:(]+))"
+)
+# One pre-existing sealed section has an entry misfiled during an earlier merge;
+# keep sealed history untouched while rejecting any new misfiled entries.
+SEALED_UPGRADE_GUIDE_HISTORICAL_EXCEPTIONS = {
+    ("workspace-2026.12.01.1", "graphql-orm", (0, 260, 0)),
+}
 
 
 SMB_VENDOR = Path("crates/graphql-orm-storage/vendor/smb")
@@ -247,6 +294,44 @@ def validate_project_neutrality(
         )
 
 
+def validate_sealed_upgrade_guide_entries(path: Path, text: str, errors: list[str]) -> None:
+    if path != UPGRADE_GUIDE_PATH:
+        return
+
+    def parse_semver(raw: str) -> tuple[int, int, int]:
+        major, minor, patch = raw.split(".")
+        return int(major), int(minor), int(patch)
+
+    for section in re.split(r"(?m)^###\s+", text)[1:]:
+        heading = section.splitlines()[0].strip()
+        if not heading.startswith("workspace-"):
+            continue
+        packages_line = re.search(r"(?m)^Packages \(changed in bold\):\s*(.+)$", section)
+        if not packages_line:
+            continue
+        sealed_versions = {
+            name: parse_semver(ver)
+            for name, ver in re.findall(r"`(graphql-orm[a-z-]*)`\s+(\d+\.\d+\.\d+)", packages_line.group(1))
+        }
+        for bullet in UPGRADE_GUIDE_BULLET_RE.finditer(section):
+            snippet = bullet.group(1) or bullet.group(2) or ""
+            for label, ver_text in UPGRADE_GUIDE_LABEL_VER_RE.findall(snippet):
+                pkg = UPGRADE_GUIDE_ALIASES[label.lower()]
+                if pkg not in sealed_versions:
+                    continue
+                entry_version = parse_semver(ver_text)
+                if entry_version > sealed_versions[pkg] and (
+                    heading,
+                    pkg,
+                    entry_version,
+                ) not in SEALED_UPGRADE_GUIDE_HISTORICAL_EXCEPTIONS:
+                    sealed_str = ".".join(map(str, sealed_versions[pkg]))
+                    errors.append(
+                        f"{path}: sealed release {heading} lists {label} {ver_text}, "
+                        f"which is newer than {pkg} {sealed_str}; move it under ### Unreleased"
+                    )
+
+
 def validate_adrs(files: list[Path], metadata_by_path: dict[Path, dict[str, str]], base: str | None, errors: list[str]) -> None:
     numbers: dict[str, Path] = {}
     for path in files:
@@ -303,6 +388,7 @@ def main() -> int:
         validate_links(path, text, errors)
         validate_stale_paths(path, text, metadata, errors)
         validate_project_neutrality(path, text, metadata, errors)
+        validate_sealed_upgrade_guide_entries(path, text, errors)
 
     validate_adrs(files, metadata_by_path, args.base, errors)
     if errors:

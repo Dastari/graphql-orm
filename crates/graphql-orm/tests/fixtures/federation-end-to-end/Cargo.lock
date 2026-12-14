@@ -2630,7 +2630,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.334.0"
+version = "0.333.2"
 dependencies = [
  "async-graphql",
  "base64 0.22.1",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.334.0"
+version = "0.333.2"
 dependencies = [
  "convert_case 0.7.1",
  "proc-macro2",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.37.6"
+version = "0.37.7"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",

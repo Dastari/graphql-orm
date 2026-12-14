@@ -45,6 +45,7 @@ pub(super) async fn seed_run(
     AiRunRecord::insert(
         database,
         crate::persistence::CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id,

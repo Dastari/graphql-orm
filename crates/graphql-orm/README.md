@@ -3,18 +3,19 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
 
-Version 0.334.0 adds `MutationQuery::after_primary_key` for constant-size
-primary-key paging inside `MutationContext` and `RetentionContext` transactions
-while preserving entity, row, and field policies, `VisibleRowScan`, GraphQL SDL,
-and schema fingerprints (#1577; **No action**).
-[Migration](../../MIGRATION.md#03340-primary-key-paging-for-transaction-queries-1577).
+Version 0.333.1 consolidates 18 PostgreSQL owned-lane integration test binaries
+into four themed harnesses (`postgres_rls_contracts`,
+`postgres_legacy_write_contracts`, `postgres_legacy_policy_subscriptions`, and
+`postgres_legacy_schema_relations`) with identical test coverage and no public
+API, SDL, or runtime behavior changes (refs #771).
+[Migration](../../MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771).
 
 Version 0.333.0 starts SQLite managed search reset/backfill
 (`reset_runtime_search`, `backfill_runtime_search`) and SQLite change-journal

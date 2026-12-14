@@ -401,7 +401,11 @@ the lane.
 | `mutation_lifecycle_contracts` | `lifecycle_cleanup_and_deferred`, `lifecycle_hooks`, `lifecycle_related_writes` |
 | `package_boundaries` | `backend_dependency_isolation`, `main_api_compatibility`, `storage_boundary` |
 | `postgres_key_contracts` | `binary_keys`, `portable_primitives_postgres` |
+| `postgres_legacy_policy_subscriptions` | `app_repository_helpers`, `entity_policy`, `generated_subscriptions`, `propagated_subscriptions`, `row_policy_and_input_transform` |
+| `postgres_legacy_schema_relations` | `bidirectional_join_relations`, `json_fields`, `recursive_relations`, `renamed_columns`, `schema_only_entity`, `uuid_contract` |
+| `postgres_legacy_write_contracts` | `composite_mutations`, `generated_upserts`, `mutation_context_reads`, `nullable_update_clear`, `trusted_internal_writes` |
 | `postgres_owned_contracts` | `authorized_pagination_postgres`, `postgres_constraint_index_idempotency` |
+| `postgres_rls_contracts` | `postgres_rls`, `postgres_rls_drift` |
 | `postgres_runtime_repository` | `repository_only_postgres`, `runtime_records_postgres`, `runtime_relations_postgres` |
 | `postgres_table_contracts` | `postgres_qualified_tables`, `retention_purge_postgres` |
 | `postgres_write_contracts` | `row_write_tracker`, `transaction_postgres` |

@@ -523,7 +523,7 @@ NON_IMAGE_TEST_LITERALS = {'crates/graphql-orm-ai/src/orm_restore/tests/schema_c
  'crates/graphql-orm/tests/portable_group_pages.rs': ['alpha:r2', 'verified-alpha:policy-r1'],
  'crates/graphql-orm/tests/postgres_rls_coverage.rs': ['bin:ab01ff'],
  'crates/graphql-orm/tests/sqlite_query_contracts/query_shape_selection.rs': ['legacy:old'],
- 'crates/graphql-orm/tests/row_policy_and_input_transform.rs': ['create:actor-a', 'update:actor-a'],
+ 'crates/graphql-orm/tests/postgres_legacy_policy_subscriptions/row_policy_and_input_transform.rs': ['create:actor-a', 'update:actor-a'],
  'crates/graphql-orm/tests/filter_spatial_and_redaction_contracts/spatial_sqlite.rs': ['row-secret:database-password'],
  'crates/graphql-orm/tests/support/owned_mssql.rs': ['rsa:2048']}
 # Fixture descriptor digests and Cargo's dep: feature syntax are also data.

@@ -3,16 +3,16 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
 
-Version 0.334.0 aligns the proc-macro crate version with `graphql-orm` 0.334.0
-(#1577; no macro code changes). See
-[ORM 0.334.0](../../MIGRATION.md#03340-primary-key-paging-for-transaction-queries-1577).
+Version 0.333.1 aligns the proc-macro crate version with `graphql-orm` 0.333.1
+(refs #771; test-harness consolidation only, no macro code changes). See
+[ORM 0.333.1](../../MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771).
 
 Version 0.333.0 aligns the proc-macro crate version with `graphql-orm` 0.333.0
 (#1554; no macro code changes). See

@@ -10,9 +10,7 @@
 // One backend per build: the generated code below names no backend.
 #![cfg(all(feature = "postgres", not(feature = "sqlite")))]
 
-#[allow(dead_code)]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 use graphql_orm::graphql::orm::{
     ApplyOptions, DatabaseBackend, DatabaseRls, Entity, SchemaDiagnosticSeverity, SchemaPolicy,

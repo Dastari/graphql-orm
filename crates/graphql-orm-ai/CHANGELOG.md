@@ -10,59 +10,26 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.416.0
+## Unreleased - 0.415.0
 
-No schema, GraphQL, or breaking Rust API change (`AI_SCHEMA_MODULE_VERSION`
-remains `"0.93.0"`). Requires `graphql-orm` `0.334.0` for primary-key paging on
-transaction queries. See the
-[migration guide](MIGRATION.md#04140-to-04160-session-retention-under-row-filtering-and-raised-limits-1568-1577).
+**Action needed:** apply AI schema module `0.94.0`, one nullable column. There is
+no GraphQL or Rust API change. See the
+[migration guide](MIGRATION.md#04140-to-04150-retries-of-failed-runs-that-changed-something-1576).
 
-- **Fixed (#1568): session retention waits without failing and reports why when
-  row filtering cannot be excluded.** Previously, running
-  `OrmAiSessionRetentionService` on a database handle with an ORM row policy
-  caused checkpoint projection reads (`AiRunCheckpointRetentionProjection`) to
-  fail with `AuthorizationMisconfigured`, counting affected sessions in
-  `sessions_failed` on every pass even when the policy hid nothing; under
-  PostgreSQL row-level security, a deleting session could also clear checkpoint
-  pointers, delete visible checkpoints, or finalize while linked rows were
-  hidden. Retention now checks `recovery_filtering_excluded` before clearing
-  checkpoint pointers, deleting append-only checkpoints, or finalizing a
-  deleting session (and before purging expired active-session checkpoints). When
-  filtering cannot be excluded, sessions wait without mutating checkpoints or
-  failing (`sessions_failed == 0`), report `run_checkpoint_purges_blocked` (for
-  deleting sessions) or `raw_checkpoint_purges_blocked` (for active sessions),
-  and emit one pass-level `WARN` naming `reason = "orm_row_policy"` or
-  `reason = "database_row_security"` so operators know to give the retention
-  worker an unfiltered handle.
-- **Fixed (#1568): missing or hidden native approval candidates under row
-  filtering.** Calls closed with `native_approval_abandoned` now require a
-  readable candidate row under row filtering just like
-  `native_approval_candidate_missing`, preventing half-purged calls whose
-  candidate keeps protected content (verified with real PostgreSQL row-level
-  security as well as ORM row policies). In active sessions, an unreadable
-  candidate on such a call now skips only that call while still reporting
-  `raw_payload_purges_blocked`, so other expired tool payloads of the same
-  session still purge. Upfront hidden-row checks cover every selected and
-  eligible call before any write, so the raw-payload path never marks a
-  `prepared` candidate `abandoned` while a linked step is hidden. If a
-  previously hidden finalized candidate is later purged on an already-purged
-  call, retention records the pass as changed rather than a no-op.
-- **Fixed (#1568): leftover approval expiration respects finished call states.**
-  Step 4 of `reconcile_leftover_open_rows` now expires an unconsumed open
-  approval beside a visible call only when the call is `cancelled` or
-  `recovery_required` and its `approval_id` names that exact approval, leaving
-  approvals beside inconsistent `completed`, `failed`, or denied calls untouched
-  while reporting the phase blocked.
-- **Fixed (#1577): raised session-retention limits work above 1,100 rows on
-  SQLite and PostgreSQL.** `bounded_retention_rows!` previously paged by
-  accumulating all loaded IDs into a growing `not_in` list, which failed with
-  `InvalidInput` once more than 1,000 rows were loaded
-  (`MAX_FILTER_LIST_OPERANDS`). Bounded retention scans now page by ascending
-  primary key (`MutationQuery::after_primary_key`) inside the same transaction
-  with constant query size, sort sequence/index-ordered record sets after load,
-  and chunk all multi-ID `in_list` queries (`run_id`, `checkpoint_id`) to at
-  most 200 operands, so every configured limit up to its documented maximum
-  (`5_000` / `20_000`) loads or blocks cleanly.
+- **Fixed (#1576): a failed run is not retried after a call that may have changed
+  something.** The owner's retry (`retryAiRun`) of a failed run looked only at
+  the failure code, which describes the last turn. When an earlier turn had
+  completed a mutation, or had started one whose outcome is unknown, the new run
+  could apply it again. Such a retry is now refused with `retryRefusal:
+  "uncertain"`, whatever the code is. The same answer is in the `run_failed`
+  event. Runs that started no call, or only read-only ones, can be retried as
+  before, also after a rate limit and also on SQL Server.
+- **Action needed: schema migration `0.93.0` -> `0.94.0` (#1576).**
+  `graphql_orm_ai_runs` gains the nullable `effect_free_generation`. The run
+  records there, in the transaction that starts the call, that a call that is not
+  read-only was started. Runs that started before the upgrade have no such record
+  and are decided by their tool calls. On SQL Server, or when rows may be hidden,
+  those calls prove nothing, so the retry of such a failed run is refused.
 
 ## Unreleased - 0.414.0
 

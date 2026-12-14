@@ -1273,6 +1273,7 @@ async fn purge_session_uses_single_statement_set_deletes_per_batch() {
     AiRunRecord::insert(
         &database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: second_run_id,

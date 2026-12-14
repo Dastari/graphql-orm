@@ -10,66 +10,98 @@ supersedes: []
 
 # Migration Guide
 
-## 0.414.0 to 0.416.0: session retention under row filtering and raised limits (#1568, #1577)
+## 0.414.0 to 0.415.0: retries of failed runs that changed something (#1576)
 
-**No action** for deployments that already run `OrmAiSessionRetentionService` on
-a dedicated unfiltered database handle. **Configuration check** if your
-retention worker shares a handle with an ORM row policy or connects as a
-PostgreSQL role subject to active row-level security on any AI table (see
-below). There is no schema, data, GraphQL, or breaking Rust API change, and
-`AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`. Workers on 0.414.0 and 0.416.0
-can run together.
+**Action needed.** Apply AI schema module `0.94.0` (from `0.93.0`) before you
+start the new version. It adds one nullable column, `effect_free_generation`, to
+`graphql_orm_ai_runs`. There is no data migration, index, Rust change or GraphQL
+change.
 
-**What operators newly see when retention runs on a filtered handle (#1568).**
+1. **Take a full backup** with the version you run now.
+2. **Stop the AI workers and every host that uses the AI tables.** The new
+   version reads the column, so it fails on a `0.93.0` table. The old version
+   does not record what it starts, so do not run both at the same time.
+3. **Plan and apply the managed migration** with the 0.415.0 entities:
 
-- **No repeated `sessions_failed` from checkpoint projections.** Previously, a
-  retention worker whose database handle carried an ORM row policy failed on
-  every pass after the first (`sessions_failed > 0`) when reading
-  `AiRunCheckpointRetentionProjection`, even if the policy hid nothing. Those
-  sessions now wait cleanly with `sessions_failed == 0`.
-- **Blocked counters and a pass-level warning naming the cause.** Deleting
-  sessions that reach checkpoint cleanup wait without clearing checkpoint
-  pointers, deleting checkpoints, or finalizing, and increment
-  `run_checkpoint_purges_blocked`. Active sessions with a valid policy wait on
-  expired run-checkpoint cleanup and increment `raw_checkpoint_purges_blocked`.
-  Whenever row filtering cannot be excluded and at least one session is blocked
-  in a pass, retention emits one structured `WARN` log event containing
-  `reason = "orm_row_policy"` (a row policy is registered on the database
-  handle) or `reason = "database_row_security"` (PostgreSQL row-level security
-  is active or could not be confirmed inactive on an AI table for the worker's
-  role), together with the blocked counters and without content or principal
-  data.
-- **Required database handle for retention.** Give `OrmAiSessionRetentionService`
-  a dedicated database handle with **no ORM row policy registered** and a
-  database role for which PostgreSQL row-level security is **inactive on every
-  AI table**. Deleting sessions finish purging and finalize as soon as the
-  worker runs on such a handle.
-- **Hidden or missing native approval candidates.** A call closed with
-  `native_approval_abandoned` whose candidate is hidden during retention is no
-  longer purged ahead of its candidate, and under PostgreSQL row-level security
-  a deleting session is never finalized while a candidate may be hidden. In
-  active sessions running under a row policy, a call whose candidate row is
-  unreadable (`native_approval_candidate_missing` or
-  `native_approval_abandoned`) now blocks only that call (still reporting
-  `raw_payload_purges_blocked`), allowing unrelated expired tool payloads in the
-  same session to purge.
-- **No partial mutations on hidden steps or inconsistent approvals.** The
-  active-session raw-payload path validates every selected and eligible call's
-  linked rows before mutating any row, so a `prepared` native approval
-  candidate is never marked `abandoned` while a linked step is hidden. An
-  unconsumed open approval beside an inconsistent `completed`, `failed`, or
-  denied call (or a call not naming that approval) is left untouched while
-  reporting the phase blocked.
+   ```rust
+   use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
 
-**Raised `AiSessionRetentionLimits` above 1,100 rows (#1577).**
+   let module = graphql_orm_ai::AiSchemaModule;
+   let schema = database.schema();
+   let plan = schema
+       .plan_migration_to_entities("ai-0.94.0", "AI schema 0.94.0", module.entities())
+       .await?;
+   // SQLite and PostgreSQL. On SQL Server, run `plan.statements` with your
+   // own DDL process, as before.
+   schema.apply_migration(&plan, ApplyOptions::default()).await?;
+   ```
 
-- Hosts that raise `AiSessionRetentionLimits` above 1,000 rows per kind (up to
-  the documented maximums of `5_000` / `20_000`) previously saw
-  `sessions_failed` once a session needed more than 1,000 rows in one bounded
-  proof scan. Retention now pages inside the transaction by ascending primary
-  key (`MutationQuery::after_primary_key` in `graphql-orm` `0.334.0`) and chunks
-  parent-ID `in_list` queries to at most 200 operands, so large sessions either
-  purge or block cleanly on SQLite and PostgreSQL without failing.
+   From `0.93.0` the plan has exactly one additive step, `AddColumn`: a nullable
+   64-bit integer without a default. Stop and review it if it contains anything
+   else. No row is rewritten; PostgreSQL and SQL Server take a short exclusive
+   lock on the table.
+4. **Start 0.415.0** and take a new full backup.
+
+**Backups.** The module version and fingerprint change. A 0.415.0 backup is
+refused by `AiBackupRestorePreflight` on older builds. A backup from an older
+module is reported as `OlderModule`, and its run rows do not have the new column,
+so the ORM refuses to import them into `0.94.0` tables. Restore such a backup
+with the release that made it, into that release's schema, and then follow the
+steps above.
+
+**Going back to 0.414.0.** It ignores the column, so leave the column in place
+and do not apply a plan that removes it. Before you upgrade again, stop the
+workers and hosts and clear what 0.414.0 did not keep up to date. A `0` stays: it
+records a call that may have changed something.
+
+```sql
+UPDATE graphql_orm_ai_runs SET effect_free_generation = NULL WHERE effect_free_generation > 0;
+```
+
+**What owners will newly see refused.** `retryAiRun` on a failed run is now
+refused when a tool call of the run may have changed something, whatever the
+failure code is. Before, for example, a run that had sent a message and then hit
+the provider's rate limit could be retried, and the new run could send the
+message again. This covers every call that is not read-only (the risks `proposal`,
+low-risk write, non-idempotent write, high impact and secret):
+
+- automatic mutations, also those a native provider or the capability broker
+  requested, from the moment the call is started;
+- approved actions, from the moment the approval is used. An action that was only
+  proposed, or whose approval was never used, does not count.
+
+It makes no difference whether the call completed, failed or was interrupted, or
+in which attempt of the run it happened.
+
+The refusal is the existing one: `AI_CONFLICT` with `retryRefusal: "uncertain"`.
+The `run_failed` event says the same with `"retryable": false` and
+`"admission": "refused_uncertain"`, so a client that reads these fields offers no
+retry. `run_failed` events from before the upgrade may still say `"allowed"`; the
+answer of `retryAiRun` is decided again and takes precedence.
+
+**What a host can tell the owner.** For example: "This request failed after it
+may already have changed something. Check the result first. Then send a new
+message that asks only for what is missing." Acknowledging the failure
+(`acknowledgeAiRunFailure`) works as before. Do not send the original message
+again automatically.
+
+**What stays possible.** A failed run that started no call, or only read-only
+ones, can be retried as before, with the same codes and on every database. This
+does not depend on the visibility of its tool calls.
+
+**Runs from before the upgrade.** They have no record, so their tool calls decide:
+
+| Failed run that was first claimed before the upgrade | Retry |
+|---|---|
+| SQLite or PostgreSQL, all rows visible, no call or only read-only calls | As before |
+| SQLite or PostgreSQL, with another call that may have run | Refused |
+| A row policy or active row-level security may hide rows | Refused |
+| SQL Server | Refused: it cannot report that no row is hidden |
+
+This also applies to a run that was waiting or running at the upgrade and fails
+later. On SQL Server the owner of such a run sends the message again, after
+checking its effect. A run that no worker had claimed yet at the upgrade has a
+complete record.
 
 ## 0.413.0 to 0.414.0: work that a closed or retried run left open (#1559)
 

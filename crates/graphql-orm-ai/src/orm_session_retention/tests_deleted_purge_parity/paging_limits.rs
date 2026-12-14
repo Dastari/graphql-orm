@@ -74,6 +74,7 @@ async fn seed_closed_run(fixture: &PurgeFixture, session_id: Uuid, input_message
             cancellation_request_id: None,
             cancellation_requested_at: None,
             recovery_examined_at: 0,
+            effect_free_generation: None,
         },
     )
     .await
@@ -307,7 +308,7 @@ async fn database_parity_raised_limits_handle_over_1100_runs_and_overflow() {
         let msg_id = Uuid::new_v4();
         run_rows.push(format!(
             "('{run_id}', '{session_id}', '{msg_id}', '{principal_json}', NULL, 'completed', \
-             NULL, NULL, 1, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0, {now_ts}, 0)"
+             NULL, NULL, 1, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, {now_ts}, 0)"
         ));
     }
     for chunk in run_rows.chunks(200) {
@@ -317,7 +318,7 @@ async fn database_parity_raised_limits_handle_over_1100_runs_and_overflow() {
               attempt_id, lease_owner, lease_generation, lease_expires_at, lease_heartbeat_at, \
               retry_count, next_attempt_at, error_code, latest_checkpoint_id, recovery_epoch_id, \
               cancellation_request_id, cancellation_requested_at, recovery_examined_at, \
-              created_at, row_version) VALUES {}",
+              effect_free_generation, created_at, row_version) VALUES {}",
             chunk.join(", ")
         );
         crate::seeded_rows::execute(&fixture.database, &sql).await;

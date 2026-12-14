@@ -124,6 +124,7 @@ async fn raw_payload_retention_purges_only_expired_orphaned_protected_checkpoint
     AiRunRecord::insert(
         &database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: current_run_id,
@@ -151,6 +152,7 @@ async fn raw_payload_retention_purges_only_expired_orphaned_protected_checkpoint
     AiRunRecord::insert(
         &database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: final_run_id,
@@ -528,6 +530,7 @@ async fn raw_payload_retention_scrubs_only_age_expired_terminal_tool_authority()
     AiRunRecord::insert(
         &database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: active_run_id,
@@ -819,6 +822,7 @@ async fn nonterminal_run_blocks_checkpoint_detachment_and_purge() {
     AiRunRecord::insert(
         &database,
         CreateAiRunRecordInput {
+            effect_free_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: run_id,

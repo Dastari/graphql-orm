@@ -51,6 +51,7 @@ pub(super) async fn admit_and_insert_retry_run(
         consequential_tool_dispatch_possible: run_consequential_tool_dispatch_possible(
             tx,
             run,
+            terminal,
             filtering_excluded,
         )
         .await?,
@@ -75,6 +76,7 @@ pub(super) async fn admit_and_insert_retry_run(
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
     tx.insert::<AiRunRecord>(CreateAiRunRecordInput {
+        effect_free_generation: None,
         recovery_epoch_id: None,
         execution_selection: run.execution_selection.clone(),
         id: retry_run_id,

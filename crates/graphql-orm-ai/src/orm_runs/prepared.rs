@@ -301,6 +301,10 @@ pub(crate) struct PreparedApprovalWaitReconciliation {
 
 #[derive(Clone)]
 pub(crate) struct PreparedToolCallStart {
+    /// Whether this only stages a call that cannot run before its approval is
+    /// consumed. Every other consequential call counts as started, and is
+    /// recorded on the run, when its row is written.
+    pub awaits_approval: bool,
     pub id: Uuid,
     pub provider_call_key: String,
     pub provider_call_id: String,
