@@ -10,11 +10,18 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.331.1 removes unconditional `sqlx/chrono` and `async-graphql/chrono`
+Version 0.332.1 removes unconditional `sqlx/chrono` and `async-graphql/chrono`
 enables from dev-dependencies (enabling `async-graphql/chrono` via the opt-in
 `chrono` feature instead) and moves repeated inline dependencies to workspace
 inheritance (#1539; **No action**). See
-[ORM 0.331.1](../../MIGRATION.md#03311-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539).
+[ORM 0.332.1](../../MIGRATION.md#03321-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539).
+
+Version 0.332.0 starts SQLite backup restore and import write transactions with
+`BEGIN IMMEDIATE`, awaits rollback before returning errors (on SQLite and
+PostgreSQL, preserving the original error even if rollback fails), and closes
+unrecoverable SQLite restore connections without discarding clean
+caller-built in-memory pools (#1534).
+[Migration](../../MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534).
 
 Version 0.331.0 makes keyset cursors carry the order value as it is stored, so a
 traversal visits every row once for upper-case UUIDs and `...Z` dates on SQLite,

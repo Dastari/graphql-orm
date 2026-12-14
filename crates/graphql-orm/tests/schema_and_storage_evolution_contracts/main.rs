@@ -4,6 +4,7 @@ mod backup_date_time_and_self_cycles;
 mod node_id_complex_object;
 mod schema_roots_large_schema;
 mod sqlite_integer_to_real_rebuild;
+mod sqlite_restore_locking;
 
 #[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 #[allow(dead_code)]

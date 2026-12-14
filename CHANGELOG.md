@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - 0.331.1
+## Unreleased - 0.332.1
 
 - **No action (#1539):** Stops enabling `sqlx/chrono` and `async-graphql/chrono`
   unconditionally through `graphql-orm` dev-dependencies, enables
@@ -24,7 +24,28 @@ for historical context.
   `graphql-orm`, `graphql-orm-macros`, and `graphql-orm-operation-catalog`
   (`0.24.1`) to `{ workspace = true }` with equivalent packaged manifest
   requirements and no other dependency or feature changes.
-  [Migration](MIGRATION.md#03311-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539)
+  [Migration](MIGRATION.md#03321-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539)
+
+## Unreleased - 0.332.0
+
+- **No action (#1534):** On SQLite, `restore_backup_rows` and `import_table_rows`
+  now start their write transaction with `BEGIN IMMEDIATE` so they acquire the
+  write lock before reading table counts and wait for the pool's `busy_timeout`
+  instead of failing immediately with `database is locked` (SQLite error code 5)
+  on a read-to-write lock upgrade. Refused or failed restores finish their
+  rollback before returning the error and preserve the original error even if
+  rollback fails. Cancelling during `BEGIN IMMEDIATE` (before SQLx constructs
+  its transaction guard) or failing in a way that leaves SQLx's transaction
+  depth stuck (such as a `RAISE(ROLLBACK, ...)` trigger) closes the connection
+  so no dirty connection returns to the pool; ordinary refusals, failed commits
+  that roll back cleanly, and cancellations after `BEGIN IMMEDIATE` keep the
+  connection open. On PostgreSQL, a refused or failed restore now awaits
+  `ROLLBACK` before returning the error (so on a stalled connection the error
+  arrives after the rollback finishes or times out); SQL statements, safety
+  checks and their order, dry runs (write-free and lock-free), and SQL Server
+  behaviour are unchanged.
+
+  [Migration](MIGRATION.md#03320-take-sqlite-restore-write-locks-immediately-and-finish-rollback-before-returning-1534)
 
 ## Unreleased - 0.331.0
 
