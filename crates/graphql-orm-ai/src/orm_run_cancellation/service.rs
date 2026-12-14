@@ -273,6 +273,7 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
         let session_id = input.session_id;
         let run_id = input.run_id;
         let client_request_id = input.client_request_id;
+        let filtering_excluded = crate::orm_runs::recovery_filtering_excluded(&self.database).await;
         let prepared = PreparedCancellation {
             session_id,
             run_id,
@@ -290,16 +291,27 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
             final_inbox_payload,
             now_unix,
             maximum_active_tool_calls,
+            filtering_excluded,
         };
-        let view = retry_transaction(crate::orm_runs::DEFAULT_TRANSACTION_RETRIES, || {
-            let prepared = prepared.clone();
-            self.database
-                .transaction(TransactionMode::StateMachine, move |tx| {
-                    Box::pin(async move { commit_cancellation(tx, prepared).await })
-                })
-        })
-        .await
-        .map_err(map_transaction)?;
+        let (view, missing_rows) =
+            retry_transaction(crate::orm_runs::DEFAULT_TRANSACTION_RETRIES, || {
+                let prepared = prepared.clone();
+                self.database
+                    .transaction(TransactionMode::StateMachine, move |tx| {
+                        Box::pin(async move { commit_cancellation(tx, prepared).await })
+                    })
+            })
+            .await
+            .map_err(map_transaction)?;
+        for missing in missing_rows {
+            tracing::warn!(
+                run_id = %run_id,
+                resource_kind = missing.resource_kind,
+                resource_reference = %missing.resource_reference,
+                reason_code = missing.reason_code,
+                "AI run cancellation skipped a missing linked row"
+            );
+        }
         self.hub.notify(crate::AiRunId(run_id));
         Ok(view)
     }

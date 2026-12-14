@@ -1081,7 +1081,7 @@ async fn stale_session_candidate_is_reported_only_after_transaction_rollback() {
     );
 
     let outcome = service
-        .prune_session(stale_candidate, now().unix_timestamp())
+        .prune_session(stale_candidate, now().unix_timestamp(), true)
         .await
         .expect("stale candidate should be a bounded conflict");
     assert!(matches!(outcome, SessionPruneOutcome::Conflict));

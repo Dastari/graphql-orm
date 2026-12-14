@@ -589,7 +589,13 @@ async fn automatic_mutation_post_effect_faults_converge_without_replay() {
             .await
             .expect("automatic call checkpoint should be queryable");
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].state, "executing");
+        assert_eq!(calls[0].state, "recovery_required");
+        assert_eq!(
+            calls[0].authorization_code.as_deref(),
+            Some("automatic_mutation_uncertain")
+        );
+        assert!(calls[0].completed_at.is_some());
+        assert!(calls[0].protected_result.is_none());
         assert!(
             service
                 .execute_automatic_mutation(

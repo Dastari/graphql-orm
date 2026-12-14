@@ -288,3 +288,62 @@ async fn database_parity_a_restore_bound_covers_background_submissions() {
         Err(AiError::InvalidConfiguration(_))
     ));
 }
+
+/// #1531: Expired background submissions whose run has an unreadable
+/// `principal_reference` close only when the session is being deleted; active
+/// and archived sessions keep failing closed, and more defective ones than the
+/// window holds do not block a deleting session behind them.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_background_expiry_closes_unreadable_principal_reference_only_when_deleting()
+ {
+    let queue = Queue::new().await;
+    let deadline = NOW + 10;
+    let mut kept = Vec::new();
+    for (offset, session_sql) in [(0, None), (1, Some(ARCHIVED)), (2, None)] {
+        let seeded = queue.seed_due(150, deadline + offset).await;
+        if let Some(sql) = session_sql {
+            queue.set_session(&seeded, sql).await;
+        }
+        queue
+            .change_linked(
+                &seeded,
+                "run_id",
+                "UPDATE graphql_orm_ai_runs SET principal_reference = '{\"damaged\":true}'",
+            )
+            .await;
+        kept.push(seeded);
+    }
+
+    let deleting = queue.seed_due(150, deadline + 3).await;
+    queue.set_session(&deleting, DELETING).await;
+    queue
+        .change_linked(
+            &deleting,
+            "run_id",
+            "UPDATE graphql_orm_ai_runs SET principal_reference = '{\"damaged\":true}'",
+        )
+        .await;
+
+    // Window 2 is smaller than the 3 active/archived unreadable submissions.
+    let service = queue.service_at(deadline + 10, 2, MAXIMUM_RETRIES);
+    // First pass postpones the first 2 active/archived submissions and returns Err.
+    assert!(service.close_expired().await.is_err());
+    // Second pass postpones the 3rd and closes the deleting one behind them.
+    assert_eq!(
+        service
+            .close_expired()
+            .await
+            .expect("deleting submission behind window should close"),
+        1
+    );
+    assert_eq!(
+        queue.submission(deleting.id).await.state,
+        "recovery_required"
+    );
+    assert_eq!(queue.run_state(&deleting).await, "recovery_required");
+    for seeded in kept {
+        assert_eq!(queue.submission(seeded.id).await.state, "waiting_provider");
+        assert_eq!(queue.run_state(&seeded).await, "waiting_provider");
+    }
+}

@@ -103,12 +103,10 @@ fn fragment_types(supergraph: &SupergraphState, operation: &OperationDefinition)
 /// Whether the operation needs a `@requires` field of an entity type with different keys, itself or
 /// for another such field.
 ///
-/// Such a field takes a request that depends on others, and the subgraph of the field can also be
-/// the one that supplies a key for what it requires. Hive 0.3.27 may then merge its two requests to
-/// that subgraph although another one sits between them, and follow the requests in a circle: it
-/// does not finish planning. Whether it does depends on the other fields of the operation and the
-/// order of the keys, so all of them are refused. With one key for the type, the objects' key is
-/// known from the start and no request has to fetch it.
+/// Such a field takes a request that depends on others, and its subgraph can also be the one that
+/// supplies a key for what it requires. Hive 0.3.27 cannot plan these reliably. Whether it can
+/// depends on the other fields of the operation and the order of the keys, so all of them are
+/// refused. With one key for the type, no request has to fetch another key first.
 fn requires_with_different_keys(
     supergraph: &SupergraphState,
     operation: &OperationDefinition,

@@ -313,7 +313,7 @@ const STEPS_PER_OUTPUT: u64 = 100;
 const STEPS_PER_LISTED: u64 = 12;
 
 /// How often the plan that shapes the response may merge one field in one place. Hive joins the
-/// conditions of each, and follows them by recursion: about 10,000 use up the stack of a worker.
+/// conditions of each into one nested condition, whose depth this bounds.
 const MAX_MERGED: u64 = 1_000;
 
 /// The place of a field in the response.

@@ -532,7 +532,10 @@ a maximum:
 | Selection sets around a selection once fragments are expanded | 256 | Follows a `maxDepth` above 256, up to 512 | Every operation and fragment |
 | Growth once fragments and object types are expanded: selections, directives and argument values, with long names and strings counted by length | 80,000 above the size written | 160 for each field of a `maxFields` above 500, up to 200,000 | The selected operation, and all fragments together without object types |
 | Comparisons between overlapping selections | 250,000 above the size written | 500 for each field of a `maxFields` above 500, up to 500,000 | Every operation and fragment |
-| Steps to compare the copies of each field while planning | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 250,000,000 | The selected operation |
+| Steps to copy, compare and merge the copies of each field while planning | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 150,000,000 | The selected operation |
+| Times one field can be merged in one place of the response | 1,000 | Fixed | The selected operation, as it is after identical selections were merged |
+| Ways through the subgraph requests of a mutation | 500,000 | Fixed | The selected operation, just before planning |
+| Object types of the interface and union fragments around each field, added up | 500,000 | Fixed | The selected operation, just before planning |
 | Text needed to report conflicting selections | 1 MiB | Fixed | Every operation and fragment |
 | Text needed to check variable uses in shared fragments | 8 MiB | Fixed | Every operation |
 | Bytes in one name | 1,024 | Fixed | Every operation and fragment |
@@ -553,9 +556,22 @@ exactly.
   with the earlier ones in the same place of the response, so this work grows
   with the square of their number. Each object type around a copy counts as one
   step, and each `@skip` or `@include` with a variable as ten, or more if the
-  variable's name is long. The refusal is the same as for growth. With the
-  default limit, the costliest operations found took less than half a second of
-  processor time to prepare.
+  variable's name is long. Fragments with such conditions inside each other count
+  for everything in them, once more for each level. So do the copies of a
+  mutation's root fields, and every field that is merged into the plan for the
+  response, for each object type it can return. The refusal is the same as for
+  growth. In a search for the costliest operations that the default limits
+  accept, on graphs with up to 400 object types, the slowest took 0.4 seconds of
+  processor time to prepare on the test machine. That is a measurement and not
+  a guarantee: it depends on the hardware, and the search may have missed some.
+- **Mutations.** Hive runs the root fields of a mutation one after another, and
+  each waits for the last subgraph requests of the field before. A field that
+  needs two requests at the same time doubles the ways through all of them, one
+  that needs three triples them. A mutation can have about 17 root fields that
+  each need two such requests, or 11 that need three. Root fields that need one
+  request after another, or none but their own, hardly count. Split a larger
+  mutation into several operations. The message is "GraphQL mutation has too many
+  root fields that need several subgraph requests".
 - **Comparisons.** Validation compares selections that give the same response
   name in one place, and remembers which fragments it has compared. The limit
   does so as well, so spreading one fragment many times costs little. A
@@ -568,6 +584,16 @@ exactly.
 `maxFields` still limits the result, where repeated selections are merged. The
 router can also find that an operation is at or beyond `maxFields` before it
 validates the document; the refusal is the same as after validation.
+
+The router also refuses an operation that selects a field with `@requires` on an
+entity type whose subgraphs declare different keys, such as `@key(fields: "id")`
+in one and `@key(fields: "sku")` in another. The same applies to a field that
+requires such a field. The pinned Hive version cannot plan these reliably. The
+message is "GraphQL operation selects a field with @requires on a type with
+different keys", with the code `OPERATION_LIMIT_EXCEEDED`. Use one key for the
+type in every subgraph, or resolve the field without `@requires`. Fields
+with `@requires` on a type with one key, and the other fields of the type, are not
+affected.
 
 An operation beyond a limit is refused with 400 `OPERATION_LIMIT_EXCEEDED`. A
 fragment that spreads itself, directly or through other fragments, is refused

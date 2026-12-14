@@ -13,10 +13,12 @@ pub(super) use attachment_artifacts::{
 };
 pub(super) use attachments::{attachment_cleanup_pending, attachment_ready_for_metadata_delete};
 pub(crate) use attachments::{attachment_retention_cleanup_pending, validate_attachment};
+#[cfg(all(test, feature = "sqlite"))]
+pub(super) use execution::tool_call_result_required;
 pub(super) use execution::{
-    approval_state_is_terminal, run_state_is_retention_closed, tool_approval_states_match,
-    tool_call_result_required, tool_call_state_is_terminal, validate_approval, validate_tool_call,
-    validate_tool_step,
+    approval_state_is_terminal, run_owner_matches_session, run_state_is_retention_closed,
+    tool_approval_states_match, tool_call_result_shape_valid, tool_call_state_is_terminal,
+    validate_approval, validate_tool_call, validate_tool_step,
 };
 pub(crate) use policy::{session_scope, valid_policy};
 pub(crate) use session::validate_session;

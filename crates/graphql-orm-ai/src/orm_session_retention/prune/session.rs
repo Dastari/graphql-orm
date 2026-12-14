@@ -20,6 +20,7 @@ impl OrmAiSessionRetentionService {
         &self,
         candidate: AiSessionRecord,
         now: i64,
+        filtering_excluded: bool,
     ) -> Result<SessionPruneOutcome, AiError> {
         let limits = PruneLimits::from_service(&self.database, &self.limits)?;
         let result = self
@@ -58,6 +59,7 @@ impl OrmAiSessionRetentionService {
                         &limits,
                         now,
                         tool_payload_retention_mode,
+                        filtering_excluded,
                     )
                     .await?;
 
@@ -119,8 +121,14 @@ impl OrmAiSessionRetentionService {
                         && messages.messages_purged == 0
                         && messages.messages_blocked == 0
                     {
-                        clear_deleting_run_checkpoint_references(tx, &target.session, &limits, now)
-                            .await?
+                        clear_deleting_run_checkpoint_references(
+                            tx,
+                            &target.session,
+                            &limits,
+                            now,
+                            filtering_excluded,
+                        )
+                        .await?
                     } else {
                         RunCheckpointClearOutcome::default()
                     };

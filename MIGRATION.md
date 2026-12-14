@@ -29,7 +29,10 @@ Every router deployment should also check its HTTP clients, proxies, alerts and
 subgraph timeouts: the router refuses some malformed requests and invalid input
 that it accepted before, and some error codes and paths changed. Test your
 largest operations as well: a new limit on planning cost can refuse operations
-that nest selections on interfaces or unions several levels deep. The
+that nest selections on interfaces or unions several levels deep, and mutations
+with many root fields that each need several subgraph requests. A field with
+`@requires` on an entity type whose subgraphs declare different keys can no longer
+be selected; if you need one, change the keys first or stay on 0.37.5. The
 [router migration guide](crates/graphql-orm-router/MIGRATION.md#0375-to-0380-hive-router-0327-and-ntex-4-1496)
 lists each change.
 

@@ -6,7 +6,9 @@ use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, MutationContext};
 use uuid::Uuid;
 
 use super::super::support::{RETENTION_BATCH_SIZE, bounded_retention_rows};
-use super::super::validation::{proposal_state_is_terminal, run_state_is_retention_closed};
+use super::super::validation::{
+    proposal_state_is_terminal, run_owner_matches_session, run_state_is_retention_closed,
+};
 use super::context::PruneLimits;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persistence::{
@@ -31,6 +33,7 @@ pub(super) async fn clear_deleting_run_checkpoint_references(
     session: &AiSessionRecord,
     limits: &PruneLimits,
     now: i64,
+    filtering_excluded: bool,
 ) -> Result<RunCheckpointClearOutcome, OrmPublicError> {
     let mut outcome = RunCheckpointClearOutcome::default();
     let remaining_events = tx
@@ -151,6 +154,13 @@ pub(super) async fn clear_deleting_run_checkpoint_references(
             maximum_runs,
             limits.retention_query_page_size
         );
+        if runs
+            .rows
+            .iter()
+            .any(|run| !run_owner_matches_session(run, session))
+        {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        }
         let runs_are_bounded = !runs.overflowed;
         let runs_are_terminal = runs.rows.iter().all(|run| {
             run.id != Uuid::nil()
@@ -192,17 +202,20 @@ pub(super) async fn clear_deleting_run_checkpoint_references(
                 let Some(checkpoint_id) = run.latest_checkpoint_id else {
                     continue;
                 };
-                let Some(checkpoint) = checkpoints_by_id.get(&checkpoint_id) else {
-                    return Err(OrmPublicError::new(OrmErrorCode::InternalError));
-                };
-                if checkpoint.id != checkpoint_id
-                    || checkpoint.run_id != run.id
-                    || checkpoint.attempt_id.is_nil()
-                    || checkpoint.lease_generation != run.lease_generation
-                    || checkpoint.checkpoint_kind.trim().is_empty()
-                    || checkpoint.checkpoint_kind.len() > 128
-                    || checkpoint.checkpoint_hash.trim().is_empty()
-                    || checkpoint.checkpoint_hash.len() > 512
+                if let Some(checkpoint) = checkpoints_by_id.get(&checkpoint_id) {
+                    if checkpoint.id != checkpoint_id
+                        || checkpoint.run_id != run.id
+                        || checkpoint.attempt_id.is_nil()
+                        || checkpoint.lease_generation != run.lease_generation
+                        || checkpoint.checkpoint_kind.trim().is_empty()
+                        || checkpoint.checkpoint_kind.len() > 128
+                        || checkpoint.checkpoint_hash.trim().is_empty()
+                        || checkpoint.checkpoint_hash.len() > 512
+                    {
+                        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                    }
+                } else if !(filtering_excluded
+                    && matches!(run.state.as_str(), "recovery_required" | "cancelled"))
                 {
                     return Err(OrmPublicError::new(OrmErrorCode::InternalError));
                 }

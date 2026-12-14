@@ -13,8 +13,8 @@ supersedes: []
 ## Unreleased - 0.38.0
 
 - **Action needed for hosts that run the router on their own ntex runtime, for
-  very large operations, and for non-conforming clients (#1496).** Moves the
-  pinned federation engine from `hive-router` 0.2.19 to 0.3.27, which moves the
+  very large operations, for graphs with `@requires` on types with different
+  keys, and for non-conforming clients (#1496).** Moves the pinned federation engine from `hive-router` 0.2.19 to 0.3.27, which moves the
   listeners from ntex 3 to ntex 4. Rust signatures, configuration and existing
   defaults are unchanged.
   - **Embedding hosts:** a program that awaits `RouterConfig::prepare` or
@@ -64,8 +64,15 @@ supersedes: []
     of the same selections on interfaces or unions with
     `OPERATION_LIMIT_EXCEEDED`, before authorization and planning. It is 50
     million steps by default and follows a `maxFields` above 500, by 100,000 for
-    each field, up to 250 million. It applies to default settings too, so test
-    your largest operations.
+    each field, up to 150 million. It applies to default settings too, so test
+    your largest operations. Three fixed limits are new as well: one field can be
+    merged 1,000 times in one place, a mutation can have about 17 root fields
+    that each need two subgraph requests at the same time, and the object types
+    of nested interface and union fragments are limited.
+  - **`@requires` with different keys:** an operation that selects a field with
+    `@requires` on an entity type whose subgraphs declare different keys is
+    refused with `OPERATION_LIMIT_EXCEEDED`, because Hive 0.3.27 cannot plan
+    these reliably.
   - **Cached operations:** the estimate behind the 512 MiB budget includes what
     Hive 0.3 prepares for each subgraph request.
   - **Composition:** the composed graph now names the subgraphs of each union,

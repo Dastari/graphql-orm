@@ -10,6 +10,77 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.412.0
+
+No schema, GraphQL or Rust API change. Deleted sessions with stuck tool rows
+from earlier versions are now repaired automatically by session retention on
+SQLite and PostgreSQL; the
+[migration guide](MIGRATION.md#04112-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+includes an optional idempotent repair for pre-existing stuck rows on active or
+archived sessions and on SQL Server.
+
+- **Fixed (#1529): closed runs no longer leave tool calls open, unblocking
+  deleted-session purge after crashes and invalid approval waits.** Lease
+  recovery (`lease_expired_after_start`, `lease_recovery_state_invalid`),
+  approval-wait reconciliation (`approval_wait_linkage_invalid`), unclaimable-run
+  quarantine, non-completed run completion (`OrmAiRunService::finish`), and
+  restore closure (`reconcile_restore`) now close any still-open tool call
+  (`executing`, `source_retained`, `waiting_approval`, `waiting_subscription`)
+  and its matching step as `recovery_required` in the same transaction.
+  Interrupted calls are recorded as unknown — never as completed or not executed
+  — while preserving their approval, provenance, and retained output for
+  operator review. When row filtering cannot be excluded, lease recovery skips a
+  run whose step row is missing and stamps its progress so healthy runs behind
+  it are not starved; restore closure and active worker completion still close
+  the run and call while auditing the skipped step (`ai.runtime_recovery.restore_tool_step_missing`,
+  `ai.run.finish.tool_step_missing`; other damaged-run cases that still stop a
+  restore are listed in the migration and recovery guides). Session retention
+  now accepts `recovery_required`, `cancelled`, and `failed` calls (including
+  deleting sessions with a `failed` subscription wait) with retained output or
+  terminal approvals, skips proven-absent steps, approvals, or checkpoints when
+  purging a deleting session, and handles proven-absent or reappearing steps
+  and leftover `prepared` native approval candidates during active raw-payload
+  retention.
+- **Fixed (#1530): owner run cancellation closes a run and every readable
+  linked row even when a linked row is missing or hidden.**
+  `OrmAiRunCancellationService::request_cancellation` no longer fails when an
+  approval, step, tool call, prepared native approval candidate, latest
+  checkpoint, or attempt row cannot be read (budget reservations are not read by
+  cancellation and remain handled by existing budget settlement). It still
+  closes every linked row it can read (including steps, approvals, and
+  `approval_prepared` calls whose linked row is missing, while still refusing to
+  cancel a run that already produced assistant output), durably audits each
+  missing row as `ai.run.cancel.linked_row_missing`, and logs a redacted `WARN`
+  after commit. When a tool call is missing or when row filtering cannot be
+  excluded for a started run (including when a policy hides both the call and
+  its step, or on SQL Server), cancellation records
+  `error_code = "owner_cancelled_effect_uncertain"` on the run so retry refuses
+  fail-closed without querying the audit table (started runs cancelled by the
+  owner can no longer be retried on SQL Server; unstarted queued runs remain
+  retryable and visible `application_tool` steps without a call also keep retry
+  refused). If a hidden row later becomes visible, the closed run still refuses
+  approval decisions, approved-handoff claims, and approval consumption, and
+  session retention closes leftover open calls, steps, prepared native approval
+  candidates, and approvals of closed non-completed runs once visible while
+  continuing to refuse without mutating rows while any linked row remains
+  hidden.
+- **Fixed (#1531): waits of a deleting session close even when
+  `run.principal_reference` cannot be decoded.** Approval-wait reconciliation,
+  expired OpenAI background closure, subscription-wait closure, and terminal
+  run events now close a run whose session is `deleting` (`deleted_at` set)
+  without decoding `principal_reference` or resolving a principal, while
+  granting, consuming, executing, and sending nothing. Active and archived
+  sessions keep their existing behavior and stay open.
+- **Fixed (#1532): owner-mismatched sessions remain refused automatically,
+  name the affected `session_id` in retention warnings, and document operator
+  detection and settlement.** Retention refuses to prune runs whose readable
+  `principal_reference` disagrees with the session owner or tenant, logs a
+  `WARN` event with `session_id` (without content, principal data, or tokens),
+  and continues with healthy sessions on the page. Added `EXISTS`-based SQLite
+  and PostgreSQL detection queries (including tenant mismatches) and an
+  idempotent settlement procedure for drifted session rows to the
+  [recovery guide](docs/recovery-and-restore.md#sessions-whose-owner-differs-from-a-run).
+
 ## Unreleased - 0.411.2
 
 No schema, GraphQL or Rust API change (`AI_SCHEMA_MODULE_VERSION` remains

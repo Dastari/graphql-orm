@@ -14,8 +14,9 @@ supersedes: []
 
 **Action needed** if your program awaits `RouterConfig::prepare` or
 `PreparedRouter::run*` on its own ntex runtime, if your clients send very large
-operations on interfaces or unions, or if you run clients, proxies or alerts
-described below; otherwise **No action**. Refresh the consumer lockfile
+operations on interfaces or unions or mutations with many root fields, if a
+subgraph uses `@requires` on an entity type with different keys, or if you run
+clients, proxies or alerts described below; otherwise **No action**. Refresh the consumer lockfile
 with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
 
 1. **Move your own `ntex` dependency to 4.** A prepared router runs on the ntex
@@ -84,18 +85,36 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    fragments".
    - **What counts:** the number of copies of the same field, squared, times the
      object types and the variable `@skip` and `@include` conditions around them.
-     A condition counts about ten times as much as an object type.
+     A condition counts about ten times as much as an object type. Conditional
+     fragments inside each other also count for everything in them.
    - **Default:** 50 million steps, for a `requestLimits.maxFields` up to 500.
    - **To raise it:** raise `maxFields`. Each field above 500 allows 100,000
-     steps more, up to 250 million at 2,500. The limit has no setting of its
+     steps more, up to 150 million at 1,500. The limit has no setting of its
      own, and a lower `maxFields` does not lower it.
    - **To stay below it:** nest fewer levels on interfaces, name the object types
      you need, or put one condition on a field instead of on each level.
 
+   **Mutations** have a limit of their own. Hive 0.3 plans every way through the
+   subgraph requests of the root fields, which run one after another. A mutation
+   can have about 17 root fields that each need two further requests at the same
+   time, or 11 that need three. Root fields that need at most one hardly count.
+   Split a larger mutation; `maxFields` does not raise this limit. The message is
+   "GraphQL mutation has too many root fields that need several subgraph
+   requests".
+
    See [request and WebSocket limits](docs/configuration.md#request-and-websocket-limits).
    Selecting `__typename` at the top of a query or mutation no longer counts
    towards `maxFields`.
-9. **Expect a new fingerprint if your graph has unions.** The composed graph now
+9. **Look for `@requires` on entity types with different keys.** If one subgraph
+   declares `@key(fields: "id")` for a type and another one
+   `@key(fields: "sku")`, also in addition to `id`, an operation that selects a
+   `@requires` field of that type is now refused with 400
+   `OPERATION_LIMIT_EXCEEDED` and the message "GraphQL operation selects a field
+   with @requires on a type with different keys". Hive 0.3.27 cannot plan these
+   reliably. Declare the same single key in every subgraph, or resolve the field
+   without `@requires`. If you can do neither, stay on 0.37.5. Types with one key
+   and the other fields of the type are not affected.
+10. **Expect a new fingerprint if your graph has unions.** The composed graph now
    names the subgraphs of each union, which Hive 0.3 needs to plan fields that
    return one.
 

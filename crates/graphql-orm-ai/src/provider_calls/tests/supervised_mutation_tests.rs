@@ -762,7 +762,12 @@ async fn ambiguous_supervised_resolver_execution_is_never_replayed() {
         .await
         .expect("tool lookup should succeed")
         .expect("tool should remain auditable");
-    assert_eq!(call.state, "executing");
+    assert_eq!(call.state, "recovery_required");
+    assert_eq!(
+        call.authorization_code.as_deref(),
+        Some("consequential_tool_uncertain")
+    );
+    assert!(call.completed_at.is_some());
     assert!(call.protected_result.is_none());
     assert!(matches!(
         service

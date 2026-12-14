@@ -4,7 +4,7 @@ use graphql_orm::graphql::orm::MutationContext;
 use uuid::Uuid;
 
 use super::super::support::bounded_retention_rows;
-use super::super::validation::run_state_is_retention_closed;
+use super::super::validation::{run_owner_matches_session, run_state_is_retention_closed};
 use super::context::FinalizeLimits;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persistence::{
@@ -77,9 +77,10 @@ pub(super) async fn verify_messages_purged(
 
 pub(super) async fn verify_runs_closed(
     tx: &mut MutationContext<'_, AiOrmBackend>,
-    session_id: Uuid,
+    session: &AiSessionRecord,
     limits: &FinalizeLimits,
 ) -> Result<bool, OrmPublicError> {
+    let session_id = session.id;
     let maximum_runs = usize::try_from(limits.run_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
     let runs = bounded_retention_rows!(
@@ -95,6 +96,13 @@ pub(super) async fn verify_runs_closed(
         maximum_runs,
         limits.retention_query_page_size
     );
+    if runs
+        .rows
+        .iter()
+        .any(|run| !run_owner_matches_session(run, session))
+    {
+        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
     if runs.overflowed
         || runs.rows.iter().any(|run| {
             run.id.is_nil()
