@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate router notice reviews and package reviewed notices/sources for release."""
+"""Validate, refresh, and package reviewed router notices/sources for release."""
 import argparse
 import hashlib
 import json
@@ -27,6 +27,11 @@ def component_digest(components):
     if len(pairs) != len(set(pairs)):
         raise ValueError('duplicate SBOM package identity')
     return sha256(json.dumps(pairs, separators=(',', ':')).encode())
+
+
+def dependencies_digest(root_record, package_records):
+    payload = {'root': root_record, 'packages': package_records}
+    return sha256(json.dumps(payload, separators=(',', ':'), sort_keys=True).encode())
 
 
 def notice_file(path):
@@ -62,6 +67,21 @@ def collect_local_notices(folder, license_file=None):
             raise ValueError(f'missing declared notice file: {f}')
         validated.append(f)
     return validated
+
+
+def collect_build_scripts(folder, targets):
+    scripts = []
+    for target in targets or []:
+        if 'custom-build' not in (target.get('kind') or []):
+            continue
+        src_path = Path(target['src_path'])
+        resolved = src_path.resolve()
+        if src_path.is_symlink() or not resolved.is_relative_to(folder):
+            raise ValueError(f'build script escapes package source: {src_path}')
+        if not resolved.is_file():
+            raise ValueError(f'missing declared build script: {src_path}')
+        scripts.append([str(resolved.relative_to(folder)), sha256(resolved.read_bytes())])
+    return sorted(scripts)
 
 
 def load_router_metadata(root, target, features):
@@ -116,6 +136,9 @@ def resolve_router_graph(root, metadata, lock, review):
         raise ValueError(f"missing license declaration: {(root_pkg['name'], root_pkg['version'])}")
     if (root_pkg['name'], root_pkg['version'], None) not in lock_by_nvs:
         raise ValueError(f"router package missing from Cargo.lock: {(root_pkg['name'], root_pkg['version'])}")
+
+    root_local_notices = collect_local_notices(root_folder, root_pkg.get('license_file'))
+    root_build_scripts = collect_build_scripts(root_folder, root_pkg.get('targets'))
 
     root_id = root_pkg['id']
     if root_id not in nodes_by_id:
@@ -194,21 +217,28 @@ def resolve_router_graph(root, metadata, lock, review):
             ]
         records.append(record)
 
-    payload = {
-        'root': {
-            'name': root_pkg['name'],
-            'source': None,
-            'license': root_pkg['license'],
-            'licenseFile': root_pkg.get('license_file'),
-            'workspaceLicenseSha256': workspace_license_sha,
-        },
-        'packages': records,
+    root_record = {
+        'name': root_pkg['name'],
+        'source': None,
+        'license': root_pkg['license'],
+        'licenseFile': root_pkg.get('license_file'),
+        'workspaceLicenseSha256': workspace_license_sha,
+        'links': root_pkg.get('links'),
+        'hasBuildScript': bool(root_build_scripts),
+        'buildScripts': root_build_scripts,
+        'localNotices': [
+            [str(f.relative_to(root_folder)), sha256(f.read_bytes())] for f in root_local_notices
+        ],
     }
-    dependencies_sha = sha256(json.dumps(payload, separators=(',', ':'), sort_keys=True).encode())
+    dependencies_sha = dependencies_digest(root_record, records)
     components = [{'name': name, 'version': version} for name, version in sorted(resolved_packages)]
     components_sha = component_digest(components)
     return {
         'rootPackage': root_pkg,
+        'rootFolder': root_folder,
+        'rootLocalNotices': root_local_notices,
+        'rootRecord': root_record,
+        'packageRecords': records,
         'packages': resolved_packages,
         'lockEntries': lock_entries,
         'localNotices': local_notices,
@@ -224,18 +254,136 @@ def compute_review_digests(root, metadata, review):
     return graph['dependenciesSha256'], graph['componentsSha256']
 
 
+def build_review_record(root, metadata, base_review):
+    lock_bytes = (root / 'Cargo.lock').read_bytes()
+    lock = tomllib.loads(lock_bytes.decode())
+    normalized = {
+        'formatVersion': REVIEWED_FORMAT_VERSION,
+        'target': base_review['target'],
+        'features': base_review['features'],
+        'supplements': base_review['supplements'],
+        'sourceOnlyNoticePackages': base_review['sourceOnlyNoticePackages'],
+    }
+    graph = resolve_router_graph(root, metadata, lock, normalized)
+    return {
+        'formatVersion': REVIEWED_FORMAT_VERSION,
+        'routerDependenciesSha256': graph['dependenciesSha256'],
+        'componentsSha256': graph['componentsSha256'],
+        'target': normalized['target'],
+        'features': normalized['features'],
+        'resolvedRoot': graph['rootRecord'],
+        'resolvedPackages': graph['packageRecords'],
+        'supplements': normalized['supplements'],
+        'sourceOnlyNoticePackages': normalized['sourceOnlyNoticePackages'],
+    }
+
+
+def format_review_json(review):
+    def indent_block(obj, level=1):
+        rendered = json.dumps(obj, indent=2)
+        prefix = '  ' * level
+        return '\n'.join(prefix + line if i > 0 else line for i, line in enumerate(rendered.splitlines()))
+
+    lines = [
+        '{',
+        f'  "formatVersion": {json.dumps(review["formatVersion"])},',
+        f'  "routerDependenciesSha256": {json.dumps(review["routerDependenciesSha256"])},',
+        f'  "componentsSha256": {json.dumps(review["componentsSha256"])},',
+        f'  "target": {json.dumps(review["target"])},',
+        f'  "features": {indent_block(review["features"])},',
+        f'  "resolvedRoot": {indent_block(review["resolvedRoot"])},',
+    ]
+    packages = review['resolvedPackages']
+    if not packages:
+        lines.append('  "resolvedPackages": [],')
+    else:
+        lines.append('  "resolvedPackages": [')
+        for index, record in enumerate(packages):
+            comma = ',' if index + 1 < len(packages) else ''
+            lines.append('    ' + json.dumps(record, separators=(', ', ': '), sort_keys=True) + comma)
+        lines.append('  ],')
+    lines.append(f'  "supplements": {indent_block(review["supplements"])},')
+    lines.append(f'  "sourceOnlyNoticePackages": {indent_block(review["sourceOnlyNoticePackages"])}')
+    lines.append('}')
+    return '\n'.join(lines) + '\n'
+
+
+def format_review_diff(recorded_root, recorded_packages, current_root, current_packages):
+    lines = []
+    for field in sorted(set(recorded_root) | set(current_root)):
+        old_val = recorded_root.get(field)
+        new_val = current_root.get(field)
+        if old_val != new_val:
+            lines.append(f'  root {field}: {old_val!r} -> {new_val!r}')
+    old_by_key = {(p['name'], p['version']): p for p in recorded_packages}
+    new_by_key = {(p['name'], p['version']): p for p in current_packages}
+    for key in sorted(set(new_by_key) - set(old_by_key)):
+        pkg = new_by_key[key]
+        lines.append(f"  + {key[0]} {key[1]} ({pkg.get('license')})")
+    for key in sorted(set(old_by_key) - set(new_by_key)):
+        pkg = old_by_key[key]
+        lines.append(f"  - {key[0]} {key[1]} ({pkg.get('license')})")
+    for key in sorted(set(old_by_key) & set(new_by_key)):
+        old_pkg = old_by_key[key]
+        new_pkg = new_by_key[key]
+        diffs = []
+        for field in sorted(set(old_pkg) | set(new_pkg)):
+            if old_pkg.get(field) != new_pkg.get(field):
+                diffs.append(f'{field} {old_pkg.get(field)!r} -> {new_pkg.get(field)!r}')
+        if diffs:
+            lines.append(f"  ~ {key[0]} {key[1]}: {', '.join(diffs)}")
+    return lines
+
+
 def validate_review(root, metadata, review, sbom=None):
     lock_bytes = (root / 'Cargo.lock').read_bytes()
     lock = tomllib.loads(lock_bytes.decode())
     graph = resolve_router_graph(root, metadata, lock, review)
-    if graph['dependenciesSha256'] != review.get('routerDependenciesSha256'):
-        raise ValueError('router notice review does not cover this resolved dependency set')
-    if graph['componentsSha256'] != review.get('componentsSha256'):
-        raise ValueError('router notice review does not cover this component set')
+
+    recorded_root = review.get('resolvedRoot')
+    recorded_packages = review.get('resolvedPackages')
+    if not isinstance(recorded_root, dict) or not isinstance(recorded_packages, list):
+        raise ValueError('router notice review is missing recorded resolvedRoot/resolvedPackages snapshot')
+    if (dependencies_digest(recorded_root, recorded_packages) != review.get('routerDependenciesSha256')
+            or component_digest(recorded_packages) != review.get('componentsSha256')):
+        raise ValueError('recorded review snapshot does not match recorded digests')
+
+    deps_match = graph['dependenciesSha256'] == review.get('routerDependenciesSha256')
+    comps_match = graph['componentsSha256'] == review.get('componentsSha256')
+    if not deps_match or not comps_match:
+        header = (
+            'router notice review does not cover this resolved dependency set'
+            if not deps_match
+            else 'router notice review does not cover this component set'
+        )
+        diff_lines = format_review_diff(
+            recorded_root, recorded_packages, graph['rootRecord'], graph['packageRecords']
+        )
+        details = [
+            header,
+            f"  recorded routerDependenciesSha256: {review.get('routerDependenciesSha256')}",
+            f"  current  routerDependenciesSha256: {graph['dependenciesSha256']}",
+            f"  recorded componentsSha256:         {review.get('componentsSha256')}",
+            f"  current  componentsSha256:         {graph['componentsSha256']}",
+            *diff_lines,
+            '  Refresh after reviewing changes: python3 scripts/generate-router-notices.py --refresh',
+        ]
+        raise ValueError('\n'.join(details))
+
+    if graph['rootLocalNotices']:
+        rel = [str(f.relative_to(graph['rootFolder'])) for f in graph['rootLocalNotices']]
+        raise ValueError(
+            f'root router crate contains unreviewed local notice files (not packaged by this format): {rel}'
+        )
+
     if sbom is not None:
         sbom_digest = component_digest(sbom['components'])
         if sbom_digest != graph['componentsSha256'] or sbom_digest != review['componentsSha256']:
-            raise ValueError('router notice review does not cover this SBOM component set')
+            raise ValueError(
+                'router notice review does not cover this SBOM component set\n'
+                f"  recorded componentsSha256: {review['componentsSha256']}\n"
+                f"  sbom     componentsSha256: {sbom_digest}"
+            )
 
     resolved_packages = graph['packages']
     supplements_list = review.get('supplements')
@@ -276,6 +424,8 @@ def validate_review(root, metadata, review, sbom=None):
         pkg = resolved_packages[key]
         package_name(*key)
         has_notice = bool(graph['localNotices'][key]) or pkg.get('source') is None or key in supplements
+        if key in source_only and has_notice:
+            raise ValueError(f'stale source-only notice review entry (package ships notices): {key}')
         if not has_notice and key not in source_only:
             raise ValueError(f'unreviewed package without notice files: {key}')
         if 'MPL-2.0' in pkg['license'] or key in source_only:
@@ -402,7 +552,9 @@ def collect_rust_notices(sysroot, output, version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--check', action='store_true', help='verify the router notice review without packaging files')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='verify the router notice review without packaging files')
+    mode.add_argument('--refresh', action='store_true', help='refresh the router notice review record after validating notices and dispositions')
     parser.add_argument('--metadata', type=Path)
     parser.add_argument('--sbom', type=Path)
     parser.add_argument('--output', type=Path)
@@ -426,6 +578,33 @@ def main():
             f"Verified router notice review for {len(validated['packages'])} router dependency components "
             f"(target={review['target']}, features={','.join(review['features'])})"
         )
+        return
+
+    if args.refresh:
+        if review.get('target') != REVIEWED_TARGET or review.get('features') != REVIEWED_FEATURES:
+            raise ValueError('unreviewed router artifact profile')
+        metadata = (
+            json.loads(args.metadata.read_text())
+            if args.metadata
+            else load_router_metadata(args.root, review['target'], review['features'])
+        )
+        sbom = json.loads(args.sbom.read_text()) if args.sbom else None
+        updated = build_review_record(args.root, metadata, review)
+        validate_review(args.root, metadata, updated, sbom=sbom)
+        diff_lines = (
+            format_review_diff(
+                review['resolvedRoot'], review['resolvedPackages'],
+                updated['resolvedRoot'], updated['resolvedPackages'],
+            )
+            if isinstance(review.get('resolvedRoot'), dict) and isinstance(review.get('resolvedPackages'), list)
+            else ['  (initial resolvedRoot/resolvedPackages snapshot recorded)']
+        )
+        review_path.write_text(format_review_json(updated))
+        print(f"Refreshed {review_path} for {len(updated['resolvedPackages'])} router dependency components")
+        print(f"  routerDependenciesSha256: {review.get('routerDependenciesSha256')} -> {updated['routerDependenciesSha256']}")
+        print(f"  componentsSha256:         {review.get('componentsSha256')} -> {updated['componentsSha256']}")
+        for line in diff_lines:
+            print(line)
         return
 
     missing = [
