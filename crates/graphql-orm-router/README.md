@@ -10,6 +10,17 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.38.0 moves to Hive Router 0.3.27 and ntex 4 (#1496; **Action needed**
+for hosts that run the router on their own ntex runtime, very large operations,
+`@requires` on types with different keys, and non-conforming clients). See
+[MIGRATION.md](MIGRATION.md#0376-to-0380-hive-router-0327-and-ntex-4-1496).
+
+Version 0.37.6 loads the role-scope catalogue at start, so users whose
+permissions come only from authorization roles are served from the first request.
+If the catalogue is unavailable, the router still starts and retries in the
+background (#1573; **No action**). See
+[MIGRATION.md](MIGRATION.md#0375-to-0376-load-the-role-scope-catalogue-at-start-1573).
+
 Version 0.37.5 moves repeated inline manifest dependencies to workspace
 inheritance with identical resolved dependencies and equivalent packaged
 requirements (#1539; **No action**).

@@ -1,7 +1,7 @@
 use super::super::query::{ChangeAction, DatabaseFilter, Entity, EntityQuery, FromSqlRow};
 use super::RetentionContext;
 use super::helpers::entity_state_for_entity;
-use super::mutation_context::{MutationContext, WriteTransaction};
+use super::mutation_context::{MutationContext, PostCommit, WriteTransaction};
 use super::mutation_ops::{MutationContextInsert, RetentionPurge};
 use super::mutation_query::MutationQuery;
 use super::mutation_types::{
@@ -29,7 +29,7 @@ where
         }
     }
 
-    pub(crate) async fn commit_and_emit(mut self) -> crate::Result<()> {
+    pub(crate) async fn commit_only(mut self) -> crate::Result<PostCommit<B>> {
         if self.poisoned {
             // Explicitly clear the retention context and roll back the
             // transaction before returning, without masking the poisoned error.
@@ -44,7 +44,15 @@ where
             let _ = self.mutation.rollback().await;
             return Err(error);
         }
-        self.mutation.commit_and_emit().await
+        self.mutation.commit_only().await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn commit_and_emit(self) -> crate::Result<()> {
+        let db = self.mutation.db.clone();
+        let post = self.commit_only().await?;
+        MutationContext::<B>::run_post_commit(&db, post).await;
+        Ok(())
     }
 
     pub(crate) async fn rollback(mut self) -> crate::Result<()> {

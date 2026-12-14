@@ -78,7 +78,24 @@ supersedes: []
   - **Composition:** the composed graph now names the subgraphs of each union,
     as Hive 0.3 requires to plan fields that return one. The fingerprint of a
     graph with unions changes.
-  [Migration](MIGRATION.md#0375-to-0380-hive-router-0327-and-ntex-4-1496)
+  [Migration](MIGRATION.md#0376-to-0380-hive-router-0327-and-ntex-4-1496)
+
+## Unreleased - 0.37.6
+
+- **No action (#1573).** Loads the role-scope catalogue at start, so users whose
+  permissions come only from authorization roles are no longer refused with 503
+  after a restart. Applies to `auth-agql` builds with `roleScopeCatalogue`. No
+  API or configuration change.
+  - Startup makes one catalogue request after the signing keys have loaded,
+    bounded by `requestTimeoutMs`, before the listener opens.
+  - If that load fails, the router still starts and retries in the background
+    with the configured backoff, without waiting for a request that needs it.
+    Until a load succeeds, role users are refused and users with direct scopes
+    are served, as before.
+  - The router logs a warning when it starts without a catalogue, and `--check`
+    prints the reason to standard error.
+  - `/readiness` does not depend on the catalogue.
+  [Migration](MIGRATION.md#0375-to-0376-load-the-role-scope-catalogue-at-start-1573)
 
 ## Unreleased - 0.37.5
 

@@ -517,6 +517,24 @@ impl PreparedRouter {
         if let Some(warning) = crate::byte_route::public_route_warning(&self.config.byte_routes) {
             tracing::warn!("{warning}");
         }
+        // The first load ran during preparation, before logging was set up.
+        for (provider, authentication) in [
+            ("public", self.config.authentication.as_ref()),
+            (
+                "administrative",
+                self.config
+                    .admin
+                    .as_ref()
+                    .and_then(|admin| admin.authentication.as_ref()),
+            ),
+        ] {
+            if authentication.is_some_and(|provider| provider.authority_generation() == Some(0)) {
+                tracing::warn!(
+                    provider,
+                    "starting without a role-scope catalogue; refusing credentials with authorization roles until it loads"
+                );
+            }
+        }
         let mut background_tasks = background_tasks::BackgroundTasksManager::new();
         let configured = {
             let _pending = PendingPluginRuntime::register(runtime_id, runtime);

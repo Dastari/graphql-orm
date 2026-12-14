@@ -80,7 +80,10 @@ impl OrmAiSessionRetentionService {
                 }
             }
         } else {
-            match self.purge_expired_run_checkpoints(session_id, now).await? {
+            match self
+                .purge_expired_run_checkpoints(session_id, now, filtering_excluded)
+                .await?
+            {
                 RawCheckpointPurgeOutcome::Deleted(deleted) => {
                     session_changed = true;
                     report.expired_run_checkpoints_deleted =

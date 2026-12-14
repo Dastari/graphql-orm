@@ -1371,3 +1371,1059 @@ async fn porter_with_remove_diacritics_stems_and_folds_accents() {
         assert_eq!(harness.ids(&found), expected, "{query}");
     }
 }
+
+#[cfg(feature = "sqlite")]
+mod sqlite_search_locking {
+    use super::*;
+    use sqlx::{
+        Connection as _,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    };
+    use std::future::Future;
+    use std::path::PathBuf;
+    use std::pin::Pin;
+    use std::str::FromStr;
+    use std::task::{Context, Poll};
+    use std::time::{Duration, Instant};
+
+    struct SqliteSearchFileDb {
+        path: PathBuf,
+        db: Database<SqliteBackend>,
+        holder_pool: sqlx::SqlitePool,
+        short_busy_pool: sqlx::SqlitePool,
+        zero_timeout_pool: sqlx::SqlitePool,
+        schema: Arc<ValidatedRuntimeSchema>,
+        environment: Arc<RuntimeMutationEnvironment>,
+    }
+
+    impl Drop for SqliteSearchFileDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(format!("{}-wal", self.path.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", self.path.display()));
+            let _ = std::fs::remove_file(format!("{}-journal", self.path.display()));
+        }
+    }
+
+    impl SqliteSearchFileDb {
+        async fn open(
+            label: &str,
+            max_connections: u32,
+            journal_mode: SqliteJournalMode,
+            cache_size: Option<&str>,
+        ) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "graphql-orm-search-lock-{label}-{}.sqlite3",
+                graphql_orm::uuid::Uuid::new_v4().simple()
+            ));
+            let url = format!("sqlite://{}?mode=rwc", path.display());
+            let mut base_options = SqliteConnectOptions::from_str(&url)
+                .unwrap()
+                .create_if_missing(true)
+                .journal_mode(journal_mode)
+                .foreign_keys(true)
+                .busy_timeout(Duration::from_secs(15));
+            if let Some(cache) = cache_size {
+                base_options = base_options.pragma("cache_size", cache.to_string());
+            }
+            let pool = SqlitePoolOptions::new()
+                .min_connections(1)
+                .max_connections(max_connections)
+                .connect_with(base_options.clone())
+                .await
+                .unwrap();
+            let holder_pool = SqlitePoolOptions::new()
+                .min_connections(1)
+                .max_connections(1)
+                .connect_with(base_options.clone())
+                .await
+                .unwrap();
+            let short_busy_pool = SqlitePoolOptions::new()
+                .min_connections(1)
+                .max_connections(1)
+                .connect_with(
+                    base_options
+                        .clone()
+                        .busy_timeout(Duration::from_millis(100)),
+                )
+                .await
+                .unwrap();
+            let zero_timeout_pool = SqlitePoolOptions::new()
+                .min_connections(1)
+                .max_connections(1)
+                .connect_with(base_options.busy_timeout(Duration::ZERO))
+                .await
+                .unwrap();
+
+            let db = Database::<SqliteBackend>::new(pool);
+            sqlx::query("CREATE TABLE lock_scratch (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
+                .execute(db.pool())
+                .await
+                .unwrap();
+            let schema = Arc::new(definition().validate().unwrap());
+            let target = schema
+                .physical_schema::<SqliteBackend>(Default::default())
+                .unwrap();
+            let ownership = ManagedTableSet::new(["search_records".into()]).unwrap();
+            let plan = db
+                .schema()
+                .plan_owned_migration(
+                    "init",
+                    "runtime search",
+                    &target,
+                    &ownership,
+                    PlanOptions::strict(),
+                )
+                .await
+                .unwrap();
+            db.schema()
+                .apply_runtime_migration(
+                    &plan,
+                    &schema,
+                    ApplyOptions::default(),
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+            let environment = Arc::new(
+                db.schema()
+                    .runtime_mutation_environment(schema.clone(), &target, &ownership)
+                    .await
+                    .unwrap(),
+            );
+            Self {
+                path,
+                db,
+                holder_pool,
+                short_busy_pool,
+                zero_timeout_pool,
+                schema,
+                environment,
+            }
+        }
+
+        fn records(&self) -> CollectionId {
+            CollectionId::new("records").unwrap()
+        }
+
+        async fn create(&self, id: i64, title: &str, body: &str, summary: &str) {
+            let collection = self.schema.resolve_collection(&self.records()).unwrap();
+            let f = |name: &str| self.schema.resolve_field(&collection, &fid(name)).unwrap();
+            let projection = self
+                .schema
+                .resolve_projection(&collection, &["id", "title", "body", "meta"].map(f))
+                .unwrap();
+            let request = self
+                .schema
+                .runtime_create_request(
+                    &collection,
+                    &[
+                        (f("id"), RuntimeValue::Integer(id)),
+                        (f("title"), RuntimeValue::String(title.into())),
+                        (f("body"), RuntimeValue::String(body.into())),
+                        (
+                            f("meta"),
+                            RuntimeValue::Json(serde_json::json!({"summary": summary})),
+                        ),
+                    ],
+                    Some(projection.clone()),
+                    Default::default(),
+                )
+                .unwrap();
+            let environment = self.environment.clone();
+            let authority = Allow(projection);
+            self.db
+                .transaction(TransactionMode::StateMachine, move |tx| {
+                    Box::pin(async move {
+                        tx.mutate_runtime(&environment, &request, &authority)
+                            .await
+                            .map_err(OrmPublicError::from)
+                    })
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    fn is_sqlite_busy(error: &sqlx::Error) -> bool {
+        error
+            .as_database_error()
+            .and_then(|db_err| db_err.code())
+            .is_some_and(|code| matches!(code.as_ref(), "5" | "261" | "517"))
+    }
+
+    async fn wait_for_pool_busy(pool: &sqlx::SqlitePool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while pool.num_idle() > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for task to acquire its pool connection"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    enum PollOutcome<T> {
+        Cancelled,
+        Finished(T),
+    }
+
+    struct CancelAfterPolls<F> {
+        future: Pin<Box<F>>,
+        remaining: usize,
+    }
+
+    impl<F: Future> Future for CancelAfterPolls<F> {
+        type Output = PollOutcome<F::Output>;
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            if self.remaining == 0 {
+                return Poll::Ready(PollOutcome::Cancelled);
+            }
+            self.remaining -= 1;
+            match self.future.as_mut().poll(cx) {
+                Poll::Ready(output) => Poll::Ready(PollOutcome::Finished(output)),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    async fn cancel_after_polls<F: Future>(polls: usize, future: F) -> PollOutcome<F::Output> {
+        CancelAfterPolls {
+            future: Box::pin(future),
+            remaining: polls,
+        }
+        .await
+    }
+
+    #[tokio::test]
+    async fn sqlite_reset_runtime_search_waits_for_concurrent_writer_lock() {
+        for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
+            let target = SqliteSearchFileDb::open("reset-lock", 1, mode, None).await;
+            target.create(1, "Alpha", "first body", "summary one").await;
+            target.create(2, "Beta", "second body", "summary two").await;
+
+            let mut holder = target
+                .holder_pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (1, 'holding')")
+                .execute(&mut *holder)
+                .await
+                .unwrap();
+
+            let db = target.db.clone();
+            let schema = target.schema.clone();
+            let records = target.records();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let mut reset_task = tokio::spawn(async move {
+                let _ = started_tx.send(());
+                db.schema().reset_runtime_search(&schema, &records).await
+            });
+
+            started_rx.await.unwrap();
+            wait_for_pool_busy(target.db.pool()).await;
+
+            // Exercise a real SQLite busy timeout on `short_busy_pool` (100ms << 15s
+            // busy_timeout) instead of a fixed sleep. On deferred BEGIN, reset reads metadata
+            // and fails immediately on DELETE with SQLITE_BUSY while the lock is held.
+            let finished_early = tokio::select! {
+                result = &mut reset_task => Some(result.unwrap()),
+                busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
+                    let err = busy.expect_err("holder must still own the SQLite write lock");
+                    assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
+                    None
+                }
+            };
+            if let Some(result) = finished_early {
+                let _ = holder.rollback().await;
+                panic!(
+                    "reset_runtime_search completed while another connection held the write lock ({mode:?}): {result:?}"
+                );
+            }
+
+            holder.commit().await.unwrap();
+            reset_task.await.unwrap().unwrap_or_else(|error| {
+                panic!("reset_runtime_search failed after writer committed ({mode:?}): {error}");
+            });
+            assert!(
+                !target
+                    .db
+                    .schema()
+                    .runtime_search_ready(&target.schema, &target.records())
+                    .await
+                    .unwrap(),
+                "reset_runtime_search should mark the index building ({mode:?})"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_backfill_runtime_search_waits_for_concurrent_writer_lock() {
+        for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
+            let target = SqliteSearchFileDb::open("backfill-lock", 1, mode, None).await;
+            target.create(1, "Alpha", "first body", "summary one").await;
+            target.create(2, "Beta", "second body", "summary two").await;
+            target
+                .db
+                .schema()
+                .reset_runtime_search(&target.schema, &target.records())
+                .await
+                .unwrap();
+
+            let mut holder = target
+                .holder_pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (1, 'holding')")
+                .execute(&mut *holder)
+                .await
+                .unwrap();
+
+            let db = target.db.clone();
+            let schema = target.schema.clone();
+            let records = target.records();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let mut backfill_task = tokio::spawn(async move {
+                let _ = started_tx.send(());
+                let mut options = RuntimeSearchBackfillOptions::default();
+                options.batch_size = 10;
+                db.schema()
+                    .backfill_runtime_search(&schema, &records, options)
+                    .await
+            });
+
+            started_rx.await.unwrap();
+            wait_for_pool_busy(target.db.pool()).await;
+
+            let finished_early = tokio::select! {
+                result = &mut backfill_task => Some(result.unwrap()),
+                busy = target.short_busy_pool.begin_with("BEGIN IMMEDIATE") => {
+                    let err = busy.expect_err("holder must still own the SQLite write lock");
+                    assert!(is_sqlite_busy(&err), "expected SQLITE_BUSY from probe, got {err}");
+                    None
+                }
+            };
+            if let Some(result) = finished_early {
+                let _ = holder.rollback().await;
+                panic!(
+                    "backfill_runtime_search completed while another connection held the write lock ({mode:?}): {result:?}"
+                );
+            }
+
+            holder.commit().await.unwrap();
+            let progress = backfill_task.await.unwrap().unwrap_or_else(|error| {
+                panic!("backfill_runtime_search failed after writer committed ({mode:?}): {error}");
+            });
+            assert!(progress.ready, "backfill should finish ready ({mode:?})");
+            assert_eq!(progress.processed, 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_failed_backfill_finishes_rollback_before_returning() {
+        let target = SqliteSearchFileDb::open(
+            "backfill-rollback",
+            4,
+            SqliteJournalMode::Delete,
+            Some("10"),
+        )
+        .await;
+        let payload = "x".repeat(1_200);
+        let mut tx = target.db.pool().begin().await.unwrap();
+        for id in 1..=400_i64 {
+            sqlx::query(
+                "INSERT INTO search_records (id, title, body, meta) VALUES (?1, ?2, ?3, ?4)",
+            )
+            .bind(id)
+            .bind(format!("title-{id:05}"))
+            .bind(format!("body-{id:05}-{payload}"))
+            .bind(r#"{"summary":"ok"}"#)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        target
+            .db
+            .schema()
+            .reset_runtime_search(&target.schema, &target.records())
+            .await
+            .unwrap();
+
+        // Fail after all 400 FTS rows have been written inside the batch transaction.
+        sqlx::query(
+            "CREATE TRIGGER fail_search_meta_update \
+             BEFORE UPDATE ON \"__graphql_orm_search_metadata\" \
+             BEGIN SELECT RAISE(ABORT, 'injected search metadata failure'); END;",
+        )
+        .execute(target.db.pool())
+        .await
+        .unwrap();
+
+        let mut probe = target.zero_timeout_pool.acquire().await.unwrap();
+        sqlx::query("SELECT 1").execute(&mut *probe).await.unwrap();
+
+        let mut fail_options = RuntimeSearchBackfillOptions::default();
+        fail_options.batch_size = 500;
+        fail_options.max_batches = Some(1);
+        let err = target
+            .db
+            .schema()
+            .backfill_runtime_search(&target.schema, &target.records(), fail_options)
+            .await
+            .expect_err("trigger must abort backfill metadata update");
+        assert!(
+            matches!(err, RuntimeMigrationError::Database(_)),
+            "unexpected error: {err:?}"
+        );
+
+        let probe_tx = probe
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap_or_else(|error| {
+                panic!("write lock was still held after failed backfill returned: {error}");
+            });
+        probe_tx.rollback().await.unwrap();
+
+        sqlx::query("DROP TRIGGER fail_search_meta_update")
+            .execute(target.db.pool())
+            .await
+            .unwrap();
+        let mut retry_options = RuntimeSearchBackfillOptions::default();
+        retry_options.batch_size = 500;
+        let progress = target
+            .db
+            .schema()
+            .backfill_runtime_search(&target.schema, &target.records(), retry_options)
+            .await
+            .unwrap();
+        assert!(progress.ready);
+        assert_eq!(progress.processed, 400);
+    }
+
+    #[tokio::test]
+    async fn sqlite_runtime_search_busy_database_fails_cleanly_and_keeps_connection() {
+        for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
+            let path = std::env::temp_dir().join(format!(
+                "graphql-orm-search-busy-{mode:?}-{}.sqlite3",
+                graphql_orm::uuid::Uuid::new_v4().simple()
+            ));
+            let url = format!("sqlite://{}?mode=rwc", path.display());
+            let base = SqliteConnectOptions::from_str(&url)
+                .unwrap()
+                .create_if_missing(true)
+                .journal_mode(mode)
+                .foreign_keys(true);
+            let pool = SqlitePoolOptions::new()
+                .min_connections(1)
+                .max_connections(1)
+                .connect_with(base.clone().busy_timeout(Duration::ZERO))
+                .await
+                .unwrap();
+            let holder_pool = SqlitePoolOptions::new()
+                .min_connections(1)
+                .max_connections(1)
+                .connect_with(base.busy_timeout(Duration::from_secs(15)))
+                .await
+                .unwrap();
+            let db = Database::<SqliteBackend>::new(pool);
+            sqlx::query("CREATE TABLE lock_scratch (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
+                .execute(db.pool())
+                .await
+                .unwrap();
+
+            let schema = Arc::new(definition().validate().unwrap());
+            let target = schema
+                .physical_schema::<SqliteBackend>(Default::default())
+                .unwrap();
+            let ownership = ManagedTableSet::new(["search_records".into()]).unwrap();
+            let plan = db
+                .schema()
+                .plan_owned_migration(
+                    "init",
+                    "busy search",
+                    &target,
+                    &ownership,
+                    PlanOptions::strict(),
+                )
+                .await
+                .unwrap();
+            db.schema()
+                .apply_runtime_migration(
+                    &plan,
+                    &schema,
+                    ApplyOptions::default(),
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+            let env = Arc::new(
+                db.schema()
+                    .runtime_mutation_environment(schema.clone(), &target, &ownership)
+                    .await
+                    .unwrap(),
+            );
+            let records = CollectionId::new("records").unwrap();
+            let collection = schema.resolve_collection(&records).unwrap();
+            let f = |name: &str| schema.resolve_field(&collection, &fid(name)).unwrap();
+            let projection = schema
+                .resolve_projection(&collection, &["id", "title", "body", "meta"].map(f))
+                .unwrap();
+            for id in 1..=3_i64 {
+                let request = schema
+                    .runtime_create_request(
+                        &collection,
+                        &[
+                            (f("id"), RuntimeValue::Integer(id)),
+                            (f("title"), RuntimeValue::String(format!("Title {id}"))),
+                            (f("body"), RuntimeValue::String(format!("Body {id}"))),
+                            (
+                                f("meta"),
+                                RuntimeValue::Json(serde_json::json!({"summary": "ok"})),
+                            ),
+                        ],
+                        Some(projection.clone()),
+                        Default::default(),
+                    )
+                    .unwrap();
+                let env = env.clone();
+                let auth = Allow(projection.clone());
+                db.transaction(TransactionMode::StateMachine, move |tx| {
+                    Box::pin(async move {
+                        tx.mutate_runtime(&env, &request, &auth)
+                            .await
+                            .map_err(OrmPublicError::from)
+                    })
+                })
+                .await
+                .unwrap();
+            }
+
+            // Plant a connection-local temp table on the sole pooled connection to prove
+            // SQLITE_BUSY on BEGIN IMMEDIATE keeps the connection open rather than discarding it.
+            sqlx::query("CREATE TEMP TABLE search_busy_marker (id INTEGER PRIMARY KEY)")
+                .execute(db.pool())
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO temp.search_busy_marker (id) VALUES (1)")
+                .execute(db.pool())
+                .await
+                .unwrap();
+
+            // 1. Busy database during reset_runtime_search.
+            let mut holder = holder_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (1, 'busy-reset')")
+                .execute(&mut *holder)
+                .await
+                .unwrap();
+            let err = db
+                .schema()
+                .reset_runtime_search(&schema, &records)
+                .await
+                .expect_err("reset must fail immediately on busy_timeout=0 database");
+            assert!(
+                matches!(
+                    &err,
+                    RuntimeMigrationError::Database(sqlx::Error::Protocol(msg))
+                        if msg == "service unavailable"
+                ),
+                "expected retryable busy error ('service unavailable') from reset ({mode:?}), got {err:?}"
+            );
+            holder.rollback().await.unwrap();
+
+            let marker: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM temp.search_busy_marker")
+                .fetch_one(db.pool())
+                .await
+                .expect("pooled connection must stay open after SQLITE_BUSY on reset");
+            assert_eq!(marker, 1);
+            let conn = db.pool().acquire().await.unwrap();
+            assert!(!conn.is_in_transaction());
+            drop(conn);
+            assert!(
+                db.schema()
+                    .runtime_search_ready(&schema, &records)
+                    .await
+                    .unwrap(),
+                "failed busy reset must leave search ready ({mode:?})"
+            );
+            let fts_rows: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM __graphql_orm_fts_search_records")
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(fts_rows, 3);
+
+            // Reset cleanly so backfill has work to do.
+            db.schema()
+                .reset_runtime_search(&schema, &records)
+                .await
+                .unwrap();
+            assert!(
+                !db.schema()
+                    .runtime_search_ready(&schema, &records)
+                    .await
+                    .unwrap()
+            );
+
+            // 2. Busy database during backfill_runtime_search.
+            let mut holder = holder_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("INSERT INTO lock_scratch (id, note) VALUES (2, 'busy-backfill')")
+                .execute(&mut *holder)
+                .await
+                .unwrap();
+            let mut options = RuntimeSearchBackfillOptions::default();
+            options.batch_size = 2;
+            let err = db
+                .schema()
+                .backfill_runtime_search(&schema, &records, options)
+                .await
+                .expect_err("backfill must fail immediately on busy_timeout=0 database");
+            assert!(
+                matches!(
+                    &err,
+                    RuntimeMigrationError::Database(sqlx::Error::Protocol(msg))
+                        if msg == "service unavailable"
+                ),
+                "expected retryable busy error ('service unavailable') from backfill ({mode:?}), got {err:?}"
+            );
+            holder.rollback().await.unwrap();
+
+            let marker: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM temp.search_busy_marker")
+                .fetch_one(db.pool())
+                .await
+                .expect("pooled connection must stay open after SQLITE_BUSY on backfill");
+            assert_eq!(marker, 1);
+            let conn = db.pool().acquire().await.unwrap();
+            assert!(!conn.is_in_transaction());
+            drop(conn);
+            assert!(
+                !db.schema()
+                    .runtime_search_ready(&schema, &records)
+                    .await
+                    .unwrap(),
+                "failed busy backfill must never mark search ready ({mode:?})"
+            );
+            let fts_rows: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM __graphql_orm_fts_search_records")
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(fts_rows, 0);
+
+            holder_pool.close().await;
+            db.pool().close().await;
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+            let _ = std::fs::remove_file(format!("{}-journal", path.display()));
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_runtime_search_cancellation_never_leaks_tx_and_preserves_in_memory_db() {
+        // 1. File-backed pool (max_connections = 1): poll-by-poll sweep across BEGIN IMMEDIATE,
+        // verifying that a cancelled reset or multi-batch backfill never leaks a transaction and
+        // never leaves a half-done reset or backfill marked finished.
+        let target =
+            SqliteSearchFileDb::open("cancel-file", 1, SqliteJournalMode::Delete, None).await;
+        for id in 1..=5_i64 {
+            target
+                .create(
+                    id,
+                    &format!("Title {id}"),
+                    &format!("body {id}"),
+                    &format!("sum {id}"),
+                )
+                .await;
+        }
+
+        let mut cancelled_reset = 0usize;
+        let mut finished_reset = false;
+        for polls in 1..200 {
+            match cancel_after_polls(
+                polls,
+                target
+                    .db
+                    .schema()
+                    .reset_runtime_search(&target.schema, &target.records()),
+            )
+            .await
+            {
+                PollOutcome::Cancelled => {
+                    cancelled_reset += 1;
+                    let mut conn = target.db.pool().acquire().await.unwrap();
+                    assert!(
+                        !conn.is_in_transaction(),
+                        "reset_runtime_search cancelled after {polls} polls left connection in tx"
+                    );
+                    let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+                    tx.rollback().await.unwrap();
+                    drop(conn);
+
+                    let ready = target
+                        .db
+                        .schema()
+                        .runtime_search_ready(&target.schema, &target.records())
+                        .await
+                        .unwrap();
+                    let fts_count: i64 =
+                        sqlx::query_scalar("SELECT COUNT(*) FROM __graphql_orm_fts_search_records")
+                            .fetch_one(target.db.pool())
+                            .await
+                            .unwrap();
+                    if ready {
+                        assert_eq!(
+                            fts_count, 5,
+                            "cancelled reset at poll {polls} left ready=true with partial docs ({fts_count})"
+                        );
+                    } else {
+                        assert_eq!(
+                            fts_count, 0,
+                            "cancelled reset at poll {polls} left ready=false with leftover docs ({fts_count})"
+                        );
+                    }
+                }
+                PollOutcome::Finished(result) => {
+                    result.unwrap();
+                    finished_reset = true;
+                    break;
+                }
+            }
+        }
+        assert!(finished_reset && cancelled_reset >= 2);
+        assert!(
+            !target
+                .db
+                .schema()
+                .runtime_search_ready(&target.schema, &target.records())
+                .await
+                .unwrap()
+        );
+
+        let mut cancelled_backfill = 0usize;
+        let mut finished_backfill = false;
+        for polls in 1..200 {
+            let mut options = RuntimeSearchBackfillOptions::default();
+            options.batch_size = 2;
+            match cancel_after_polls(
+                polls,
+                target.db.schema().backfill_runtime_search(
+                    &target.schema,
+                    &target.records(),
+                    options,
+                ),
+            )
+            .await
+            {
+                PollOutcome::Cancelled => {
+                    cancelled_backfill += 1;
+                    let mut conn = target.db.pool().acquire().await.unwrap();
+                    assert!(
+                        !conn.is_in_transaction(),
+                        "backfill_runtime_search cancelled after {polls} polls left connection in tx"
+                    );
+                    let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+                    tx.rollback().await.unwrap();
+                    drop(conn);
+
+                    let ready = target
+                        .db
+                        .schema()
+                        .runtime_search_ready(&target.schema, &target.records())
+                        .await
+                        .unwrap();
+                    let fts_count: i64 =
+                        sqlx::query_scalar("SELECT COUNT(*) FROM __graphql_orm_fts_search_records")
+                            .fetch_one(target.db.pool())
+                            .await
+                            .unwrap();
+                    if ready {
+                        assert_eq!(
+                            fts_count, 5,
+                            "cancelled backfill at poll {polls} marked search ready with only {fts_count}/5 docs"
+                        );
+                        finished_backfill = true;
+                        break;
+                    }
+                    assert!(
+                        fts_count < 5,
+                        "cancelled backfill at poll {polls} indexed all rows without readiness"
+                    );
+                }
+                PollOutcome::Finished(result) => {
+                    assert!(result.unwrap().ready);
+                    finished_backfill = true;
+                    break;
+                }
+            }
+        }
+        assert!(finished_backfill && cancelled_backfill >= 2);
+        let final_fts: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM __graphql_orm_fts_search_records")
+                .fetch_one(target.db.pool())
+                .await
+                .unwrap();
+        assert_eq!(final_fts, 5);
+
+        // 2. Caller-built single-connection `sqlite::memory:` pool (`Database::new(pool)`):
+        // cancelling reset/backfill must NOT close the sole connection or erase data.
+        let mem_pool = SqlitePoolOptions::new()
+            .min_connections(1)
+            .max_connections(1)
+            .test_before_acquire(false)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mem_db = Database::<SqliteBackend>::new(mem_pool);
+        sqlx::query("CREATE TABLE host_keep_me (id INTEGER PRIMARY KEY, label TEXT NOT NULL)")
+            .execute(mem_db.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO host_keep_me (id, label) VALUES (1, 'survives')")
+            .execute(mem_db.pool())
+            .await
+            .unwrap();
+        let schema = Arc::new(definition().validate().unwrap());
+        let physical = schema
+            .physical_schema::<SqliteBackend>(Default::default())
+            .unwrap();
+        let ownership = ManagedTableSet::new(["search_records".into()]).unwrap();
+        let plan = mem_db
+            .schema()
+            .plan_owned_migration(
+                "init",
+                "mem search",
+                &physical,
+                &ownership,
+                PlanOptions::strict(),
+            )
+            .await
+            .unwrap();
+        mem_db
+            .schema()
+            .apply_runtime_migration(&plan, &schema, ApplyOptions::default(), Default::default())
+            .await
+            .unwrap();
+        for id in 1..=3_i64 {
+            sqlx::query(
+                "INSERT INTO search_records (id, title, body, meta) VALUES (?1, 'Alpha', 'body', '{\"summary\":\"s\"}')",
+            )
+            .bind(id)
+            .execute(mem_db.pool())
+            .await
+            .unwrap();
+        }
+
+        let mut mem_finished = false;
+        for polls in 1..200 {
+            match cancel_after_polls(
+                polls,
+                mem_db
+                    .schema()
+                    .reset_runtime_search(&schema, &target.records()),
+            )
+            .await
+            {
+                PollOutcome::Cancelled => {
+                    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_keep_me")
+                        .fetch_one(mem_db.pool())
+                        .await
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "caller-built sqlite::memory: lost data after reset cancel at poll {polls}: {error}"
+                            )
+                        });
+                    assert_eq!(kept, 1);
+                    let conn = mem_db.pool().acquire().await.unwrap();
+                    assert!(!conn.is_in_transaction());
+                }
+                PollOutcome::Finished(result) => {
+                    result.unwrap();
+                    mem_finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(mem_finished);
+
+        let mut mem_backfill_finished = false;
+        for polls in 1..200 {
+            let mut options = RuntimeSearchBackfillOptions::default();
+            options.batch_size = 2;
+            match cancel_after_polls(
+                polls,
+                mem_db
+                    .schema()
+                    .backfill_runtime_search(&schema, &target.records(), options),
+            )
+            .await
+            {
+                PollOutcome::Cancelled => {
+                    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_keep_me")
+                        .fetch_one(mem_db.pool())
+                        .await
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "caller-built sqlite::memory: lost data after backfill cancel at poll {polls}: {error}"
+                            )
+                        });
+                    assert_eq!(kept, 1);
+                    let conn = mem_db.pool().acquire().await.unwrap();
+                    assert!(!conn.is_in_transaction());
+                }
+                PollOutcome::Finished(result) => {
+                    assert!(result.unwrap().ready);
+                    mem_backfill_finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(mem_backfill_finished);
+    }
+
+    #[tokio::test]
+    async fn sqlite_runtime_search_raise_rollback_cancellation_never_leaks_stuck_tx() {
+        for mode in [SqliteJournalMode::Wal, SqliteJournalMode::Delete] {
+            let target = SqliteSearchFileDb::open("raise-rb", 1, mode, None).await;
+            target.create(1, "Alpha", "body one", "sum one").await;
+            target.create(2, "Beta", "body two", "sum two").await;
+
+            // Install a RAISE(ROLLBACK) trigger so SQLite ends the transaction itself while
+            // SQLx's transaction depth stays at 1. Cancelling at any poll must never return a
+            // stuck connection to the single-connection pool.
+            sqlx::query(
+                "CREATE TRIGGER search_raise_rollback \
+                 BEFORE UPDATE ON \"__graphql_orm_search_metadata\" \
+                 BEGIN SELECT RAISE(ROLLBACK, 'injected search rollback'); END;",
+            )
+            .execute(target.db.pool())
+            .await
+            .unwrap();
+
+            let mut reset_finished = false;
+            let mut reset_cancelled = 0usize;
+            for polls in 1..200 {
+                match cancel_after_polls(
+                    polls,
+                    target
+                        .db
+                        .schema()
+                        .reset_runtime_search(&target.schema, &target.records()),
+                )
+                .await
+                {
+                    PollOutcome::Cancelled => {
+                        reset_cancelled += 1;
+                    }
+                    PollOutcome::Finished(result) => {
+                        assert!(
+                            result.is_err(),
+                            "trigger must fail reset_runtime_search ({mode:?})"
+                        );
+                        reset_finished = true;
+                    }
+                }
+                let mut conn = target.db.pool().acquire().await.unwrap();
+                assert!(
+                    !conn.is_in_transaction(),
+                    "raise-rollback reset ({mode:?}) poll {polls}: connection returned with stuck tx depth"
+                );
+                let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+                tx.rollback().await.unwrap();
+                drop(conn);
+                assert!(
+                    target
+                        .db
+                        .schema()
+                        .runtime_search_ready(&target.schema, &target.records())
+                        .await
+                        .unwrap(),
+                    "failed/cancelled reset ({mode:?}) poll {polls} must keep ready=true"
+                );
+                if reset_finished {
+                    break;
+                }
+            }
+            assert!(
+                reset_finished && reset_cancelled >= 1,
+                "raise-rollback reset ({mode:?}) sweep incomplete: finished={reset_finished} cancelled={reset_cancelled}"
+            );
+
+            // Temporarily drop trigger to reset cleanly, then reinstall for backfill.
+            sqlx::query("DROP TRIGGER search_raise_rollback")
+                .execute(target.db.pool())
+                .await
+                .unwrap();
+            target
+                .db
+                .schema()
+                .reset_runtime_search(&target.schema, &target.records())
+                .await
+                .unwrap();
+            sqlx::query(
+                "CREATE TRIGGER search_raise_rollback \
+                 BEFORE UPDATE ON \"__graphql_orm_search_metadata\" \
+                 BEGIN SELECT RAISE(ROLLBACK, 'injected search rollback'); END;",
+            )
+            .execute(target.db.pool())
+            .await
+            .unwrap();
+
+            let mut backfill_finished = false;
+            let mut backfill_cancelled = 0usize;
+            for polls in 1..200 {
+                let mut options = RuntimeSearchBackfillOptions::default();
+                options.batch_size = 10;
+                match cancel_after_polls(
+                    polls,
+                    target.db.schema().backfill_runtime_search(
+                        &target.schema,
+                        &target.records(),
+                        options,
+                    ),
+                )
+                .await
+                {
+                    PollOutcome::Cancelled => {
+                        backfill_cancelled += 1;
+                    }
+                    PollOutcome::Finished(result) => {
+                        assert!(
+                            result.is_err(),
+                            "trigger must fail backfill_runtime_search ({mode:?})"
+                        );
+                        backfill_finished = true;
+                    }
+                }
+                let mut conn = target.db.pool().acquire().await.unwrap();
+                assert!(
+                    !conn.is_in_transaction(),
+                    "raise-rollback backfill ({mode:?}) poll {polls}: connection returned with stuck tx depth"
+                );
+                let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+                tx.rollback().await.unwrap();
+                drop(conn);
+                assert!(
+                    !target
+                        .db
+                        .schema()
+                        .runtime_search_ready(&target.schema, &target.records())
+                        .await
+                        .unwrap(),
+                    "failed/cancelled backfill ({mode:?}) poll {polls} must never mark search ready"
+                );
+                if backfill_finished {
+                    break;
+                }
+            }
+            assert!(
+                backfill_finished && backfill_cancelled >= 1,
+                "raise-rollback backfill ({mode:?}) sweep incomplete: finished={backfill_finished} cancelled={backfill_cancelled}"
+            );
+        }
+    }
+}

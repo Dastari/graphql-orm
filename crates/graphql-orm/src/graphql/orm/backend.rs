@@ -315,6 +315,29 @@ pub trait WriteBackend: OrmBackend {
         None
     }
 
+    /// Acquire an optional backend connection lease for a borrowed write transaction.
+    /// On SQLite, when `mode == TransactionMode::StateMachine`, acquires a
+    /// [`super::sqlite_write_lease::SqliteWriteLease`]. All other backends and modes return
+    /// an empty lease.
+    #[doc(hidden)]
+    fn acquire_write_lease<'a>(
+        _pool: &'a Self::Pool,
+        _mode: super::core::TransactionMode,
+    ) -> BoxFuture<'a, crate::Result<super::sqlite_write_lease::BackendWriteLease>> {
+        Box::pin(async { Ok(super::sqlite_write_lease::BackendWriteLease::none()) })
+    }
+
+    /// Begin a write transaction on `lease` (taking `BEGIN IMMEDIATE` on SQLite when the
+    /// lease owns a `SqliteWriteLease`) or fall back to [`Self::begin_write_transaction`].
+    #[doc(hidden)]
+    fn begin_on_write_lease<'a>(
+        pool: &'a Self::Pool,
+        _lease: &'a mut super::sqlite_write_lease::BackendWriteLease,
+        mode: super::core::TransactionMode,
+    ) -> BoxFuture<'a, crate::Result<Self::Transaction<'a>>> {
+        Self::begin_write_transaction(pool, mode)
+    }
+
     /// Fetch rows through the pinned transaction.
     fn fetch_rows_in_transaction<'a>(
         transaction: &'a mut Self::Transaction<'_>,
@@ -790,6 +813,38 @@ impl WriteBackend for SqliteBackend {
                 super::core::TransactionMode::ReadSnapshot => unreachable!("write mode checked"),
             }
         }))
+    }
+
+    fn acquire_write_lease<'a>(
+        pool: &'a Self::Pool,
+        mode: super::core::TransactionMode,
+    ) -> BoxFuture<'a, crate::Result<super::sqlite_write_lease::BackendWriteLease>> {
+        Box::pin(async move {
+            mode.require_write()?;
+            super::ensure_sql_write_allowed()?;
+            if mode == super::core::TransactionMode::StateMachine {
+                let lease = super::sqlite_write_lease::SqliteWriteLease::acquire(pool).await?;
+                Ok(super::sqlite_write_lease::BackendWriteLease::sqlite(lease))
+            } else {
+                Ok(super::sqlite_write_lease::BackendWriteLease::none())
+            }
+        })
+    }
+
+    fn begin_on_write_lease<'a>(
+        pool: &'a Self::Pool,
+        lease: &'a mut super::sqlite_write_lease::BackendWriteLease,
+        mode: super::core::TransactionMode,
+    ) -> BoxFuture<'a, crate::Result<Self::Transaction<'a>>> {
+        Box::pin(async move {
+            mode.require_write()?;
+            super::ensure_sql_write_allowed()?;
+            if let Some(sqlite_lease) = lease.sqlite_mut() {
+                sqlite_lease.begin().await
+            } else {
+                pool.begin().await
+            }
+        })
     }
 
     fn fetch_rows_in_transaction<'a>(

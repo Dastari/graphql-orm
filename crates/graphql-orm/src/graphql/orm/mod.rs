@@ -78,6 +78,8 @@ mod runtime_schema;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod runtime_search;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) mod sqlite_write_lease;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub use runtime_search::runtime_search_storage_ready;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]

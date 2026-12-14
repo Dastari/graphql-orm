@@ -233,7 +233,9 @@ pub trait AuthenticationProvider: Send + Sync + fmt::Debug + 'static {
     /// as the accepted role-scope catalogue snapshot. It must be a cheap read:
     /// long-lived transports compare it with
     /// [`AuthenticatedPrincipal::authority_generation`] before every operation
-    /// and on a short tick. `None`, the default, means no such authority.
+    /// and on a short tick. `None`, the default, means no such authority. Zero
+    /// means that the authority has not loaded yet; the router logs a warning
+    /// when it starts in that state.
     fn authority_generation(&self) -> Option<u64> {
         None
     }
