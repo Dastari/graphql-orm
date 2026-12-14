@@ -1,4 +1,5 @@
 use super::super::query::{ChangeAction, DatabaseFilter, Entity, EntityQuery, FromSqlRow};
+use super::super::sqlite_write_lease::leased_write_unsupported;
 use super::RetentionContext;
 use super::helpers::entity_state_for_entity;
 use super::mutation_context::{MutationContext, PostCommit, WriteTransaction};
@@ -26,6 +27,8 @@ where
         match &mut self.mutation.tx {
             WriteTransaction::Borrowed(tx) => B::clear_retention_context(tx).await,
             WriteTransaction::Owned(tx) => B::clear_retention_context(tx).await,
+            // `Database::retention_transaction` always borrows its transaction.
+            WriteTransaction::Leased(_) => Err(leased_write_unsupported()),
         }
     }
 
@@ -186,6 +189,7 @@ where
         match &mut self.mutation.tx {
             WriteTransaction::Borrowed(tx) => B::set_retention_context(tx, T::TABLE_NAME).await?,
             WriteTransaction::Owned(tx) => B::set_retention_context(tx, T::TABLE_NAME).await?,
+            WriteTransaction::Leased(_) => return Err(leased_write_unsupported()),
         }
         let (sql, values) = EntityQuery::<T, B>::new()
             .filter(&filter)

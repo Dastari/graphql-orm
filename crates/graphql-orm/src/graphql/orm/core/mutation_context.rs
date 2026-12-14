@@ -162,6 +162,16 @@ struct HoldEventsUntilCommit;
 pub(in super::super) enum WriteTransaction<'tx, B: WriteBackend> {
     Borrowed(B::Transaction<'tx>),
     Owned(B::Transaction<'static>),
+    /// A transaction that owns its connection lease; see `WriteBackend::begin_leased_write`.
+    Leased(super::super::sqlite_write_lease::BackendOwnedWrite),
+}
+
+/// How the statements of a standalone write ended when none of them failed.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) enum WriteEnd<T> {
+    Commit(T),
+    /// Nothing is to be kept, for example because the target row does not exist.
+    Rollback(T),
 }
 
 /// Whether an owned commit's driver has left its caller, and the bound its
@@ -426,6 +436,12 @@ where
 
         mode.require_write()?;
         super::super::ensure_sql_write_allowed()?;
+        // A leased transaction has no session state to prepare: SQLite has neither a
+        // database-visible auth context nor a journal setting.
+        if let Some(begin) = B::begin_leased_write(db.pool(), mode) {
+            let tx = WriteTransaction::Leased(begin.await?);
+            return Ok(Self::with_write_transaction(db, tx, mode));
+        }
         let tx = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
             let mut tx = begin.await?;
             prepare::<B>(db, &mut tx, auth, apply_auth).await?;
@@ -832,6 +848,7 @@ where
         match &mut self.tx {
             WriteTransaction::Borrowed(tx) => B::fetch_rows_in_transaction(tx, sql, values).await,
             WriteTransaction::Owned(tx) => B::fetch_rows_in_transaction(tx, sql, values).await,
+            WriteTransaction::Leased(tx) => B::fetch_rows_on_leased_write(tx, sql, values).await,
         }
     }
 
@@ -847,6 +864,7 @@ where
         let result = match &mut self.tx {
             WriteTransaction::Borrowed(tx) => B::execute_in_transaction(tx, sql, values).await?,
             WriteTransaction::Owned(tx) => B::execute_in_transaction(tx, sql, values).await?,
+            WriteTransaction::Leased(tx) => B::execute_on_leased_write(tx, sql, values).await?,
         };
         if statement_changed_rows(sql, B::rows_affected(&result)) {
             self.runtime_state.note_write();
@@ -1178,35 +1196,71 @@ where
         drop(extensions);
         match tx {
             WriteTransaction::Borrowed(tx) => {
-                Self::finish_commit(db, tx, outcome, deferred_events, deferred_actions, None).await
+                Self::finish_commit(
+                    db,
+                    B::commit_write_transaction(tx),
+                    outcome,
+                    deferred_events,
+                    deferred_actions,
+                    None,
+                )
+                .await
             }
             WriteTransaction::Owned(tx) => {
-                let db = db.clone();
-                let outcome = outcome.cloned();
-                let gate = std::sync::Arc::new(DetachGate {
-                    detached: std::sync::atomic::AtomicBool::new(false),
-                    writes: db.detached_writes().clone(),
-                });
-                let driver_gate = gate.clone();
-                finish_on_cancellation(gate, async move {
-                    Self::finish_commit(
-                        &db,
-                        tx,
-                        outcome.as_ref(),
-                        deferred_events,
-                        deferred_actions,
-                        Some(&driver_gate),
-                    )
-                    .await
-                })
+                Self::finish_owned_commit(
+                    db,
+                    B::commit_write_transaction(tx),
+                    outcome,
+                    deferred_events,
+                    deferred_actions,
+                )
+                .await
+            }
+            WriteTransaction::Leased(tx) => {
+                Self::finish_owned_commit(
+                    db,
+                    tx.commit(),
+                    outcome,
+                    deferred_events,
+                    deferred_actions,
+                )
                 .await
             }
         }
     }
 
+    /// [`Self::finish_commit`] for a transaction that outlives its caller.
+    async fn finish_owned_commit(
+        db: &crate::db::Database<B>,
+        commit: impl std::future::Future<Output = crate::Result<()>> + Send + 'static,
+        outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
+        events: Vec<Box<dyn DeferredEventEmitter<B>>>,
+        actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
+    ) -> crate::Result<()> {
+        let db = db.clone();
+        let outcome = outcome.cloned();
+        let gate = std::sync::Arc::new(DetachGate {
+            detached: std::sync::atomic::AtomicBool::new(false),
+            writes: db.detached_writes().clone(),
+        });
+        let driver_gate = gate.clone();
+        finish_on_cancellation(gate, async move {
+            Self::finish_commit(
+                &db,
+                commit,
+                outcome.as_ref(),
+                events,
+                actions,
+                Some(&driver_gate),
+            )
+            .await
+        })
+        .await
+    }
+
     async fn finish_commit(
         db: &crate::db::Database<B>,
-        tx: B::Transaction<'_>,
+        commit: impl std::future::Future<Output = crate::Result<()>> + Send,
         outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
         events: Vec<Box<dyn DeferredEventEmitter<B>>>,
         actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
@@ -1219,7 +1273,7 @@ where
             target: "graphql_orm::write",
             "graphql-orm write transaction commit started"
         );
-        B::commit_write_transaction(tx).await?;
+        commit.await?;
         if let Some(outcome) = outcome {
             outcome.committed();
         }
@@ -1250,7 +1304,36 @@ where
         match self.tx {
             WriteTransaction::Borrowed(tx) => B::rollback_write_transaction(tx).await,
             WriteTransaction::Owned(tx) => B::rollback_write_transaction(tx).await,
+            WriteTransaction::Leased(tx) => tx.rollback().await,
         }
+    }
+
+    /// End a standalone write: commit and dispatch its queued work, or roll it back.
+    ///
+    /// A failed or abandoned write on a leased transaction (SQLite) finishes its rollback
+    /// before this returns, so the write lock never outlives the reported result. Other
+    /// backends drop the transaction, which rolls it back without making the caller wait for
+    /// the server. A rollback that fails is logged and never replaces `result`.
+    pub(crate) async fn finish_write<T, E>(
+        self,
+        result: Result<WriteEnd<T>, E>,
+        outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
+        commit_error: impl FnOnce(sqlx::Error) -> E,
+    ) -> Result<T, E> {
+        let result = match result {
+            Ok(WriteEnd::Commit(value)) => {
+                return match self.commit_and_emit_tracked(outcome).await {
+                    Ok(()) => Ok(value),
+                    Err(error) => Err(commit_error(error)),
+                };
+            }
+            Ok(WriteEnd::Rollback(value)) => Ok(value),
+            Err(error) => Err(error),
+        };
+        if matches!(self.tx, WriteTransaction::Leased(_)) {
+            crate::db::log_failed_rollback(self.rollback().await);
+        }
+        result
     }
 
     /// Run the installed mutation hook for `event`.

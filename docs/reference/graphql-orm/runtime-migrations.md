@@ -229,10 +229,10 @@ does not weaken this binding. A changed live physical source requires a new plan
 
 Application rechecks the baseline on the pinned transaction before DDL. SQLite
 uses `BEGIN IMMEDIATE`; controlled rebuilds check FKs before commit and restore
-connection state. An operation guard closes a connection whose FK enforcement was not restored,
-so cancellation cannot return that state to the pool. Successful restoration
-disarms the guard and retains the connection, including a one-connection in-memory
-database. PostgreSQL uses a cooperative
+connection state. However the migration ends, also when it is cancelled or times out
+waiting for another writer, FK enforcement is restored before the connection returns to
+the pool, which retains a one-connection in-memory database. A connection that cannot be
+restored is closed. PostgreSQL uses a cooperative
 migration advisory lock plus locks on existing owned tables. Hosts must coordinate
 DDL issued outside ORM migration execution. DDL and the successful history row
 commit together. A recorded version is an already-applied success only after a
