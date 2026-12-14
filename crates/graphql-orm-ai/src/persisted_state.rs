@@ -71,4 +71,5 @@ persisted_state!(ToolCallState {
     Executing => "executing",
     SourceRetained => "source_retained",
     WaitingSubscription => "waiting_subscription",
+    RecoveryRequired => "recovery_required",
 });

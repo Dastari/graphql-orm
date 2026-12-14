@@ -8,13 +8,20 @@ use uuid::Uuid;
 use super::support::{RETENTION_BATCH_SIZE, delete_ids_exact};
 use super::validation::tool_call_state_is_terminal;
 use crate::orm_read_bounds::InternalReadBound as _;
+use crate::orm_runs::closed_wait_state;
 use crate::persistence::*;
 use crate::{AiOrmBackend, AiRunState};
 
+/// Deletes the subscription waits of a session whose runs are all closed.
+///
+/// A wait can still be open then: its run closed, or gave up its lease, before
+/// it used the outcome. Nothing can use it any more, so it goes as well, unless
+/// a worker holds it.
 pub(super) async fn purge_terminal_subscription_waits(
     tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
     session_id: Uuid,
     page_size: i64,
+    now: i64,
 ) -> Result<bool, OrmPublicError> {
     let waiters = tx
         .query::<AiSubscriptionWaiterRecord>()
@@ -138,10 +145,6 @@ pub(super) async fn purge_terminal_subscription_waits(
             || call.payload_purged_at.is_none()
             || call.protected_arguments.is_some()
             || call.protected_result.is_some()
-            || !matches!(
-                waiter.state.as_str(),
-                "cancelled" | "failed" | "recovery_required" | "adopted"
-            )
         {
             blocked = true;
             break;
@@ -150,12 +153,13 @@ pub(super) async fn purge_terminal_subscription_waits(
             .get(&waiter.id)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        if adoptions.len() > 1
-            || (waiter.state == "adopted"
-                && adoptions
-                    .first()
-                    .is_none_or(|adoption| adoption.state != "consumed"))
-        {
+        let adoption_state = adoptions.first().map(|adoption| adoption.state.as_str());
+        let closed = match waiter.state.as_str() {
+            "cancelled" | "failed" | "recovery_required" => true,
+            "adopted" if adoption_state == Some("consumed") => true,
+            _ => closed_wait_state(&waiter, adoption_state, now).is_some(),
+        };
+        if adoptions.len() > 1 || !closed {
             blocked = true;
             break;
         }

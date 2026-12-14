@@ -2,6 +2,7 @@ use graphql_orm::graphql::errors::OrmPublicError;
 use graphql_orm::graphql::filters::{StringFilter, UuidFilter};
 use graphql_orm::graphql::orm::RetentionContext;
 
+use super::super::validation::stamped_by_end_of_attempt;
 use super::context::ExpiredCheckpointTarget;
 use super::validation::ValidatedBudget;
 use crate::AiOrmBackend;
@@ -58,7 +59,7 @@ pub(super) async fn validate_final_output_proof(
         || final_checkpoint.provider_response_id != checkpoint.provider_response_id
         || final_checkpoint.budget_reservation_id != Some(budget.id)
         || final_checkpoint.created_at < checkpoint.created_at
-        || final_checkpoint.created_at > outcome.finished_at
+        || !stamped_by_end_of_attempt(final_checkpoint, outcome)
         || final_checkpoint.checkpoint_hash != expected_final_hash
     {
         return Ok(false);

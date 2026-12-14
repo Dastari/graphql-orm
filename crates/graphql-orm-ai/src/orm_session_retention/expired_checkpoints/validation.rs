@@ -9,7 +9,7 @@ use super::super::native_checkpoints;
 use super::super::support::{
     BoundedRetentionRows, PROTECTED_RUN_CHECKPOINT_KINDS, bounded_retention_rows,
 };
-use super::super::validation::validate_tool_call;
+use super::super::validation::{stamped_by_end_of_attempt, validate_tool_call};
 use super::context::{ExpiredCheckpointLimits, ExpiredCheckpointTarget};
 use super::final_output::validate_final_output_proof;
 use super::selection::SelectedExpiredCheckpoints;
@@ -209,7 +209,8 @@ async fn validate_standard_checkpoint(
 /// Whether the call carries the provider response and the generation of the turn
 /// that requested it. An approved call that another worker resumed moves on to
 /// the next generation. The adopted outcome of a subscription is no provider
-/// response, so its checkpoint names none.
+/// response, so its checkpoint names none. It exists only for an attempt that
+/// ended in that wait.
 fn call_belongs_to_turn(
     call: &AiToolCallRecord,
     checkpoint: &AiRunCheckpointRetentionProjection,
@@ -218,7 +219,8 @@ fn call_belongs_to_turn(
 ) -> bool {
     let response_fits = call.provider_response_id == checkpoint.provider_response_id
         || (checkpoint.checkpoint_kind == SUBSCRIPTION_WAIT_ADOPTED
-            && checkpoint.provider_response_id.is_none());
+            && checkpoint.provider_response_id.is_none()
+            && outcome.final_state == AiRunState::WaitingSubscription.as_str());
     response_fits
         && (call.lease_generation == checkpoint.lease_generation
             || (call.approval_id.is_some()
@@ -313,7 +315,7 @@ async fn validate_attempt_and_outcome(
     }
     // An adopted subscription outcome is written after its attempt ended in the
     // wait.
-    if outcome.finished_at < checkpoint.created_at
+    if !stamped_by_end_of_attempt(checkpoint, &outcome)
         && !(checkpoint.checkpoint_kind == SUBSCRIPTION_WAIT_ADOPTED
             && outcome_state == AiRunState::WaitingSubscription)
     {

@@ -16,6 +16,10 @@ pub(super) const MAXIMUM_RETENTION_SECONDS: i64 = 315_576_000;
 pub(super) const RUN_CHECKPOINT_RETENTION_POLICY: &str =
     "graphql_orm_ai.run_checkpoint.retention_purge";
 
+/// The checkpoint of an approval wait that released its provider session. The
+/// age-based phase does not select it and keeps the turn it refers to.
+pub(super) const PARKED_APPROVAL_WAIT_KIND: &str = "approval_wait_parked";
+
 pub(super) const PROTECTED_RUN_CHECKPOINT_KINDS: [&str; 7] = [
     "provider_turn_persisted",
     "tool_batch_persisted",

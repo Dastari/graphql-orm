@@ -46,7 +46,13 @@ use crate::{
 };
 
 #[cfg(not(feature = "_mssql"))]
+mod active_leftovers;
+#[cfg(not(feature = "_mssql"))]
 mod earlier_attempts;
+#[cfg(not(feature = "_mssql"))]
+mod leftovers;
+#[cfg(feature = "_mssql")]
+mod sql_server;
 
 const STATIC_TOOL_SDL: &str = r#"
 type Query { status: String }

@@ -10,6 +10,76 @@ supersedes: []
 
 # Migration Guide
 
+## 0.413.0 to 0.414.0: work that a closed or retried run left open (#1559)
+
+**No action**, unless an entity or row policy limits the retention worker (see
+below). There is no schema, data, GraphQL or Rust API change, and the schema
+module stays at `0.93.0`. Workers on 0.413.0 and 0.414.0 can run together.
+
+**Retries.** `OrmAiRunService::schedule_retry` now closes, in its own
+transaction, what only the given-up attempt could still use:
+
+| Open record | Becomes |
+|---|---|
+| Tool call (`executing`, `source_retained`, `waiting_approval`, `waiting_subscription`) and its step | `recovery_required`, with the retry's error code |
+| Unused approval | `expired` |
+| Action that a native provider only prepared | `abandoned`; its call and step `cancelled` |
+| Parked provider session | `cleanup_required` |
+| Subscription wait whose outcome was not consumed, and that outcome | `recovery_required` |
+
+`recovery_required` means that the outcome is unknown. A retry starts a new
+provider turn, which may request the same tool again. Hosts that call
+`schedule_retry` themselves should finish the run as `RecoveryRequired` instead
+when an open call may have changed something. A step that cannot be
+read does not prevent the retry. It is recorded as an
+`ai.run.retry.tool_step_missing` audit event, and session retention closes it
+once it can be read.
+
+**Owner retries (`retryAiRun`) of a cancelled run.** If an earlier attempt closed
+a call whose approval was not used, that call no longer prevents the owner's
+retry, because it cannot have run. A started run is still refused when a row can
+be hidden at the cancellation or at the retry, and always on SQL Server (see
+0.412.0).
+
+**Sessions that are stuck today.** The settlement that 0.412.0 added to session
+retention covered runs that did not complete. It now covers every closed run
+without a lease. Deleted sessions that stayed in `deleting` with
+`tool_payload_purges_blocked`, because a retry left a call open and a later
+attempt succeeded, finish in the next passes. So do sessions with a subscription
+wait whose outcome was never used because the owner cancelled the run, a restore
+closed it, or it failed. No manual repair is needed.
+
+In active sessions the open calls of closed runs are closed too, including
+actions that were only prepared. Their payload then expires
+`raw_payload_retention_seconds` after that. Closed rows are recorded as
+`ai.session_retention.leftover_row_closed` audit events. The owner can no longer
+retry a run after its prepared action was closed this way. That was already so
+when the run itself abandoned the action.
+
+**Hosts with an entity or row policy on the retention worker.** Besides the rows
+that 0.412.0 settles, the worker now updates open `AiToolCallRecord`,
+`AiRunStepRecord`, `AiApprovalRecord` and `AiNativeApprovalCandidateRecord` rows
+of active sessions, and the open rows of completed runs.
+
+If the policy or row-level security hides the step, approval or prepared action
+of such a call, or of a call whose payload has expired, the worker changes
+nothing and counts the session in `raw_payload_purges_blocked`. Other sessions
+go on. The session continues with the next pass after the rows are visible.
+
+Check also that the policy shows the worker either all `AiToolCallRecord` rows of
+a provider turn or none of them. This is not new in 0.414.0. Policies by tenant,
+scope or owner do this. A policy by tool, risk or result classification may not:
+a checkpoint does not store how many calls its turn requested, so the worker
+cannot notice that only some are hidden. In an active session it can then purge
+the raw checkpoint of a closed run while a hidden call is still open. Runs that
+are live or can still resume are not affected.
+
+**Expired raw checkpoints in active sessions.** On PostgreSQL the phase accepts a
+checkpoint time one second after the end of its attempt, which is what rounding
+the stored default can add. A closed run that points at its
+`approval_wait_parked` checkpoint no longer holds back other runs. Expect a
+one-time rise of `expired_run_checkpoints_deleted`.
+
 ## 0.412.0 to 0.413.0: run checkpoints of earlier attempts (#1556)
 
 **No action** for most deployments. If a row policy or PostgreSQL row-level
