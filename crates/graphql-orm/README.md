@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.332.2 changes only a PostgreSQL test's statement timeout (#1571;
+**No action**). See [ORM 0.332.2](../../MIGRATION.md#03322-allow-minutes-for-the-rls-search-planner-test-setup-1571).
+
 Version 0.332.1 removes unconditional `sqlx/chrono` and `async-graphql/chrono`
 enables from dev-dependencies (enabling `async-graphql/chrono` via the opt-in
 `chrono` feature instead) and moves repeated inline dependencies to workspace

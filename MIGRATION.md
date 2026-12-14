@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.332.2: allow minutes for the RLS search planner test setup (#1571)
+
+**No action.** `graphql-orm` and `graphql-orm-macros` (`0.332.2`) change only a
+PostgreSQL test's statement timeout.
+
 ## 0.332.1: gate chrono dev-dependencies and inherit workspace dependencies (#1539)
 
 **No action.** `graphql-orm` (`0.332.1`), `graphql-orm-macros` (`0.332.1`), and

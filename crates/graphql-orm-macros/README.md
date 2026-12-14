@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.332.2 changes only a PostgreSQL test's statement timeout (#1571;
+**No action**). See [ORM 0.332.2](../../MIGRATION.md#03322-allow-minutes-for-the-rls-search-planner-test-setup-1571).
+
 Version 0.332.1 moves repeated inline manifest dependencies (`convert_case`,
 `proc-macro2`, `quote`, `syn`) to workspace inheritance with identical resolved
 features and packaged requirements (#1539; **No action**). See

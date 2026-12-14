@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.332.2
+
+- **No action (#1571):** Test only: the PostgreSQL RLS search planner test allows
+  five minutes instead of ten seconds per statement, so a slow runner no longer
+  fails it. [Migration](MIGRATION.md#03322-allow-minutes-for-the-rls-search-planner-test-setup-1571)
+
 ## Unreleased - 0.332.1
 
 - **No action (#1539):** Stops enabling `sqlx/chrono` and `async-graphql/chrono`

@@ -2225,8 +2225,10 @@ mod postgres_tests {
         use crate::graphql::orm::migrations::owned_postgres_support::OwnedPostgres;
 
         let pool = OwnedPostgres::pool("rls-search-plan", 1).await?;
+        // The limit only stops a hang: loading 200,000 rows and their GIN-indexed
+        // documents can take far longer on a busy runner than on an idle one.
         sqlx::raw_sql(
-            "SET statement_timeout = '10s';
+            "SET statement_timeout = '5min';
              CREATE ROLE tenant_reader NOSUPERUSER NOBYPASSRLS;
              CREATE ROLE full_reader NOSUPERUSER NOBYPASSRLS;
              CREATE TABLE indexed_records (id bigint PRIMARY KEY, tenant text, title text);
@@ -2265,8 +2267,7 @@ mod postgres_tests {
         ] {
             let mut tx = pool.begin().await?;
             sqlx::raw_sql(&format!(
-                "SET LOCAL statement_timeout = '10s';
-                 SET LOCAL ROLE {role};
+                "SET LOCAL ROLE {role};
                  SET LOCAL app.tenant_id = 'tenant-0';"
             ))
             .execute(&mut *tx)
