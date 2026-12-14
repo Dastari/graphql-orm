@@ -6,27 +6,27 @@ use super::earlier_attempts::{HiddenAttempts, prune};
 use super::*;
 use crate::{AiRunCompletion, AiRunState};
 
-const CALLS: &str = "graphql_orm_ai_tool_calls";
-const STEPS: &str = "graphql_orm_ai_run_steps";
-const RUNS: &str = "graphql_orm_ai_runs";
-const APPROVALS: &str = "graphql_orm_ai_approvals";
+pub(super) const CALLS: &str = "graphql_orm_ai_tool_calls";
+pub(super) const STEPS: &str = "graphql_orm_ai_run_steps";
+pub(super) const RUNS: &str = "graphql_orm_ai_runs";
+pub(super) const APPROVALS: &str = "graphql_orm_ai_approvals";
 
 impl PurgeFixture {
-    async fn tool_call(&self, id: AiToolCallId) -> AiToolCallRecord {
+    pub(super) async fn tool_call(&self, id: AiToolCallId) -> AiToolCallRecord {
         AiToolCallRecord::find_by_id(&self.database, &id.0)
             .await
             .unwrap()
             .unwrap()
     }
 
-    async fn step(&self, id: AiToolCallId) -> AiRunStepRecord {
+    pub(super) async fn step(&self, id: AiToolCallId) -> AiRunStepRecord {
         AiRunStepRecord::find_by_id(&self.database, &id.0)
             .await
             .unwrap()
             .unwrap()
     }
 
-    async fn approval(&self, id: Uuid) -> AiApprovalRecord {
+    pub(super) async fn approval(&self, id: Uuid) -> AiApprovalRecord {
         AiApprovalRecord::find_by_id(&self.database, &id)
             .await
             .unwrap()
@@ -34,7 +34,7 @@ impl PurgeFixture {
     }
 
     /// Writes columns that no service writes in this combination any more.
-    async fn set(&self, table: &str, id: Uuid, columns: &str) {
+    pub(super) async fn set(&self, table: &str, id: Uuid, columns: &str) {
         crate::seeded_rows::execute(
             &self.database,
             &format!("UPDATE {table} SET {columns} WHERE id = '{id}'"),
@@ -43,7 +43,7 @@ impl PurgeFixture {
     }
 
     /// Closes a run as earlier versions could: nothing else is closed.
-    async fn close_run_alone(&self, run_id: Uuid, state: &str) {
+    pub(super) async fn close_run_alone(&self, run_id: Uuid, state: &str) {
         self.set(
             RUNS,
             run_id,
@@ -53,6 +53,44 @@ impl PurgeFixture {
             ),
         )
         .await;
+    }
+
+    /// Turns the executing call into an action that a native provider only
+    /// prepared.
+    pub(super) async fn prepare_candidate(
+        &self,
+        lease: &AiRunLease,
+        call_id: AiToolCallId,
+        budget_id: Uuid,
+    ) {
+        for table in [CALLS, STEPS] {
+            self.set(table, call_id.0, "state = 'approval_prepared'")
+                .await;
+        }
+        AiNativeApprovalCandidateRecord::insert(
+            &self.database,
+            CreateAiNativeApprovalCandidateRecordInput {
+                id: call_id.0,
+                run_id: lease.run_id().0,
+                attempt_id: lease.attempt_id(),
+                lease_generation: lease.lease_generation(),
+                budget_reservation_id: budget_id,
+                binding_hash: "a".repeat(64),
+                preview_hash: "b".repeat(64),
+                protected_preparation: Some(serde_json::json!({"c": "preparation"})),
+                protected_control_receipt: None,
+                control_receipt_hash: None,
+                control_egress_decision_id: None,
+                control_egress_manifest_hash: None,
+                state: "prepared".to_owned(),
+                final_approval_id: None,
+                settled_checkpoint_id: None,
+                finalized_at: None,
+                payload_purged_at: None,
+            },
+        )
+        .await
+        .unwrap();
     }
 
     async fn complete(&self, lease: &AiRunLease) {
@@ -79,7 +117,7 @@ impl PurgeFixture {
     }
 
     /// The call and its step say that the outcome is unknown.
-    async fn assert_unknown_outcome(&self, id: AiToolCallId, reason: &str, case: &str) {
+    pub(super) async fn assert_unknown_outcome(&self, id: AiToolCallId, reason: &str, case: &str) {
         let call = self.tool_call(id).await;
         assert_eq!(call.state, "recovery_required", "{case}");
         assert_eq!(call.authorization_code.as_deref(), Some(reason), "{case}");
@@ -288,35 +326,7 @@ async fn database_parity_retention_settles_what_a_closed_run_left_open() {
                         .await;
                 }
                 if case == "prepared" {
-                    for table in [CALLS, STEPS] {
-                        fixture
-                            .set(table, call_id.0, "state = 'approval_prepared'")
-                            .await;
-                    }
-                    AiNativeApprovalCandidateRecord::insert(
-                        &fixture.database,
-                        CreateAiNativeApprovalCandidateRecordInput {
-                            id: call_id.0,
-                            run_id: lease.run_id().0,
-                            attempt_id: lease.attempt_id(),
-                            lease_generation: lease.lease_generation(),
-                            budget_reservation_id: budget_id,
-                            binding_hash: "a".repeat(64),
-                            preview_hash: "b".repeat(64),
-                            protected_preparation: Some(serde_json::json!({"c": "preparation"})),
-                            protected_control_receipt: None,
-                            control_receipt_hash: None,
-                            control_egress_decision_id: None,
-                            control_egress_manifest_hash: None,
-                            state: "prepared".to_owned(),
-                            final_approval_id: None,
-                            settled_checkpoint_id: None,
-                            finalized_at: None,
-                            payload_purged_at: None,
-                        },
-                    )
-                    .await
-                    .unwrap();
+                    fixture.prepare_candidate(&lease, call_id, budget_id).await;
                 }
                 (lease, call_id)
             }
