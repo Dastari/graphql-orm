@@ -22,8 +22,8 @@ for historical context.
   `time`), gates chrono-only assertions in `temporal_bind_compatibility` and
   `runtime_record` tests, and migrates repeated inline manifest dependencies in
   `graphql-orm`, `graphql-orm-macros`, and `graphql-orm-operation-catalog`
-  (`0.24.1`) to `{ workspace = true }` without changing resolved dependencies or
-  packaged manifest requirements.
+  (`0.24.1`) to `{ workspace = true }` with equivalent packaged manifest
+  requirements and no other dependency or feature changes.
   [Migration](MIGRATION.md#03311-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539)
 
 ## Unreleased - 0.331.0

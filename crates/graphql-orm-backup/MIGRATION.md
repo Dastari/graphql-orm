@@ -10,11 +10,11 @@ supersedes: []
 
 # Migration Guide
 
-## 0.45.1 to 0.45.3: inherit workspace dependencies (#1539)
+## 0.45.1 to 0.45.2: inherit workspace dependencies (#1539)
 
 **No action** required for callers, repositories, or existing snapshots. Moves
 repeated inline manifest dependencies to `{ workspace = true }` with identical
-resolved dependencies, features, and packaged manifest requirements.
+resolved dependencies, features, and equivalent packaged manifest requirements.
 
 ## 0.45.0 to 0.45.1: replace fixed waits in restore and Postgres test helpers (#1542)
 

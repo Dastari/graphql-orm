@@ -10,12 +10,12 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.45.3
+## Unreleased - 0.45.2
 
 - **No action (#1539):** Moves repeated inline manifest dependencies in
   `graphql-orm-backup` to `{ workspace = true }` with identical resolved
-  dependencies, features, and packaged manifest requirements.
-  - [Migration](MIGRATION.md#0451-to-0453-inherit-workspace-dependencies-1539).
+  dependencies, features, and equivalent packaged manifest requirements.
+  - [Migration](MIGRATION.md#0451-to-0452-inherit-workspace-dependencies-1539).
 
 ## Unreleased - 0.45.1
 
