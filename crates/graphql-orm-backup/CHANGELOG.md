@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.45.3
+## Unreleased - 0.45.4
 
 - **No action (#1554, refs #1534):** On SQLite, `OrmBackupAdapter::restore_target_is_empty`
   now starts its preflight lease in the `Begun` probe state and keeps it there
@@ -21,7 +21,14 @@ supersedes: []
   the drop probe by removing the redundant shutdown guard and no-runtime
   fallback (dropping an active preflight future outside a Tokio runtime panics
   inside SQLx and closes the connection).
-  - [Migration](MIGRATION.md#0452-to-0453-preserve-in-memory-databases-when-restore_target_is_empty-is-cancelled-1554).
+  - [Migration](MIGRATION.md#0453-to-0454-preserve-in-memory-databases-when-restore_target_is_empty-is-cancelled-1554).
+
+## Unreleased - 0.45.3
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-backup` to `{ workspace = true }` with identical resolved
+  dependencies, features, and equivalent packaged manifest requirements.
+  - [Migration](MIGRATION.md#0452-to-0453-inherit-workspace-dependencies-1539).
 
 ## Unreleased - 0.45.2
 

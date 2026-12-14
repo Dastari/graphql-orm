@@ -3,12 +3,19 @@ title: "graphql-orm-ai-tool-profiles changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-13
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.53.1
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-ai-tool-profiles` to `{ workspace = true }` with identical
+  resolved dependencies, features, and packaged manifest requirements.
+  [Migration](MIGRATION.md#0531-inherit-workspace-dependencies-1539)
 
 ## Unreleased - 0.53.0 (breaking release)
 

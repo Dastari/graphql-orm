@@ -22,5 +22,6 @@ cp -R "${vendor}" "${work}/smb"
 cp "${work}/smb/Cargo.lock.upstream" "${work}/smb/Cargo.lock"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${work}/target}"
 
-cargo test --manifest-path "${work}/smb/Cargo.toml" --lib --locked \
+"${repository_root}/scripts/run-filtered-cargo-test.sh" \
+  --manifest-path "${work}/smb/Cargo.toml" --lib --locked \
   --no-default-features --features async,encrypt,sign,netbios-transport "$@"

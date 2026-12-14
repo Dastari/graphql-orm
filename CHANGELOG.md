@@ -24,20 +24,36 @@ for historical context.
   stays deferred on SQLite so read-only transactions do not serialize readers.
   Refused or failed SQLite change-journal upgrades
   (`ensure_change_journal_table`) now take `BEGIN IMMEDIATE` and finish rolling
-  back before returning the original error. Backup restore/import, change-journal
-  upgrade, and `Database::transaction` / `Database::retention_transaction` (in
-  `StateMachine` mode) now share one `SqliteWriteLease` implementation that
-  queues rollback and probes cancelled connections before returning them to the
-  pool—preserving caller-built single-connection `sqlite::memory:` pools on
-  ordinary cancellation (including when cancelled during `close_uncertain` after
-  a clean failed commit) while closing connections whose SQLx transaction depth
-  is stuck (such as after `RAISE(ROLLBACK, ...)` or a full database). PostgreSQL
-  and SQL Server isolation levels and lock acquisition are unchanged; failed
-  `Database::transaction`, `Database::retention_transaction`, and PostgreSQL
-  change-journal upgrade calls await `ROLLBACK` before returning an error (so on
-  a stalled connection the error arrives after rollback finishes or times out).
+  back before returning the original error. Backup restore/import, SQLite
+  change-journal upgrade, and `Database::transaction` /
+  `Database::retention_transaction` (in `StateMachine` mode) now share one
+  `SqliteWriteLease` implementation that releases the pooled SQLite connection
+  before emitting events or awaiting deferred after-commit actions, probes
+  cancelled or uncertain connections before returning them to the pool, and
+  settles SQLx's transaction depth counter when SQLite already rolled back
+  itself (such as after `RAISE(ROLLBACK, ...)` or a full database)—preserving
+  caller-built single-connection `sqlite::memory:` pools while closing
+  unhealthy connections or ones still holding a real open transaction.
+  PostgreSQL and SQL Server isolation levels, lock acquisition, and
+  change-journal upgrades are unchanged; setup failures before the callback runs
+  in `Database::transaction` and `Database::retention_transaction` (applying
+  auth context, clearing retention context, or enabling the PostgreSQL change
+  journal) now also await `ROLLBACK` before returning the original error
+  (callback errors and refused writes already awaited `ROLLBACK`).
 
   [Migration](MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554)
+
+## Unreleased - 0.332.1
+
+- **No action (#1539):** Stops enabling `sqlx/chrono` and `async-graphql/chrono`
+  unconditionally through `graphql-orm` dev-dependencies, enables
+  `async-graphql/chrono` from the opt-in `graphql-orm/chrono` feature (matching
+  `time`), gates chrono-only assertions in `temporal_bind_compatibility` and
+  `runtime_record` tests, and migrates repeated inline manifest dependencies in
+  `graphql-orm`, `graphql-orm-macros`, and `graphql-orm-operation-catalog`
+  (`0.24.1`) to `{ workspace = true }` with equivalent packaged manifest
+  requirements and no other dependency or feature changes.
+  [Migration](MIGRATION.md#03321-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539)
 
 ## Unreleased - 0.332.0
 

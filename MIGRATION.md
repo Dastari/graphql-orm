@@ -28,23 +28,37 @@ supersedes: []
   rollback fails.
 - Backup restore/import, SQLite change-journal upgrade, and
   `Database::transaction` / `Database::retention_transaction` (`StateMachine`
-  mode) share a single `SqliteWriteLease` helper. Dropping a cancelled future
-  during or after `BEGIN IMMEDIATE` (including mid-`close_uncertain` after a
-  failed commit that rolled back cleanly) queues rollback when needed and probes
-  the connection before returning it to the pool, preserving caller-built
-  single-connection `sqlite::memory:` pools (`Database::new(pool)`) across
-  ordinary cancellation while closing the connection if SQLx's transaction depth
-  is stuck (such as after `RAISE(ROLLBACK, ...)` or a full database) or if the
-  runtime shuts down before cleanup finishes. Dropping an active restore or
-  write future outside a Tokio runtime panics inside SQLx (and closes the
-  connection). Use `Database::connect_sqlite("sqlite::memory:")` when an
-  in-memory database must survive connection retirement in those rarer cases.
-- PostgreSQL and SQL Server isolation levels and lock acquisition are unchanged.
-  Failed `Database::transaction` and `Database::retention_transaction` calls
-  (including setup failures before the callback runs), as well as refused or
-  failed PostgreSQL change-journal upgrades, await `ROLLBACK` before returning
-  the original error (so on a stalled connection the error arrives after
-  rollback finishes or times out).
+  mode) share a single `SqliteWriteLease` helper that releases the pooled
+  connection after `COMMIT` and before emitting events or awaiting deferred
+  after-commit callbacks. Dropping a cancelled future during or after
+  `BEGIN IMMEDIATE` (including mid-`close_uncertain` after a failed commit or
+  `RAISE(ROLLBACK, ...)`) queues rollback when needed, probes the connection,
+  and settles SQLx's stuck transaction depth when SQLite already rolled back
+  itself—preserving caller-built single-connection `sqlite::memory:` pools
+  (`Database::new(pool)`) while closing connections that are unhealthy, still
+  hold an unrecoverable open transaction, or lose cleanup on runtime shutdown.
+  Dropping an active restore or write future outside a Tokio runtime panics
+  inside SQLx (and closes the connection). Use
+  `Database::connect_sqlite("sqlite::memory:")` when an in-memory database must
+  survive connection retirement in those rarer cases.
+- PostgreSQL and SQL Server isolation levels, lock acquisition, and
+  change-journal upgrades are unchanged. In `Database::transaction` and
+  `Database::retention_transaction`, setup failures before the callback runs
+  (applying auth context, clearing retention context, or enabling the
+  PostgreSQL change journal) now also await `ROLLBACK` before returning the
+  original error (callback errors and refused writes already awaited
+  `ROLLBACK`).
+
+## 0.332.1: gate chrono dev-dependencies and inherit workspace dependencies (#1539)
+
+**No action.** `graphql-orm` (`0.332.1`), `graphql-orm-macros` (`0.332.1`), and
+`graphql-orm-operation-catalog` (`0.24.1`) keep the same public Rust APIs,
+GraphQL SDL, catalogues, runtime behavior, and packaged dependency requirements
+on default and non-chrono lanes. `graphql-orm`'s dev-dependencies no longer
+enable `sqlx/chrono` or `async-graphql/chrono` outside `chrono` lanes; the
+opt-in `graphql-orm/chrono` feature now enables `async-graphql/chrono` alongside
+`sqlx/chrono` (matching `time`). Repeated inline dependencies now inherit from
+`[workspace.dependencies]`. No schema or data migration is needed.
 
 ## 0.332.0: take SQLite restore write locks immediately and finish rollback before returning (#1534)
 

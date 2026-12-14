@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.411.1 to 0.411.2: inherit workspace dependencies (#1539)
+
+**No action.** Moves repeated inline manifest dependencies to
+`{ workspace = true }` with identical resolved dependencies, features, and
+packaged manifest requirements. No schema, data, GraphQL or Rust API change,
+and `AI_SCHEMA_MODULE_VERSION` remains `"0.93.0"`.
+
 ## 0.411.0 to 0.411.1: replace fixed waits and tight timeouts in AI tests (#1542)
 
 **No action.** Only test code changes: no schema, data, GraphQL or Rust API

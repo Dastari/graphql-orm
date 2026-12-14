@@ -3,12 +3,16 @@ title: "graphql-orm-ai-tool-profiles"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-13
 review_by: 2027-06-06
 supersedes: []
 ---
 
 # `graphql-orm-ai-tool-profiles`
+
+Version 0.53.1 moves repeated inline manifest dependencies to workspace
+inheritance with identical resolved dependencies and packaged requirements
+(#1539; **No action**).
 
 AI tool profiles 0.53.0 combines the breaking release (`0.35.0`–`0.49.0`) with
 main's `0.50.0`–`0.52.0` plan-schema sharing, direct subscription capability

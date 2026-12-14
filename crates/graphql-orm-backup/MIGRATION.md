@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.45.2 to 0.45.3: preserve in-memory databases when restore_target_is_empty is cancelled (#1554)
+## 0.45.3 to 0.45.4: preserve in-memory databases when restore_target_is_empty is cancelled (#1554)
 
 **No action** required for callers, repositories, or existing snapshots.
 
@@ -24,6 +24,12 @@ supersedes: []
   inside SQLx (and closes the connection). Use
   `Database::connect_sqlite("sqlite::memory:")` when an in-memory database must
   survive connection retirement.
+
+## 0.45.2 to 0.45.3: inherit workspace dependencies (#1539)
+
+**No action** required for callers, repositories, or existing snapshots. Moves
+repeated inline manifest dependencies to `{ workspace = true }` with identical
+resolved dependencies, features, and equivalent packaged manifest requirements.
 
 ## 0.45.1 to 0.45.2: take SQLite write locks immediately and guard cancellation in clear_restore_target (#1534)
 

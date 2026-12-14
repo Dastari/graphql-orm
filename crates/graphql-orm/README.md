@@ -14,11 +14,18 @@ Version 0.333.0 starts SQLite managed search reset/backfill
 (`reset_runtime_search`, `backfill_runtime_search`) and SQLite change-journal
 upgrades (`ensure_change_journal_table`) with `BEGIN IMMEDIATE` while keeping
 public `TransactionMode::Default` deferred for readers, awaits rollback before
-returning errors in refused/failed change-journal upgrades and
-`Database::transaction` / `Database::retention_transaction`, and shares one
-`SqliteWriteLease` helper that preserves caller-built single-connection
-`sqlite::memory:` pools across ordinary cancellation (#1554).
+returning errors in refused/failed SQLite change-journal upgrades and
+`Database::transaction` / `Database::retention_transaction` setup failures, and
+shares one `SqliteWriteLease` helper that releases the lease before deferred
+after-commit callbacks and preserves caller-built single-connection
+`sqlite::memory:` pools across cancellation and `RAISE(ROLLBACK)` (#1554).
 [Migration](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554).
+
+Version 0.332.1 removes unconditional `sqlx/chrono` and `async-graphql/chrono`
+enables from dev-dependencies (enabling `async-graphql/chrono` via the opt-in
+`chrono` feature instead) and moves repeated inline dependencies to workspace
+inheritance (#1539; **No action**). See
+[ORM 0.332.1](../../MIGRATION.md#03321-gate-chrono-dev-dependencies-and-inherit-workspace-dependencies-1539).
 
 Version 0.332.0 starts SQLite backup restore and import write transactions with
 `BEGIN IMMEDIATE`, awaits rollback before returning errors (on SQLite and
@@ -1744,8 +1751,8 @@ example, `features = ["postgres", "time"]`) and add
 `time = { version = "0.3", features = ["serde"] }` for entity serialization.
 The ORM feature enables the SQLx and async-graphql `time` integrations.
 Hosts with chrono fields enable the ORM's `chrono` feature alongside their
-backend. Both host features can be enabled together. Hosts that expose chrono
-scalars also enable async-graphql's `chrono` feature directly.
+backend; the feature enables the SQLx, Tiberius (when MSSQL is enabled), and
+async-graphql `chrono` integrations. Both host features can be enabled together.
 See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
 
 ```rust

@@ -10,6 +10,16 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.411.2
+
+No schema, GraphQL or Rust API change (`AI_SCHEMA_MODULE_VERSION` remains
+`"0.93.0"`). See the
+[migration guide](MIGRATION.md#04111-to-04112-inherit-workspace-dependencies-1539).
+
+- **No action (#1539):** Moves repeated inline manifest dependencies in
+  `graphql-orm-ai` to `{ workspace = true }` with identical resolved
+  dependencies, features, and packaged manifest requirements.
+
 ## Unreleased - 0.411.1
 
 No schema, GraphQL or Rust API change (`AI_SCHEMA_MODULE_VERSION` remains

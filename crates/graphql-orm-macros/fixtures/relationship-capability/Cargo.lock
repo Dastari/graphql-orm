@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai-tool-profiles"
-version = "0.53.0"
+version = "0.53.1"
 dependencies = [
  "async-graphql",
  "async-graphql-parser",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-operation-catalog"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "serde",
  "serde_json",
