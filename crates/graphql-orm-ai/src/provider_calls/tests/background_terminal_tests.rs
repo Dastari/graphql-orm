@@ -534,6 +534,46 @@ async fn failed_incomplete_and_cancelled_responses_commit_without_output() {
         .expect("budget should exist");
         assert_eq!(budget.state, "committed");
         assert_eq!(budget.actual_runs, Some(1));
+        let events = crate::persistence::AiSessionEventRecord::query(test.fixture.database.pool())
+            .filter(crate::persistence::AiSessionEventRecordWhereInput {
+                run_id: Some(graphql_orm::graphql::filters::UuidFilter {
+                    eq: Some(test.fixture.lease.run_id().0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .fetch_all()
+            .await
+            .expect("session event query should succeed");
+        let terminal_event = events
+            .iter()
+            .find(|event| matches!(event.event_type.as_str(), "run_failed" | "run_cancelled"))
+            .expect("terminal run event should exist");
+        let payload = crate::orm_runs::open_terminal_event_metadata(
+            &terminal_event.event_type,
+            &terminal_event.protected_payload,
+        )
+        .expect("terminal event metadata should validate")
+        .expect("terminal event should carry metadata-only envelope");
+        let failure = &payload["failure"];
+        if status == ProviderBackgroundStatus::Cancelled {
+            assert_eq!(
+                failure["retryable"],
+                serde_json::json!(true),
+                "cancelled background run without tools or output must advertise retryable=true: {payload}"
+            );
+            assert_eq!(
+                failure["admission"],
+                serde_json::json!("allowed"),
+                "cancelled background run without tools or output must advertise admission=allowed: {payload}"
+            );
+        } else {
+            assert_eq!(
+                failure["retryable"],
+                serde_json::json!(false),
+                "non-allowlisted {expected_error} must advertise retryable=false: {payload}"
+            );
+        }
     }
 }
 

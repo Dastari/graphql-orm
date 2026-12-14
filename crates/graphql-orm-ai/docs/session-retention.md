@@ -117,10 +117,11 @@ not eligible and remain intact; they do not prevent an independently expired
 terminal subset from being scrubbed. Lookahead overflow or malformed eligible
 linkage blocks the age-based phase without a partial update. For closed
 non-completed runs (`cancelled`, `failed`, or `recovery_required`), age-based
-raw-payload retention accepts `recovery_required` and `cancelled` calls, skips a
-step row that is proven absent when row filtering is excluded
-(`recovery_filtering_excluded`), blocks cleanly without failing while a step row
-may be hidden, and closes a reappearing open step of an already-closed eligible
+raw-payload retention accepts `recovery_required`, `cancelled`, and `failed`
+calls, skips a step row that is proven absent when row filtering is excluded
+(`recovery_filtering_excluded`), blocks cleanly without failing while a step or
+candidate row may be hidden, and closes a reappearing open step or abandons a
+leftover `prepared` native approval candidate of an already-closed eligible
 call (recording `ai.session_retention.leftover_row_closed`). On a `deleting`
 session whose runs are all closed, retention similarly skips proven-absent
 steps, approvals, or checkpoints when row filtering is excluded, refuses without

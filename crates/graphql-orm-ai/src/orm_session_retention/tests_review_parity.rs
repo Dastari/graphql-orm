@@ -600,6 +600,56 @@ async fn database_parity_retry_evidence_treats_hidden_or_missing_call_as_possibl
         }
     }
 
+    // 1b. Legacy plain `owner_cancelled` run (cancelled by an older version
+    //     that did not stamp `owner_cancelled_effect_uncertain`) whose call and
+    //     step are still hidden during retry: `!filtering_excluded` alone must
+    //     refuse retry fail-closed on all three backends.
+    {
+        let (legacy_lease, legacy_call_id, _) = fixture.stage_executing_tool("high_impact").await;
+        let legacy_session_id = legacy_lease.session_id().0;
+        let legacy_run_id = legacy_lease.run_id().0;
+        fixture
+            .ensure_user_message(legacy_session_id, legacy_run_id)
+            .await;
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &legacy_run_id,
+            UpdateAiRunRecordInput {
+                state: Some("cancelled".to_owned()),
+                lease_owner: Some(None),
+                lease_expires_at: Some(None),
+                lease_heartbeat_at: Some(None),
+                error_code: Some(Some("owner_cancelled".to_owned())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let legacy_hidden = HiddenRows::default();
+        legacy_hidden.hide("AiToolCallRecord", legacy_call_id.0);
+        legacy_hidden.hide("AiRunStepRecord", legacy_call_id.0);
+        let legacy_retry = fixture
+            .disposition_service(legacy_hidden.guard(&fixture.database))
+            .retry_run(
+                &fixture.principal,
+                RetryAiRunInput {
+                    session_id: legacy_session_id,
+                    run_id: legacy_run_id,
+                    client_request_id: Uuid::new_v4(),
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                legacy_retry,
+                Err(AiError::RetryRefused(
+                    crate::AiRetryRefusalReason::Uncertain
+                ))
+            ),
+            "legacy plain owner_cancelled run with hidden call+step must refuse retry when filtering is not excluded, got {legacy_retry:?}"
+        );
+    }
+
     // 2. Major 1: audits and uncertain cancelled runs from other runs and
     //    other tenants must NOT affect a clean run's retry (no global 4,097-row
     //    audit cliff and scoped strictly to the target run).
@@ -1485,30 +1535,79 @@ async fn database_parity_prepared_native_approval_hidden_rows_cancel_and_purge()
         }
         if target != "step" {
             assert_eq!(step.state, "cancelled", "{target}");
+            let expected_step_error = if target == "candidate" {
+                "native_approval_candidate_missing"
+            } else {
+                "native_approval_abandoned"
+            };
+            assert_eq!(
+                step.error_code.as_deref(),
+                Some(expected_step_error),
+                "{target}: step error_code must be recorded"
+            );
         }
         if target != "candidate" {
             assert_eq!(candidate.state, "abandoned", "{target}");
+        } else {
+            assert_eq!(
+                call.authorization_code.as_deref(),
+                Some("native_approval_candidate_missing")
+            );
+            let missing_audits = AiAuditEventRecord::query(fixture.database.pool())
+                .filter(AiAuditEventRecordWhereInput {
+                    action: Some(StringFilter {
+                        eq: Some("ai.run.cancel.linked_row_missing".to_owned()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .fetch_all()
+                .await
+                .unwrap();
+            assert!(
+                missing_audits.iter().any(|audit| {
+                    audit.resource_kind == "ai_native_approval_candidate"
+                        && audit.resource_reference == call_id.0.to_string()
+                        && audit.reason_code == "owner_cancelled_native_approval_candidate_missing"
+                }),
+                "hidden candidate during cancellation must be audited, got {missing_audits:?}"
+            );
         }
 
         #[cfg(not(feature = "_mssql"))]
         {
             fixture.delete_session(session_id).await;
-            if target != "candidate" {
-                let retention_hidden = OrmAiSessionRetentionService::new(
-                    filtered_db,
-                    Arc::new(FixedClock::new(fixture.clock.now() + Duration::minutes(5))),
-                    AiSessionRetentionLimits::default(),
-                );
-                let report = retention_hidden.prune_session_content(None).await.unwrap();
-                assert_eq!(report.sessions_failed, 0, "{target}");
-                let still_deleting = AiSessionRecord::find_by_id(&fixture.database, &session_id)
+            let retention_hidden = OrmAiSessionRetentionService::new(
+                filtered_db,
+                Arc::new(FixedClock::new(fixture.clock.now() + Duration::minutes(5))),
+                AiSessionRetentionLimits::default(),
+            );
+            let report = retention_hidden.prune_session_content(None).await.unwrap();
+            assert_eq!(report.sessions_failed, 0, "{target}");
+            let still_deleting = AiSessionRecord::find_by_id(&fixture.database, &session_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                still_deleting.state, "deleting",
+                "{target}: must not purge while row is hidden"
+            );
+            if target == "candidate" {
+                let call_while_hidden = AiToolCallRecord::find_by_id(&fixture.database, &call_id.0)
                     .await
                     .unwrap()
                     .unwrap();
-                assert_eq!(
-                    still_deleting.state, "deleting",
-                    "{target}: must not purge while row is hidden"
+                let candidate_while_hidden =
+                    AiNativeApprovalCandidateRecord::find_by_id(&fixture.database, &call_id.0)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert!(
+                    call_while_hidden.payload_purged_at.is_none(),
+                    "call must not be purged while its native candidate is hidden"
                 );
+                assert_eq!(candidate_while_hidden.state, "prepared");
+                assert!(candidate_while_hidden.protected_preparation.is_some());
             }
             assert!(
                 fixture.purge_to_deleted(session_id).await,
@@ -1529,9 +1628,125 @@ async fn database_parity_prepared_native_approval_hidden_rows_cancel_and_purge()
                     .unwrap();
             assert_eq!(final_call.state, "cancelled", "{target}");
             assert_eq!(final_step.state, "cancelled", "{target}");
+            assert!(
+                final_step.error_code.is_some(),
+                "{target}: closed step must preserve error_code"
+            );
             assert_eq!(final_candidate.state, "abandoned", "{target}");
             assert!(final_candidate.payload_purged_at.is_some(), "{target}");
+            assert!(final_candidate.protected_preparation.is_none(), "{target}");
         }
+    }
+
+    // Active-session raw-payload case (r3 Finding 1): candidate hidden during
+    // cancellation on an active session must NOT cause raw-payload retention to
+    // fail once the raw-payload window expires and the candidate is visible.
+    #[cfg(not(feature = "_mssql"))]
+    {
+        let (active_lease, active_call_id, _) = fixture.stage_prepared_native_approval().await;
+        let active_session_id = active_lease.session_id().0;
+        let active_run_id = active_lease.run_id().0;
+
+        let hidden = HiddenRows::default();
+        hidden.hide("AiNativeApprovalCandidateRecord", active_call_id.0);
+        let filtered_db = hidden.guard(&fixture.database);
+        fixture
+            .cancellation_service(filtered_db.clone())
+            .request_cancellation(
+                &fixture.principal,
+                CancelAiRunInput {
+                    session_id: active_session_id,
+                    run_id: active_run_id,
+                    client_request_id: Uuid::new_v4(),
+                },
+            )
+            .await
+            .expect("active-session prepared native approval cancel with hidden candidate failed");
+
+        // Advance past raw_payload_retention_seconds (86_400s) while keeping
+        // the session active.
+        let after_raw_window = fixture.clock.now() + Duration::days(2);
+
+        // While the candidate is still hidden, raw-payload retention blocks the
+        // tool-payload phase without purging the call or mutating the candidate
+        // (under an ORM row policy the separate expired-checkpoint projection
+        // phase fails independently).
+        let hidden_raw_report = OrmAiSessionRetentionService::new(
+            filtered_db,
+            Arc::new(FixedClock::new(after_raw_window)),
+            AiSessionRetentionLimits::default(),
+        )
+        .prune_session_content(None)
+        .await
+        .unwrap();
+        assert!(hidden_raw_report.raw_payload_purges_blocked >= 1);
+        let active_call_hidden = AiToolCallRecord::find_by_id(&fixture.database, &active_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let active_candidate_hidden =
+            AiNativeApprovalCandidateRecord::find_by_id(&fixture.database, &active_call_id.0)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(active_call_hidden.payload_purged_at.is_none());
+        assert_eq!(active_candidate_hidden.state, "prepared");
+        assert!(active_candidate_hidden.protected_preparation.is_some());
+
+        // Once the candidate is visible on the full handle, raw-payload
+        // retention abandons the prepared candidate and scrubs its payload with
+        // 0 failures.
+        let visible_raw_report = OrmAiSessionRetentionService::new(
+            fixture.database.clone(),
+            Arc::new(FixedClock::new(after_raw_window)),
+            AiSessionRetentionLimits::default(),
+        )
+        .prune_session_content(None)
+        .await
+        .unwrap();
+        assert_eq!(
+            visible_raw_report.sessions_failed, 0,
+            "active-session raw-payload retention must not fail on leftover prepared candidate: {visible_raw_report:?}"
+        );
+        let active_call_after = AiToolCallRecord::find_by_id(&fixture.database, &active_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let active_candidate_after =
+            AiNativeApprovalCandidateRecord::find_by_id(&fixture.database, &active_call_id.0)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(active_call_after.state, "cancelled");
+        assert!(active_call_after.payload_purged_at.is_some());
+        assert_eq!(active_candidate_after.state, "abandoned");
+        assert!(active_candidate_after.payload_purged_at.is_some());
+        assert!(active_candidate_after.protected_preparation.is_none());
+        let active_session_after =
+            AiSessionRecord::find_by_id(&fixture.database, &active_session_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(active_session_after.state, "active");
+        let raw_audits = AiAuditEventRecord::query(fixture.database.pool())
+            .filter(AiAuditEventRecordWhereInput {
+                action: Some(StringFilter {
+                    eq: Some("ai.session_retention.leftover_row_closed".to_owned()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .fetch_all()
+            .await
+            .unwrap();
+        assert!(
+            raw_audits.iter().any(|audit| {
+                audit.resource_kind == "ai_native_approval_candidate"
+                    && audit.resource_reference == active_call_id.0.to_string()
+                    && audit.reason_code == "expired_raw_leftover_native_candidate_abandoned"
+            }),
+            "expected expired_raw_leftover_native_candidate_abandoned audit, got {raw_audits:?}"
+        );
     }
 }
 
@@ -1650,6 +1865,11 @@ async fn database_parity_retention_leftover_protections_and_audits() {
         .unwrap();
     assert_eq!(step_orphan.state, "recovery_required");
     assert!(step_orphan.finished_at.is_some());
+    assert_eq!(
+        step_orphan.error_code.as_deref(),
+        Some("owner_cancelled"),
+        "shared step helper must write error_code on closed orphan step"
+    );
 
     // 3. Fault 3 + Fault 1: pre-existing `call = recovery_required`, `step =
     //    cancelled` mismatch aligns, audits `deleting_session_leftover_step_aligned`,

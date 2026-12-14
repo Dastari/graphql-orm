@@ -81,7 +81,8 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   native approval candidate, checkpoint, or attempt row is missing or hidden,
   audits each missing row, marks `owner_cancelled_effect_uncertain` on the run
   when a call is missing or filtering cannot be excluded for a started run so
-  retries refuse fail-closed without scanning the audit table, and lets
+  retries refuse fail-closed without scanning the audit table (started runs
+  cancelled by the owner can no longer be retried on SQL Server), and lets
   retention close leftover rows once visible. Waits of deleting sessions close
   even when `principal_reference` cannot be decoded (active and archived
   sessions stay open). Owner-mismatched sessions keep refusing automatically

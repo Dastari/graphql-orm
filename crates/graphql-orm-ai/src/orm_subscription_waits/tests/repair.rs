@@ -899,4 +899,67 @@ async fn database_parity_subscription_wait_unreadable_principal_closes_only_when
         delete_and_purge(&fixture, claimed_session_id, async |_| {}).await,
         "deleting session closed via open_claim must purge"
     );
+
+    // Direct `open_claim` tenant mismatch (r3 Finding 6): when a deleting
+    // session's waiter has a readable `principal_reference` with matching
+    // owner kind & subject but a different `tenant_id`, `open_claim` must
+    // refuse with `PersistenceFailed` and leave the wait/run/call open.
+    let fixture = wait_fixture().await;
+    let mismatch_wait = fixture.register().await;
+    let mismatch_id = mismatch_wait.waiter_id().0;
+    let mismatch_claim = fixture
+        .service
+        .claim_next("open-claim-tenant-mismatch-worker")
+        .await
+        .expect("claim while active should succeed")
+        .expect("waiter should be claimed");
+    assert_eq!(mismatch_claim.waiter_id.0, mismatch_id);
+    let mismatch_graph = Graph::load(&fixture, mismatch_id).await;
+    let mismatch_session_id = mismatch_graph.waiter.session_id;
+    let mut mismatch_ref: agql_auth::PrincipalReference =
+        serde_json::from_value(mismatch_graph.waiter.principal_reference.clone())
+            .expect("fixture waiter principal_reference should deserialize");
+    mismatch_ref.tenant_id = Some("tenant-other".to_owned());
+    AiSessionRecord::update_by_id(
+        &fixture.database,
+        &mismatch_session_id,
+        UpdateAiSessionRecordInput {
+            state: Some("deleting".to_owned()),
+            deleted_at: Some(Some(TEST_NOW - 120)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiSubscriptionWaiterRecord::update_by_id(
+        &fixture.database,
+        &mismatch_id,
+        UpdateAiSubscriptionWaiterRecordInput {
+            principal_reference: Some(serde_json::to_value(&mismatch_ref).unwrap()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mismatch_err = fixture
+        .service
+        .process_claim(mismatch_claim)
+        .await
+        .expect_err(
+            "open_claim must fail closed when deleting waiter tenant_id disagrees with session",
+        );
+    assert!(
+        matches!(mismatch_err, AiError::PersistenceFailed),
+        "expected PersistenceFailed on tenant mismatch, got {mismatch_err:?}"
+    );
+    let after_mismatch = Graph::load(&fixture, mismatch_id).await;
+    assert_eq!(after_mismatch.waiter.state, "claimed");
+    assert_eq!(
+        after_mismatch.run.as_ref().unwrap().state,
+        "waiting_subscription"
+    );
+    assert_eq!(
+        after_mismatch.call.as_ref().unwrap().state,
+        "waiting_subscription"
+    );
 }

@@ -35,10 +35,12 @@ archived sessions and on SQL Server.
   the run and call while auditing the skipped step (`ai.runtime_recovery.restore_tool_step_missing`,
   `ai.run.finish.tool_step_missing`; other damaged-run cases that still stop a
   restore are listed in the migration and recovery guides). Session retention
-  now accepts `recovery_required` and `cancelled` calls with retained output or
+  now accepts `recovery_required`, `cancelled`, and `failed` calls (including
+  deleting sessions with a `failed` subscription wait) with retained output or
   terminal approvals, skips proven-absent steps, approvals, or checkpoints when
   purging a deleting session, and handles proven-absent or reappearing steps
-  during active raw-payload retention.
+  and leftover `prepared` native approval candidates during active raw-payload
+  retention.
 - **Fixed (#1530): owner run cancellation closes a run and every readable
   linked row even when a linked row is missing or hidden.**
   `OrmAiRunCancellationService::request_cancellation` no longer fails when an
@@ -53,9 +55,10 @@ archived sessions and on SQL Server.
   excluded for a started run (including when a policy hides both the call and
   its step, or on SQL Server), cancellation records
   `error_code = "owner_cancelled_effect_uncertain"` on the run so retry refuses
-  fail-closed without querying the audit table; unstarted queued runs remain
+  fail-closed without querying the audit table (started runs cancelled by the
+  owner can no longer be retried on SQL Server; unstarted queued runs remain
   retryable and visible `application_tool` steps without a call also keep retry
-  refused. If a hidden row later becomes visible, the closed run still refuses
+  refused). If a hidden row later becomes visible, the closed run still refuses
   approval decisions, approved-handoff claims, and approval consumption, and
   session retention closes leftover open calls, steps, prepared native approval
   candidates, and approvals of closed non-completed runs once visible while

@@ -45,14 +45,16 @@ principal data. When a tool call is missing or when row filtering cannot be
 excluded for a started run (including when a policy hides both the call and its
 step, or on SQL Server), cancellation records `error_code =
 "owner_cancelled_effect_uncertain"` on the run so retry refuses fail-closed
-without scanning the audit table; unstarted queued runs remain retryable, and
-missing tool calls with a visible `application_tool` step also keep retry
-refused. If a hidden row later becomes visible, the closed run still refuses
-any decision, handoff claim, or approval consumption; session retention closes
-leftover open calls, steps, prepared native approval candidates, and approvals
-of closed non-completed runs once visible (and handles proven-missing or
-reappearing steps during active raw-payload retention) while continuing to
-refuse without mutating rows while any linked row remains hidden.
+without scanning the audit table. As a result, started runs that the owner
+cancels can no longer be retried on SQL Server; unstarted queued runs remain
+retryable on all backends, and missing tool calls with a visible
+`application_tool` step also keep retry refused. If a hidden row later becomes
+visible, the closed run still refuses any decision, handoff claim, or approval
+consumption; session retention closes leftover open calls, steps, prepared
+native approval candidates, and approvals of closed non-completed runs once
+visible (and handles proven-missing or reappearing steps and leftover prepared
+candidates during active raw-payload retention) while continuing to refuse
+without mutating rows while any linked row remains hidden.
 
 **Unreadable principal references on deleting sessions (#1531).** Approval-wait
 reconciliation, expired OpenAI background closure, subscription-wait closure,
@@ -82,20 +84,25 @@ retention) still need this repair. This query finds affected rows on SQLite,
 PostgreSQL, and SQL Server:
 
 ```sql
-SELECT c.id, c.run_id, r.session_id, c.state, r.state AS run_state, r.error_code
+SELECT c.id, c.run_id, r.session_id, sess.state AS session_state, c.state, r.state AS run_state, r.error_code
 FROM graphql_orm_ai_tool_calls c
 JOIN graphql_orm_ai_runs r ON r.id = c.run_id
+JOIN graphql_orm_ai_sessions sess ON sess.id = r.session_id
 LEFT JOIN graphql_orm_ai_run_steps s ON s.id = c.id
 LEFT JOIN graphql_orm_ai_approvals a ON a.tool_call_id = c.id
+LEFT JOIN graphql_orm_ai_native_approval_candidates n ON n.id = c.id
 WHERE r.state IN ('cancelled', 'failed', 'recovery_required')
   AND (
-    (c.state IN ('executing', 'source_retained', 'waiting_approval', 'waiting_subscription')
+    (c.state IN ('approval_prepared', 'executing', 'source_retained', 'waiting_approval', 'waiting_subscription')
       AND c.completed_at IS NULL)
     OR (s.id IS NOT NULL AND (s.finished_at IS NULL OR s.state <> c.state))
     OR (a.id IS NOT NULL
       AND a.state IN ('pending', 'approved', 'resume_claimed')
       AND a.consumed_uses = 0
       AND a.consumed_at IS NULL)
+    OR (n.id IS NOT NULL
+      AND n.state = 'prepared'
+      AND n.final_approval_id IS NULL)
   );
 ```
 
@@ -187,6 +194,63 @@ WHERE state IN ('executing', 'source_retained', 'waiting_approval', 'waiting_sub
   AND run_id IN (
     SELECT r.id FROM graphql_orm_ai_runs r
     WHERE r.state IN ('cancelled', 'failed', 'recovery_required')
+  );
+
+UPDATE graphql_orm_ai_native_approval_candidates
+SET state = 'abandoned',
+    row_version = row_version + 1
+WHERE state = 'prepared'
+  AND final_approval_id IS NULL
+  AND id IN (
+    SELECT c.id
+    FROM graphql_orm_ai_tool_calls c
+    JOIN graphql_orm_ai_runs r ON r.id = c.run_id
+    WHERE c.state IN ('approval_prepared', 'cancelled')
+      AND c.approval_id IS NULL
+      AND r.state IN ('cancelled', 'failed', 'recovery_required')
+  );
+
+UPDATE graphql_orm_ai_run_steps
+SET state = 'cancelled',
+    error_code = 'native_approval_abandoned',
+    finished_at = COALESCE(
+      finished_at,
+      (SELECT r.created_at FROM graphql_orm_ai_runs r
+       WHERE r.id = graphql_orm_ai_run_steps.run_id)
+    ),
+    row_version = row_version + 1
+WHERE state = 'approval_prepared'
+  AND finished_at IS NULL
+  AND id IN (
+    SELECT c.id
+    FROM graphql_orm_ai_tool_calls c
+    JOIN graphql_orm_ai_runs r ON r.id = c.run_id
+    WHERE c.state = 'approval_prepared'
+      AND c.completed_at IS NULL
+      AND c.approval_id IS NULL
+      AND r.state IN ('cancelled', 'failed', 'recovery_required')
+      AND NOT EXISTS (
+        SELECT 1 FROM graphql_orm_ai_native_approval_candidates n
+        WHERE n.id = c.id AND n.state <> 'abandoned'
+      )
+  );
+
+UPDATE graphql_orm_ai_tool_calls
+SET state = 'cancelled',
+    authorization_code = 'native_approval_abandoned',
+    completed_at = (SELECT r.created_at FROM graphql_orm_ai_runs r
+                    WHERE r.id = graphql_orm_ai_tool_calls.run_id),
+    row_version = row_version + 1
+WHERE state = 'approval_prepared'
+  AND completed_at IS NULL
+  AND approval_id IS NULL
+  AND run_id IN (
+    SELECT r.id FROM graphql_orm_ai_runs r
+    WHERE r.state IN ('cancelled', 'failed', 'recovery_required')
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM graphql_orm_ai_native_approval_candidates n
+    WHERE n.id = graphql_orm_ai_tool_calls.id AND n.state <> 'abandoned'
   );
 
 UPDATE graphql_orm_ai_approvals

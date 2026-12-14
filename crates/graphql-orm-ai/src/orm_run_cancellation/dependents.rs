@@ -224,6 +224,30 @@ pub(super) async fn cancel_active_tool_calls(
     handled_call_ids.reserve(calls.len());
     for call in calls {
         handled_call_ids.insert(call.id);
+        let candidate_missing = if call.state == ToolCallState::ApprovalPrepared.as_str() {
+            let candidate = crate::orm_support::heap_future(|| {
+                tx.find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
+            })
+            .await
+            .map_err(OrmPublicError::from)?;
+            if candidate.is_none() {
+                missing_rows.push(MissingLinkedRow {
+                    resource_kind: "ai_native_approval_candidate",
+                    resource_reference: call.id,
+                    reason_code: "owner_cancelled_native_approval_candidate_missing",
+                });
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let cancel_code = if candidate_missing {
+            "native_approval_candidate_missing"
+        } else {
+            "run_cancelled"
+        };
         if let Some(approval_id) = call.approval_id {
             if let Some(approval) =
                 crate::orm_support::heap_future(|| tx.find_by_id::<AiApprovalRecord>(&approval_id))
@@ -246,7 +270,7 @@ pub(super) async fn cancel_active_tool_calls(
                 AiToolCallRecordWhereInput::default(),
                 UpdateAiToolCallRecordInput {
                     state: Some("cancelled".to_owned()),
-                    authorization_code: Some(Some("run_cancelled".to_owned())),
+                    authorization_code: Some(Some(cancel_code.to_owned())),
                     completed_at: Some(Some(now)),
                     ..Default::default()
                 },
@@ -273,7 +297,7 @@ pub(super) async fn cancel_active_tool_calls(
                     UpdateAiRunStepRecordInput {
                         state: Some("cancelled".to_owned()),
                         finished_at: Some(Some(now)),
-                        error_code: Some(Some("run_cancelled".to_owned())),
+                        error_code: Some(Some(cancel_code.to_owned())),
                         ..Default::default()
                     },
                 ))
@@ -335,6 +359,20 @@ pub(super) async fn cancel_active_tool_calls(
             resource_reference: step.id,
             reason_code: "owner_cancelled_tool_call_missing",
         });
+        if step.state == "approval_prepared"
+            && crate::orm_support::heap_future(|| {
+                tx.find_by_id::<AiNativeApprovalCandidateRecord>(&step.id)
+            })
+            .await
+            .map_err(OrmPublicError::from)?
+            .is_none()
+        {
+            missing_rows.push(MissingLinkedRow {
+                resource_kind: "ai_native_approval_candidate",
+                resource_reference: step.id,
+                reason_code: "owner_cancelled_native_approval_candidate_missing",
+            });
+        }
         let approvals = tx
             .query::<AiApprovalRecord>()
             .filter(AiApprovalRecordWhereInput {

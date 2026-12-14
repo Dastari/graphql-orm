@@ -1665,7 +1665,93 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
     .await
     .unwrap();
 
-    // Detection query executes cleanly on all three backends.
+    // Case 5 (r3 Finding 5): 0.411.1 leftover `approval_prepared` call/step +
+    // `prepared` native approval candidate on a closed run.
+    let (prep_open_lease, prep_open_call_id, _) = fixture.stage_prepared_native_approval().await;
+    let prep_open_session_id = prep_open_lease.session_id().0;
+    let prep_open_run_id = prep_open_lease.run_id().0;
+    AiRunRecord::update_by_id(
+        &fixture.database,
+        &prep_open_run_id,
+        UpdateAiRunRecordInput {
+            state: Some("cancelled".to_owned()),
+            attempt_id: Some(None),
+            lease_owner: Some(None),
+            lease_expires_at: Some(None),
+            lease_heartbeat_at: Some(None),
+            error_code: Some(Some("owner_cancelled".to_owned())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Case 6 (r3 Finding 5): cancelled call/step with leftover `prepared`
+    // native approval candidate on a closed run.
+    let (prep_cand_lease, prep_cand_call_id, _) = fixture.stage_prepared_native_approval().await;
+    let prep_cand_session_id = prep_cand_lease.session_id().0;
+    let prep_cand_run_id = prep_cand_lease.run_id().0;
+    AiRunRecord::update_by_id(
+        &fixture.database,
+        &prep_cand_run_id,
+        UpdateAiRunRecordInput {
+            state: Some("cancelled".to_owned()),
+            attempt_id: Some(None),
+            lease_owner: Some(None),
+            lease_expires_at: Some(None),
+            lease_heartbeat_at: Some(None),
+            error_code: Some(Some("owner_cancelled".to_owned())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiToolCallRecord::update_by_id(
+        &fixture.database,
+        &prep_cand_call_id.0,
+        UpdateAiToolCallRecordInput {
+            state: Some("cancelled".to_owned()),
+            authorization_code: Some(Some("native_approval_candidate_missing".to_owned())),
+            completed_at: Some(Some(fixture.clock.now().unix_timestamp())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiRunStepRecord::update_by_id(
+        &fixture.database,
+        &prep_cand_call_id.0,
+        UpdateAiRunStepRecordInput {
+            state: Some("cancelled".to_owned()),
+            error_code: Some(Some("native_approval_candidate_missing".to_owned())),
+            finished_at: Some(Some(fixture.clock.now().unix_timestamp())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Detection query executes cleanly on all three backends and finds all 6
+    // stuck rows before the repair.
+    #[cfg(not(feature = "_mssql"))]
+    {
+        let detected_before =
+            crate::seeded_rows::query_uuids(&fixture.database, detection_sql).await;
+        for expected in [
+            consumed_call_id.0,
+            pending_call_id.0,
+            step_open_call_id.0,
+            call_open_call_id.0,
+            prep_open_call_id.0,
+            prep_cand_call_id.0,
+        ] {
+            assert!(
+                detected_before.contains(&expected),
+                "detection SQL should include {expected}, got {detected_before:?}"
+            );
+        }
+    }
+    #[cfg(feature = "_mssql")]
     crate::seeded_rows::execute(&fixture.database, detection_sql).await;
 
     // Execute the exact documented repair SQL twice for idempotency.
@@ -1714,6 +1800,24 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
             .await
             .unwrap()
             .unwrap();
+        let c5 = AiToolCallRecord::find_by_id(&fixture.database, &prep_open_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let s5 = AiRunStepRecord::find_by_id(&fixture.database, &prep_open_call_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let n5 =
+            AiNativeApprovalCandidateRecord::find_by_id(&fixture.database, &prep_open_call_id.0)
+                .await
+                .unwrap()
+                .unwrap();
+        let n6 =
+            AiNativeApprovalCandidateRecord::find_by_id(&fixture.database, &prep_cand_call_id.0)
+                .await
+                .unwrap()
+                .unwrap();
 
         assert_eq!(c1.state, "recovery_required", "pass {pass}");
         assert_eq!(
@@ -1752,7 +1856,29 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
         );
         assert!(s4.finished_at.is_some(), "pass {pass}");
 
-        let versions = (
+        assert_eq!(c5.state, "cancelled", "pass {pass}");
+        assert_eq!(
+            c5.authorization_code.as_deref(),
+            Some("native_approval_abandoned"),
+            "pass {pass}"
+        );
+        assert!(c5.completed_at.is_some(), "pass {pass}");
+        assert_eq!(s5.state, "cancelled", "pass {pass}");
+        assert!(s5.finished_at.is_some(), "pass {pass}");
+        assert_eq!(n5.state, "abandoned", "pass {pass}");
+        assert_eq!(n6.state, "abandoned", "pass {pass}");
+
+        #[cfg(not(feature = "_mssql"))]
+        {
+            let detected_after =
+                crate::seeded_rows::query_uuids(&fixture.database, detection_sql).await;
+            assert!(
+                detected_after.is_empty(),
+                "pass {pass}: detection SQL must return 0 rows after repair, got {detected_after:?}"
+            );
+        }
+
+        let versions = [
             c1.row_version,
             s1.row_version,
             a1.row_version,
@@ -1763,7 +1889,11 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
             s3.row_version,
             c4.row_version,
             s4.row_version,
-        );
+            c5.row_version,
+            s5.row_version,
+            n5.row_version,
+            n6.row_version,
+        ];
         if let Some(first_versions) = after_first {
             assert_eq!(
                 versions, first_versions,
@@ -1781,6 +1911,8 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
             pending_session_id,
             step_open_session_id,
             call_open_session_id,
+            prep_open_session_id,
+            prep_cand_session_id,
         ] {
             fixture.delete_session(session_id).await;
             assert!(
@@ -1795,6 +1927,8 @@ async fn database_parity_migration_sql_repairs_stuck_open_tool_calls_idempotentl
         pending_session_id,
         step_open_session_id,
         call_open_session_id,
+        prep_open_session_id,
+        prep_cand_session_id,
     );
 }
 

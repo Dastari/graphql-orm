@@ -82,8 +82,7 @@ pub(super) async fn reconcile_leftover_open_rows(
             .await
         }
         ToolPayloadRetentionMode::ExpiredRaw => {
-            reconcile_expired_raw_leftover_steps(tx, now, collected).await?;
-            Ok(true)
+            reconcile_expired_raw_leftover_steps(tx, now, filtering_excluded, collected).await
         }
     }
 }
@@ -159,9 +158,22 @@ async fn reconcile_deleting_session_leftovers(
         .iter()
         .map(|approval| approval.id)
         .collect::<HashSet<_>>();
+    let prepared_candidate_ids = prepared_candidates
+        .rows
+        .iter()
+        .map(|candidate| candidate.id)
+        .collect::<HashSet<_>>();
+    let call_index_by_id = collected
+        .calls
+        .iter()
+        .enumerate()
+        .map(|(index, call)| (call.id, index))
+        .collect::<HashMap<_, _>>();
 
-    // While row filtering cannot be excluded, never mutate or purge around a
-    // missing linked row: it may only be hidden by a row policy or RLS.
+    // Validate every blocking condition up front before the first mutation:
+    // while row filtering cannot be excluded, never mutate or purge around a
+    // missing linked row (including a hidden native approval candidate), and
+    // never leave a partial batch of leftover updates before returning blocked.
     if !filtering_excluded
         && (tool_steps_by_id.keys().any(|id| !call_ids.contains(id))
             || collected
@@ -182,15 +194,6 @@ async fn reconcile_deleting_session_leftovers(
     {
         return Ok(false);
     }
-
-    // 1. Abandon any leftover `prepared` native approval candidates (and close
-    //    their `approval_prepared` calls/steps) on closed non-completed runs.
-    let call_index_by_id = collected
-        .calls
-        .iter()
-        .enumerate()
-        .map(|(index, call)| (call.id, index))
-        .collect::<HashMap<_, _>>();
     for candidate in &prepared_candidates.rows {
         if !collected
             .closed_non_completed_runs
@@ -200,13 +203,75 @@ async fn reconcile_deleting_session_leftovers(
             return Ok(false);
         }
         if let Some(&call_index) = call_index_by_id.get(&candidate.id) {
-            let call = &mut collected.calls[call_index];
+            let call = &collected.calls[call_index];
             if call.run_id != candidate.run_id
                 || call.lease_generation != candidate.lease_generation
                 || call.approval_id.is_some()
+                || !((call.state == "approval_prepared" && call.completed_at.is_none())
+                    || call.state == "cancelled")
             {
                 return Ok(false);
             }
+        } else if !filtering_excluded {
+            return Ok(false);
+        }
+    }
+    for call in &collected.calls {
+        if !filtering_excluded
+            && call.authorization_code.as_deref() == Some("native_approval_candidate_missing")
+            && !prepared_candidate_ids.contains(&call.id)
+            && crate::orm_support::heap_future(|| {
+                tx.find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
+            })
+            .await
+            .map_err(OrmPublicError::from)?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        if !collected
+            .closed_non_completed_runs
+            .contains_key(&call.run_id)
+        {
+            if !tool_call_state_is_terminal(&call.state) {
+                return Ok(false);
+            }
+            continue;
+        }
+        if prepared_candidate_ids.contains(&call.id) || is_leftover_open_call(call) {
+            continue;
+        }
+        if call.state == "approval_prepared"
+            && call.completed_at.is_none()
+            && call.approval_id.is_none()
+        {
+            let candidate = crate::orm_support::heap_future(|| {
+                tx.find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
+            })
+            .await
+            .map_err(OrmPublicError::from)?;
+            let can_cancel_prepared = match candidate {
+                Some(ref record) => {
+                    record.run_id == call.run_id
+                        && record.lease_generation == call.lease_generation
+                        && record.state == "abandoned"
+                        && record.final_approval_id.is_none()
+                }
+                None => filtering_excluded,
+            };
+            if !can_cancel_prepared {
+                return Ok(false);
+            }
+        } else if !tool_call_state_is_terminal(&call.state) {
+            return Ok(false);
+        }
+    }
+
+    // 1. Abandon any leftover `prepared` native approval candidates (and close
+    //    their `approval_prepared` calls/steps) on closed non-completed runs.
+    for candidate in &prepared_candidates.rows {
+        if let Some(&call_index) = call_index_by_id.get(&candidate.id) {
+            let call = &mut collected.calls[call_index];
             if call.state == "approval_prepared" && call.completed_at.is_none() {
                 *call =
                     close_tool_call_record(tx, call, "cancelled", "native_approval_abandoned", now)
@@ -220,11 +285,7 @@ async fn reconcile_deleting_session_leftovers(
                     call.run_id,
                 )
                 .await?;
-            } else if call.state != "cancelled" {
-                return Ok(false);
             }
-        } else if !filtering_excluded {
-            return Ok(false);
         }
         if let Some(step) = tool_steps_by_id.get_mut(&candidate.id)
             && step.run_id == candidate.run_id
@@ -278,9 +339,6 @@ async fn reconcile_deleting_session_leftovers(
     //    closed non-completed runs.
     for call in &mut collected.calls {
         let Some(run_error_code) = collected.closed_non_completed_runs.get(&call.run_id) else {
-            if !tool_call_state_is_terminal(&call.state) {
-                return Ok(false);
-            }
             continue;
         };
         let reason_code = run_error_code
@@ -316,23 +374,6 @@ async fn reconcile_deleting_session_leftovers(
             && call.completed_at.is_none()
             && call.approval_id.is_none()
         {
-            let candidate = crate::orm_support::heap_future(|| {
-                tx.find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
-            })
-            .await
-            .map_err(OrmPublicError::from)?;
-            let can_cancel_prepared = match candidate {
-                Some(ref record) => {
-                    record.run_id == call.run_id
-                        && record.lease_generation == call.lease_generation
-                        && record.state == "abandoned"
-                        && record.final_approval_id.is_none()
-                }
-                None => filtering_excluded,
-            };
-            if !can_cancel_prepared {
-                return Ok(false);
-            }
             *call = close_tool_call_record(tx, call, "cancelled", "native_approval_abandoned", now)
                 .await?;
             collected.eligible_call_ids.insert(call.id);
@@ -358,8 +399,6 @@ async fn reconcile_deleting_session_leftovers(
                 )
                 .await?;
             }
-        } else if !tool_call_state_is_terminal(&call.state) {
-            return Ok(false);
         } else if matches!(call.state.as_str(), "cancelled" | "recovery_required")
             && let Some(completed_at) = call.completed_at
             && let Some(step) = tool_steps_by_id.get_mut(&call.id)
@@ -462,14 +501,35 @@ async fn reconcile_deleting_session_leftovers(
 }
 
 /// For active/archived sessions in `ExpiredRaw` mode, closes a still-open step
-/// whose call on a closed non-completed run is already closed (`cancelled` or
+/// or abandons a leftover `prepared` native approval candidate whose call on a
+/// closed non-completed run is already closed (`cancelled` or
 /// `recovery_required`) and eligible for raw-payload retention (for example
-/// after a step was hidden during owner cancellation and later reappeared).
+/// after a step or candidate was hidden during owner cancellation and later
+/// reappeared).
 async fn reconcile_expired_raw_leftover_steps(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     now: i64,
+    filtering_excluded: bool,
     collected: &CollectedToolPayloads,
-) -> Result<(), OrmPublicError> {
+) -> Result<bool, OrmPublicError> {
+    if !filtering_excluded {
+        for call in &collected.calls {
+            if collected.eligible_call_ids.contains(&call.id)
+                && collected
+                    .closed_non_completed_runs
+                    .contains_key(&call.run_id)
+                && call.authorization_code.as_deref() == Some("native_approval_candidate_missing")
+                && crate::orm_support::heap_future(|| {
+                    tx.find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
+                })
+                .await
+                .map_err(OrmPublicError::from)?
+                .is_none()
+            {
+                return Ok(false);
+            }
+        }
+    }
     for call in &collected.calls {
         if !collected.eligible_call_ids.contains(&call.id)
             || !matches!(call.state.as_str(), "cancelled" | "recovery_required")
@@ -482,36 +542,70 @@ async fn reconcile_expired_raw_leftover_steps(
         let Some(run_error_code) = collected.closed_non_completed_runs.get(&call.run_id) else {
             continue;
         };
-        let Some(step) =
+        if let Some(step) =
             crate::orm_support::heap_future(|| tx.find_by_id::<AiRunStepRecord>(&call.id))
                 .await
                 .map_err(OrmPublicError::from)?
-        else {
-            continue;
-        };
-        if step.run_id != call.run_id
-            || step.lease_generation != call.lease_generation
-            || step.finished_at.is_some()
+            && step.run_id == call.run_id
+            && step.lease_generation == call.lease_generation
+            && step.finished_at.is_none()
         {
-            continue;
+            let step_error = call
+                .authorization_code
+                .as_deref()
+                .or(run_error_code.as_deref())
+                .unwrap_or("run_closed_recovery_required");
+            let finished_at = if completed_at > 0 { completed_at } else { now };
+            close_run_step_record(tx, &step, &call.state, Some(finished_at), Some(step_error))
+                .await?;
+            append_leftover_audit(
+                tx,
+                "ai_run_step",
+                step.id,
+                "expired_raw_leftover_step_closed",
+                call.run_id,
+            )
+            .await?;
         }
-        let step_error = call
-            .authorization_code
-            .as_deref()
-            .or(run_error_code.as_deref())
-            .unwrap_or("run_closed_recovery_required");
-        let finished_at = if completed_at > 0 { completed_at } else { now };
-        close_run_step_record(tx, &step, &call.state, Some(finished_at), Some(step_error)).await?;
-        append_leftover_audit(
-            tx,
-            "ai_run_step",
-            step.id,
-            "expired_raw_leftover_step_closed",
-            call.run_id,
-        )
-        .await?;
+        if call.state == "cancelled"
+            && call.approval_id.is_none()
+            && let Some(candidate) = crate::orm_support::heap_future(|| {
+                tx.find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
+            })
+            .await
+            .map_err(OrmPublicError::from)?
+            && candidate.run_id == call.run_id
+            && candidate.lease_generation == call.lease_generation
+            && candidate.state == "prepared"
+            && candidate.final_approval_id.is_none()
+        {
+            let outcome = crate::orm_support::heap_future(|| {
+                tx.compare_and_swap::<AiNativeApprovalCandidateRecord>(
+                    &candidate.id,
+                    candidate.row_version,
+                    AiNativeApprovalCandidateRecordWhereInput::default(),
+                    UpdateAiNativeApprovalCandidateRecordInput {
+                        state: Some("abandoned".to_owned()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .await
+            .map_err(OrmPublicError::from)?;
+            if !matches!(outcome, ConditionalUpdateOutcome::Updated(_)) {
+                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+            }
+            append_leftover_audit(
+                tx,
+                "ai_native_approval_candidate",
+                candidate.id,
+                "expired_raw_leftover_native_candidate_abandoned",
+                call.run_id,
+            )
+            .await?;
+        }
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn append_leftover_audit(
