@@ -14,8 +14,9 @@ use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::events::terminal_event_session;
 use crate::orm_runs::{
     AiRunRecoveryReport, AiRunServiceLimits, OrmAiRunService, append_attempt_outcome,
-    append_terminal_run_event, canonical_second, close_run_dependents, exact_state,
-    lease_from_record, recovery_filtering_excluded, retry_transaction, stamp_run_recovery_progress,
+    append_terminal_run_event_with_filtering, canonical_second, close_run_dependents_with_calls,
+    exact_state, lease_from_record, recovery_filtering_excluded, retry_transaction,
+    stamp_run_recovery_progress,
 };
 use crate::orm_support::map_transaction;
 use crate::persistence::{
@@ -320,7 +321,15 @@ async fn recover_expired_run(
         // linkage that failed classification. The audit row and the run state
         // are the durable record; clients observe the state on their next read.
         // The run's approvals and parked provider session still close here.
-        close_run_dependents(tx, &current).await?;
+        close_run_dependents_with_calls(
+            tx,
+            &current,
+            AiRunState::RecoveryRequired,
+            Some("lease_recovery_state_invalid"),
+            now.unix_timestamp(),
+            filtering_excluded,
+        )
+        .await?;
         tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
             actor_principal_kind: "system".to_owned(),
             actor_subject: "run-lease-recovery".to_owned(),
@@ -348,12 +357,13 @@ async fn recover_expired_run(
     )
     .await?;
     if AiRunTerminalEvent::from_run_state(transition.next_state).is_some() {
-        append_terminal_run_event(
+        append_terminal_run_event_with_filtering(
             tx,
             &current,
             transition.next_state,
             Some(transition.outcome_code),
             now,
+            filtering_excluded,
         )
         .await?;
     }

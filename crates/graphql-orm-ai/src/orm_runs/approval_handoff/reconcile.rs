@@ -11,9 +11,8 @@ use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::fencing::{persisted_state, valid_provider_reference, valid_safe_code};
 use crate::orm_runs::{
     OrmAiRunService, PreparedApprovalWaitCancellation, PreparedApprovalWaitOutcome,
-    PreparedApprovalWaitReconciliation, append_attempt_outcome, append_terminal_run_event,
-    canonical_second, coordinator_checkpoint_hash, exact_state, lease_from_record,
-    native_checkpoints, validate_worker_id,
+    PreparedApprovalWaitReconciliation, append_terminal_run_event_with_filtering, canonical_second,
+    coordinator_checkpoint_hash, exact_state, native_checkpoints, validate_worker_id,
 };
 use crate::orm_support::{map_transaction, session_is_deleting};
 use crate::persisted_state::ToolCallState;
@@ -22,7 +21,8 @@ use crate::persistence::{
     AiRunAttemptOutcomeRecord, AiRunAttemptOutcomeRecordWhereInput, AiRunCheckpointRecord,
     AiRunCheckpointRecordWhereInput, AiRunRecord, AiRunStepRecord, AiRunStepRecordWhereInput,
     AiSessionEventRecord, AiSessionRecord, AiSessionRecordWhereInput, AiToolCallRecord,
-    AiToolCallRecordWhereInput, CreateAiAuditEventRecordInput, CreateAiSessionEventRecordInput,
+    AiToolCallRecordWhereInput, CreateAiAuditEventRecordInput,
+    CreateAiRunAttemptOutcomeRecordInput, CreateAiSessionEventRecordInput,
     UpdateAiApprovalRecordInput, UpdateAiRunRecordInput, UpdateAiRunStepRecordInput,
     UpdateAiSessionRecordInput, UpdateAiToolCallRecordInput,
 };
@@ -108,8 +108,17 @@ impl OrmAiRunService {
                     if !parked_wait && !active_wait {
                         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                     }
-                    let lease = active_wait
-                        .then(|| lease_from_record(&current))
+                    let active_attempt = active_wait
+                        .then(|| {
+                            let attempt_id = current
+                                .attempt_id
+                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::Conflict))?;
+                            let worker_id = current
+                                .lease_owner
+                                .clone()
+                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::Conflict))?;
+                            Ok::<_, OrmPublicError>((attempt_id, worker_id))
+                        })
                         .transpose()?;
                     let session = tx
                         .find_by_id::<AiSessionRecord>(&current.session_id)
@@ -240,16 +249,28 @@ impl OrmAiRunService {
                                 .await
                                 .map_err(OrmPublicError::from)?
                                 .ok_or_else(OrmPublicError::not_found)?;
-                            let principal_reference: PrincipalReference =
-                                serde_json::from_value(current.principal_reference.clone())
-                                    .map_err(|_| {
-                                        OrmPublicError::new(OrmErrorCode::InternalError)
-                                    })?;
-                            let principal_fingerprint = hex::encode(Sha256::digest(
-                                serde_json::to_vec(&principal_reference).map_err(|_| {
-                                    OrmPublicError::new(OrmErrorCode::InternalError)
-                                })?,
-                            ));
+                            let deleting_session =
+                                session.state == "deleting" && session.deleted_at.is_some();
+                            let principal_reference: Option<PrincipalReference> =
+                                match serde_json::from_value(current.principal_reference.clone()) {
+                                    Ok(reference) => Some(reference),
+                                    Err(_) if deleting_session => None,
+                                    Err(_) => {
+                                        return Err(OrmPublicError::new(
+                                            OrmErrorCode::InternalError,
+                                        ));
+                                    }
+                                };
+                            let principal_fingerprint = principal_reference
+                                .as_ref()
+                                .map(|reference| {
+                                    serde_json::to_vec(reference)
+                                        .map(|bytes| hex::encode(Sha256::digest(bytes)))
+                                        .map_err(|_| {
+                                            OrmPublicError::new(OrmErrorCode::InternalError)
+                                        })
+                                })
+                                .transpose()?;
                             let expected_hash = coordinator_checkpoint_hash(
                                 AiRunId(current.id),
                                 checkpoint.attempt_id,
@@ -378,6 +399,21 @@ impl OrmAiRunService {
                                 )
                                 .await?;
                             }
+                            let approval_principal_matches = match (
+                                principal_reference.as_ref(),
+                                principal_fingerprint.as_deref(),
+                            ) {
+                                (Some(principal_reference), Some(principal_fingerprint)) => {
+                                    approval.principal_subject == principal_reference.subject
+                                        && approval.principal_reference_fingerprint
+                                            == principal_fingerprint
+                                }
+                                (None, None) => {
+                                    deleting_session
+                                        && approval.principal_subject == session.owner_subject
+                                }
+                                _ => false,
+                            };
                             if !parked_graph_valid
                                 || checkpoint.run_id != current.id
                                 || checkpoint.lease_generation != current.lease_generation
@@ -425,8 +461,7 @@ impl OrmAiRunService {
                                 || step.finished_at.is_some()
                                 || approval.tool_call_id != call.id
                                 || approval.session_id != session.id
-                                || approval.principal_subject != principal_reference.subject
-                                || approval.principal_reference_fingerprint != principal_fingerprint
+                                || !approval_principal_matches
                                 || approval.argument_hash != call.argument_hash
                                 || approval.tool_fingerprint != call.tool_fingerprint
                                 || approval.maximum_uses != 1
@@ -592,23 +627,29 @@ impl OrmAiRunService {
                     })
                     .await
                     .map_err(OrmPublicError::from)?;
-                    if let Some(lease) = lease.as_ref() {
-                        append_attempt_outcome(
-                            tx,
-                            lease,
-                            final_state,
-                            terminal_outcome_code.clone(),
-                            provider_response_id,
-                            now,
+                    if let Some((attempt_id, worker_id)) = active_attempt {
+                        tx.insert::<AiRunAttemptOutcomeRecord>(
+                            CreateAiRunAttemptOutcomeRecordInput {
+                                attempt_id,
+                                run_id: current.id,
+                                lease_generation: current.lease_generation,
+                                worker_id,
+                                final_state: final_state.as_str().to_owned(),
+                                outcome_code: terminal_outcome_code.clone(),
+                                provider_response_id,
+                                finished_at: now.unix_timestamp(),
+                            },
                         )
-                        .await?;
+                        .await
+                        .map_err(OrmPublicError::from)?;
                     }
-                    append_terminal_run_event(
+                    append_terminal_run_event_with_filtering(
                         tx,
                         &current,
                         final_state,
                         Some(terminal_outcome_code.as_str()),
                         now,
+                        reconciliation.missing_row_is_defect,
                     )
                     .await?;
                     if let Some((event_sequence, _)) = reconciled_event {

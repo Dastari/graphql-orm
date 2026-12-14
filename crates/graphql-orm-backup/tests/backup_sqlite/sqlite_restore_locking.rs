@@ -528,11 +528,32 @@ async fn busy_commit_in_clear_restore_target_keeps_connection_and_reenables_fore
     pool.close().await;
 }
 
+/// Place a non-empty directory at `<db>-journal` so SQLite's hot-journal recovery fails with an
+/// I/O / open error (`EISDIR`) even when running as root (where `chmod 0555` is ignored), making
+/// SQLite end the read transaction itself while SQLx's transaction depth stays at 1. Removing the
+/// directory restores the database cleanly and `TempDir` removes it even if the test panics.
+fn install_undeletable_hot_journal_dir(db_path: &std::path::Path) -> std::path::PathBuf {
+    let journal_path = std::path::PathBuf::from(format!("{}-journal", db_path.display()));
+    std::fs::create_dir(&journal_path).unwrap();
+    std::fs::write(journal_path.join("block"), b"hot-journal-blocker").unwrap();
+    journal_path
+}
+
+async fn wait_for_connection_settled(pool: &sqlx::SqlitePool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pool.num_idle() == 0 && pool.size() > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for dropped preflight connection to settle"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
 /// If a read I/O error makes SQLite end `restore_target_is_empty`'s read transaction on its own,
 /// the explicit `ROLLBACK` fails and SQLx's transaction depth stays at 1. `restore_target_is_empty`
 /// must return the original error and close the stuck connection rather than returning it to the
-/// pool.
-#[cfg(unix)]
+/// pool. Works both as a normal user and as root, and cleans up its temp directory on failure.
 #[tokio::test]
 async fn restore_target_is_empty_discards_stuck_connection_after_read_io_error() {
     let dir = TempDir::new().unwrap();
@@ -569,26 +590,8 @@ async fn restore_target_is_empty_discards_stuck_connection_after_read_io_error()
     }
     seed.commit().await.unwrap();
 
-    // Place an unreadable/unrecoverable hot rollback journal beside the DELETE-mode database
-    // file (valid SQLite journal magic + 1 page count, truncated short) so `SELECT 1` enters
-    // hot-journal recovery and fails with `SQLITE_IOERR_SHORT_READ`, making SQLite end the
-    // transaction itself while SQLx's transaction depth stays at 1.
     let saved_bytes = std::fs::read(&db_path).unwrap();
-    let journal_path = format!("{}-journal", db_path.display());
-    let mut hot_journal = vec![0u8; 512];
-    hot_journal[..8].copy_from_slice(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
-    hot_journal[16..20].copy_from_slice(&((saved_bytes.len() / 4096) as i32).to_be_bytes());
-    hot_journal[20..24].copy_from_slice(&512_i32.to_be_bytes());
-    hot_journal[24..28].copy_from_slice(&4096_i32.to_be_bytes());
-    std::fs::write(&journal_path, &hot_journal).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Making the directory read-only causes hot-journal unlink to fail with
-        // `SQLITE_IOERR_DELETE` (2570), which makes SQLite end the transaction itself
-        // while SQLx's transaction depth stays at 1.
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-    }
+    let journal_path = install_undeletable_hot_journal_dir(&db_path);
 
     let db = Arc::new(Database::<SqliteBackend>::new(pool.clone()));
     let adapter = OrmBackupAdapter::new(
@@ -597,18 +600,13 @@ async fn restore_target_is_empty_discards_stuck_connection_after_read_io_error()
     );
     let err = graphql_orm_backup::GraphqlOrmBackupAdapter::restore_target_is_empty(&adapter)
         .await
-        .expect_err("undeletable hot journal must fail restore_target_is_empty");
+        .expect_err("undeletable hot journal directory must fail restore_target_is_empty");
     assert!(
         err.to_string().contains("clear_lock_aa_parents"),
         "expected original emptiness-check error, got: {err:?}"
     );
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700));
-    }
-    let _ = std::fs::remove_file(&journal_path);
+    let _ = std::fs::remove_dir_all(&journal_path);
     std::fs::write(&db_path, &saved_bytes).unwrap();
 
     let mut conn = pool.acquire().await.unwrap();
@@ -620,5 +618,156 @@ async fn restore_target_is_empty_discards_stuck_connection_after_read_io_error()
     tx.rollback().await.unwrap();
     drop(conn);
 
+    pool.close().await;
+}
+
+/// Dropping `restore_target_is_empty` at any poll point must:
+/// 1. Preserve a caller-built raw single-connection `sqlite::memory:` database (`Database::new`),
+///    including when cancelled during `BEGIN`.
+/// 2. Probe and close a connection whose SQLx transaction depth is stuck at 1 after a read I/O
+///    error instead of returning it to the pool.
+#[tokio::test]
+async fn cancelled_restore_target_is_empty_poll_sweep_preserves_in_memory_and_discards_stuck_io_error()
+ {
+    // Part 1: Raw single-connection `sqlite::memory:` pool survives cancellation at every poll.
+    let raw_opts = SqliteConnectOptions::from_str("sqlite::memory:")
+        .unwrap()
+        .foreign_keys(true);
+    let raw_pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .test_before_acquire(false)
+        .connect_with(raw_opts)
+        .await
+        .unwrap();
+    for ddl in [
+        "CREATE TABLE keep_outside_preflight (id INTEGER PRIMARY KEY, note TEXT NOT NULL)",
+        "INSERT INTO keep_outside_preflight (id, note) VALUES (1, 'survives')",
+        "CREATE TABLE clear_lock_aa_parents (id TEXT PRIMARY KEY, label TEXT NOT NULL)",
+        "CREATE TABLE clear_lock_zz_children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES clear_lock_aa_parents(id), label TEXT NOT NULL)",
+    ] {
+        sqlx::query(ddl).execute(&raw_pool).await.unwrap();
+    }
+    let mem_db = Arc::new(Database::<SqliteBackend>::new(raw_pool.clone()));
+    let mem_adapter = OrmBackupAdapter::new(
+        Arc::clone(&mem_db),
+        vec![ClearLockParent::metadata(), ClearLockChild::metadata()],
+    );
+    for round in 0..40 {
+        let mut finished = false;
+        let mut cancelled = 0usize;
+        for polls in 1..100 {
+            match (CancelAfterPolls {
+                future: Box::pin(
+                    graphql_orm_backup::GraphqlOrmBackupAdapter::restore_target_is_empty(
+                        &mem_adapter,
+                    ),
+                ),
+                remaining: polls,
+            })
+            .await
+            {
+                PollOutcome::Cancelled => {
+                    cancelled += 1;
+                    let note: String =
+                        sqlx::query_scalar("SELECT note FROM keep_outside_preflight WHERE id = 1")
+                            .fetch_one(&raw_pool)
+                            .await
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "cancelled restore_target_is_empty erased raw in-memory db (round {round}, poll {polls}): {error}"
+                                )
+                            });
+                    assert_eq!(note, "survives");
+                    let conn = raw_pool.acquire().await.unwrap();
+                    assert!(!conn.is_in_transaction());
+                    drop(conn);
+                }
+                PollOutcome::Finished(result) => {
+                    assert!(result.unwrap());
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            finished && cancelled >= 1,
+            "in-memory preflight sweep (round {round}) finished={finished} cancelled={cancelled}"
+        );
+    }
+    raw_pool.close().await;
+
+    // Part 2: Poll sweep in the I/O-error setup exercises `PreflightState::Begun` drop cleanup.
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("empty-ioerr-sweep.sqlite3");
+    let url = format!("sqlite://{}?mode=rwc", db_path.display());
+    let options = SqliteConnectOptions::from_str(&url)
+        .unwrap()
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Delete)
+        .pragma("cache_size", "1")
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .min_connections(1)
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    for ddl in [
+        "CREATE TABLE clear_lock_aa_parents (id TEXT PRIMARY KEY, label TEXT NOT NULL)",
+        "CREATE TABLE clear_lock_zz_children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES clear_lock_aa_parents(id), label TEXT NOT NULL)",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.unwrap();
+    }
+    let db = Arc::new(Database::<SqliteBackend>::new(pool.clone()));
+    let adapter = OrmBackupAdapter::new(
+        Arc::clone(&db),
+        vec![ClearLockParent::metadata(), ClearLockChild::metadata()],
+    );
+
+    let mut finished = false;
+    let mut cancelled = 0usize;
+    for polls in 1..100 {
+        let journal_path = install_undeletable_hot_journal_dir(&db_path);
+        let outcome = CancelAfterPolls {
+            future: Box::pin(
+                graphql_orm_backup::GraphqlOrmBackupAdapter::restore_target_is_empty(&adapter),
+            ),
+            remaining: polls,
+        }
+        .await;
+        // Wait until the dropped probe task finishes (connection idle or closed) before removing
+        // the broken journal directory so the pool never opens a replacement on broken files.
+        wait_for_connection_settled(&pool).await;
+        let _ = std::fs::remove_dir_all(&journal_path);
+
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(
+            !conn.is_in_transaction(),
+            "cancelled restore_target_is_empty (poll {polls}) returned a stuck connection after I/O error"
+        );
+        let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        tx.rollback().await.unwrap();
+        drop(conn);
+
+        match outcome {
+            PollOutcome::Cancelled => {
+                cancelled += 1;
+            }
+            PollOutcome::Finished(result) => {
+                let err = result.expect_err("hot journal directory must fail preflight");
+                assert!(
+                    err.to_string().contains("clear_lock_aa_parents"),
+                    "expected original emptiness-check error, got: {err:?}"
+                );
+                finished = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        finished && cancelled >= 1,
+        "I/O-error preflight poll sweep finished={finished} cancelled={cancelled}"
+    );
     pool.close().await;
 }

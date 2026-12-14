@@ -109,7 +109,10 @@ mod retention_context_poisoned_cleanup_tests {
         clear_calls: AtomicUsize,
         rollback_calls: AtomicUsize,
         commit_calls: AtomicUsize,
+        auth_calls: AtomicUsize,
         fail_clear: AtomicBool,
+        fail_auth: AtomicBool,
+        fail_rollback: AtomicBool,
     }
 
     #[derive(Copy, Clone)]
@@ -213,6 +216,22 @@ mod retention_context_poisoned_cleanup_tests {
             })
         }
 
+        fn apply_auth_context_to_write_transaction<'a>(
+            transaction: &'a mut Self::Transaction<'_>,
+            _auth: Option<&'a super::super::DbAuthContext>,
+        ) -> BoxFuture<'a, crate::Result<()>> {
+            let state = Arc::clone(&transaction.state);
+            Box::pin(async move {
+                state.auth_calls.fetch_add(1, Ordering::SeqCst);
+                if state.fail_auth.load(Ordering::SeqCst) {
+                    return Err(sqlx::Error::Protocol(
+                        "apply_auth_context failed".to_string(),
+                    ));
+                }
+                Ok(())
+            })
+        }
+
         fn rollback_write_transaction<'a>(
             transaction: Self::Transaction<'a>,
         ) -> BoxFuture<'a, crate::Result<()>> {
@@ -221,12 +240,17 @@ mod retention_context_poisoned_cleanup_tests {
                     .state
                     .rollback_calls
                     .fetch_add(1, Ordering::SeqCst);
+                if transaction.state.fail_rollback.load(Ordering::SeqCst) {
+                    return Err(sqlx::Error::Protocol("rollback failed".to_string()));
+                }
                 Ok(())
             })
         }
 
-        fn is_retryable_write_error(_error: &sqlx::Error) -> bool {
-            false
+        fn is_retryable_write_error(error: &sqlx::Error) -> bool {
+            let text = error.to_string();
+            text.contains("apply_auth_context failed")
+                || text.contains("clear_retention_context failed")
         }
     }
 
@@ -337,5 +361,74 @@ mod retention_context_poisoned_cleanup_tests {
         assert_eq!(state.clear_calls.load(Ordering::SeqCst), 1);
         assert_eq!(state.rollback_calls.load(Ordering::SeqCst), 1);
         assert_eq!(state.commit_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn transaction_setup_failure_awaits_rollback_and_preserves_setup_error() {
+        for fail_rollback in [false, true] {
+            let state = Arc::new(RetentionState::default());
+            state.fail_auth.store(true, Ordering::SeqCst);
+            state.fail_rollback.store(fail_rollback, Ordering::SeqCst);
+            let db =
+                Database::<RecordingRetentionBackend>::__gom_default_for_pool(Arc::clone(&state));
+
+            let err = db
+                .transaction::<(), _>(TransactionMode::StateMachine, |_| {
+                    Box::pin(async {
+                        panic!("callback must not run when transaction setup fails");
+                    })
+                })
+                .await
+                .expect_err("setup failure must abort transaction");
+            // `RecordingRetentionBackend::is_retryable_write_error` marks setup errors retryable
+            // and rollback errors non-retryable, proving the setup error is never masked by rollback.
+            assert!(
+                matches!(err, super::super::TransactionError::Retryable(_)),
+                "fail_rollback={fail_rollback}: original setup error must be preserved, got {err:?}"
+            );
+            assert_eq!(state.auth_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                state.rollback_calls.load(Ordering::SeqCst),
+                1,
+                "fail_rollback={fail_rollback}: setup failure must explicitly await rollback"
+            );
+            assert_eq!(state.commit_calls.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn retention_transaction_setup_failure_awaits_rollback_and_preserves_setup_error() {
+        for (fail_auth, fail_clear, fail_rollback) in [
+            (true, false, false),
+            (true, false, true),
+            (false, true, false),
+            (false, true, true),
+        ] {
+            let state = Arc::new(RetentionState::default());
+            state.fail_auth.store(fail_auth, Ordering::SeqCst);
+            state.fail_clear.store(fail_clear, Ordering::SeqCst);
+            state.fail_rollback.store(fail_rollback, Ordering::SeqCst);
+            let db =
+                Database::<RecordingRetentionBackend>::__gom_default_for_pool(Arc::clone(&state));
+
+            let err = db
+                .retention_transaction::<(), _>(|_| {
+                    Box::pin(async {
+                        panic!("callback must not run when retention setup fails");
+                    })
+                })
+                .await
+                .expect_err("retention setup failure must abort transaction");
+            assert!(
+                matches!(err, super::super::TransactionError::Retryable(_)),
+                "fail_auth={fail_auth} fail_clear={fail_clear} fail_rollback={fail_rollback}: original setup error must be preserved, got {err:?}"
+            );
+            assert_eq!(
+                state.rollback_calls.load(Ordering::SeqCst),
+                1,
+                "fail_auth={fail_auth} fail_clear={fail_clear} fail_rollback={fail_rollback}: setup failure must explicitly await rollback"
+            );
+            assert_eq!(state.commit_calls.load(Ordering::SeqCst), 0);
+        }
     }
 }

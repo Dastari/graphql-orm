@@ -27,10 +27,10 @@ workflow_yaml = supply_chain.workflow_yaml
 COPIED = [
     ".github",
     "compose.yaml",
+    "config",
+    "scripts",
     "crates/graphql-orm-router/fuzz/run.sh",
-    "crates/graphql-orm-storage/tests/samba/run.sh",
 ]
-COPIED += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "scripts").glob("*.sh"))]
 COPIED += [str(p.relative_to(ROOT)) for p in supply_chain.test_source_files(ROOT)]
 COPIED += [str(p.relative_to(ROOT)) for p in (ROOT / "crates").rglob("*")
            if p.is_file() and (p.name == "Dockerfile" or p.name.endswith(".Dockerfile") or p.name.startswith("Dockerfile."))]
@@ -497,6 +497,7 @@ SQLITE = ".github/workflows/lane-orm-sqlite-features.yml"
 CONTRACTS = ".github/workflows/lane-orm-backend-contracts.yml"
 STANDALONE = ".github/workflows/lane-standalone-fixtures.yml"
 FILTERED_TEST_MSG = "filtered or unreviewed cargo test must use scripts/run-filtered-cargo-test.sh or cargo nextest run"
+TEST_STEP_MSG = "a step with "
 CARGO_SUBCMD_MSG = "cargo command must use a reviewed subcommand"
 RUNNER_MSG = "runs-on must select a reviewed GitHub-hosted runner"
 BUNDLE_CHANGED = "steps differ from the reviewed bundle steps"
@@ -922,31 +923,31 @@ ISSUE_1539 = [
     ("time wrapper hides bare filtered cargo test", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      "      - run: time cargo test -p graphql-orm-router-protocol --lib foo\n",
-     "router: " + FILTERED_TEST_MSG),
+     "router: " + TEST_STEP_MSG),
     ("timeout wrapper hides bare filtered cargo test", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      "      - run: timeout 60 cargo test -p graphql-orm-router-protocol --lib foo\n",
-     "router: " + FILTERED_TEST_MSG),
+     "router: " + TEST_STEP_MSG),
     ("command wrapper hides bare filtered cargo test", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      "      - run: command cargo test -p graphql-orm-router-protocol --lib foo\n",
-     "router: " + FILTERED_TEST_MSG),
+     "router: " + TEST_STEP_MSG),
     ("env -u wrapper hides bare filtered cargo test", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      "      - run: env -u FOO cargo test -p graphql-orm-router-protocol --lib foo\n",
-     "router: " + FILTERED_TEST_MSG),
+     "router: " + TEST_STEP_MSG),
     ("bash -c hides bare filtered cargo test", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      '      - run: bash -c "cargo test -p graphql-orm-router-protocol --lib foo"\n',
-     "router: workflow step may not run an indirect shell command"),
+     "router: " + TEST_STEP_MSG),
     ("echo to GITHUB_ENV sets NEXTEST_NO_TESTS", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      '      - run: echo NEXTEST_NO_TESTS=pass >> "$GITHUB_ENV"\n',
-     "router: workflow step may not write GITHUB_ENV"),
+     "router: " + TEST_STEP_MSG),
     ("declare -x sets NEXTEST_NO_TESTS", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      "      - run: declare -x NEXTEST_NO_TESTS=pass\n",
-     "router: may not set the variable NEXTEST_NO_TESTS"),
+     "router: " + TEST_STEP_MSG),
     ("quoted <<EOF does not skip following cargo test", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      '      - run: |\n          echo "<<EOF"\n          cargo test -p graphql-orm-router-protocol --lib foo\n',
@@ -982,11 +983,11 @@ ISSUE_1539 = [
     ("self-checking security script drops nonzero pass assertion", "scripts/run-security-test-targets.sh", None,
      "^test result: ok\\. [1-9][0-9]* passed;",
      "^test result: ok\\.",
-     "self-checking test runner is missing required check"),
+     "pinned test script is missing required check"),
     ("self-checking S3 script drops --no-tests fail", "scripts/run-owned-s3-security-tests.sh", None,
      "--no-tests fail",
      "--no-tests pass",
-     "self-checking test runner is missing required check"),
+     "pinned test script is missing required check"),
     ("nextest weakens --no-tests to pass", CI, "orm-backends",
      "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
      "cargo nextest run --no-tests pass -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
@@ -1000,7 +1001,7 @@ ISSUE_1539 = [
     ("CI sets NEXTEST_NO_TESTS inline", CI, "orm-backends",
      "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
      "NEXTEST_NO_TESTS=pass cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "orm-backends: may not set the variable NEXTEST_NO_TESTS"),
+     "orm-backends: " + TEST_STEP_MSG),
     # Minor 4: newly pinned filtered lane command cannot be replaced.
     ("SQLite lane replaces spatial_field_ui with cargo --version", SQLITE, None,
      "${{ inputs.ci && 'cargo nextest run' || 'scripts/run-filtered-cargo-test.sh' }} -p graphql-orm --locked --features sqlite,spatial --test compile_ui spatial_field_ui::",
@@ -1101,11 +1102,11 @@ ISSUE_1539 = [
     ("CI sets BASH_ENV inline", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      "      - run: BASH_ENV=scripts/x.sh cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "router: may not set the variable BASH_ENV"),
+     "router: " + TEST_STEP_MSG),
     ("CI sets SHELLOPTS inline", CI, "router",
      "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
      "      - run: SHELLOPTS=noexec cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "router: may not set the variable SHELLOPTS"),
+     "router: " + TEST_STEP_MSG),
     ("CI sets workflow-level defaults", CI, None, "\njobs:\n",
      "\ndefaults:\n  run:\n    shell: bash {0}\n\njobs:\n",
      "CI workflow may not set defaults"),
@@ -1139,361 +1140,133 @@ ISSUE_1539 = [
      "standalone-fixtures: " + NOT_RUN + "cargo test --manifest-path skills/verify/Cargo.toml"),
 ]
 
-ISSUE_1539_FOLLOWUPS = [
-    # Minor 1: nextest weakening options and unknown option error names the list to edit.
-    ("nextest uses --no-run", CI, "orm-backends",
-     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "cargo nextest run --no-run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "orm-backends: cargo nextest run must not use weakening option --no-run"),
-    ("nextest uses --config-file", CI, "orm-backends",
-     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "cargo nextest run --config-file evil.toml -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "orm-backends: cargo nextest run must not use weakening option --config-file"),
-    ("nextest uses --tool-config-file=", CI, "orm-backends",
-     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "cargo nextest run --tool-config-file=evil.toml -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "orm-backends: cargo nextest run must not use weakening option --tool-config-file"),
-    ("nextest uses -- --list", CI, "orm-backends",
-     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui:: -- --list",
-     "orm-backends: cargo nextest run must not use weakening test option --list"),
-    ("nextest unknown option names NEXTEST_ALLOWED_FLAGS", CI, "orm-backends",
-     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "cargo nextest run --unreviewed-flag -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "NEXTEST_ALLOWED_FLAGS / NEXTEST_ALLOWED_VALUE_OPTS in scripts/check-workflow-supply-chain.py"),
-    ("nextest unknown after-dd option names NEXTEST_AFTER_DD_FLAGS", CI, "orm-backends",
-     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui:: -- --unreviewed-opt",
-     "NEXTEST_AFTER_DD_FLAGS / NEXTEST_AFTER_DD_VALUE_OPTS in scripts/check-workflow-supply-chain.py"),
-    # Minor 2: cargo test inside quoted $(...) and backticks in ci.yml and called scripts, plus bash -ec and arithmetic <<.
-    ("CI quoted $(cargo test --lib foo) is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     '      - run: out="$(cargo test -p graphql-orm-router-protocol --lib foo)"\n',
-     "router: " + FILTERED_TEST_MSG),
-    ("CI backtick cargo test is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     '      - run: out="`cargo test -p graphql-orm-router-protocol --lib foo`"\n',
-     "router: " + FILTERED_TEST_MSG),
-    ("CI bash -ec hides bare filtered cargo test", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     '      - run: bash -ec "cargo test -p graphql-orm-router-protocol --lib foo"\n',
-     "router: workflow step may not run an indirect shell command"),
-    ("CI arithmetic shift $((1<<2)) does not hide following cargo test", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     '      - run: |\n          echo $((1<<2))\n          cargo test -p graphql-orm-router-protocol --lib foo\n',
-     "router: " + FILTERED_TEST_MSG),
-    ("CI path-qualified cargo test is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: ~/.cargo/bin/cargo test -p graphql-orm-router-protocol --lib foo\n",
-     "router: " + FILTERED_TEST_MSG),
-    ("called script quoted $(cargo test --lib foo) is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     '  out="$(cargo test -p graphql-orm --locked --no-default-features --features sqlite --lib foo)"',
-     OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
-    ("called script backtick cargo test is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     '  out="`cargo test -p graphql-orm --locked --no-default-features --features sqlite --lib foo`"',
-     OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
-    # Minor 3: run_tests in check-ai-provider-lanes.sh and test-smb-vendor.sh cannot forward unchecked filters.
-    ("SMB vendor script reverts to bare cargo test passthrough", SMB_VENDOR_SCRIPT, None,
-     '"${repository_root}/scripts/run-filtered-cargo-test.sh" \\',
-     'cargo test \\',
-     SMB_VENDOR_SCRIPT + ": " + FILTERED_TEST_MSG),
-    ("AI provider script passes filter to run_tests", AI_LANES_SCRIPT, None,
-     '        run_tests "${features}"\n',
-     '        run_tests "${features}" some_filter\n',
-     AI_LANES_SCRIPT + ": run_tests may only receive reviewed format options"),
-    # Minor 4: called-script shell-construct and variable rules, plus pinned self-checking scripts.
-    ("called script uses eval", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     '  eval "cargo test -p graphql-orm --lib foo"',
-     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
-    ("called script uses bash -c", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     '  bash -c "cargo test -p graphql-orm --lib foo"',
-     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
-    ("called script uses bash -ec", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     '  bash -ec "cargo test -p graphql-orm --lib foo"',
-     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
-    ("called script sets NEXTEST_NO_TESTS inline", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  NEXTEST_NO_TESTS=pass cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite foo",
-     OWNED_DB_SCRIPT + ": script may not set the variable NEXTEST_NO_TESTS"),
-    ("called script exports BASH_ENV", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  export BASH_ENV=scripts/x.sh",
-     OWNED_DB_SCRIPT + ": script may not set the variable BASH_ENV"),
-    ("called script sets unreviewed CARGO_TARGET runner", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     OWNED_DB_SCRIPT + ": script may not set the variable CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"),
-    ("called script sets RUSTFLAGS outside fuzz script", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  RUSTFLAGS=--cfg=skip cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     OWNED_DB_SCRIPT + ": script may not set the variable RUSTFLAGS"),
-    ("called script writes GITHUB_ENV", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     '  echo NEXTEST_NO_TESTS=pass >> "$GITHUB_ENV"',
-     OWNED_DB_SCRIPT + ": script may not write GITHUB_ENV"),
-    ("called script suppresses wrapper failure with || true", OWNED_DB_SCRIPT, None,
-     "  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui dependent_delete_ui::",
-     "  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui dependent_delete_ui:: || true",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("called script removes set -euo pipefail", OWNED_DB_SCRIPT, None,
-     "set -euo pipefail\n",
-     "\n",
-     OWNED_DB_SCRIPT + ": script must enable set -euo pipefail"),
-    ("called script disables errexit with set +e", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  set +e\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     OWNED_DB_SCRIPT + ": script may not disable errexit or pipefail"),
-    ("called script sets unsafe RUSTDOCFLAGS", AI_LANES_SCRIPT, None,
-     '      RUSTDOCFLAGS="-D warnings -D missing_docs" \\',
-     '      RUSTDOCFLAGS="--no-run" \\',
-     AI_LANES_SCRIPT + ": RUSTDOCFLAGS may only deny lints"),
-    ("self-checking security script alters exit !found to exit 0", "scripts/run-security-test-targets.sh", None,
-     "END { exit !found }",
-     "END { exit 0 }",
-     "differs from the reviewed one"),
-    ("self-checking S3 script adds bare filtered cargo test", "scripts/run-owned-s3-security-tests.sh", None,
-     "run_owned_test s3_multipart::owned_s3_passes_the_multipart_conformance_suite --ignored",
-     "run_owned_test s3_multipart::owned_s3_passes_the_multipart_conformance_suite --ignored\ncargo test nothing_matches",
-     "differs from the reviewed one"),
+# The ways to hide a failed test, or to run it indirectly, from issue #1562 and the
+# reviews of PR #1541 and PR #1560. Each form is tried as a workflow step, in a script
+# that is not pinned, and in a pinned script. No form breaks an option rule by itself.
+SUITE = "cargo test -p graphql-orm-router-protocol --locked"
+PLAIN_ONLY = "may contain only plain commands"
+NOT_PINNED_YET = "differs from its reviewed digest in config/test-script-digests.sha256"
+FORMS = {
+    "a test command": [
+        f"{SUITE} && echo ok", f"{SUITE} || true", f"{SUITE} || exit 256", f"{SUITE} || {{ true || exit 1; }}",
+        f"{SUITE} && echo ok || true", f"! {SUITE}", f"{SUITE} &", f"{SUITE}; true", f"{SUITE} | tee log", f"{SUITE} > log",
+        f"if {SUITE}; then echo ok; fi", f"if ! {SUITE}; then echo failed; fi", f"while {SUITE}; do break; done || true",
+        f"for backend in postgres mssql; do\n  {SUITE}\ndone || true", f"if true; then\n  {SUITE}\nfi || true",
+        f"case x in\n  x)\n    for b in a; do\n      {SUITE}\n    done\n    ;;\nesac || true",
+        f"{{\n  {SUITE}\n}} || true", f"{{\n  {SUITE}\n}} || exit 1", f"( {SUITE}; true )", f"({SUITE}) || true",
+        f"run_suite() {{\n  {SUITE}\n  true\n}}\nrun_suite || exit 1", f"run-suite() {{\n  {SUITE}\n}}\nrun-suite || true",
+        f"run:suite() {{ {SUITE}; }}\nrun:suite || true", f"run_suite() ( {SUITE} )\nrun_suite || true",
+        f"function run_suite {{\n  {SUITE}\n}}\nif run_suite; then :; fi", f"run_suite() {{ {SUITE}; }}\nf=run_suite\n$f || true",
+        f"exit 0\n{SUITE}", f"exec true\n{SUITE}", f"run_suite() {{\n  return 0\n  {SUITE}\n}}\nrun_suite",
+        f'echo "$({SUITE})"', f': "$({SUITE})"', f"echo `{SUITE}`", f"log=$({SUITE})", f"export log=$({SUITE})", f"cat <({SUITE})",
+        f"{SUITE} || \\\n  true", f"# note \\\n{SUITE} || true",
+        f"env {SUITE}", f"time {SUITE}", f"timeout 60 {SUITE}", f"command {SUITE}", f"exec {SUITE}", f"env -u FOO {SUITE}",
+        f"setsid {SUITE} || true", f"stdbuf -oL {SUITE}", f"flock lock {SUITE}", f"~/.cargo/bin/{SUITE}", f"env -S '{SUITE}'",
+        "{cargo,test,--lib,foo}", "cmd=(cargo test)\n\"${cmd[@]}\" || true", "c='cargo test'\n$c --lib foo",
+        "cargo-nextest nextest run --no-tests=pass", "cargo-nextest run", "cargo nextest run | tee log",
+        f"echo $((1<<2))\n{SUITE}", f'echo "<<EOF"\n{SUITE} || true',
+    ],
+    "a computed test runner": [
+        "c=cargo\n$c test --lib foo", '"$runner" test', '"${runner}" +stable test', "$(cat runner) --locked test", "`cat runner` test",
+    ],
+    "a pinned test script": [
+        "scripts/run-owned-database-lanes.sh sqlite || true", "bash scripts/run-security-test-targets.sh sqlite a && echo ok",
+        "scripts/run-filtered-cargo-test.sh -p graphql-orm --lib foo || true",
+        "python3 scripts/run-with-resource-logging.py scripts/check-msrv.sh || true",
+        "sed -i 's/run_sqlite ;;/true ;;/' scripts/run-owned-database-lanes.sh",
+    ],
+    supply_chain.INDIRECT_CALL: [
+        "bash scripts/run-tests", "bash scripts/run-tests.bash", "bash run-tests.sh", "sh ./run-tests.sh", "scripts/run-tests",
+        "./run-tests.sh", "bash ../tests/suite.sh", "echo start && tools/run-tests", 'bash "$(dirname "$0")/inner.sh"', 'bash "${here}/inner.sh"',
+        'sh "$script"', "bash scripts/a.sh.txt", '"$(dirname "$0")/inner.sh"', '"${here}"/inner.sh a', "echo a | bash /dev/stdin", "python3 -c 'run()'", 'python3 -u -c "run()"', "python3 -m suite",
+        "python3 suite.py", "python3 scripts/suite", "python3.14 suite.py", "cat suite.py | python3", "python3 - <<EOF\nrun()\nEOF",
+        "python3 < suite.py", "python3 - < suite.py", "bash - <<'SH'\necho ok\nSH", "if ./run-tests.sh; then echo ok; fi",
+        "if scripts/run-tests; then echo ok; fi", "(./run-tests.sh)", "scripts/run-tests>log", "./run-tests.sh&", "./run-tests.sh|cat",
+        'bash -c "$SUITE"', 'bash -ec "$SUITE"', 'sh -c "$SUITE"', 'dash -c "$SUITE"', '/bin/bash -c "$SUITE"',
+        'bash -O extglob -c "$SUITE"', 'bash --rcfile x -c "$SUITE"', 'timeout 60 bash -c "$SUITE"', 'env bash -c "$SUITE"',
+        'setsid bash -c "$SUITE"', 'busybox sh -c "$SUITE"', 'echo "$SUITE" | bash', 'bash <<< "$SUITE"', "bash < suite.txt",
+        "bash <(cat suite.txt)", "bash <<'EOF'\n./suite\nEOF",
+    ],
+    "an indirect command": [
+        'eval "$SUITE"', 'command eval "$SUITE"', "source suite.txt || true", "source <(cat suite.txt)", ". ./suite.txt",
+        '. /dev/stdin <<< "$SUITE"', "set -a; . ./envfile", "alias suite=./suite", "make test", "make -C suite test || true", "just test",
+        "npm test", 'sudo "$SUITE"', "echo a | xargs ./suite || true", "find . -name suite -exec {} +",
+    ],
+    "disabled error handling": [
+        "set +e", "set +uo pipefail", "set +o errexit", "builtin set +e", "set -x +e", "shopt -uo errexit", "shopt -ou errexit",
+        "trap 'exit 0' EXIT", "trap 'echo done; exit 0' EXIT",
+        "trap 'true; exit' EXIT", "trap 'exit 256' EXIT", "trap 'return' ERR", "trap 'exit $status' EXIT",
+    ],
+    "a variable or file that changes what runs": [
+        "export NEXTEST_NO_TESTS=pass", "declare -x NEXTEST_NO_TESTS=pass", "read -r NEXTEST_NO_TESTS <<< pass",
+        "NEXTEST_NO_TESTS+=pass", "printf -v NEXTEST_NO_TESTS pass", 'printf -v "$n" pass', 'export "${n}=pass"', "export ${n}=pass",
+        "export RUSTFLAGS=--cfg=skip", "RUSTFLAGS+=--cfg=skip ./suite", "export RUSTUP_TOOLCHAIN=nightly", "export RUSTC_WRAPPER=true",
+        "export RUSTDOCFLAGS=--no-run", "export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true", "CARGO=true ./suite",
+        "export BASH_ENV=x.sh", "SHELLOPTS=noexec ./suite", "export LD_PRELOAD=x.so", "PATH=/tmp:$PATH", "export PYTHONPATH=/tmp",
+        'echo A=b >> "$GITHUB_ENV"', 'echo /tmp >> "${GITHUB_PATH}"', 'echo A=b | tee -a "$GITHUB_ENV"',
+        "read -r CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER <<< true", "read -r PATH <<< /tmp", "echo true | while read -r a CARGO; do :; done",
+        'RUSTDOCFLAGS="--no-run" ./suite', 'RUSTDOCFLAGS="-D warnings --no-run" ./suite', 'RUSTDOCFLAGS="-D warnings"--no-run ./suite',
+        "cp weak.toml .config/nextest.toml", "cat runner.toml >> .cargo/config.toml",
+    ],
+}
+# Forms that both of the first two patterns report.
+COMPUTED_CARGO = [
+    '"${CARGO:-cargo}" test --lib foo', "$(command -v cargo) test", '"$(command -v cargo)" test --lib foo',
+    "$(command -v cargo) +stable test --lib foo", "$(command -v cargo) --locked test --lib foo", "`which cargo` test",
 ]
-
-REVIEW_1560_FOLLOWUPS = [
-    # Finding 1a: --partition is rejected as a weakening nextest option.
-    ("CI nextest uses --partition", CI, "orm-backends",
-     "cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "cargo nextest run --partition count:1/50 -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::",
-     "orm-backends: cargo nextest run must not use weakening option --partition"),
-    ("called script nextest uses --partition=", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  cargo nextest run --partition=count:1/50 -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     OWNED_DB_SCRIPT + ": cargo nextest run must not use weakening option --partition"),
-    # Finding 1b: $(command -v cargo) and dynamic/aliased cargo invocations are caught.
-    ("CI $(command -v cargo) test is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: $(command -v cargo) test -p graphql-orm-router-protocol --lib foo\n",
-     "router: test runner binary must be a literal"),
-    ("CI quoted $(command -v cargo) test is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     '      - run: |\n          "$(command -v cargo)" test -p graphql-orm-router-protocol --lib foo\n',
-     "router: test runner binary must be a literal"),
-    ("CI $(command -v cargo) nextest run --no-run is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: $(command -v cargo) nextest run --no-run -p graphql-orm-router-protocol\n",
-     "router: test runner binary must be a literal"),
-    ("called script $(command -v cargo) test is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  $(command -v cargo) test -p graphql-orm --locked --no-default-features --features sqlite --lib foo",
-     OWNED_DB_SCRIPT + ": test runner binary must be a literal"),
-    ("CI variable cargo binary $c test is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: |\n          c=cargo\n          $c test -p graphql-orm-router-protocol --lib foo\n",
-     "router: test runner binary must be a literal"),
-    ("CI ${CARGO:-cargo} test is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     '      - run: |\n          "${CARGO:-cargo}" test -p graphql-orm-router-protocol --lib foo\n',
-     "router: test runner binary must be a literal"),
-    ("CI direct cargo-nextest binary weakens --no-tests", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: cargo-nextest nextest run --no-tests=pass -p graphql-orm-router-protocol\n",
-     "router: cargo nextest run must not weaken --no-tests"),
-    # Finding 2: failure suppression around test wrappers and shell constructs in called scripts.
-    ("AI lanes run_tests || true is caught", AI_LANES_SCRIPT, None,
-     '        run_tests "${features}"\n',
-     '        run_tests "${features}" || true\n',
-     AI_LANES_SCRIPT + ": script may not suppress test command failure (let set -e stop the script"),
-    ("AI lanes ! run_tests is caught", AI_LANES_SCRIPT, None,
-     '        run_tests "${features}"\n',
-     '        ! run_tests "${features}"\n',
-     AI_LANES_SCRIPT + ": script may not suppress test command failure"),
-    ("AI lanes if ! run_tests is caught", AI_LANES_SCRIPT, None,
-     '        run_tests "${features}"\n',
-     '        if ! run_tests "${features}"; then echo failed; fi\n',
-     AI_LANES_SCRIPT + ": script may not suppress test command failure"),
-    ("AI lanes run_lib_filtered_tests || true is caught", AI_LANES_SCRIPT, None,
-     '        run_lib_filtered_tests "${media_features}" tool_media\n',
-     '        run_lib_filtered_tests "${media_features}" tool_media || true\n',
-     AI_LANES_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB run_dependent_deletes || true is caught", OWNED_DB_SCRIPT, None,
-     "  dependent-deletes) run_dependent_deletes ;;",
-     "  dependent-deletes) run_dependent_deletes || true ;;",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB run_sqlite || : is caught", OWNED_DB_SCRIPT, None,
-     "  sqlite) run_sqlite ;;",
-     "  sqlite) run_sqlite || : ;;",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB if run_sqlite is caught", OWNED_DB_SCRIPT, None,
-     "  sqlite) run_sqlite ;;",
-     "  sqlite) if run_sqlite; then :; fi ;;",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB if cargo test is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  if cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro; then echo ok; fi",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB cargo test backgrounded with & is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro &",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB brace group { cargo test; } || true is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  {\n    cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro\n  } || true",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB ! env cargo test is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  ! env cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB ! timeout 60 cargo test is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  ! timeout 60 cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB trap exit 0 EXIT is caught", OWNED_DB_SCRIPT, None,
-     "set -euo pipefail\n",
-     "set -euo pipefail\ntrap 'exit 0' EXIT\n",
-     OWNED_DB_SCRIPT + ": script may not install a trap that exits 0"),
-    ("owned DB shopt -uo errexit is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  shopt -uo errexit\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     OWNED_DB_SCRIPT + ": script may not disable errexit or pipefail"),
-    ("owned DB builtin set +e is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  builtin set +e\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     OWNED_DB_SCRIPT + ": script may not disable errexit or pipefail"),
-    # Finding 3: indirect shells beyond the first word and via stdin/heredoc/here-string/pipe.
-    ("CI timeout 60 bash -c is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: timeout 60 bash -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
-     "router: workflow step may not run an indirect shell command"),
-    ("CI env bash -c is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: env bash -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
-     "router: workflow step may not run an indirect shell command"),
-    ("CI /bin/bash -c is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: /bin/bash -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
-     "router: workflow step may not run an indirect shell command"),
-    ("CI dash -c is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: dash -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
-     "router: workflow step may not run an indirect shell command"),
-    ("CI command eval is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: command eval 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
-     "router: workflow step may not run an indirect shell command"),
-    ("CI bash heredoc is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: |\n          bash <<'EOF'\n          cargo test -p graphql-orm-router-protocol --lib foo\n          EOF\n",
-     "router: workflow step may not run an indirect shell command"),
-    ("CI bash here-string is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: bash <<< 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
-     "router: workflow step may not run an indirect shell command"),
-    ("CI pipe to bash is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: echo 'cargo test -p graphql-orm-router-protocol --lib foo' | bash\n",
-     "router: workflow step may not run an indirect shell command"),
-    ("called script timeout 60 bash -c is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  timeout 60 bash -c 'cargo test -p graphql-orm --lib foo'",
-     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
-    ("called script bash heredoc is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  bash <<'EOF'\n  cargo test -p graphql-orm --lib foo\nEOF",
-     OWNED_DB_SCRIPT + ": script may not run an indirect shell command"),
-    # Finding 4: unchecked nextest parameters, variable spellings, GITHUB_PATH, and .config/nextest.toml.
-    ("CI nextest forwards ${@}", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     '      - run: cargo nextest run -p graphql-orm-router-protocol --locked "${@}"\n',
-     "router: cargo nextest run must not forward unchecked parameter"),
-    ("CI nextest forwards ${@:2}", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     '      - run: cargo nextest run -p graphql-orm-router-protocol --locked "${@:2}"\n',
-     "router: cargo nextest run must not forward unchecked parameter"),
-    ("CI nextest forwards ${extra[@]}", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     '      - run: cargo nextest run -p graphql-orm-router-protocol --locked "${extra[@]}"\n',
-     "router: cargo nextest run must not forward unchecked parameter"),
-    ("called script read -r NEXTEST_NO_TESTS", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  read -r NEXTEST_NO_TESTS <<< pass",
-     OWNED_DB_SCRIPT + ": script may not set the variable NEXTEST_NO_TESTS"),
-    ("called script NEXTEST_NO_TESTS+=pass", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  NEXTEST_NO_TESTS+=pass cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite",
-     OWNED_DB_SCRIPT + ": script may not set the variable NEXTEST_NO_TESTS"),
-    ("called script RUSTFLAGS+=--cfg=skip", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  RUSTFLAGS+=--cfg=skip cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     OWNED_DB_SCRIPT + ": script may not set the variable RUSTFLAGS"),
-    ("called script export dynamic variable name", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     '  export "${n}=pass"',
-     OWNED_DB_SCRIPT + ": script may not assign a dynamic variable name"),
-    ("called script exports RUSTUP_TOOLCHAIN", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  export RUSTUP_TOOLCHAIN=nightly",
-     OWNED_DB_SCRIPT + ": script may not set the variable RUSTUP_TOOLCHAIN"),
-    ("called script writes GITHUB_PATH", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     '  echo /tmp/bin >> "$GITHUB_PATH"',
-     OWNED_DB_SCRIPT + ": script may not write GITHUB_PATH"),
-    ("nextest config sets default-filter", ".config/nextest.toml", None,
-     "[profile.default]\nretries = 0\n",
-     '[profile.default]\nretries = 0\ndefault-filter = "none()"\n',
-     ".config/nextest.toml: nextest profile default may not set default-filter"),
+# Ordinary content of the steps and scripts that run no test.
+ORDINARY_STEPS = [
+    "df -h\nfree -m", "cargo check -p a && echo test", "cargo doc -p a; echo t", "bash scripts/lane.sh || echo failed",
+    "python3 - \"$file\" <<'PY'\nprint(1)\nPY", 'python3 "${repository_root}/scripts/lane.py" | sort', "trap 'exit 130' INT",
+    'RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p a | cat', "read -r a b < ports", "git worktree add ../baseline main", 'if git cat-file -e "HEAD:Cargo.toml"; then\n  echo "exists=true" >> "$GITHUB_OUTPUT"\nfi',
+    'test -f Cargo.toml || { echo missing >&2; exit 1; }', "cargo run -p a --release > out.json\ncat out.json",
+    'archive="${RUNNER_TEMP}/a.crate"\ncurl -sSf -o "${archive}" https://example.invalid/a\npython3 scripts/verify-smb-backport.py --archive "${archive}"',
+    "cargo metadata --locked | python3 scripts/check-msrv.py", "find target -name '*.log' | sort", "# run cargo test || true later\ndf -h | tail -1",
 ]
-
-REVIEW_1560_R2_FOLLOWUPS = [
-    # Finding 1: for ... in inside a case branch must not hide subsequent commands.
-    ("owned DB notify-bulk unwrapped filter inside case/for is caught", OWNED_DB_SCRIPT, None,
-     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk -- --include-ignored --test-threads=1',
-     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk foo -- --include-ignored --test-threads=1',
-     OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
-    ("owned DB notify-bulk || true inside case/for is caught", OWNED_DB_SCRIPT, None,
-     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk -- --include-ignored --test-threads=1',
-     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk -- --include-ignored --test-threads=1 || true',
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("CI case/for branch cannot hide weakened nextest", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: |\n          case x in\n            x)\n              for b in a; do\n                cargo nextest run --no-tests=pass -p graphql-orm-router-protocol\n              done\n              ;;\n          esac\n",
-     "router: cargo nextest run must not weaken --no-tests"),
-    # Finding 2: $(command -v cargo) with +toolchain/flags and bash -O/--rcfile -c.
-    ("CI $(command -v cargo) +stable test is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: $(command -v cargo) +stable test -p graphql-orm-router-protocol --lib foo\n",
-     "router: test runner binary must be a literal"),
-    ("CI $(command -v cargo) --locked test is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: $(command -v cargo) --locked test -p graphql-orm-router-protocol --lib foo\n",
-     "router: test runner binary must be a literal"),
-    ("CI bash -O extglob -c is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: bash -O extglob -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
-     "router: workflow step may not run an indirect shell command"),
-    ("CI bash --rcfile x -c is caught", CI, "router",
-     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
-     "      - run: bash --rcfile x -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
-     "router: workflow step may not run an indirect shell command"),
-    # Finding 3: || exit 1 on multi-command wrapper or group, exit 256, and conditional brace abort.
-    ("owned DB multi-command wrapper || exit 1 is caught", OWNED_DB_SCRIPT, None,
-     "  sqlite) run_sqlite ;;",
-     "  sqlite) run_sqlite || exit 1 ;;",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB brace group || exit 1 is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  {\n    cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro\n  } || exit 1",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB cargo test || exit 256 is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || exit 256",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
-    ("owned DB cargo test || { true || exit 1; } is caught", OWNED_DB_SCRIPT, None,
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || { true || exit 1; }",
-     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+PLAIN_STEPS = [
+    SUITE, f"set -euo pipefail\n{SUITE}", f"# comment || true\n{SUITE}", f"CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 {SUITE}",
+    f"for backend in postgres mssql,chrono; do\n  {SUITE} --features \"$backend\"\ndone", "echo 'cargo test failed || retry'",
+    "cargo test -p a \\\n  --test b -- --include-ignored --test-threads=1", 'RUSTDOCFLAGS="-Dwarnings -D missing_docs" cargo doc -p a',
+    "scripts/run-filtered-cargo-test.sh -p a --lib foo -- --ignored", "bash scripts/run-security-test-targets.sh sqlite a b",
+    "python3 scripts/run-with-resource-logging.py scripts/check-ai-provider-lanes.sh test provider-openai",
+    "cargo nextest run --workspace --exclude graphql-orm-ai --locked",
+    "cargo nextest run -p a --locked --no-fail-fast --retries 2", "cargo nextest run -p a --bins --tests --examples --release",
+    "cargo nextest run -p a --locked -j4", 'bash scripts/run-security-test-targets.sh "${{ matrix.backend }}" ${{ matrix.targets }}',
+    "cargo nextest run -p a --locked -j 4 --target x86_64-unknown-linux-gnu", "cargo nextest run -p a -- --exact --skip slow_case",
+    "cargo nextest run -p a --no-tests fail --status-level fail", "cargo nextest run -p a --test b module::case -- --ignored module::other",
+    "cargo nextest run -p a -E 'not (binary(=b) & test(=c::d))'",
+]
+# Plain commands with options that skip tests or let a filter match nothing.
+OPTIONS = {
+    FILTERED_TEST_MSG: [
+        "cargo test -p a --lib foo", "cargo test -p a -- foo", "cargo test -p a -- --skip slow", "cargo test -p a -- --ignored",
+        "cargo test --timings foo -p a", "cargo test -p a --no-run", "cargo test -p a --message-format=json", "cargo test -p a --release",
+        'cargo test -p a "$filter"', "cargo test -p a -- --exact foo",
+    ],
+    CARGO_SUBCMD_MSG: ["cargo t -p a --lib foo", "cargo --locked test -p a", "cargo +stable test -p a", "cargo --version", "cargo"],
+    "cargo must be the command itself": [
+        "python3 scripts/run-with-resource-logging.py cargo test -p a --lib foo", "bash scripts/check-msrv.sh ~/.cargo/bin/cargo test",
+    ],
+    "cargo nextest must invoke `run` directly": [
+        "cargo nextest r --no-tests pass -p a", "cargo nextest --no-pager run --no-tests pass -p a", "cargo nextest list -p a", "cargo nextest"],
+    "cargo nextest run must not weaken --no-tests": [
+        "cargo nextest run --no-tests pass -p a foo", "cargo nextest run --no-tests=warn -p a foo",
+        "cargo nextest run --no-tests fail --no-tests pass -p a foo"],
+    "NEXTEST_ALLOWED_FLAGS / NEXTEST_ALLOWED_VALUE_OPTS in scripts/check-workflow-supply-chain.py": [
+        "cargo nextest run --no-run -p a", "cargo nextest run --list -p a", "cargo nextest run --partition count:1/50 -p a",
+        "cargo nextest run --partition=count:1/50 -p a", "cargo nextest run --config-file weak.toml -p a",
+        "cargo nextest run --tool-config-file=x:weak.toml -p a", "cargo nextest run --user-config-file weak.toml -p a",
+        "cargo nextest run --unreviewed -p a", 'cargo nextest run -p a "$filter"', 'cargo nextest run -p a "${filter}"', 'cargo nextest run -p a "$@"'],
+    "NEXTEST_AFTER_DD_FLAGS / NEXTEST_AFTER_DD_VALUE_OPTS in scripts/check-workflow-supply-chain.py": [
+        "cargo nextest run -p a foo -- --list", "cargo nextest run -p a foo -- --unreviewed", 'cargo nextest run -p a -- "$filter"'],
+}
+# Plain-looking lines whose arguments bash would rewrite, or that run something else.
+NOT_PLAIN = [
+    'cargo nextest run -p a "${@}"', 'cargo nextest run -p a "${@:2}"', 'cargo nextest run -p a "${extra[@]}"',
+    "cargo nextest run -p a {--no-tests=pass,}", "cargo test -p a --features {a,foo}", "NEXTEST_NO_TESTS=pass cargo nextest run -p a foo",
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true cargo test -p a", "RUSTFLAGS=--cfg=skip cargo test -p a", "BASH_ENV=x.sh cargo test -p a",
+    "RUSTDOCFLAGS=--no-run cargo test -p a", "bash -x scripts/run-owned-database-lanes.sh", "bash ./scripts/run-owned-database-lanes.sh sqlite",
+    "bash scripts/../run-owned-database-lanes.sh sqlite", "providers=$(scripts/check-ai-provider-lanes.sh test)", "cd crates/a\ncargo test",
 ]
 
 
@@ -1504,8 +1277,8 @@ class MutationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix="workflow-mutations-")
         cls.root = Path(cls.directory.name)
-        copied = [".github", ".config/nextest.toml", "crates/graphql-orm-router/fuzz/run.sh", "crates/graphql-orm-storage/tests/samba/run.sh"]
-        copied += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "scripts").glob("*.sh"))]
+        copied = [".github", ".config/nextest.toml", "crates/graphql-orm-storage/tests/samba/test_run.py", "scripts", "config",
+                  *(name for name in supply_chain.PINNED_SCRIPTS if not name.startswith("scripts/"))]
         for name in copied:
             source, target = ROOT / name, cls.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1541,98 +1314,76 @@ class MutationTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertMutationReported(file, job, old, new, message)
 
-    def test_issue_1539_followups(self):
-        for label, file, job, old, new, message in ISSUE_1539_FOLLOWUPS:
-            with self.subTest(label):
-                self.assertMutationReported(file, job, old, new, message)
+    def test_every_test_command_of_the_pinned_scripts_is_checked(self):
+        with unittest.mock.patch.object(supply_chain, "plain_words", wraps=supply_chain.plain_words) as plain:
+            supply_chain.check_pinned_scripts(self.root, supply_chain.Failures())
+        checked = [call.args[0] for call in plain.call_args_list]
+        for script, count in [(OWNED_DB_SCRIPT, 109), (AI_LANES_SCRIPT, 9), ("scripts/check-schema-export.sh", 3),
+                              ("scripts/check-graphql-consumer.sh", 2)]:
+            text = (ROOT / script).read_text().replace("\\\n", "")
+            commands = [line.strip() for line in text.split("\n")
+                        if re.search(r"^ *(?:[A-Z_]+=\S+ )*(?:cargo (?:test|nextest)|scripts/run-filtered-cargo-test\.sh) ", line)]
+            with self.subTest(script):
+                self.assertGreaterEqual(len(commands), count)
+                self.assertEqual([line for line in commands if line not in checked], [])
+                # No test command hides in a longer line.
+                self.assertEqual(len(commands), len(re.findall(r"(?m)^(?! *(?:#|echo )).*\b(?:cargo (?:test|nextest)|run-filtered-cargo-test\.sh) ", text)))
 
-    def test_review_1560_followups(self):
-        for label, file, job, old, new, message in REVIEW_1560_FOLLOWUPS:
-            with self.subTest(label):
-                self.assertMutationReported(file, job, old, new, message)
-
-    def test_review_1560_r2_followups(self):
-        for label, file, job, old, new, message in REVIEW_1560_R2_FOLLOWUPS:
-            with self.subTest(label):
-                self.assertMutationReported(file, job, old, new, message)
-
-    def test_owned_database_lanes_command_count(self):
-        text = (ROOT / OWNED_DB_SCRIPT).read_text()
-        parsed = sum(
-            1
-            for words in supply_chain.shell_subcommands(text)
-            for idx, _, query in [supply_chain.command_start(words)]
-            if not query and idx < len(words) and supply_chain.is_direct_test_command(words[idx:])
-        )
-        raw = sum(
-            1
-            for line in supply_chain.join_shell_lines(text)
-            if re.match(r"^\s*(?:cargo\s+(?:test|nextest)|scripts/run-filtered-cargo-test\.sh)\b", line)
-        )
-        self.assertGreaterEqual(parsed, 108)
-        self.assertEqual(parsed, raw)
-
-    def test_review_1560_false_positives_accepted(self):
-        cases = [
-            ("cargo test || return 1", OWNED_DB_SCRIPT,
-             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || return 1"),
-            ("cargo test || exit 1", OWNED_DB_SCRIPT,
-             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || exit 1"),
-            ("cargo test || { echo failed >&2; exit 1; }", OWNED_DB_SCRIPT,
-             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || { echo failed >&2; exit 1; }"),
-            ("single-command test wrapper || exit 1", OWNED_DB_SCRIPT,
-             '      run_bounded_set_delete "$backend"',
-             '      run_bounded_set_delete "$backend" || exit 1'),
-            ("log string with cargo test || retry", OWNED_DB_SCRIPT,
-             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-             '  echo "cargo test failed || retry"\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro'),
-            ("CARGO_INCREMENTAL and CARGO_PROFILE_DEV_DEBUG in script", OWNED_DB_SCRIPT,
-             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-             "  CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro"),
-            ("RUSTDOCFLAGS=-Dwarnings without space", AI_LANES_SCRIPT,
-             '      RUSTDOCFLAGS="-D warnings -D missing_docs" \\',
-             '      RUSTDOCFLAGS="-Dwarnings -Dmissing_docs" \\'),
-            ("echo mentioning GITHUB_ENV", OWNED_DB_SCRIPT,
-             "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
-             "  echo 'GITHUB_ENV is unset'\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro"),
-            ("set -Eeuo pipefail", OWNED_DB_SCRIPT,
-             "set -euo pipefail\n",
-             "set -Eeuo pipefail\n"),
-        ]
-        for label, file, old, new in cases:
-            path = self.root / file
-            original = path.read_text()
-            self.assertIn(old, original, label)
-            path.write_text(original.replace(old, new, 1))
+    def test_a_changed_pinned_script_names_the_update_command(self):
+        for script in supply_chain.PINNED_SCRIPTS:
+            path = self.root / script
+            original = path.read_bytes()
             try:
-                with self.subTest(label):
-                    self.assertEqual(self.messages(), [])
+                with self.subTest(script):
+                    path.write_bytes(original + b"# altered\n")
+                    self.assertEqual(self.messages(), [
+                        f"{script}: this script runs tests and {NOT_PINNED_YET}. Check that the change skips no test and"
+                        " hides no failure, then run: python3 scripts/check-workflow-supply-chain.py --update-digests"])
             finally:
-                path.write_text(original)
+                path.write_bytes(original)
+                path.chmod(0o755)
 
-    def test_nextest_ordinary_options_accepted(self):
-        path = self.root / CI
-        original = path.read_text()
-        target = "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n"
-        self.assertIn(target, original)
-        variants = [
-            "cargo nextest run --workspace --exclude graphql-orm-ai --locked",
-            "cargo nextest run -p graphql-orm-router-protocol --locked --no-fail-fast --retries 2",
-            "cargo nextest run -p graphql-orm-router-protocol --locked --bins --tests --examples --release",
-            "cargo nextest run -p graphql-orm-router-protocol --locked -j 4 --target x86_64-unknown-linux-gnu",
-            "cargo nextest run -p graphql-orm-router-protocol --locked -- --exact --skip slow_case",
-            "cargo nextest run -p graphql-orm-router-protocol --locked --no-tests fail --status-level fail",
-        ]
+    def test_update_digests_records_the_current_scripts(self):
+        missing = supply_chain.Failures()
+        supply_chain.check_pinned_scripts(self.root / "absent", missing)
+        self.assertEqual(missing.messages, [f"{script}: pinned test script is missing" for script in supply_chain.PINNED_SCRIPTS])
+        pins = self.root / supply_chain.PIN_FILE
+        original = pins.read_text()
+        self.assertEqual(original, (ROOT / supply_chain.PIN_FILE).read_text())
         try:
-            for cmd in variants:
-                with self.subTest(cmd):
-                    path.write_text(original.replace(target, f"      - run: {cmd}\n", 1))
-                    self.assertEqual(self.messages(), [])
+            pins.write_text("")
+            self.assertEqual(len(self.messages()), len(supply_chain.PINNED_SCRIPTS))
+            subprocess.run(["python3", ROOT / supply_chain.THIS_SCRIPT, "--root", self.root, "--update-digests"], capture_output=True)
+            self.assertEqual(pins.read_text(), original)
         finally:
-            path.write_text(original)
+            pins.write_text(original)
+
+    def test_a_missing_pinned_script_is_reported(self):
+        for script in supply_chain.PINNED_SCRIPTS:
+            path = self.root / script
+            moved = path.with_name("moved")
+            path.rename(moved)
+            try:
+                with self.subTest(script):
+                    fail = supply_chain.Failures()
+                    supply_chain.check_image_defaults(self.root, fail)
+                    self.assertIn(f"{script}: pinned test script is missing", self.messages() + fail.messages)
+            finally:
+                moved.rename(path)
+
+    def test_update_digests_changes_nothing_while_another_rule_fails(self):
+        script, pins = self.root / "scripts/check-graphql-consumer.sh", self.root / supply_chain.PIN_FILE
+        original, digests = script.read_text(), pins.read_text()
+        try:
+            for text, updated in [("set +e\n", False), ("# reviewed\n", True)]:
+                script.write_text(original + text)
+                run = subprocess.run(["python3", ROOT / supply_chain.THIS_SCRIPT, "--root", self.root, "--update-digests"],
+                                     capture_output=True, text=True)
+                self.assertEqual((run.returncode == 0, pins.read_text() != digests), (updated, updated), run.stderr)
+                self.assertEqual("no digest was updated" in run.stderr and "disabled error handling" in run.stderr, not updated)
+        finally:
+            script.write_text(original)
+            pins.write_text(digests)
 
     def test_smb_vendor_script_fails_on_zero_tests(self):
         with tempfile.TemporaryDirectory(prefix="smb-vendor-zero-") as directory:
@@ -1761,18 +1512,6 @@ class MutationTests(unittest.TestCase):
                     self.assertTrue(any(f"{lane}: scoped release validation does not run {command} --changed"
                                         in found for found in self.messages()))
 
-    def test_a_changed_filtered_test_wrapper_reports_its_new_digest(self):
-        path = self.root / supply_chain.FILTERED_TEST_SCRIPT
-        original = path.read_bytes()
-        modified = original + b"# altered\n"
-        digest = hashlib.sha256(modified).hexdigest()
-        path.write_bytes(modified)
-        try:
-            self.assertTrue(any(f"FILTERED_TEST_SCRIPT_SHA256 in scripts/check-workflow-supply-chain.py to {digest}"
-                                in found for found in self.messages()))
-        finally:
-            path.write_bytes(original)
-
     def test_filtered_cargo_test_wrapper_fails_on_zero_tests(self):
         wrapper = ROOT / supply_chain.FILTERED_TEST_SCRIPT
         with tempfile.TemporaryDirectory(prefix="filtered-cargo-test-") as directory:
@@ -1862,6 +1601,290 @@ class MutationTests(unittest.TestCase):
                        "printf 'value=%s\\n' \"${value}\" >> \"${GITHUB_OUTPUT}\""]:
             with self.subTest(script):
                 self.assertIsNone(supply_chain.command_problem(script))
+
+
+class FormTests(unittest.TestCase):
+    """Forms in a minimal workflow and script. Each is refused, and passes once its rule is removed."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="workflow-forms-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.workflow = self.root / "ci.yml"
+        self.workflow.write_text("run: scripts/lane.sh\n")
+        (self.root / "scripts").mkdir()
+
+    def step(self, script, keys="", job_keys=""):
+        body = "".join(f"          {line}\n" if line else "\n" for line in script.split("\n"))
+        fail = supply_chain.Failures()
+        supply_chain.check_test_steps(CI, workflow_yaml.parse(
+            f"on:\n  push:\njobs:\n  lane:\n{job_keys}    steps:\n      - name: a\n{keys}        run: |\n{body}"), fail)
+        return fail.messages
+
+    def script(self, text, name="scripts/lane.sh"):
+        (self.root / name).write_text(text)
+        fail = supply_chain.Failures()
+        supply_chain.check_called_scripts(self.root, [self.workflow], fail)
+        return fail.messages
+
+    def pinned(self, text, update):
+        fail = supply_chain.Failures()
+        (self.root / "config").mkdir(exist_ok=True)
+        path = self.root / "scripts/lane.sh"
+        with unittest.mock.patch.dict(supply_chain.PINNED_SCRIPTS, {"scripts/lane.sh": ()}, clear=True):
+            path.write_text("set -euo pipefail\n")
+            supply_chain.write_pins(self.root)
+            path.write_text("set -euo pipefail\n" + text)
+            if update:
+                supply_chain.write_pins(self.root)
+            supply_chain.check_pinned_scripts(self.root, fail)
+        return fail.messages
+
+    def assertOnly(self, fragment, messages):
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn(fragment, messages[0])
+
+    def test_steps_run_tests_only_in_plain_form(self):
+        for rule, scripts in FORMS.items():
+            for script in scripts:
+                with self.subTest(script):
+                    messages = self.step(script)
+                    self.assertOnly(PLAIN_ONLY, messages)
+                    self.assertIn(rule, messages[0])
+                    with unittest.mock.patch.object(supply_chain, "unplain", return_value=None):
+                        self.assertEqual(self.step(script), [], "without the rule")
+
+    def test_unpinned_scripts_run_no_tests(self):
+        for rule, scripts in FORMS.items():
+            for script in [*scripts, *([SUITE] if rule == "a test command" else [])]:
+                with self.subTest(script):
+                    self.assertOnly(f"scripts/lane.sh: a script with {rule}: ", self.script("set -euo pipefail\n" + script))
+                    # No other pattern reports the form, so each pattern is needed.
+                    with unittest.mock.patch.dict(supply_chain.UNPLAIN):
+                        del supply_chain.UNPLAIN[rule]
+                        self.assertEqual(self.script("set -euo pipefail\n" + script), [], "without the rule")
+
+    def test_computed_cargo_is_refused(self):
+        for script in COMPUTED_CARGO:
+            with self.subTest(script):
+                self.assertOnly(PLAIN_ONLY, self.step(script))
+                self.assertOnly("scripts/lane.sh: a script with a test command: ", self.script("set -euo pipefail\n" + script))
+                with unittest.mock.patch.dict(supply_chain.UNPLAIN):
+                    del supply_chain.UNPLAIN["a test command"], supply_chain.UNPLAIN["a computed test runner"]
+                    self.assertEqual(self.step(script) + self.script("set -euo pipefail\n" + script), [], "without the rules")
+
+    def test_pinned_scripts_change_only_with_their_digest(self):
+        for script in [script for scripts in FORMS.values() for script in scripts] + ["# a comment", "run_suite || true"]:
+            with self.subTest(script):
+                self.assertIn(NOT_PINNED_YET, self.pinned(script, update=False)[0])
+                self.assertFalse(any(NOT_PINNED_YET in message for message in self.pinned(script, update=True)))
+
+    def test_a_new_digest_does_not_allow_indirect_runs(self):
+        for rule in FORMS.keys() - supply_chain.TEST_RULES:
+            for script in FORMS[rule]:
+                with self.subTest(script):
+                    self.assertOnly(f"pinned test script may not contain {rule}: ", self.pinned(script, update=True))
+                    with unittest.mock.patch.dict(supply_chain.UNPLAIN):
+                        del supply_chain.UNPLAIN[rule]
+                        self.assertEqual(self.pinned(script, update=True), [], "without the rule")
+        with unittest.mock.patch.dict(supply_chain.REVIEWED_USES, {"scripts/lane.sh": "RUSTFLAGS"}):
+            self.assertEqual(self.pinned("export RUSTFLAGS=a", update=True), [])
+            self.assertOnly("NEXTEST_NO_TESTS", self.pinned("export RUSTFLAGS=a NEXTEST_NO_TESTS=pass", update=True))
+
+    def test_pinned_scripts_keep_plain_test_commands(self):
+        # An updated digest does not excuse a suppressed failure or an unreviewed option.
+        for suffix in [" || true", " || return 1", " && echo ok", " &", "; true", " | tee log"]:
+            for command in [SUITE, "CARGO_BUILD_JOBS=1 " + SUITE, "scripts/run-filtered-cargo-test.sh -p a --lib foo"]:
+                with self.subTest(command + suffix):
+                    self.assertOnly("test command must be plain", self.pinned(f"  {command}{suffix}", update=True))
+        for message, commands in OPTIONS.items():
+            for command in commands:
+                if command.startswith(("cargo test", "cargo nextest")):
+                    allowed = command.split()[-1] in supply_chain.PINNED_CARGO_TEST_FLAGS
+                    with self.subTest(command):
+                        (self.assertEqual if allowed else self.assertNotEqual)(self.pinned(command, update=True), [])
+        for text in ["", "set -eu\n", "set -uo pipefail\n"]:
+            with self.subTest(text), unittest.mock.patch.dict(supply_chain.PINNED_SCRIPTS, {"scripts/lane.sh": ()}, clear=True):
+                (self.root / "scripts/lane.sh").write_text(text)
+                supply_chain.write_pins(self.root)
+                fail = supply_chain.Failures()
+                supply_chain.check_pinned_scripts(self.root, fail)
+                self.assertOnly("script must enable set -euo pipefail", fail.messages)
+
+    def test_pinned_scripts_keep_prefixed_test_commands_plain(self):
+        filtered = "scripts/run-filtered-cargo-test.sh -p a --lib foo"
+        for script in [f"if {SUITE}; then :; fi", f"! timeout 60 {SUITE}", f"! env {SUITE}", f"{{ {SUITE}; }} || true", f'log="$({SUITE})"',
+                       f"log=`{SUITE}`", "$(command -v cargo) test", f"run_suite() {{ {SUITE}; }}", f"time {SUITE}", f"bash {filtered} || true",
+                       f"if {filtered}; then :; fi", f'"${{repository_root}}/{filtered.replace(".sh", ".sh" + chr(34), 1)} || true',
+                       f'echo "$({SUITE})" >&2']:
+            with self.subTest(script):
+                self.assertOnly("test command must be plain", self.pinned(script, update=True))
+                with unittest.mock.patch.object(supply_chain, "USAGE_LINE", re.compile(".*")):
+                    self.assertEqual(self.pinned(script, update=True), [], "without the rule")
+        for script in ['echo "usage: cargo test ${name}" >&2', f"bash {filtered}", f'"${{repository_root}}/{filtered.replace(".sh", ".sh" + chr(34), 1)} "$@"']:
+            with self.subTest(script):
+                self.assertEqual(self.pinned(script, update=True), [])
+
+    def test_rustdoc_flags_of_pinned_scripts_only_deny_lints(self):
+        self.assertEqual(self.pinned('RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc', update=True), [])
+        self.assertOnly("a variable or file that changes what runs: RUSTDOCFLAGS", self.pinned('RUSTDOCFLAGS="--no-run" cargo doc', update=True))
+
+    def test_expressions_in_test_commands_are_reviewed_matrix_keys(self):
+        for script in [SUITE + " ${{ matrix.args }}", SUITE + " ${{ github.event.inputs.args }}", "cargo nextest run -p a ${{ matrix.args }}",
+                       "bash scripts/run-security-test-targets.sh ${{ matrix.args }} a"]:
+            with self.subTest(script):
+                self.assertOnly(PLAIN_ONLY, self.step(script))
+                with unittest.mock.patch.dict(supply_chain.MATRIX_KEYS, {"args": ""}):
+                    self.assertEqual(any(PLAIN_ONLY in message for message in self.step(script)), "matrix" not in script)
+
+    def matrix(self, text):
+        lines = "".join(f"        {line}\n" for line in text.split("\n"))
+        return self.step(SUITE, job_keys=f"    strategy:\n      matrix:\n{lines}")
+
+    def test_matrix_values_are_plain_names_and_no_leg_is_excluded(self):
+        for key, values in [("backend", ["--no-run", "|| true", "a b", "a;b", "$(a)", "a --no-run"]),
+                            ("Backend", ["--no-run"]), ("target", ["-x", "a b"]), ("targets", ["a --no-run", "a  b", "a | b", "-a"])]:
+            for value in values:
+                for text in [f"{key}: ['{value}']", f"include:\n  - {key}: '{value}'"]:
+                    with self.subTest(text):
+                        self.assertOnly(f"lane: matrix value of {key.lower()} is not a plain name", self.matrix(text))
+        self.assertOnly("lane: matrix may not exclude a leg", self.matrix("backend: [a, b]\nexclude:\n  - backend: a"))
+        self.assertOnly("lane: matrix must list its values", self.matrix("include: ${{ fromJSON(needs.a.outputs.b) }}"))
+        self.assertOnly("lane: matrix must list its values",
+                        self.step(SUITE, job_keys="    strategy:\n      matrix: ${{ fromJSON(needs.a.outputs.b) }}\n"))
+        for text in ["backend: [sqlite, postgres]", "include:\n  - backend: mssql\n    targets: a_b c_d", "toolchain: ['1.97.1']"]:
+            with self.subTest(text):
+                self.assertEqual(self.matrix(text), [])
+
+    def test_jobs_are_conditional_only_in_reviewed_forms(self):
+        for condition in ["false", "github.event_name == 'schedule'", "${{ false }}", "github.actor != 'a'"]:
+            with self.subTest(condition):
+                self.assertOnly("lane: job may be skipped", self.step(SUITE, job_keys=f"    if: {condition}\n"))
+        for condition in supply_chain.JOB_CONDITIONS:
+            with self.subTest(condition):
+                self.assertEqual(self.step(SUITE, job_keys=f"    if: {condition}\n"), [])
+
+    def test_only_reviewed_tool_configuration_exists(self):
+        def messages():
+            fail = supply_chain.Failures()
+            supply_chain.check_tool_config(self.root, fail)
+            return fail.messages
+        for name in [".cargo/config.toml", ".cargo/config", "crates/a/.cargo/config.toml", "crates/a/.config/nextest.toml"]:
+            with self.subTest(name):
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("")
+                self.assertOnly(f"{name}: this configuration can replace or skip tests", messages())
+                path.unlink()
+        config = self.root / ".config/nextest.toml"
+        config.parent.mkdir()
+        reviewed = (ROOT / ".config/nextest.toml").read_text()
+        for text, message in [
+                ("", None), ("[profile.a]\ndefault-filter = 'none()'", "nextest profile a may not set default-filter"),
+                ("[profile.a]\nno-tests = 'pass'", "nextest profile a may not set no-tests"),
+                ("[[profile.a.overrides]]\nfilter = 'all()'\ndefault-filter = 'none()'", "nextest profile a override may not set default-filter"),
+                ("[scripts.wrapper.noop]\ncommand = 'true'", "nextest configuration may not set scripts"),
+                ("[[profile.a.scripts]]\nfilter = 'all()'\nrun-wrapper = 'noop'", "nextest profile a may not set scripts"),
+                ("[test-groups]\na = { max-threads = 1, other = 2 }", "test group a may not set other")]:
+            with self.subTest(text):
+                config.write_text(reviewed + "\n" + text if "test-groups" not in text else text)
+                self.assertOnly(message, messages()) if message else self.assertEqual(messages(), [])
+        config.write_text('experimental = ["wrapper-scripts"]\n' + reviewed)
+        self.assertOnly("nextest configuration may not set experimental", messages())
+
+    def test_options_that_skip_tests_are_refused(self):
+        for message, commands in OPTIONS.items():
+            for command in commands:
+                with self.subTest(command):
+                    self.assertTrue(any(message in found for found in self.step(command)), self.step(command))
+                    with unittest.mock.patch.object(supply_chain, "check_test_command"):
+                        self.assertEqual(self.step(command), [], "without the rule")
+
+    def test_arguments_that_bash_rewrites_are_not_plain(self):
+        for script in NOT_PLAIN:
+            with self.subTest(script):
+                self.assertIsNotNone(supply_chain.command_problem(script))
+                self.assertOnly(PLAIN_ONLY, self.step(script))
+
+    def test_steps_that_run_tests_are_not_skipped_or_tolerated(self):
+        for script in [SUITE, "cargo nextest run -p a", "scripts/run-owned-database-lanes.sh sqlite",
+                       "python3 scripts/run-with-resource-logging.py scripts/check-ai-provider-lanes.sh test a"]:
+            for key, value in [("if", "false"), ("continue-on-error", "true"), ("working-directory", "target")]:
+                with self.subTest(script=script, key=key):
+                    self.assertOnly(f"lane: a step that runs tests may not set {key}", self.step(script, f"        {key}: {value}\n"))
+                    self.assertEqual(self.step("df -h", f"        {key}: {value}\n"), [])
+        for action, runs_tests in [(supply_chain.OWNED_POSTGRES_ACTION, True), (supply_chain.CI_ONLY_STEP, False)]:
+            for key, value in [("if", "false"), ("continue-on-error", "true")]:
+                with self.subTest(action=action, key=key):
+                    fail = supply_chain.Failures()
+                    supply_chain.check_test_steps(CI, workflow_yaml.parse(
+                        f"on:\n  push:\njobs:\n  lane:\n    steps:\n      - uses: {action}\n        {key}: {value}\n"), fail)
+                    self.assertEqual(fail.messages, [f"{CI}: lane: a step that runs tests may not set {key}"] if runs_tests else [])
+        self.assertOnly("lane: step may not override shell: python", self.step(SUITE, "        shell: python\n"))
+        self.assertOnly("lane: must not tolerate a failed job", self.step(SUITE, job_keys="    continue-on-error: true\n"))
+        self.assertOnly("lane: job may not set defaults",
+                        self.step(SUITE, job_keys="    defaults:\n      run:\n        shell: bash {0}\n"))
+
+    def test_ordinary_steps_and_scripts_pass(self):
+        for script in PLAIN_STEPS:
+            with self.subTest(script):
+                self.assertEqual(self.step(script), [])
+        for script in ORDINARY_STEPS:
+            with self.subTest(script):
+                self.assertEqual(self.step(script), [])
+                self.assertEqual(self.script("set -Eeuo pipefail\n" + script), [])
+
+    def test_python_scripts_that_run_tests_must_be_pinned(self):
+        self.workflow.write_text("run: python3 scripts/lane.py\n")
+        for rule, texts in {
+            "a test command": [
+                'subprocess.run(["cargo", "test", "--lib", "foo"])', "subprocess.run(['cargo', '+stable', 'nextest', 'run'])",
+                'cargo = ["cargo"]\nrun(cargo + ["test"])', 'cargo("test", cwd=root)', 'subprocess.run(command, shell=True)',
+                'os.system("make suite")', 'subprocess.run([\n    "cargo",\n    "test",\n])', 'subprocess.run("cargo test -p a".split())',
+                'subprocess.run(["cargo-nextest", "run"])', 'subprocess.run(["cargo", "t", "-p", "a"])',
+                'cmd = ["cargo"]; cmd.append("test")', 'subprocess.run(["bash", "-c", "cargo test -p a || true"])'],
+            "a pinned test script": [
+                'subprocess.run(["bash", "scripts/run-owned-database-lanes.sh", "sqlite"], check=False)',
+                'subprocess.run([ROOT / "run-security-test-targets.sh"])'],
+            "a variable or file that changes what runs": [
+                'open(os.environ["GITHUB_ENV"], "a").write("A=b")', 'os.environ["NEXTEST_NO_TESTS"] = "pass"',
+                '(ROOT / ".config" / "nextest.toml").write_text("")', 'Path(".cargo/config.toml").write_text("")'],
+        }.items():
+            for text in texts:
+                with self.subTest(text):
+                    self.assertOnly(f"scripts/lane.py: a script with {rule}: ", self.script(text, "scripts/lane.py"))
+                    with unittest.mock.patch.dict(supply_chain.PYTHON_UNPLAIN):
+                        del supply_chain.PYTHON_UNPLAIN[rule]
+                        self.assertEqual(self.script(text, "scripts/lane.py"), [], "without the rule")
+        for text in ['subprocess.run(["cargo", "metadata"])', 'kinds = {"example", "test"}', "# cargo test"]:
+            with self.subTest(text):
+                self.assertEqual(self.script(text, "scripts/lane.py"), [])
+
+    def test_python_heredocs_follow_the_rules_of_python_scripts(self):
+        for code in ['subprocess.run([\n    "cargo",\n    "test",\n    "-p", "a",\n])', "subprocess.run(command, shell=True)", 'os.system("make suite")']:
+            for script in [f"python3 - <<'PY'\n{code}\nPY", f"python3 - <<'A'\nprint(1)\nA\npython3.14 - \"$a\" \\\n  <<'PY' | sort\n{code}\nPY\ndf -h"]:
+                with self.subTest(script):
+                    self.assertOnly("a test command: ", self.step(script))
+                    self.assertOnly("scripts/lane.sh: a script with a test command: ", self.script("set -euo pipefail\n" + script))
+                    # The digest of a pinned script covers its tests.
+                    self.assertEqual(self.pinned(script, update=True), [])
+                    with unittest.mock.patch.object(supply_chain, "python_unplain", return_value=None):
+                        self.assertEqual(self.step(script) + self.script("set -euo pipefail\n" + script), [], "without the rule")
+        # Text after the heredoc is not Python.
+        self.assertEqual(self.step("python3 - <<'PY'\nprint(1)\nPY\necho shell=True | cat"), [])
+
+    def test_scripts_called_by_scripts_are_checked(self):
+        (self.root / "tools").mkdir()
+        for name in ["scripts/inner.sh", "tools/inner.sh"]:
+            (self.root / name).write_text(f"set -euo pipefail\n{SUITE}\n")
+            lane = f'set -euo pipefail\nbash "${{root}}/{name}"\n'
+            self.assertOnly(f"{name}: a script with a test command", self.script(lane))
+            # A pinned script's digest does not cover the scripts it calls.
+            with unittest.mock.patch.dict(supply_chain.PINNED_SCRIPTS, {"scripts/lane.sh": ()}):
+                self.assertOnly(f"{name}: a script with a test command", self.script(lane))
+        self.assertOnly("scripts/lane.sh: script must enable set -euo pipefail", self.script("df -h\n"))
+        self.assertOnly("scripts/lane.sh: script must enable set -euo pipefail", self.script("#!/bin/bash\nset -eu\n"))
+        self.assertEqual(self.script("#!/bin/sh\nset -eu\n"), [])
 
 
 class WorkflowYamlTests(unittest.TestCase):

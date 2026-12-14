@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.333.0 aligns the proc-macro crate version with `graphql-orm` 0.333.0
+(#1554; no macro code changes). See
+[ORM 0.333.0](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554).
+
 Version 0.332.1 moves repeated inline manifest dependencies (`convert_case`,
 `proc-macro2`, `quote`, `syn`) to workspace inheritance with identical resolved
 features and packaged requirements (#1539; **No action**). See

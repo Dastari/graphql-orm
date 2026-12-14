@@ -15,5 +15,6 @@ pub(crate) use metadata::{
 #[cfg(feature = "provider-openai-core")]
 pub(crate) use terminal::session_accepts_terminal_event;
 pub(crate) use terminal::{
-    append_attempt_outcome, append_terminal_run_event, terminal_event_session,
+    append_attempt_outcome, append_terminal_run_event, append_terminal_run_event_with_filtering,
+    append_terminal_run_event_with_step_policy, terminal_event_session,
 };

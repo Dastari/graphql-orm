@@ -35,7 +35,7 @@ impl OrmAiSessionRetentionService {
                     if !verify_messages_purged(tx, session_id, &target.session, &limits).await? {
                         return Ok(false);
                     }
-                    if !verify_runs_closed(tx, session_id, &limits).await? {
+                    if !verify_runs_closed(tx, &target.session, &limits).await? {
                         return Ok(false);
                     }
                     if !delete_session_metadata_rows(tx, session_id).await? {

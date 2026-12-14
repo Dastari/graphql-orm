@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.333.0 starts SQLite managed search reset/backfill
+(`reset_runtime_search`, `backfill_runtime_search`) and SQLite change-journal
+upgrades (`ensure_change_journal_table`) with `BEGIN IMMEDIATE` while keeping
+public `TransactionMode::Default` deferred for readers, awaits rollback before
+returning errors in refused/failed SQLite change-journal upgrades and
+`Database::transaction` / `Database::retention_transaction` setup failures, and
+shares one `SqliteWriteLease` helper that releases the lease before deferred
+after-commit callbacks and preserves caller-built single-connection
+`sqlite::memory:` pools across cancellation and `RAISE(ROLLBACK)` (#1554).
+[Migration](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554).
+
 Version 0.332.1 removes unconditional `sqlx/chrono` and `async-graphql/chrono`
 enables from dev-dependencies (enabling `async-graphql/chrono` via the opt-in
 `chrono` feature instead) and moves repeated inline dependencies to workspace

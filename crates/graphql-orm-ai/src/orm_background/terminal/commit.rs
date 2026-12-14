@@ -7,7 +7,10 @@ use graphql_orm::graphql::orm::{
 use time::OffsetDateTime;
 
 use crate::AiOrmBackend;
-use crate::orm_runs::{PreparedProviderOutput, append_terminal_run_event, exact_state};
+use crate::orm_runs::{
+    PreparedProviderOutput, append_terminal_run_event_with_filtering, exact_state,
+    recovery_filtering_excluded,
+};
 use crate::persistence::{
     AiAuditEventRecord, AiBudgetReservationRecord, AiProviderBackgroundSubmissionRecord,
     AiRunAttemptOutcomeRecord, AiRunRecord, CreateAiAuditEventRecordInput,
@@ -46,6 +49,7 @@ impl OrmAiOpenAiBackgroundTerminalService {
         now: OffsetDateTime,
     ) -> Result<AiOpenAiBackgroundTerminalOutcome, TransactionError> {
         let database = self.worker_database.clone();
+        let filtering_excluded = recovery_filtering_excluded(&database).await;
         let gate_epoch = self.runtime.start_gate().epoch_id();
         database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -100,6 +104,7 @@ impl OrmAiOpenAiBackgroundTerminalService {
                         observation.status(),
                         prepared_output,
                         now,
+                        filtering_excluded,
                     )
                     .await
                 })
@@ -108,6 +113,10 @@ impl OrmAiOpenAiBackgroundTerminalService {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal transactional helper forwards the validated submission graph and filtering evidence"
+)]
 async fn commit_background_terminal_graph(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     submission: &AiProviderBackgroundSubmissionRecord,
@@ -116,6 +125,7 @@ async fn commit_background_terminal_graph(
     status: ProviderBackgroundStatus,
     prepared_output: Option<PreparedProviderOutput>,
     now: OffsetDateTime,
+    filtering_excluded: bool,
 ) -> Result<AiOpenAiBackgroundTerminalOutcome, OrmPublicError> {
     let run = tx
         .find_by_id::<AiRunRecord>(&submission.run_id)
@@ -258,7 +268,15 @@ async fn commit_background_terminal_graph(
     })
     .await
     .map_err(OrmPublicError::from)?;
-    append_terminal_run_event(tx, &run, run_state, Some(outcome_code), now).await?;
+    append_terminal_run_event_with_filtering(
+        tx,
+        &run,
+        run_state,
+        Some(outcome_code),
+        now,
+        filtering_excluded,
+    )
+    .await?;
     tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
         actor_principal_kind: "system".to_owned(),
         actor_subject: submission

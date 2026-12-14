@@ -22,15 +22,21 @@ impl AiSessionRetentionService for OrmAiSessionRetentionService {
             ..AiSessionRetentionReport::default()
         };
         let now = self.clock.now().unix_timestamp();
+        let filtering_excluded = crate::orm_runs::recovery_filtering_excluded(&self.database).await;
         for session in candidates.sessions {
+            let session_id = session.id;
             // One session's malformed rows or failed transaction must not stop
-            // the rest of the page from being pruned; it is counted and
-            // retried on a later pass.
-            if self
-                .prune_one_session(session, now, &mut report)
+            // the rest of the page from being pruned; it is counted, logged by
+            // ID without content, and retried on a later pass.
+            if let Err(error) = self
+                .prune_one_session(session, now, filtering_excluded, &mut report)
                 .await
-                .is_err()
             {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = error.classification(),
+                    "AI session retention could not prune session"
+                );
                 report.sessions_failed = report.sessions_failed.saturating_add(1);
             }
         }

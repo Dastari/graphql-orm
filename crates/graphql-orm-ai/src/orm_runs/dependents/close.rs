@@ -4,25 +4,52 @@ use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::{StringFilter, UuidFilter};
 use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, MutationContext};
 
-use crate::AiOrmBackend;
 use crate::orm_provider_session::AiProviderSessionBindingRecord;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::expire_open_approvals_of_run;
 use crate::persistence::{AiAuditEventRecord, AiRunRecord, CreateAiAuditEventRecordInput};
+use crate::{AiOrmBackend, AiRunState};
+
+use super::{MissingToolStepPolicy, close_open_tool_calls_of_run};
 
 /// Closes everything that only a live run may still use, in the caller's
 /// transaction: every unconsumed approval, and a provider session parked on
 /// the run's wait.
 ///
-/// Every terminal run transition calls this through
-/// [`crate::orm_runs::append_terminal_run_event`]; cancellation and the quarantine paths, which
-/// write no terminal event, call it directly.
+/// Cancellation calls this directly after closing its active tool calls. Every
+/// other closing transition calls [`close_run_dependents_with_calls`].
 pub(crate) async fn close_run_dependents(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     run: &AiRunRecord,
 ) -> Result<(), OrmPublicError> {
     expire_open_approvals_of_run(tx, run.id).await?;
     crate::orm_support::heap_future(|| close_parked_provider_session_of_run(tx, run)).await
+}
+
+/// Closes every dependent row of a settled run: unconsumed approvals, parked
+/// provider sessions, and (unless the run completed) any still-open tool calls
+/// and their steps as `recovery_required`.
+pub(crate) async fn close_run_dependents_with_calls(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    run: &AiRunRecord,
+    final_state: AiRunState,
+    outcome_code: Option<&str>,
+    now: i64,
+    missing_row_is_defect: bool,
+) -> Result<(), OrmPublicError> {
+    close_run_dependents(tx, run).await?;
+    if final_state != AiRunState::Completed {
+        let reason = outcome_code.unwrap_or("run_closed_recovery_required");
+        close_open_tool_calls_of_run(
+            tx,
+            run.id,
+            reason,
+            now,
+            MissingToolStepPolicy::from_filtering_excluded(missing_row_is_defect),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Moves a provider session parked on `run`'s wait to exact-reference cleanup

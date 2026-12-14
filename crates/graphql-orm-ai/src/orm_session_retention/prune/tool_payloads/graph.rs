@@ -9,7 +9,7 @@ use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_session_retention::support::{RETENTION_BATCH_SIZE, ToolPayloadRetentionMode};
 use crate::orm_session_retention::validation::{
-    approval_state_is_terminal, tool_approval_states_match, tool_call_result_required,
+    approval_state_is_terminal, tool_approval_states_match, tool_call_result_shape_valid,
     validate_approval, validate_tool_step,
 };
 use crate::persistence::{
@@ -20,6 +20,7 @@ pub(super) async fn validate_eligible_tool_graph(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     session_id: Uuid,
     mode: ToolPayloadRetentionMode,
+    filtering_excluded: bool,
     calls: &[AiToolCallRecord],
     approvals: &[AiApprovalRecord],
     eligible_call_ids: &HashSet<Uuid>,
@@ -38,15 +39,31 @@ pub(super) async fn validate_eligible_tool_graph(
         if !eligible_call_ids.contains(&call.id) {
             continue;
         }
-        let Some(step) = steps_by_id.get(&call.id) else {
+        let interrupted_call_closed =
+            matches!(call.state.as_str(), "recovery_required" | "cancelled")
+                && call.completed_at.is_some();
+        let allow_missing_linked_row = mode == ToolPayloadRetentionMode::DeletingSession
+            && filtering_excluded
+            && interrupted_call_closed;
+        if let Some(step) = steps_by_id.get(&call.id) {
+            validate_tool_step(step, call)?;
+        } else if interrupted_call_closed && filtering_excluded {
+            // Step is proven absent for an interrupted closed call (#1529/#1530),
+            // so both deleting-session and active raw-payload retention may proceed.
+        } else if interrupted_call_closed && !filtering_excluded {
+            // Row filtering may be hiding the step: wait until it is readable
+            // instead of failing or purging half the graph.
+            return Ok(None);
+        } else {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
-        };
-        validate_tool_step(step, call)?;
+        }
         let approval = call
             .approval_id
             .and_then(|approval_id| approvals_by_id.get(&approval_id))
             .copied();
-        if call.approval_id.is_some() != approval.is_some()
+        let missing_approval_allowed =
+            allow_missing_linked_row && call.approval_id.is_some() && approval.is_none();
+        if (!missing_approval_allowed && call.approval_id.is_some() != approval.is_some())
             || approval.is_some_and(|approval| approval.tool_call_id != call.id)
             || !tool_approval_states_match(call, approval)
         {
@@ -73,7 +90,7 @@ pub(super) async fn validate_eligible_tool_graph(
             continue;
         }
         if call.protected_arguments.is_none()
-            || tool_call_result_required(&call.state) != call.protected_result.is_some()
+            || !tool_call_result_shape_valid(&call.state, call.protected_result.is_some())
             || approval.is_some_and(|approval| {
                 approval.payload_purged_at.is_some()
                     || approval.protected_resource_bindings.is_none()
@@ -91,11 +108,28 @@ pub(super) async fn validate_eligible_tool_graph(
             continue;
         }
         validate_approval(approval, session_id)?;
+        if !approval_state_is_terminal(&approval.state) {
+            return Ok(None);
+        }
         let call = calls_by_id.get(&approval.tool_call_id).copied();
-        if call.is_none_or(|call| {
-            !eligible_call_ids.contains(&call.id) || call.approval_id != Some(approval.id)
-        }) || !approval_state_is_terminal(&approval.state)
-        {
+        if let Some(call) = call {
+            if !eligible_call_ids.contains(&call.id) || call.approval_id != Some(approval.id) {
+                return Ok(None);
+            }
+        } else if mode == ToolPayloadRetentionMode::DeletingSession && filtering_excluded {
+            if approval.payload_purged_at.is_some() {
+                if approval.protected_resource_bindings.is_some()
+                    || approval.protected_action_preview.is_some()
+                {
+                    return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                }
+            } else if approval.protected_resource_bindings.is_none()
+                || approval.protected_action_preview.is_none()
+            {
+                return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+            }
+            eligible_approval_ids.insert(approval.id);
+        } else {
             return Ok(None);
         }
     }
