@@ -272,6 +272,7 @@ async fn database_parity_retention_settles_what_a_closed_run_left_open() {
         ("executing", "completed"),
         ("executing", "failed"),
         ("source_retained", "cancelled"),
+        ("prepared", "completed"),
         ("prepared", "recovery_required"),
         ("pending", "completed"),
         ("approved", "completed"),
@@ -360,7 +361,9 @@ async fn database_parity_retention_settles_what_a_closed_run_left_open() {
                     && audit.resource_reference == call_id.0.to_string()
             })
             .count();
-        assert_eq!(audits, 1, "{case}");
+        // A prepared action is closed together with its call and step.
+        let expected = if case == "prepared" { 3 } else { 1 };
+        assert_eq!(audits, expected, "{case}");
     }
 
     let kept = fixture.tool_call(live_call).await;
