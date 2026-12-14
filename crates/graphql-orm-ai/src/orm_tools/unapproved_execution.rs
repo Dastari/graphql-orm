@@ -144,14 +144,9 @@ impl OrmAiApplicationToolCallService {
                 self.prepare_unapproved_request(lease, &context, id, &resolved, mode, invocation),
             )
             .await?;
+        self.runtime
+            .require_selected_adapter(session.execution_selection.as_deref(), provider_result)?;
         let provenance = if !generated_query && prepared_mutation.is_none() {
-            let selection = session
-                .execution_selection
-                .as_deref()
-                .map(crate::AiSessionExecutionSelection::decode)
-                .transpose()?;
-            self.runtime
-                .require_selected_adapter(selection.as_ref(), provider_result)?;
             Some(
                 crate::AiToolExecutionProvenance::from_provider_call(
                     lease,
@@ -159,7 +154,11 @@ impl OrmAiApplicationToolCallService {
                     provider_call.call_id(),
                     &descriptor,
                     &request,
-                    selection,
+                    session
+                        .execution_selection
+                        .as_deref()
+                        .map(crate::AiSessionExecutionSelection::decode)
+                        .transpose()?,
                 )
                 .map_err(|_| AiError::Conflict)?,
             )

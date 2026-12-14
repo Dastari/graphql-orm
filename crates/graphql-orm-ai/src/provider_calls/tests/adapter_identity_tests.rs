@@ -383,6 +383,59 @@ async fn ambiguous_adapter_registrations_and_routes_are_refused() {
 }
 
 #[tokio::test]
+async fn tool_calls_need_the_harness_that_the_session_selected() {
+    let fixture = fixture(Vec::new()).await;
+    let build = |profiles: &[&str]| {
+        profiles
+            .iter()
+            .try_fold(base_builder(&fixture), |builder, profile_id| {
+                builder.provider(Arc::new(harness(profile_id)))
+            })
+            .expect("distinct harness profiles should register")
+    };
+    let both = build(&[FIRST, SECOND])
+        .execution_route("fast", harness_id(SECOND))
+        .and_then(AiRuntimeBuilder::build)
+        .expect("explicit route should build");
+    both.start_gate()
+        .open(&crate::orm_runtime_recovery::open_test_epoch(&fixture.database).await)
+        .expect("test runtime should open");
+    let both = Arc::new(both);
+    let result = executor(&fixture, both.clone())
+        .execute(&fixture.lease, harness_plan(&fixture, SECOND, 1))
+        .await
+        .expect("harness turn should succeed");
+    let selection = |profile_id: &str| {
+        AiSessionExecutionSelection::new(
+            ProviderKind::LocalHarness,
+            profile_id,
+            "mock-model",
+            ModelReasoningEffort::Low,
+        )
+        .and_then(|selection| selection.encode())
+        .expect("selection should encode")
+    };
+    for profile_id in [SECOND, "fast"] {
+        both.require_selected_adapter(Some(&selection(profile_id)), &result)
+            .expect("the selected harness made the call");
+    }
+    for profile_id in [FIRST, "unrouted"] {
+        assert!(matches!(
+            both.require_selected_adapter(Some(&selection(profile_id)), &result),
+            Err(AiError::Conflict)
+        ));
+    }
+    both.require_selected_adapter(None, &result)
+        .expect("a session without a selection is not narrowed");
+    // With one harness a routing name without a route stays valid.
+    build(&[SECOND])
+        .build()
+        .expect("one harness should build")
+        .require_selected_adapter(Some(&selection("unrouted")), &result)
+        .expect("there is no second harness");
+}
+
+#[tokio::test]
 async fn retained_session_returns_to_its_own_harness_after_a_restart() {
     let fixture = session_of_first_harness().await;
     // A new process registers the same adapters in another order.

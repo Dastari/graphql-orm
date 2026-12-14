@@ -242,6 +242,9 @@ impl OrmAiConsequentialToolCallService {
             )
         })
         .await?;
+        self.application_tools
+            .runtime
+            .require_selected_adapter(session.execution_selection.as_deref(), provider_result)?;
         let provenance = if !resolved.is_brokered()
             && self
                 .application_tools
@@ -250,14 +253,6 @@ impl OrmAiConsequentialToolCallService {
                 .descriptor(&resolved.tool_id)
                 .is_some()
         {
-            let selection = session
-                .execution_selection
-                .as_deref()
-                .map(crate::AiSessionExecutionSelection::decode)
-                .transpose()?;
-            self.application_tools
-                .runtime
-                .require_selected_adapter(selection.as_ref(), provider_result)?;
             Some(
                 crate::AiToolExecutionProvenance::from_provider_call(
                     lease,
@@ -265,7 +260,11 @@ impl OrmAiConsequentialToolCallService {
                     provider_call.call_id(),
                     &descriptor,
                     &request,
-                    selection,
+                    session
+                        .execution_selection
+                        .as_deref()
+                        .map(crate::AiSessionExecutionSelection::decode)
+                        .transpose()?,
                 )
                 .map_err(|_| AiError::Conflict)?,
             )

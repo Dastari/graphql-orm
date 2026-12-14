@@ -173,10 +173,10 @@ impl AiRuntime {
     /// with, so a host routing name without a route stays valid.
     pub(crate) fn require_selected_adapter(
         &self,
-        selection: Option<&AiSessionExecutionSelection>,
+        encoded_selection: Option<&str>,
         result: &AiProviderCallResult,
     ) -> Result<(), AiError> {
-        let Some(selection) = selection else {
+        let Some(encoded_selection) = encoded_selection else {
             return Ok(());
         };
         if self
@@ -187,11 +187,12 @@ impl AiRuntime {
         {
             return Ok(());
         }
+        let selection = AiSessionExecutionSelection::decode(encoded_selection)?;
         let called = self.provider_adapter(
             result.provider_kind(),
             &result.model_inference_manifest().provider_profile_id,
         );
-        if called.is_some() && called == self.provider_adapter_for_selection(selection) {
+        if called.is_some() && called == self.provider_adapter_for_selection(&selection) {
             Ok(())
         } else {
             Err(AiError::Conflict)
