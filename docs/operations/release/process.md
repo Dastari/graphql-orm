@@ -505,8 +505,10 @@ copyright notices shipped with the matching Rust compiler installation.
 
 `config/router-notice-review.v1.json` binds these notice-source exceptions to
 the router binary's resolved dependency set (name, version, source, lockfile
-checksum, declared license, `licenseFile`, and workspace local notice digests
-for every normal/build package in the `graphql-orm-router` `auth-agql` graph for
+checksum, declared license, `licenseFile`, and — for workspace dependency
+crates such as `graphql-orm-router-protocol` — `links`, `custom-build` script
+presence and build script SHA-256 digests, and local notice digests for every
+normal/build package in the `graphql-orm-router` `auth-agql` graph for
 `x86_64-unknown-linux-gnu`), the root `graphql-orm-router` crate metadata
 (declared license, `licenseFile`, workspace `LICENSE` SHA-256, `links`,
 `custom-build` script presence and build script SHA-256 digests, and local
@@ -514,24 +516,47 @@ notice files), SBOM component set, target, and features, and retains the exact
 `resolvedRoot` and `resolvedPackages` snapshot alongside
 `routerDependenciesSha256` and `componentsSha256`. The root crate's own version
 is intentionally excluded so code-only router version bumps without dependency,
-native-linking, build-script, or license changes stay valid; any local notice or
-license file placed inside `crates/graphql-orm-router` is refused rather than
+native-linking, build-script, or license changes stay valid; matched notice or
+license files placed inside `crates/graphql-orm-router`, as well as symlinked
+directories or notice symlinks inside any package, are refused rather than
 silently omitted. Unrelated workspace version bumps outside the router
 dependency graph do not invalidate the review, whereas any router dependency,
-source, checksum, component, root build-script/`links`, or license change fails
-`python3 scripts/generate-router-notices.py --check` in pull request CI
-(`workspace-integrity`), in the release workflow's `guard` job when
+source, checksum, component, workspace crate build-script/`links`, or license
+change fails `python3 scripts/generate-router-notices.py --check` in pull
+request CI (`workspace-integrity`), in the release workflow's `guard` job when
 `include_router_artifact=true`, and during release notice generation, printing
 both recorded and current digests along with the added, removed, or changed
 packages and root fields. `--check` validates supplement URLs (`https://`),
 SHA-256 syntax, and graph membership offline without fetching upstream URLs;
 supplement downloads and content SHA-256 verification occur only at bundle time
-during `release-bundle` notice generation. Stale `supplements` entries and
-`sourceOnlyNoticePackages` entries for packages outside the graph or packages
-that already ship notices are rejected.
+during `release-bundle` notice generation. Local notice collection packages
+license, copying, notice, copyright, third-party notice, and doc-only
+attribution/acknowledgement files (with extensions `.rs`, `.c`, `.h`, `.toml`,
+`.json`, `.py`, and `.sh` skipped as code/configuration files, and doc-only
+names such as `AUTHORS`, `PATENTS`, `ACKNOWLEDGEMENTS`, `CREDITS`,
+`CONTRIBUTORS`, `ATTRIBUTIONS`, and `LEGAL` restricted to extensionless,
+`.md`, `.txt`, or `.rst` files). Validation separately checks by file name (not file contents) that each
+dependency ships its own crate-level license file (a top-level license/copying
+file, a top-level `licenses/`/`licences/` license file, or an explicit Cargo
+`license-file`) or is covered by `supplements` or `sourceOnlyNoticePackages`;
+attribution files (`AUTHORS`, `PATENTS`, `ACKNOWLEDGEMENTS`), standalone
+`NOTICE`/`COPYRIGHT` files, third-party/dependency/bundled/header files, and
+nested example or fixture files are packaged when present but do not satisfy
+the crate license check and do not mark a `sourceOnlyNoticePackages` entry
+stale. Because the automated check inspects file names rather than contents,
+reviewers refreshing the review must also confirm that newly added or changed
+crates ship actual license text rather than a short pointer or header (adding
+supplements when needed, as for `siphasher 1.0.3` and `woothee 0.13.0`).
+Entries in `supplements` or `sourceOnlyNoticePackages` for packages outside the
+graph are rejected, and `sourceOnlyNoticePackages` entries for packages that
+already ship their own license file (or have a supplement) are rejected.
+Deliberate `supplements` for packages that also ship a nested, partial, or
+header-only notice (such as `cadence 1.8.0`, `libdd-common 5.2.0`,
+`opentelemetry-proto 0.32.0`, `siphasher 1.0.3`, and `woothee 0.13.0`) are
+accepted and preserved.
 
 To refresh `config/router-notice-review.v1.json` after an intentional router
-dependency, root build-script/`links`, or license change:
+dependency, workspace crate build-script/`links`, or license change:
 
 1. Run `python3 scripts/generate-router-notices.py --check` to inspect the
    recorded vs current digests and the exact added, removed, or changed
@@ -541,14 +566,17 @@ dependency, root build-script/`links`, or license change:
    files, native linking, and dependency-audit status
    (`python3 scripts/check-dependency-audit.py`). Add reviewed `supplements`
    (pinned HTTPS URLs and SHA-256 digests at exact upstream commits) or obtain
-   owner approval before adding any `sourceOnlyNoticePackages` entry, and remove
-   any stale supplement or source-only entry whose package left the graph or now
-   ships notices.
+   owner approval before adding any `sourceOnlyNoticePackages` entry. Remove any
+   `supplements` or `sourceOnlyNoticePackages` entry whose package left the
+   graph, and remove any `sourceOnlyNoticePackages` entry whose package now
+   ships its own license text (keep deliberate `supplements`, such as
+   `cadence`, `libdd-common`, and `opentelemetry-proto`, that supply an
+   upstream crate-level license alongside a nested or partial notice).
 3. Run `python3 scripts/generate-router-notices.py --refresh` to recompute
    `routerDependenciesSha256`, `componentsSha256`, `resolvedRoot`, and
-   `resolvedPackages` (the command validates notices and dispositions before
-   writing and refuses to write if any package lacks notice coverage or has a
-   stale disposition).
+   `resolvedPackages` (the command validates license coverage and dispositions
+   before writing and refuses to write if any package lacks license text
+   coverage or has a stale disposition).
 4. Inspect `git diff config/router-notice-review.v1.json`, verify with
    `python3 scripts/generate-router-notices.py --check` and
    `python3 scripts/test-router-notices.py`, and list every added or changed
