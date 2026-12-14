@@ -99,12 +99,12 @@ pub(crate) async fn run_provider_dispatch_possible(
 /// recorded as `owner_cancelled_effect_uncertain`, every `application_tool`
 /// step has a visible tool call, and every visible non-read-only call never
 /// reached execution: still awaiting native preparation or approval, control-
-/// blocked, or cancelled while waiting for an approval that was never consumed.
-/// Cancellation records an executing or source-retained call as `cancelled`
-/// without approval consumption evidence, so such a call stays possible, as
-/// does any started run when row filtering cannot be excluded (row policy,
-/// active PostgreSQL RLS, or SQL Server), any unknown state, or an unbounded
-/// call set.
+/// blocked, or closed while waiting for an approval that was never consumed.
+/// Cancellation records an executing or source-retained call as `cancelled`,
+/// and every other closure as `recovery_required`, without approval consumption
+/// evidence, so such a call stays possible, as does any started run when row
+/// filtering cannot be excluded (row policy, active PostgreSQL RLS, or SQL
+/// Server), any unknown state, or an unbounded call set.
 pub(crate) async fn run_consequential_tool_dispatch_possible(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     run: &AiRunRecord,
@@ -169,19 +169,22 @@ pub(crate) async fn run_consequential_tool_dispatch_possible(
                 | ToolCallState::ApprovalPrepared
                 | ToolCallState::WaitingApproval,
             ) => true,
-            Some(ToolCallState::Cancelled) => match call.approval_id {
-                Some(approval_id) => tx
-                    .find_by_id::<AiApprovalRecord>(&approval_id)
-                    .await
-                    .map_err(OrmPublicError::from)?
-                    .is_some_and(|approval| {
-                        approval.tool_call_id == call.id
-                            && approval.consumed_uses == 0
-                            && approval.consumed_at.is_none()
-                            && approval.state != "consumed"
-                    }),
-                None => false,
-            },
+            // One transaction consumes the approval and starts the call.
+            Some(ToolCallState::Cancelled | ToolCallState::RecoveryRequired) => {
+                match call.approval_id {
+                    Some(approval_id) => tx
+                        .find_by_id::<AiApprovalRecord>(&approval_id)
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .is_some_and(|approval| {
+                            approval.tool_call_id == call.id
+                                && approval.consumed_uses == 0
+                                && approval.consumed_at.is_none()
+                                && approval.state != "consumed"
+                        }),
+                    None => false,
+                }
+            }
             _ => false,
         };
         if !never_dispatched {

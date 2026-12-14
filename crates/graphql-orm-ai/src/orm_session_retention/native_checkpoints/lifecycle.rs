@@ -5,6 +5,7 @@ use graphql_orm::graphql::filters::UuidFilter;
 use graphql_orm::graphql::orm::RetentionContext;
 use uuid::Uuid;
 
+use super::super::validation::stamped_by_end_of_attempt;
 use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persistence::{
@@ -59,7 +60,7 @@ async fn attempt_outcome(
         || outcome.run_id != attempt.run_id
         || outcome.lease_generation != attempt.lease_generation
         || outcome.worker_id != attempt.worker_id
-        || outcome.finished_at < checkpoint.created_at
+        || !stamped_by_end_of_attempt(checkpoint, outcome)
         || outcome.finished_at < attempt.claimed_at
         || outcome.outcome_code.trim().is_empty()
         || outcome.outcome_code.len() > 200

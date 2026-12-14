@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::super::native_checkpoints;
 use super::super::support::{
-    PROTECTED_RUN_CHECKPOINT_KINDS, RawCheckpointPurgeOutcome, bounded_retention_rows,
-    checkpoint_attempts,
+    PARKED_APPROVAL_WAIT_KIND, PROTECTED_RUN_CHECKPOINT_KINDS, RawCheckpointPurgeOutcome,
+    bounded_retention_rows, checkpoint_attempts,
 };
 use super::super::validation::{checkpoint_fits_attempt, run_state_is_retention_closed};
 use super::context::ExpiredCheckpointLimits;
@@ -32,6 +32,9 @@ pub(super) enum CandidateSelection {
 struct TerminalRunScan {
     terminal_runs: HashMap<Uuid, AiRunRecord>,
     current_checkpoint_ids: HashSet<Uuid>,
+    /// Closed runs that still point at their parked approval wait. They keep
+    /// their own checkpoints and are not part of `terminal_runs`.
+    parked_runs: usize,
 }
 
 enum TerminalRunScanOutcome {
@@ -79,6 +82,7 @@ async fn load_terminal_runs(
     }
     let mut terminal_runs = HashMap::new();
     let mut current_checkpoint_ids = HashSet::new();
+    let mut parked_runs = 0_usize;
     for run in runs.rows {
         let state = AiRunState::from_persisted(&run.state)
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
@@ -89,6 +93,7 @@ async fn load_terminal_runs(
         {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
+        let mut points_at_parked_wait = false;
         if let Some(checkpoint_id) = run.latest_checkpoint_id {
             current_checkpoint_ids.insert(checkpoint_id);
             let current_checkpoints = maintenance
@@ -113,10 +118,12 @@ async fn load_terminal_runs(
             let current_kind_is_protected =
                 PROTECTED_RUN_CHECKPOINT_KINDS.contains(&current.checkpoint_kind.as_str());
             let current_kind_is_final = current.checkpoint_kind == "assistant_output_persisted";
+            points_at_parked_wait = current.checkpoint_kind == PARKED_APPROVAL_WAIT_KIND;
             let current_shape_is_valid = if current_kind_is_final {
                 current.assistant_message_id == Some(current.id)
             } else {
-                current_kind_is_protected && current.assistant_message_id.is_none()
+                (current_kind_is_protected || points_at_parked_wait)
+                    && current.assistant_message_id.is_none()
             };
             // A checkpoint of the attempt that the run names has the run's
             // generation. Any other one belongs to an attempt whose row must
@@ -142,18 +149,32 @@ async fn load_terminal_runs(
             }
         }
         if run_state_is_retention_closed(state) {
-            terminal_runs.insert(run.id, run);
+            if points_at_parked_wait {
+                parked_runs += 1;
+            } else {
+                terminal_runs.insert(run.id, run);
+            }
         }
     }
     if terminal_runs.is_empty() {
-        return Ok(TerminalRunScanOutcome::Early(
-            RawCheckpointPurgeOutcome::Noop,
-        ));
+        return Ok(TerminalRunScanOutcome::Early(nothing_eligible(parked_runs)));
     }
     Ok(TerminalRunScanOutcome::Ready(TerminalRunScan {
         terminal_runs,
         current_checkpoint_ids,
+        parked_runs,
     }))
+}
+
+/// The outcome of a phase that found nothing to delete. A closed run that
+/// points at its parked approval wait keeps checkpoints beyond their period,
+/// which is reported as a block.
+fn nothing_eligible(parked_runs: usize) -> RawCheckpointPurgeOutcome {
+    if parked_runs == 0 {
+        RawCheckpointPurgeOutcome::Noop
+    } else {
+        RawCheckpointPurgeOutcome::Blocked
+    }
 }
 
 async fn collect_eligible_checkpoints(
@@ -165,6 +186,7 @@ async fn collect_eligible_checkpoints(
     let TerminalRunScan {
         terminal_runs,
         current_checkpoint_ids,
+        parked_runs,
     } = scan;
     let checkpoints = maintenance
         .project::<AiRunCheckpointRetentionProjection>()
@@ -249,7 +271,7 @@ async fn collect_eligible_checkpoints(
         }
     }
     if eligible.is_empty() {
-        return Ok(CandidateSelection::Early(RawCheckpointPurgeOutcome::Noop));
+        return Ok(CandidateSelection::Early(nothing_eligible(parked_runs)));
     }
     Ok(CandidateSelection::Ready(SelectedExpiredCheckpoints {
         terminal_runs,

@@ -74,7 +74,8 @@ contradict each other are a defect everywhere.
 | Background reconciliation | Submission is postponed | Submission is refused; see [OpenAI background runs](openai-background.md) |
 | Restore closure (`reconcile_restore`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.runtime_recovery.restore_tool_step_missing`) | Same for a missing step on an open tool call; other damaged runs still fail `reconcile_restore` as a whole (missing step or call on a prepared native approval, unreadable `principal_reference` on an active/archived session, session/run owner or tenant disagreement, or a missing session row) |
 | Active worker completion (`finish`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.finish.tool_step_missing`) | Same: the active lease holder closes the run and call and audits the skipped step |
-| Session retention (`prune_session_content`) | Skips proven-absent steps, approvals, or checkpoints of closed non-completed runs; closes leftover open calls, steps, prepared native approval candidates, and orphaned unconsumed approvals of closed runs so deleting-session and raw-payload retention can finish | Blocks the tool-payload phase without mutating open rows or failing (`sessions_failed` stays 0 during the tool phase; with a row policy or active row security, a session whose linked row is really gone stays blocked in that phase, and under an ORM row policy later checkpoint reads can still fail on subsequent passes) |
+| Retry of an active worker (`schedule_retry`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.retry.tool_step_missing`) | Same: the active lease holder gives up its lease, closes the call and audits the skipped step |
+| Session retention (`prune_session_content`) | Skips proven-absent steps, approvals, or checkpoints of closed runs; closes leftover open calls, steps, prepared native approval candidates, and orphaned unconsumed approvals of closed runs so deleting-session and raw-payload retention can finish | Blocks the tool-payload phase, in active and deleted sessions, without mutating open rows or failing (`sessions_failed` stays 0 during the tool phase; with a row policy or active row security, a session whose linked row is really gone stays blocked in that phase, and under an ORM row policy later checkpoint reads can still fail on subsequent passes) |
 
 `claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
 claimed nothing and a candidate failed this way. Work continues with the next
@@ -100,7 +101,7 @@ expired approval does not close the run either. What is left depends on the row:
 
 | Missing row | Way out |
 |---|---|
-| Approval, step, tool call, prepared native approval candidate, latest checkpoint, or attempt | The owner cancels the run (`OrmAiRunCancellationService::request_cancellation`). Cancellation closes the run and every linked row it can read, records each missing row as an `ai.run.cancel.linked_row_missing` audit event (budget reservations are not read by cancellation and are settled by existing budget settlement), and marks `error_code = "owner_cancelled_effect_uncertain"` on the run when a tool call is missing or when row filtering cannot be excluded for a started run. If a hidden row later becomes visible, the cancelled run still refuses approval decisions, approved-handoff claims, and approval consumption, and session retention closes leftover open rows of closed non-completed runs once visible. |
+| Approval, step, tool call, prepared native approval candidate, latest checkpoint, or attempt | The owner cancels the run (`OrmAiRunCancellationService::request_cancellation`). Cancellation closes the run and every linked row it can read, records each missing row as an `ai.run.cancel.linked_row_missing` audit event (budget reservations are not read by cancellation and are settled by existing budget settlement), and marks `error_code = "owner_cancelled_effect_uncertain"` on the run when a tool call is missing or when row filtering cannot be excluded for a started run. If a hidden row later becomes visible, the cancelled run still refuses approval decisions, approved-handoff claims, and approval consumption, and session retention closes leftover open rows of closed runs once visible. |
 | Run or session | None: there is nothing that could be cancelled |
 
 On SQLite and PostgreSQL, one pass by a worker that reads every row, without a
@@ -114,9 +115,6 @@ These keep work open, or a deleted session from being purged, for other reasons:
 - [#1527](https://github.com/Dastari/graphql-orm/issues/1527): an identity outage
   or a failed adoption closes a subscription wait or a run, and a claimed
   subscription wait with a permanently hidden row never reaches its timeout.
-- Checkpoints from an earlier `lease_generation` (for example after a run retry
-  or a restore closure that increments `run.lease_generation`) are still held
-  back by retention's checkpoint generation check and tracked separately.
 
 ## Sessions whose owner differs from a run
 

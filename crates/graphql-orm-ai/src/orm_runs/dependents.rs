@@ -6,11 +6,14 @@ mod close;
 mod dispatch;
 mod quarantine;
 mod tool_calls;
+mod waits;
 
 pub(super) use approvals::expire_unclaimable_approval;
 pub(crate) use approvals::{expire_approval_record, expire_open_approvals_of_run};
 pub(crate) use candidates::abandon_native_approval_candidates;
-pub(crate) use close::{close_run_dependents, close_run_dependents_with_calls};
+pub(crate) use close::{
+    close_abandoned_run_work, close_run_dependents, close_run_dependents_with_calls,
+};
 pub(crate) use dispatch::{
     OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE, run_consequential_tool_dispatch_possible,
     run_produced_assistant_output, run_provider_dispatch_possible,
@@ -20,3 +23,4 @@ pub(crate) use tool_calls::{
     MissingToolStepPolicy, close_open_tool_calls_of_run, close_run_step_record,
     close_tool_call_record,
 };
+pub(crate) use waits::closed_wait_state;

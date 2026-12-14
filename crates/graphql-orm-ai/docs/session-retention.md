@@ -112,22 +112,41 @@ and its pre-purge payload shape validate before approval resources/previews are
 cleared ahead of tool arguments/results. Each changed row receives
 `payload_purged_at` and the transaction appends redacted audit.
 
-Newer calls, nonterminal runs, and pending/approved/resume-claimed approvals are
+Before it selects payloads, retention closes what a closed run without a lease
+left open: a retry of an earlier version, a run that completed around an open
+call, or a row that a row policy hid when its run closed. An open call and its
+step become `recovery_required`, because their outcome is unknown, and an unused
+approval expires. An action that a native provider only prepared is abandoned: it
+needs an approval before it can run. In an active session the payload then
+expires with the ordinary cutoff, counted from this closure. In a deleted session
+retention also removes subscription waits whose outcome nothing can use any more.
+A run that is not closed, and a wait under a live claim, keep everything. While
+the step, approval or prepared action of such a call may only be hidden, neither
+an active nor a deleted session is changed.
+
+SQL Server has no session retention: `prune_session_content` returns
+`InvalidConfiguration`, because it cannot purge the append-only checkpoints.
+Active and deleted sessions stay as they are there.
+
+Newer calls, nonterminal runs, and the pending/approved/resume-claimed approvals
+of runs that are not closed are
 not eligible and remain intact; they do not prevent an independently expired
 terminal subset from being scrubbed. Lookahead overflow or malformed eligible
 linkage blocks the age-based phase without a partial update. For closed
-non-completed runs (`cancelled`, `failed`, or `recovery_required`), age-based
-raw-payload retention accepts `recovery_required`, `cancelled`, and `failed`
+runs, age-based raw-payload retention accepts `recovery_required`, `cancelled`, and `failed`
 calls, skips a step row that is proven absent when row filtering is excluded
-(`recovery_filtering_excluded`), blocks cleanly without failing while a step or
-candidate row may be hidden, and closes a reappearing open step or abandons a
-leftover `prepared` native approval candidate of an already-closed eligible
-call (recording `ai.session_retention.leftover_row_closed`). On a `deleting`
+(`recovery_filtering_excluded`), blocks cleanly without failing while a step,
+approval or candidate row may be hidden, and brings the rows of an
+already-closed eligible call in line once they are visible: an open step closes
+like its call, a cancelled step of a `recovery_required` call becomes
+`recovery_required`, an unused approval expires, and a `prepared` native approval
+candidate is abandoned (each recorded as
+`ai.session_retention.leftover_row_closed`). On a `deleting`
 session whose runs are all closed, retention similarly skips proven-absent
 steps, approvals, or checkpoints when row filtering is excluded, refuses without
 mutating open rows or failing while any linked row may be hidden, and once
 visible closes leftover open calls, steps, prepared native approval candidates,
-and unconsumed approvals of closed non-completed runs (as well as orphaned
+and unconsumed approvals of closed runs (as well as orphaned
 unconsumed approvals whose call is proven absent), recording each closure as
 `ai.session_retention.leftover_row_closed`. Provider adapters
 normalize bounded responses and do not persist raw HTTP envelopes. Protected
@@ -151,6 +170,17 @@ Tool-batch checkpoints require at least one exact terminal tombstoned call;
 supervised batches and both checkpoints of a subscription wait require exactly
 one. Every call that names the turn's budget reservation must fit the turn. Every
 optional one-shot approval must be exact, terminal, and tombstoned.
+
+A row policy or row-level security on the retention worker must show it either
+all tool calls of a provider turn or none of them. A policy whose result is the
+same for the whole turn, such as one by tenant, scope or owner, does this. A
+policy on an attribute of the single call, such as its tool, risk or result
+classification, does not. A checkpoint does not store how many calls its turn
+requested. If the worker sees no call, the phase stays blocked; if it sees only
+some of them, it cannot notice the missing ones, and it can purge the checkpoint
+of a closed run while a hidden call is still open or keeps its payload. Runs that
+are live or can still resume are not affected, because only closed runs are
+selected.
 
 Every claim of a run and every restore raises the run's lease generation, while a
 checkpoint keeps the generation of the attempt that wrote it. Retention checks a
@@ -179,13 +209,33 @@ active parked-session dependencies remain protected. The configured
 `maximum_run_checkpoints_per_session` remains a strict row cap: a cap of one
 blocks a two-row native pair, so configure at least two to clean such pairs.
 
-A denied, cancelled or restored wait that still owns the current
-`approval_wait_parked` checkpoint remains blocked in an active session. An idle reclaimed provider binding may retain historical wait
+A closed run whose wait was denied, cancelled or restored still owns the current
+`approval_wait_parked` checkpoint. That checkpoint refers to the turn before the
+wait, and this phase does not clear a current pointer to get around it. In an
+active session the run therefore keeps all of its checkpoints until the session
+is deleted. It does not hold back other runs: their expired checkpoints are
+purged first, and once none is left the phase reports
+`raw_checkpoint_purges_blocked` for the run that keeps its own. A run that still
+waits is not closed and blocks nothing.
+
+An idle reclaimed provider binding may retain historical wait
 metadata without blocking cleanup only while its last run is the exact native
 run. A later ordinary provider turn can change that last-run reference while
 preserving the old wait metadata; the conservative proof then retains the older
 native graph until session cleanup or binding replacement. This purge path does
 not clear lifecycle pointers to bypass either dependency.
+
+The database stamps a checkpoint, and the service clock stamps its attempt, both
+in whole seconds. SQLite and the service clock cut the fraction off. PostgreSQL's
+default `EXTRACT(EPOCH FROM NOW())::bigint` rounds to the nearest second, so a
+checkpoint written just before its attempt ended can be stored one second after
+that end. On PostgreSQL the phase accepts exactly that second. A time this
+tolerance accepts is stored alike for a timely and a late write, so no comparison
+of the stored values could separate them, and any later time still blocks. The
+time is only a plausibility check: the run, the attempt and the generation, which
+were written under the live lease, decide where a checkpoint belongs. A database
+clock that runs ahead of the service clock by more than that still blocks the
+phase.
 
 All selected rows validate before one exact-cardinality purge and redacted
 audit. A missing attempt outcome, untombstoned call/approval, incomplete

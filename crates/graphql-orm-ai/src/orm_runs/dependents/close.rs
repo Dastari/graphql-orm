@@ -10,7 +10,10 @@ use crate::orm_runs::expire_open_approvals_of_run;
 use crate::persistence::{AiAuditEventRecord, AiRunRecord, CreateAiAuditEventRecordInput};
 use crate::{AiOrmBackend, AiRunState};
 
-use super::{MissingToolStepPolicy, close_open_tool_calls_of_run};
+use super::waits::close_open_wait_of_run;
+use super::{
+    MissingToolStepPolicy, abandon_native_approval_candidates, close_open_tool_calls_of_run,
+};
 
 /// Closes everything that only a live run may still use, in the caller's
 /// transaction: every unconsumed approval, and a provider session parked on
@@ -50,6 +53,28 @@ pub(crate) async fn close_run_dependents_with_calls(
         .await?;
     }
     Ok(())
+}
+
+/// Closes everything that an attempt leaves open when it gives up its lease for
+/// a retry, in the caller's transaction: an action that a native provider only
+/// prepared, unconsumed approvals, a parked provider session, the run's wait,
+/// and open tool calls with their steps.
+///
+/// The caller must give up the lease in the same transaction. A call that may
+/// have run is recorded as `recovery_required`, see
+/// [`close_open_tool_calls_of_run`].
+pub(crate) async fn close_abandoned_run_work(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    run: &AiRunRecord,
+    reason_code: &str,
+    now: i64,
+    missing_step_policy: MissingToolStepPolicy<'_>,
+) -> Result<(), OrmPublicError> {
+    // A prepared action needs an approval before it can run, so it never ran.
+    abandon_native_approval_candidates(tx, run.id, AiRunState::RetryScheduled, now).await?;
+    close_run_dependents(tx, run).await?;
+    close_open_wait_of_run(tx, run.id, now).await?;
+    close_open_tool_calls_of_run(tx, run.id, reason_code, now, missing_step_policy).await
 }
 
 /// Moves a provider session parked on `run`'s wait to exact-reference cleanup
