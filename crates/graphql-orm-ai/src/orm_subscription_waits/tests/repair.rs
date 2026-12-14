@@ -563,11 +563,7 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
         )
         .await;
     }
-    for (waiter_id, state) in [
-        (only_call, "deleting"),
-        (with_run, "deleting"),
-        (archived, "archived"),
-    ] {
+    for (waiter_id, state) in [(with_run, "deleting"), (archived, "archived")] {
         let session_id = Graph::load(&fixture, waiter_id).await.waiter.session_id;
         AiSessionRecord::update_by_id(
             &fixture.database,
@@ -582,7 +578,11 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
         .expect("session updates")
         .expect("session exists");
     }
-    // The new version does not close them by itself, and they block a purge.
+    // `claim_next` does not close them by itself, and an open run still blocks
+    // a purge. (As of 0.412.0 retention itself closes leftover open calls/steps
+    // of an already-closed run on a deleting session, so `only_call`'s session
+    // is deleted after this pre-repair check to still exercise the 0.408.0
+    // repair SQL on both cases.)
     while let Some(claim) = fixture
         .service
         .claim_next("repair-worker")
@@ -593,15 +593,23 @@ async fn database_parity_the_published_repair_closes_waits_that_were_left_open()
     }
     let left = Graph::load(&fixture, with_run).await;
     assert_eq!(left.states()[1..], ALL_WAITING[1..]);
+    let only_call_session = Graph::load(&fixture, only_call).await.waiter.session_id;
     #[cfg(not(feature = "_mssql"))]
-    let stuck_sessions = [
-        Graph::load(&fixture, only_call).await.waiter.session_id,
-        left.waiter.session_id,
-    ];
+    let stuck_sessions = [only_call_session, left.waiter.session_id];
     #[cfg(not(feature = "_mssql"))]
-    for session_id in stuck_sessions {
-        assert!(!delete_and_purge(&fixture, session_id, async |_| {}).await);
-    }
+    assert!(!delete_and_purge(&fixture, left.waiter.session_id, async |_| {}).await);
+    AiSessionRecord::update_by_id(
+        &fixture.database,
+        &only_call_session,
+        UpdateAiSessionRecordInput {
+            state: Some("deleting".to_owned()),
+            deleted_at: Some(Some(TEST_NOW - 120)),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("session updates")
+    .expect("session exists");
 
     assert_eq!(found(&fixture, open_calls).await, 1);
     assert_eq!(found(&fixture, open_runs).await, 3);
@@ -688,4 +696,270 @@ async fn cancel(fixture: &WaitFixture, run: &AiRunRecord) {
     )
     .await
     .expect("the owner should cancel the run");
+}
+
+/// Finding 6 (#1531): a subscription wait whose stored `principal_reference`
+/// cannot be decoded (on the run, the waiter, or both) closes cleanly when its
+/// session is `deleting` (and purges on SQLite/PostgreSQL), while an active
+/// session's wait stays open.
+#[tokio::test]
+#[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+async fn database_parity_subscription_wait_unreadable_principal_closes_only_when_deleting() {
+    for damage in ["run", "waiter", "both"] {
+        let fixture = wait_fixture().await;
+
+        // Active session with unreadable principal_reference must stay open.
+        let active_wait = fixture.register().await;
+        let active_id = active_wait.waiter_id().0;
+        let active_graph = Graph::load(&fixture, active_id).await;
+        if damage == "run" || damage == "both" {
+            AiRunRecord::update_by_id(
+                &fixture.database,
+                &active_graph.waiter.run_id,
+                UpdateAiRunRecordInput {
+                    principal_reference: Some(serde_json::json!({"corrupted": true})),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        if damage == "waiter" || damage == "both" {
+            AiSubscriptionWaiterRecord::update_by_id(
+                &fixture.database,
+                &active_id,
+                UpdateAiSubscriptionWaiterRecordInput {
+                    principal_reference: Some(serde_json::json!({"corrupted": true})),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let active_claimed = fixture
+            .service
+            .claim_next("unreadable-ref-active-worker")
+            .await
+            .expect("claim must handle active damaged wait without crashing");
+        if let Some(claimed) = active_claimed {
+            let err = fixture
+                .service
+                .process_next("unreadable-ref-active-worker")
+                .await;
+            let _ = (claimed, err);
+        }
+        let active_after = Graph::load(&fixture, active_id).await;
+        assert_ne!(
+            active_after.run.as_ref().unwrap().state,
+            "cancelled",
+            "{damage}: active session wait must not close"
+        );
+        assert_ne!(
+            active_after.run.as_ref().unwrap().state,
+            "recovery_required",
+            "{damage}: active session wait must not close as recovery_required"
+        );
+
+        // Deleting session with unreadable principal_reference closes cleanly.
+        let del_wait = fixture.register().await;
+        let del_id = del_wait.waiter_id().0;
+        let del_graph = Graph::load(&fixture, del_id).await;
+        let del_session_id = del_graph.waiter.session_id;
+        AiSessionRecord::update_by_id(
+            &fixture.database,
+            &del_session_id,
+            UpdateAiSessionRecordInput {
+                state: Some("deleting".to_owned()),
+                deleted_at: Some(Some(TEST_NOW - 120)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        if damage == "run" || damage == "both" {
+            AiRunRecord::update_by_id(
+                &fixture.database,
+                &del_graph.waiter.run_id,
+                UpdateAiRunRecordInput {
+                    principal_reference: Some(serde_json::json!({"corrupted": true})),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        if damage == "waiter" || damage == "both" {
+            AiSubscriptionWaiterRecord::update_by_id(
+                &fixture.database,
+                &del_id,
+                UpdateAiSubscriptionWaiterRecordInput {
+                    principal_reference: Some(serde_json::json!({"corrupted": true})),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // Drive claim + process until the deleting wait closes.
+        for _ in 0..4 {
+            let _ = fixture
+                .service
+                .process_next("unreadable-ref-deleting-worker")
+                .await;
+            let current = Graph::load(&fixture, del_id).await;
+            if matches!(
+                current.waiter.state.as_str(),
+                "cancelled" | "recovery_required"
+            ) {
+                break;
+            }
+        }
+        let del_after = Graph::load(&fixture, del_id).await;
+        assert!(
+            matches!(
+                del_after.waiter.state.as_str(),
+                "cancelled" | "recovery_required"
+            ),
+            "{damage}: deleting waiter must close, got {}",
+            del_after.waiter.state
+        );
+        assert!(
+            matches!(
+                del_after.run.as_ref().unwrap().state.as_str(),
+                "cancelled" | "recovery_required"
+            ),
+            "{damage}: deleting run must close, got {}",
+            del_after.run.as_ref().unwrap().state
+        );
+        assert_eq!(
+            del_after.call.as_ref().unwrap().state,
+            "recovery_required",
+            "{damage}: deleting call must close as recovery_required"
+        );
+        assert_eq!(
+            del_after.step.as_ref().unwrap().state,
+            "recovery_required",
+            "{damage}: deleting step must close as recovery_required"
+        );
+        #[cfg(not(feature = "_mssql"))]
+        assert!(
+            delete_and_purge(&fixture, del_session_id, async |_| {}).await,
+            "{damage}: deleting session with unreadable principal_reference must purge"
+        );
+    }
+
+    // Direct `open_claim` path (Finding 7, fault 7): claim while active, then
+    // mark the session deleting and corrupt `waiter.principal_reference` before
+    // `process_claim` runs. `open_claim` must close the wait rather than failing
+    // with `PersistenceFailed` on decoding the reference first.
+    let fixture = wait_fixture().await;
+    let claimed_wait = fixture.register().await;
+    let claimed_id = claimed_wait.waiter_id().0;
+    let claim = fixture
+        .service
+        .claim_next("open-claim-deleting-worker")
+        .await
+        .expect("claim while active should succeed")
+        .expect("waiter should be claimed");
+    assert_eq!(claim.waiter_id.0, claimed_id);
+    let claimed_graph = Graph::load(&fixture, claimed_id).await;
+    let claimed_session_id = claimed_graph.waiter.session_id;
+    AiSessionRecord::update_by_id(
+        &fixture.database,
+        &claimed_session_id,
+        UpdateAiSessionRecordInput {
+            state: Some("deleting".to_owned()),
+            deleted_at: Some(Some(TEST_NOW - 120)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiSubscriptionWaiterRecord::update_by_id(
+        &fixture.database,
+        &claimed_id,
+        UpdateAiSubscriptionWaiterRecordInput {
+            principal_reference: Some(serde_json::json!({"corrupted": true})),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    fixture
+        .service
+        .process_claim(claim)
+        .await
+        .expect("open_claim on deleting session with unreadable waiter principal_reference must close the wait");
+    let after_open_claim = Graph::load(&fixture, claimed_id).await;
+    assert_eq!(after_open_claim.waiter.state, "failed");
+    assert_eq!(after_open_claim.call.as_ref().unwrap().state, "failed");
+    assert_eq!(after_open_claim.run.as_ref().unwrap().state, "failed");
+    #[cfg(not(feature = "_mssql"))]
+    assert!(
+        delete_and_purge(&fixture, claimed_session_id, async |_| {}).await,
+        "deleting session closed via open_claim must purge"
+    );
+
+    // Direct `open_claim` tenant mismatch (r3 Finding 6): when a deleting
+    // session's waiter has a readable `principal_reference` with matching
+    // owner kind & subject but a different `tenant_id`, `open_claim` must
+    // refuse with `PersistenceFailed` and leave the wait/run/call open.
+    let fixture = wait_fixture().await;
+    let mismatch_wait = fixture.register().await;
+    let mismatch_id = mismatch_wait.waiter_id().0;
+    let mismatch_claim = fixture
+        .service
+        .claim_next("open-claim-tenant-mismatch-worker")
+        .await
+        .expect("claim while active should succeed")
+        .expect("waiter should be claimed");
+    assert_eq!(mismatch_claim.waiter_id.0, mismatch_id);
+    let mismatch_graph = Graph::load(&fixture, mismatch_id).await;
+    let mismatch_session_id = mismatch_graph.waiter.session_id;
+    let mut mismatch_ref: agql_auth::PrincipalReference =
+        serde_json::from_value(mismatch_graph.waiter.principal_reference.clone())
+            .expect("fixture waiter principal_reference should deserialize");
+    mismatch_ref.tenant_id = Some("tenant-other".to_owned());
+    AiSessionRecord::update_by_id(
+        &fixture.database,
+        &mismatch_session_id,
+        UpdateAiSessionRecordInput {
+            state: Some("deleting".to_owned()),
+            deleted_at: Some(Some(TEST_NOW - 120)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiSubscriptionWaiterRecord::update_by_id(
+        &fixture.database,
+        &mismatch_id,
+        UpdateAiSubscriptionWaiterRecordInput {
+            principal_reference: Some(serde_json::to_value(&mismatch_ref).unwrap()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mismatch_err = fixture
+        .service
+        .process_claim(mismatch_claim)
+        .await
+        .expect_err(
+            "open_claim must fail closed when deleting waiter tenant_id disagrees with session",
+        );
+    assert!(
+        matches!(mismatch_err, AiError::PersistenceFailed),
+        "expected PersistenceFailed on tenant mismatch, got {mismatch_err:?}"
+    );
+    let after_mismatch = Graph::load(&fixture, mismatch_id).await;
+    assert_eq!(after_mismatch.waiter.state, "claimed");
+    assert_eq!(
+        after_mismatch.run.as_ref().unwrap().state,
+        "waiting_subscription"
+    );
+    assert_eq!(
+        after_mismatch.call.as_ref().unwrap().state,
+        "waiting_subscription"
+    );
 }

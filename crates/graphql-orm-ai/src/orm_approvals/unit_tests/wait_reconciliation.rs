@@ -553,8 +553,13 @@ async fn approval_wait_reconciliation_closes_malformed_linkage_without_touching_
     assert_eq!(approval.consumed_uses, 0);
     let call = AiToolCallRecord::find_by_id(&fixture.database, &tool_call_id.0)
         .await
-        .expect("untouched call lookup should succeed")
-        .expect("untouched call should remain durable");
-    assert_eq!(call.state, "waiting_approval");
-    assert!(call.completed_at.is_none());
+        .expect("closed call lookup should succeed")
+        .expect("closed call should remain durable");
+    assert_eq!(call.state, "recovery_required");
+    assert_eq!(
+        call.authorization_code.as_deref(),
+        Some("approval_wait_linkage_invalid")
+    );
+    assert!(call.completed_at.is_some());
+    assert!(call.protected_result.is_none());
 }

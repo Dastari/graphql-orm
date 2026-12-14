@@ -1,5 +1,7 @@
 //! Durable evidence of output, provider dispatch, and tool effects.
 
+use std::collections::HashSet;
+
 use graphql_orm::graphql::errors::OrmPublicError;
 use graphql_orm::graphql::filters::{StringFilter, UuidFilter};
 use graphql_orm::graphql::orm::MutationContext;
@@ -10,8 +12,14 @@ use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persisted_state::ToolCallState;
 use crate::persistence::{
     AiApprovalRecord, AiBudgetReservationRecord, AiBudgetReservationRecordWhereInput,
-    AiMessageRecord, AiMessageRecordWhereInput, AiToolCallRecord, AiToolCallRecordWhereInput,
+    AiMessageRecord, AiMessageRecordWhereInput, AiRunRecord, AiRunStepRecord,
+    AiRunStepRecordWhereInput, AiToolCallRecord, AiToolCallRecordWhereInput,
 };
+
+/// Durable `AiRunRecord::error_code` written by owner cancellation when a tool
+/// call was missing or row filtering could not be excluded for a started run,
+/// so a subsequent retry refuses fail-closed without scanning the audit table.
+pub(crate) const OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE: &str = "owner_cancelled_effect_uncertain";
 
 /// Returns whether one run already produced a durable assistant message.
 ///
@@ -86,22 +94,37 @@ pub(crate) async fn run_provider_dispatch_possible(
 /// Returns whether committed tool-call rows leave a consequential
 /// (non-read-only) application tool effect possible for this run.
 ///
-/// Absence is proof-bearing only for calls that never reached execution: a
-/// call still awaiting native preparation or approval, a control-blocked call,
-/// or a call cancelled while waiting for an approval that was never consumed.
+/// Absence is proof-bearing only for unstarted runs (`lease_generation == 0`)
+/// or when row filtering is excluded (`filtering_excluded`), the run was not
+/// recorded as `owner_cancelled_effect_uncertain`, every `application_tool`
+/// step has a visible tool call, and every visible non-read-only call never
+/// reached execution: still awaiting native preparation or approval, control-
+/// blocked, or cancelled while waiting for an approval that was never consumed.
 /// Cancellation records an executing or source-retained call as `cancelled`
 /// without approval consumption evidence, so such a call stays possible, as
-/// does any unknown state or an unbounded call set.
+/// does any started run when row filtering cannot be excluded (row policy,
+/// active PostgreSQL RLS, or SQL Server), any unknown state, or an unbounded
+/// call set.
 pub(crate) async fn run_consequential_tool_dispatch_possible(
     tx: &mut MutationContext<'_, AiOrmBackend>,
-    run_id: Uuid,
+    run: &AiRunRecord,
+    filtering_excluded: bool,
 ) -> Result<bool, OrmPublicError> {
+    if run.lease_generation == 0 {
+        return Ok(false);
+    }
+    if run.error_code.as_deref() == Some(OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE) {
+        return Ok(true);
+    }
+    if !filtering_excluded {
+        return Ok(true);
+    }
     const MAXIMUM_CALLS: usize = 4_096;
     let calls = tx
         .query::<AiToolCallRecord>()
         .filter(AiToolCallRecordWhereInput {
             run_id: Some(UuidFilter {
-                eq: Some(run_id),
+                eq: Some(run.id),
                 ..Default::default()
             }),
             ..Default::default()
@@ -111,6 +134,32 @@ pub(crate) async fn run_consequential_tool_dispatch_possible(
         .await
         .map_err(OrmPublicError::from)?;
     if calls.len() > MAXIMUM_CALLS {
+        return Ok(true);
+    }
+    let visible_call_ids = calls.iter().map(|call| call.id).collect::<HashSet<_>>();
+    // An application-tool step whose tool call row cannot be read leaves the
+    // tool's risk and dispatch state unknown, so a consequential effect stays
+    // possible.
+    let steps = tx
+        .query::<AiRunStepRecord>()
+        .filter(AiRunStepRecordWhereInput {
+            run_id: Some(UuidFilter {
+                eq: Some(run.id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .internal_limit(MAXIMUM_CALLS as i64 + 1)
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    if steps.len() > MAXIMUM_CALLS {
+        return Ok(true);
+    }
+    if steps
+        .iter()
+        .any(|step| step.step_kind == "application_tool" && !visible_call_ids.contains(&step.id))
+    {
         return Ok(true);
     }
     for call in calls.iter().filter(|call| call.risk != "read_only") {

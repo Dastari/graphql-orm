@@ -3,7 +3,7 @@
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, MutationContext};
 
-use crate::orm_runs::{close_run_dependents, exact_state};
+use crate::orm_runs::{close_run_dependents_with_calls, exact_state};
 use crate::persistence::{
     AiAuditEventRecord, AiRunRecord, AiSessionRecord, CreateAiAuditEventRecordInput,
     UpdateAiRunRecordInput,
@@ -41,7 +41,15 @@ pub(in crate::orm_runs) async fn quarantine_unclaimable_run(
     if !matches!(update, ConditionalUpdateOutcome::Updated(_)) {
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
-    close_run_dependents(tx, current).await?;
+    close_run_dependents_with_calls(
+        tx,
+        current,
+        AiRunState::RecoveryRequired,
+        Some(CODE),
+        now,
+        false,
+    )
+    .await?;
     // Reconcile per-principal triage state when the owning session row is still
     // present so a deferred `PendingTurnEnd` settle or settled marker never
     // stays stuck behind a quarantined run.

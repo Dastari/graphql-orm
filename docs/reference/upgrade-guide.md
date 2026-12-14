@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,11 +70,59 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.0**; **`graphql-orm-macros` 0.333.0**; **`graphql-orm-operation-catalog` 0.24.1**; **`graphql-orm-storage` 0.35.2**; **`graphql-orm-backup` 0.45.4**; **`graphql-orm-ai-tool-profiles` 0.53.1**; **`graphql-orm-ai` 0.411.2**; **`graphql-orm-ai-harnesses` 0.9.2**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.5**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.0**; **`graphql-orm-macros` 0.333.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; **`graphql-orm-backup` 0.45.4**; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.412.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.5.
 
-- **No action** (ORM/macros 0.332.2, #1571). Test only: a PostgreSQL planner test
+- **No action** (ORM/macros 0.333.0, #1571). Test only: a PostgreSQL planner test
   allows longer setup on slow runners.
-  [ORM migration](../../MIGRATION.md#03322-allow-minutes-for-the-rls-search-planner-test-setup-1571)
+  [Changelog](../../CHANGELOG.md#unreleased---03330)
+- **No action** (AI 0.412.0, #1529, #1530, #1531, #1532). Non-completed run
+  closures now close still-open tool calls and steps as `recovery_required`
+  (with restore closure and active worker completion auditing a missing step on
+  an open call instead of failing) so deleted sessions purge after worker
+  crashes or invalid approval waits. Owner run cancellation closes the run and
+  every readable linked row even when an approval, step, tool call, prepared
+  native approval candidate, checkpoint, or attempt row is missing or hidden,
+  audits each missing row, marks `owner_cancelled_effect_uncertain` on the run
+  when a call is missing or filtering cannot be excluded for a started run so
+  retries refuse fail-closed without scanning the audit table (started runs
+  cancelled by the owner can no longer be retried on SQL Server), and lets
+  retention close leftover rows once visible. Waits of deleting sessions close
+  even when `principal_reference` cannot be decoded (active and archived
+  sessions stay open). Owner-mismatched sessions keep refusing automatically
+  while logging `session_id`; the recovery guide documents how to find
+  owner/tenant mismatches and settle drifted session owners, and the migration
+  guide has an optional idempotent repair for pre-existing stuck rows on active
+  or archived sessions and SQL Server.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04112-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
+- **No action** (ORM/macros 0.333.0, #1554) on SQLite: managed search reset
+  (`reset_runtime_search`), backfill (`backfill_runtime_search`), and
+  change-journal upgrades (`ensure_change_journal_table`) now start with
+  `BEGIN IMMEDIATE` so they wait for `busy_timeout` instead of failing
+  immediately with `database is locked`; public `TransactionMode::Default` stays
+  deferred for readers. Refused or failed SQLite change-journal upgrades finish
+  `ROLLBACK` before returning errors, and SQLite write paths share one
+  `SqliteWriteLease` helper that releases the lease before deferred
+  after-commit callbacks, probes cancelled or uncertain connections, and
+  settles SQLx's transaction depth counter after `RAISE(ROLLBACK, ...)` or a
+  full database (preserving caller-built `sqlite::memory:` pools while closing
+  unhealthy or unrecoverable connections). PostgreSQL and SQL Server isolation
+  levels, lock acquisition, and change-journal upgrades are unchanged; setup
+  failures before the callback runs in `Database::transaction` and
+  `Database::retention_transaction` now also await `ROLLBACK` before returning
+  the original error.
+  [Migration](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554)
+- **No action** (backup 0.45.4, #1554) on SQLite: `OrmBackupAdapter::restore_target_is_empty`
+  now preserves caller-built single-connection `sqlite::memory:` databases when
+  cancelled during `BEGIN` or during post-rollback probing (PostgreSQL keeps
+  closing on drop until `BEGIN` completes) and simplifies the drop probe.
+  [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0453-to-0454-preserve-in-memory-databases-when-restore_target_is_empty-is-cancelled-1554)
+
+### workspace-2026.12.14.1
+
+Commit `7cfe0c550259` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.14.1)
+
+Packages (changed in bold): **`graphql-orm` 0.332.1**; **`graphql-orm-macros` 0.332.1**; **`graphql-orm-operation-catalog` 0.24.1**; **`graphql-orm-storage` 0.35.2**; **`graphql-orm-backup` 0.45.3**; **`graphql-orm-ai-tool-profiles` 0.53.1**; **`graphql-orm-ai` 0.411.2**; **`graphql-orm-ai-harnesses` 0.9.2**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.5**.
+
 - **No action** (ORM/macros 0.332.0, #1534) on SQLite: `restore_backup_rows` and
   `import_table_rows` now take their write lock at transaction start with
   `BEGIN IMMEDIATE` so they wait for the pool's `busy_timeout` instead of
@@ -118,28 +166,6 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   parsed-document sizes across contained cache-accounting panics, and removes
   any single cache entry whose size measurement panics.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0373-to-0374-router-cache-and-panic-containment-follow-ups-1551)
-- **No action** (ORM/macros 0.333.0, #1554) on SQLite: managed search reset
-  (`reset_runtime_search`), backfill (`backfill_runtime_search`), and
-  change-journal upgrades (`ensure_change_journal_table`) now start with
-  `BEGIN IMMEDIATE` so they wait for `busy_timeout` instead of failing
-  immediately with `database is locked`; public `TransactionMode::Default` stays
-  deferred for readers. Refused or failed SQLite change-journal upgrades finish
-  `ROLLBACK` before returning errors, and SQLite write paths share one
-  `SqliteWriteLease` helper that releases the lease before deferred
-  after-commit callbacks, probes cancelled or uncertain connections, and
-  settles SQLx's transaction depth counter after `RAISE(ROLLBACK, ...)` or a
-  full database (preserving caller-built `sqlite::memory:` pools while closing
-  unhealthy or unrecoverable connections). PostgreSQL and SQL Server isolation
-  levels, lock acquisition, and change-journal upgrades are unchanged; setup
-  failures before the callback runs in `Database::transaction` and
-  `Database::retention_transaction` now also await `ROLLBACK` before returning
-  the original error.
-  [Migration](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554)
-- **No action** (backup 0.45.4, #1554) on SQLite: `OrmBackupAdapter::restore_target_is_empty`
-  now preserves caller-built single-connection `sqlite::memory:` databases when
-  cancelled during `BEGIN` or during post-rollback probing (PostgreSQL keeps
-  closing on drop until `BEGIN` completes) and simplifies the drop probe.
-  [Migration](../../crates/graphql-orm-backup/MIGRATION.md#0453-to-0454-preserve-in-memory-databases-when-restore_target_is_empty-is-cancelled-1554)
 
 ### workspace-2026.12.13.4
 

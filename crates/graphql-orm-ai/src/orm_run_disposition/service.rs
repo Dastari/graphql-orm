@@ -295,6 +295,11 @@ impl OrmAiRunDispositionService {
         let expected_run = run.clone();
         let owner_kind = principal_kind;
         let owner_subject = principal_subject;
+        let filtering_excluded = if matches!(disposition, AiRunDisposition::Retried) {
+            crate::orm_runs::recovery_filtering_excluded(&self.database).await
+        } else {
+            false
+        };
         let prepared = PreparedDisposition {
             session_id,
             run_id,
@@ -315,6 +320,7 @@ impl OrmAiRunDispositionService {
             protected_event,
             protected_inbox_event,
             now_unix,
+            filtering_excluded,
         };
 
         let record = retry_transaction(crate::orm_runs::DEFAULT_TRANSACTION_RETRIES, || {

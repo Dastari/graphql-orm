@@ -116,7 +116,9 @@ pub fn classify_run_retry(
         AiRunTerminalEvent::Cancelled => {
             if evidence.produced_assistant_output {
                 AiRunRetryAdmission::RefusedAlreadyAnswered
-            } else if evidence.consequential_tool_dispatch_possible {
+            } else if evidence.consequential_tool_dispatch_possible
+                || outcome_code == Some(crate::orm_runs::OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE)
+            {
                 // Mutations carry no idempotency key, so a new run over the
                 // same message could apply an earlier effect twice.
                 AiRunRetryAdmission::RefusedUncertain

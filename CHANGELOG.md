@@ -44,6 +44,10 @@ for historical context.
 
   [Migration](MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554)
 
+- **No action (#1571):** Test only: the PostgreSQL RLS search planner test allows
+  five minutes instead of ten seconds per statement, so a slow runner no longer
+  fails it.
+
 ## Unreleased - 0.332.1
 
 - **No action (#1539):** Stops enabling `sqlx/chrono` and `async-graphql/chrono`
