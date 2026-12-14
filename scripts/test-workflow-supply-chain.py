@@ -11,6 +11,7 @@ import importlib.util
 import shutil
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -1303,7 +1304,7 @@ REVIEW_1560_FOLLOWUPS = [
     ("AI lanes run_tests || true is caught", AI_LANES_SCRIPT, None,
      '        run_tests "${features}"\n',
      '        run_tests "${features}" || true\n',
-     AI_LANES_SCRIPT + ": script may not suppress test command failure (let set -e stop the script, or propagate a non-zero exit with || return 1 / || exit 1)"),
+     AI_LANES_SCRIPT + ": script may not suppress test command failure (let set -e stop the script"),
     ("AI lanes ! run_tests is caught", AI_LANES_SCRIPT, None,
      '        run_tests "${features}"\n',
      '        ! run_tests "${features}"\n',
@@ -1444,6 +1445,56 @@ REVIEW_1560_FOLLOWUPS = [
      ".config/nextest.toml: nextest profile default may not set default-filter"),
 ]
 
+REVIEW_1560_R2_FOLLOWUPS = [
+    # Finding 1: for ... in inside a case branch must not hide subsequent commands.
+    ("owned DB notify-bulk unwrapped filter inside case/for is caught", OWNED_DB_SCRIPT, None,
+     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk -- --include-ignored --test-threads=1',
+     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk foo -- --include-ignored --test-threads=1',
+     OWNED_DB_SCRIPT + ": " + FILTERED_TEST_MSG),
+    ("owned DB notify-bulk || true inside case/for is caught", OWNED_DB_SCRIPT, None,
+     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk -- --include-ignored --test-threads=1',
+     '      cargo test -p graphql-orm --locked --no-default-features --features "${backend}" --test notify_bulk -- --include-ignored --test-threads=1 || true',
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("CI case/for branch cannot hide weakened nextest", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: |\n          case x in\n            x)\n              for b in a; do\n                cargo nextest run --no-tests=pass -p graphql-orm-router-protocol\n              done\n              ;;\n          esac\n",
+     "router: cargo nextest run must not weaken --no-tests"),
+    # Finding 2: $(command -v cargo) with +toolchain/flags and bash -O/--rcfile -c.
+    ("CI $(command -v cargo) +stable test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: $(command -v cargo) +stable test -p graphql-orm-router-protocol --lib foo\n",
+     "router: test runner binary must be a literal"),
+    ("CI $(command -v cargo) --locked test is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: $(command -v cargo) --locked test -p graphql-orm-router-protocol --lib foo\n",
+     "router: test runner binary must be a literal"),
+    ("CI bash -O extglob -c is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: bash -O extglob -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    ("CI bash --rcfile x -c is caught", CI, "router",
+     "      - run: cargo nextest run -p graphql-orm-router-protocol --locked\n",
+     "      - run: bash --rcfile x -c 'cargo test -p graphql-orm-router-protocol --lib foo'\n",
+     "router: workflow step may not run an indirect shell command"),
+    # Finding 3: || exit 1 on multi-command wrapper or group, exit 256, and conditional brace abort.
+    ("owned DB multi-command wrapper || exit 1 is caught", OWNED_DB_SCRIPT, None,
+     "  sqlite) run_sqlite ;;",
+     "  sqlite) run_sqlite || exit 1 ;;",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB brace group || exit 1 is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  {\n    cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro\n  } || exit 1",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB cargo test || exit 256 is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || exit 256",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+    ("owned DB cargo test || { true || exit 1; } is caught", OWNED_DB_SCRIPT, None,
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
+     "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || { true || exit 1; }",
+     OWNED_DB_SCRIPT + ": script may not suppress test command failure"),
+]
+
 
 class MutationTests(unittest.TestCase):
     """Each weakening of the release gate is reported, and nothing else needs to be."""
@@ -1499,6 +1550,27 @@ class MutationTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertMutationReported(file, job, old, new, message)
 
+    def test_review_1560_r2_followups(self):
+        for label, file, job, old, new, message in REVIEW_1560_R2_FOLLOWUPS:
+            with self.subTest(label):
+                self.assertMutationReported(file, job, old, new, message)
+
+    def test_owned_database_lanes_command_count(self):
+        text = (ROOT / OWNED_DB_SCRIPT).read_text()
+        parsed = sum(
+            1
+            for words in supply_chain.shell_subcommands(text)
+            for idx, _, query in [supply_chain.command_start(words)]
+            if not query and idx < len(words) and supply_chain.is_direct_test_command(words[idx:])
+        )
+        raw = sum(
+            1
+            for line in supply_chain.join_shell_lines(text)
+            if re.match(r"^\s*(?:cargo\s+(?:test|nextest)|scripts/run-filtered-cargo-test\.sh)\b", line)
+        )
+        self.assertGreaterEqual(parsed, 108)
+        self.assertEqual(parsed, raw)
+
     def test_review_1560_false_positives_accepted(self):
         cases = [
             ("cargo test || return 1", OWNED_DB_SCRIPT,
@@ -1510,6 +1582,9 @@ class MutationTests(unittest.TestCase):
             ("cargo test || { echo failed >&2; exit 1; }", OWNED_DB_SCRIPT,
              "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
              "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro || { echo failed >&2; exit 1; }"),
+            ("single-command test wrapper || exit 1", OWNED_DB_SCRIPT,
+             '      run_bounded_set_delete "$backend"',
+             '      run_bounded_set_delete "$backend" || exit 1'),
             ("log string with cargo test || retry", OWNED_DB_SCRIPT,
              "  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro",
              '  echo "cargo test failed || retry"\n  cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro'),

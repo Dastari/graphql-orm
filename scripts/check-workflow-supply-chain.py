@@ -1246,17 +1246,21 @@ def shell_commands_with_pipe(script):
     current = []
     piped_in = False
     case_depth = 0
+    awaiting_case_in = False
     in_case_pattern = False
     for token in tokens:
         if token == "case" and not current:
             case_depth += 1
+            awaiting_case_in = True
             continue
-        if token == "in" and case_depth > 0 and current:
+        if token == "in" and awaiting_case_in and current:
             current = []
+            awaiting_case_in = False
             in_case_pattern = True
             continue
         if token == "esac":
             case_depth = max(0, case_depth - 1)
+            awaiting_case_in = False
             in_case_pattern = False
             current = []
             piped_in = False
@@ -1313,7 +1317,7 @@ def is_indirect_shell(words, piped_in=False):
         if tok == "--":
             has_script_arg = i + 1 < len(args)
             break
-        if tok in {"-o", "+o"}:
+        if tok in {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}:
             i += 2
             continue
         if tok.startswith("-") or tok.startswith("+"):
@@ -1336,9 +1340,22 @@ def is_cargo_nextest_binary(token):
 
 
 def is_dynamic_cargo_test(rest):
-    if len(rest) < 2:
+    if len(rest) < 2 or not ("__SUBST__" in rest[0] or "$" in rest[0]):
         return False
-    return rest[1] in {"test", "nextest", "t"} and ("__SUBST__" in rest[0] or "$" in rest[0])
+    i = 1
+    while i < len(rest):
+        tok = rest[i]
+        if tok.startswith("+"):
+            i += 1
+            continue
+        if tok in {"-C", "--config", "-Z", "--color", "--explain", "--manifest-path", "--target-dir"}:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok in {"test", "nextest", "t"}
+    return False
 
 
 def check_cargo_command(path, owner, rest, fail):
@@ -1744,9 +1761,24 @@ def extract_shell_functions(text):
 
 
 def collect_test_wrappers(text):
-    """Collect names of shell functions whose body (transitively) invokes a test command."""
+    """Return (wrappers, single_cmd_wrappers) for shell functions invoking test commands.
+
+    `single_cmd_wrappers` contains only wrappers whose body is a single direct
+    test command with no compound lists or control flow, because Bash disables
+    `errexit` inside a function called on the left of `||`.
+    """
     functions = extract_shell_functions(text)
     wrappers = set()
+    single_cmd_wrappers = set()
+    compound_tokens = {";", ";;", "&", "&&", "||", "|", "(", ")", "{", "}", "if", "for", "while", "until", "case", "!"}
+    for name, body in functions.items():
+        toks, substs = tokenize_shell_stream(body)
+        cmds = shell_subcommands(body)
+        if not substs and len(cmds) == 1 and not any(t in compound_tokens for t in toks):
+            idx, _, query = command_start(cmds[0])
+            if not query and idx < len(cmds[0]) and is_direct_test_command(cmds[0][idx:]):
+                single_cmd_wrappers.add(name)
+                wrappers.add(name)
     changed = True
     while changed:
         changed = False
@@ -1762,21 +1794,27 @@ def collect_test_wrappers(text):
                     wrappers.add(name)
                     changed = True
                     break
-    return wrappers
+    return wrappers, single_cmd_wrappers
+
+
+def is_nonzero_exit_code(token):
+    return bool(re.fullmatch(r"[0-9]+", token)) and 1 <= int(token) <= 255
 
 
 def is_nonzero_abort_rhs(rhs_tokens):
-    """Return True only when an `||` handler unconditionally exits/returns non-zero."""
+    """Return True only when an `||` handler unconditionally exits/returns 1..255."""
     tokens = [t for t in rhs_tokens if t != "\n"]
     if not tokens:
         return False
-    if len(tokens) == 2 and tokens[0] in {"return", "exit"} and re.fullmatch(r"[1-9][0-9]*", tokens[1]):
+    if len(tokens) == 2 and tokens[0] in {"return", "exit"} and is_nonzero_exit_code(tokens[1]):
         return True
     if tokens[0] == "{" and tokens[-1] == "}":
         inner = tokens[1:-1]
+        if any(tok in {"&&", "||"} for tok in inner):
+            return False
         stmts, cur = [], []
         for tok in inner:
-            if tok in {";", "&&", "||"}:
+            if tok == ";":
                 if cur:
                     stmts.append(cur)
                     cur = []
@@ -1787,10 +1825,10 @@ def is_nonzero_abort_rhs(rhs_tokens):
         if not stmts:
             return False
         for stmt in stmts:
-            if stmt[0] in {"return", "exit"} and (len(stmt) < 2 or stmt[1] == "0"):
+            if stmt[0] in {"return", "exit"} and (len(stmt) < 2 or not is_nonzero_exit_code(stmt[1])):
                 return False
         last = stmts[-1]
-        return len(last) == 2 and last[0] in {"return", "exit"} and bool(re.fullmatch(r"[1-9][0-9]*", last[1]))
+        return len(last) == 2 and last[0] in {"return", "exit"} and is_nonzero_exit_code(last[1])
     return False
 
 
@@ -1824,10 +1862,13 @@ def extract_or_rhs(tokens, start):
     return rhs
 
 
-def check_script_failure_suppression(script_path, text, wrappers, fail):
+def check_script_failure_suppression(script_path, text, wrappers, single_cmd_wrappers, fail):
     """Reject failure suppression (||, !, if, &, trap exit 0, set +e, shopt) around test commands and wrappers."""
     tokens, substs = tokenize_shell_stream(text)
-    msg_hint = "(let set -e stop the script, or propagate a non-zero exit with || return 1 / || exit 1)"
+    msg_hint = (
+        "(let set -e stop the script; || return 1 / || exit 1 is allowed only on"
+        " a single direct test command, not on a multi-command wrapper or group)"
+    )
 
     def is_test_or_wrapper(rest):
         return is_direct_test_command(rest) or (bool(rest) and rest[0] in wrappers)
@@ -1843,14 +1884,16 @@ def check_script_failure_suppression(script_path, text, wrappers, fail):
     cond_depth = 0
     negated = False
     pipeline_has_test = False
+    pipeline_allows_abort = True
     pipeline_preview = ""
     group_stack = []
     case_depth = 0
+    awaiting_case_in = False
     in_case_pattern = False
     cur = []
 
     def check_simple(words, next_tok, next_idx):
-        nonlocal negated, pipeline_has_test, pipeline_preview
+        nonlocal negated, pipeline_has_test, pipeline_allows_abort, pipeline_preview
         if not words:
             return
         cmd_idx, _, query = command_start(words)
@@ -1879,22 +1922,25 @@ def check_script_failure_suppression(script_path, text, wrappers, fail):
         if is_test_or_wrapper(rest):
             rendered = " ".join(words)
             mark_groups_has_test(group_stack)
+            if not (is_direct_test_command(rest) or rest[0] in single_cmd_wrappers):
+                pipeline_allows_abort = False
             pipeline_has_test = True
             pipeline_preview = rendered
             if cond_depth > 0 or negated:
                 fail(script_path, f"script may not suppress test command failure {msg_hint}: {rendered}")
 
     def check_pipeline_end(sep_tok, sep_idx):
-        nonlocal pipeline_has_test, pipeline_preview, negated
+        nonlocal pipeline_has_test, pipeline_allows_abort, pipeline_preview, negated
         if pipeline_has_test:
             if sep_tok == "&":
                 fail(script_path, f"script may not suppress test command failure {msg_hint}: {pipeline_preview} &")
             elif sep_tok == "||":
                 rhs = extract_or_rhs(tokens, sep_idx + 1)
-                if not is_nonzero_abort_rhs(rhs):
+                if not (pipeline_allows_abort and is_nonzero_abort_rhs(rhs)):
                     fail(script_path, f"script may not suppress test command failure {msg_hint}: {pipeline_preview} || {' '.join(rhs)}")
         if sep_tok != "|":
             pipeline_has_test = False
+            pipeline_allows_abort = True
             pipeline_preview = ""
             negated = False
 
@@ -1903,18 +1949,22 @@ def check_script_failure_suppression(script_path, text, wrappers, fail):
         # Skip case pattern headers cleanly.
         if tok == "case" and not cur:
             case_depth += 1
+            awaiting_case_in = True
             i += 1
             continue
-        if tok == "in" and case_depth > 0 and cur:
+        if tok == "in" and awaiting_case_in and cur:
             cur = []
+            awaiting_case_in = False
             in_case_pattern = True
             i += 1
             continue
         if tok == "esac":
             case_depth = max(0, case_depth - 1)
+            awaiting_case_in = False
             in_case_pattern = False
             cur = []
             pipeline_has_test = False
+            pipeline_allows_abort = True
             negated = False
             i += 1
             continue
@@ -1976,6 +2026,7 @@ def check_script_failure_suppression(script_path, text, wrappers, fail):
             continue
         if tok in {"else", "fi", "done"} and not cur:
             pipeline_has_test = False
+            pipeline_allows_abort = True
             negated = False
             i += 1
             continue
@@ -2006,6 +2057,7 @@ def check_script_failure_suppression(script_path, text, wrappers, fail):
                         fail(script_path, f"script may not suppress test command failure {msg_hint}: {opener} ... {tok}")
                     mark_groups_has_test(group_stack)
                     pipeline_has_test = True
+                    pipeline_allows_abort = False
                     pipeline_preview = f"{opener} ... {tok}"
             i += 1
             continue
@@ -2021,7 +2073,7 @@ def check_script_failure_suppression(script_path, text, wrappers, fail):
         check_simple(cur, "\n", n)
         check_pipeline_end("\n", n)
     for inner in substs:
-        check_script_failure_suppression(script_path, inner, wrappers, fail)
+        check_script_failure_suppression(script_path, inner, wrappers, single_cmd_wrappers, fail)
 
 
 def check_called_scripts(root, files, fail):
@@ -2051,8 +2103,8 @@ def check_called_scripts(root, files, fail):
         if not re.search(r"(?m)^set -(?:[A-Za-z]*e[A-Za-z]*u|[A-Za-z]*u[A-Za-z]*e)[A-Za-z]*o pipefail$", text):
             fail(script_path, "script must enable set -euo pipefail")
         check_github_env_writes(script_path, None, text, fail)
-        wrappers = collect_test_wrappers(text)
-        check_script_failure_suppression(script_path, text, wrappers, fail)
+        wrappers, single_cmd_wrappers = collect_test_wrappers(text)
+        check_script_failure_suppression(script_path, text, wrappers, single_cmd_wrappers, fail)
         for words, piped_in in shell_commands_with_pipe(text):
             if not words:
                 continue
