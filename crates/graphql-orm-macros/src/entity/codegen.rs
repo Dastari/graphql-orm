@@ -157,6 +157,8 @@ pub(super) struct EntityCodegenAccum {
     pub(super) semantic_lifetime: Option<TokenStream>,
     pub(super) aggregate_field_variants: Vec<TokenStream>,
     pub(super) aggregate_field_match_arms: Vec<TokenStream>,
+    /// `TypedAggregateField::__check_text` arms of the `enum_text` fields.
+    pub(super) aggregate_text_check_arms: Vec<TokenStream>,
     pub(super) derived_scalar_definitions: Vec<TokenStream>,
     pub(super) derived_scalar_entity_methods: Vec<TokenStream>,
     pub(super) derived_filter_present_checks: Vec<TokenStream>,
@@ -848,6 +850,13 @@ fn generate_entity_tokens(
     if has_sort_keys {
         guarded_update_schema_method.extend(quote::quote! {
             fn __gom_has_sort_keys() -> bool {
+                true
+            }
+        });
+    }
+    if parsed_fields.iter().any(|parsed| parsed.meta.enum_text) {
+        guarded_update_schema_method.extend(quote::quote! {
+            fn __gom_has_enum_text() -> bool {
                 true
             }
         });

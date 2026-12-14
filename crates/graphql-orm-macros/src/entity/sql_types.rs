@@ -233,6 +233,11 @@ pub(super) fn is_plain_string_type(ty: &syn::Type) -> bool {
         if path.path.segments.last().is_some_and(|segment| segment.ident == "String"))
 }
 
+/// Whether the field is a `String` or `Option<String>` stored as text.
+pub(crate) fn is_text_column(ty: &syn::Type, meta: &FieldMetadata) -> bool {
+    is_plain_string_type(ty) && !meta.is_json_field && !is_temporal_annotation(meta)
+}
+
 pub(super) fn is_temporal_annotation(meta: &FieldMetadata) -> bool {
     meta.is_date_field || meta.filterable.as_deref() == Some("date")
 }

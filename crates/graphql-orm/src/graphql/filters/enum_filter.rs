@@ -59,7 +59,8 @@ impl<T: EnumType> Clone for EnumFilter<T> {
     }
 }
 
-// Shows the GraphQL names, so the host enum need not implement `Debug`.
+// Shows the GraphQL names. This type needs no `Debug` on the host enum, but the
+// generated create and update inputs derive it and do.
 impl<T: EnumType> std::fmt::Debug for EnumFilter<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter

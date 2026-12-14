@@ -9,7 +9,6 @@ use syn::spanned::Spanned;
 /// A bounded Unicode column with a binary collation: indexable, and equal only
 /// for identical text. GraphQL names are ASCII and need no more.
 const MSSQL_ENUM_TEXT: &str = "NVARCHAR(128) COLLATE Latin1_General_100_BIN2";
-const MSSQL_ENUM_TEXT_COLLATION: &str = "Latin1_General_100_BIN2";
 
 /// Rust types the generators map by name, so an enum cannot be behind them.
 const BUILT_IN_TYPES: &[&str] = &[
@@ -91,8 +90,9 @@ pub(super) fn validate(
     let closed = "the enum already closes the set of values";
     let search = "search reads String fields";
     let conflicts: &[(bool, &str, &str)] = &[
-        (meta.is_json_field, "json", storage),
+        // `spatial` also marks the field as JSON, so it is named first.
         (meta.spatial.is_some(), "spatial", storage),
+        (meta.is_json_field, "json", storage),
         (meta.is_date_field, "date_field", storage),
         (meta.is_boolean_field, "boolean_field", storage),
         (meta.decimal.is_some(), "decimal", storage),
@@ -129,18 +129,10 @@ pub(super) fn validate(
         (meta.gt_field.is_some(), "gt_field", order),
         (meta.lte_field.is_some(), "lte_field", order),
         (meta.lt_field.is_some(), "lt_field", order),
-        (meta.minimum.is_some(), "minimum", closed),
-        (meta.maximum.is_some(), "maximum", closed),
-        (
-            meta.exclusive_minimum.is_some(),
-            "exclusive_minimum",
-            closed,
-        ),
-        (
-            meta.exclusive_maximum.is_some(),
-            "exclusive_maximum",
-            closed,
-        ),
+        (meta.minimum.is_some(), "min", closed),
+        (meta.maximum.is_some(), "max", closed),
+        (meta.exclusive_minimum.is_some(), "min_exclusive", closed),
+        (meta.exclusive_maximum.is_some(), "max_exclusive", closed),
         (meta.non_negative, "non_negative", closed),
         (meta.min_length.is_some(), "min_length", closed),
         (meta.max_length.is_some(), "max_length", closed),
@@ -238,17 +230,6 @@ pub(super) fn sql_type(backend: BackendKind) -> &'static str {
     }
 }
 
-/// The inserted value in SQL. The SQL Server upsert copies its values into a
-/// temporary table and compares them with the stored columns, which fails when
-/// the two have different collations.
-pub(crate) fn insert_expr(backend: BackendKind, meta: &FieldMetadata, value: &str) -> String {
-    if backend == BackendKind::Mssql && meta.mssql_type.is_none() {
-        format!("{value} COLLATE {MSSQL_ENUM_TEXT_COLLATION}")
-    } else {
-        value.to_owned()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::field_attrs::{collect_parsed_fields, parse_field_metadata};
@@ -298,6 +279,14 @@ mod tests {
                 "#[sortable] #[graphql_orm(sort_normalizer = Normalizer)]",
                 "sort_normalizer",
             ),
+            (
+                "#[graphql_orm(spatial(geometry_type = \"Point\", srid = 4326))]",
+                "spatial",
+            ),
+            ("#[graphql_orm(min = 1)]", "min"),
+            ("#[graphql_orm(max = 9)]", "max"),
+            ("#[graphql_orm(min_exclusive = 1)]", "min_exclusive"),
+            ("#[graphql_orm(max_exclusive = 9)]", "max_exclusive"),
             ("#[primary_key]", "primary_key"),
             ("#[graphql_orm(version)]", "version"),
             ("#[graphql_orm(timestamp = \"host\")]", "timestamp"),
@@ -396,7 +385,10 @@ mod tests {
             for (backend, sql_type) in [
                 (BackendKind::Sqlite, "TEXT"),
                 (BackendKind::Postgres, "TEXT"),
-                (BackendKind::Mssql, MSSQL_ENUM_TEXT),
+                (
+                    BackendKind::Mssql,
+                    "NVARCHAR(128) COLLATE Latin1_General_100_BIN2",
+                ),
             ] {
                 assert_eq!(rust_type_to_sql_type(backend, &field.ty, &meta), sql_type);
             }
@@ -413,7 +405,6 @@ mod tests {
             rust_type_to_sql_type(BackendKind::Mssql, &field.ty, &meta),
             "VARCHAR(20)"
         );
-        assert_eq!(insert_expr(BackendKind::Mssql, &meta, "?"), "?");
     }
 
     #[test]

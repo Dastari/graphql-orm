@@ -76,7 +76,9 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   `#[graphql_orm(enum_text)]` stores an async-graphql enum as its GraphQL value
   names in a text column, with the enum type in generated inputs, outputs and a
   new `EnumFilter`. Existing schemas do not change. Moving a field from `json`
-  needs a rewrite of its rows.
+  needs a rewrite of its rows. Also fixes a panic when reading the metadata of a
+  filterable `derived_scalar` with an `enum_type`, and SQL Server error 468 in
+  upserts with an `exact_string_filters` string key.
   [Migration](../../MIGRATION.md#03334-enum-columns-typed-in-generated-inputs-1588)
 - **Action needed** (AI 0.415.0, #1576). Apply AI schema module `0.94.0`, which
   adds one nullable column to `graphql_orm_ai_runs`, with the AI workers and hosts

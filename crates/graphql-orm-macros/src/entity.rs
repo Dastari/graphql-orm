@@ -26,7 +26,6 @@ pub(crate) use entity_attrs::{
     has_graphql_entity_attribute, has_repository_entity_attribute, parse_entity_metadata,
     validate_backend_search_declarations,
 };
-pub(crate) use enum_text::insert_expr as enum_text_insert_expr;
 pub(crate) use field_attrs::{
     collect_parsed_fields, graphql_write_input_type, parse_field_metadata,
     validate_host_timestamp_fields,
@@ -50,7 +49,8 @@ pub(crate) use projections::build_derived_column_infos;
 pub(crate) use sql_types::{
     chrono_temporal_type, decimal_definition_tokens, is_bool_type, is_byte_vec_type,
     is_mssql_temporal_type, is_option_type, is_serde_json_value_or_option, is_string_type,
-    is_uuid_type, is_vec_type, option_inner_type, scalar_text_bind_tokens, type_path_last_ident,
+    is_text_column, is_uuid_type, is_vec_type, option_inner_type, scalar_text_bind_tokens,
+    type_path_last_ident,
 };
 pub(crate) use visibility::{
     RelationKeyDisclosure, graphql_relation_target_checks, has_graphql_complex,

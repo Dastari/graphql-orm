@@ -23,10 +23,21 @@ for historical context.
   and upsert inputs, events and the new `EnumFilter<T>` (`eq`, `ne`, `inList`,
   `notIn`, `isNull`) use the enum type. Text that is not a value of the enum is a
   decode error that names the entity and the field and not the text. Conflicting
-  options are refused at compile time. Entities without the option keep their
-  SDL, migrations and catalogues; fields that use `json` are not changed.
+  options are refused at compile time. Aggregates can group by and count the
+  field; `MIN` and `MAX` are refused. `RuntimeSchema::from_static_entities`
+  refuses entities that use the option. Entities without it keep their SDL,
+  migrations and catalogues; fields that use `json` are not changed.
 
   [Migration](MIGRATION.md#03334-enum-columns-typed-in-generated-inputs-1588)
+
+### Fixed
+
+- **No action:** `graphql_semantic_metadata()` no longer panics for an entity with
+  a filterable `derived_scalar` that has an `enum_type`. The field and its filter
+  operands now have the kind `Enum`.
+- **No action:** A SQL Server upsert with a `String` conflict key on an entity with
+  `exact_string_filters = true` no longer fails with collation error 468. The SQL
+  of entities without that option is unchanged.
 
 ## Unreleased - 0.333.1
 

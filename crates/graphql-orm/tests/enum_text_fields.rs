@@ -155,6 +155,32 @@ struct EnumStageLimit {
     maximum: i64,
 }
 
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(
+    not(feature = "_mssql"),
+    graphql_entity(table = "hidden_stages", plural = "HiddenStages")
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        schema_policy = "external_writable",
+        table = "hidden_stages",
+        plural = "HiddenStages"
+    )
+)]
+struct HiddenStage {
+    #[primary_key]
+    #[filterable(type = "string")]
+    #[sortable]
+    id: String,
+    #[graphql_orm(enum_text, non_exportable)]
+    internal: TicketStage,
+    #[graphql_orm(enum_text, read = false)]
+    #[graphql(skip)]
+    #[input_only]
+    written: Option<TicketStage>,
+}
+
 /// A table that stored the enum in a `json` field before.
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
@@ -666,6 +692,152 @@ async fn unknown_text_is_a_named_decode_error(db: &Database) -> TestResult {
     Ok(())
 }
 
+/// Everything logged on this thread above the SQL Server driver, with every
+/// field.
+#[derive(Clone, Default)]
+struct OrmLog(Arc<Mutex<String>>);
+
+impl tracing::Subscriber for OrmLog {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    // The SQL Server driver traces each network packet and row of any query.
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        !metadata.target().starts_with("tiberius")
+    }
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        attributes.record(&mut LogFields(&self.0));
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut LogFields(&self.0));
+    }
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut LogFields(&self.0));
+    }
+}
+
+struct LogFields<'a>(&'a Mutex<String>);
+
+impl tracing::field::Visit for LogFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let mut log = self.0.lock().expect("log");
+        log.push_str(&format!("{field}={value:?}\n"));
+    }
+}
+
+/// Group keys carry the stored text without the entity's decoder, so they are
+/// checked against the enum. MIN and MAX are refused.
+async fn aggregates_check_the_stored_text(db: &Database) -> TestResult {
+    const MARKER: &str = "Unlisted-Marker";
+    let aggregate = r("enumTicketsAggregate");
+    let (groups, metrics, value) = (f("groups"), f("metrics"), f("value"));
+    let query = |field: &str, operator: &str| {
+        format!(
+            "{{ {aggregate}({}: 10, {}: [{field}], {}: [{{ {}: {operator}, {}: {field} }}]) {{ {groups} {{ {value} }} {metrics} {{ {value} }} }} }}",
+            a("groupLimit"),
+            a("groupBy"),
+            a("metrics"),
+            f("operator"),
+            f("field"),
+        )
+    };
+    let (stage, previous) = (f("stage"), f("previous"));
+    let row = |key: Value, count: &str| json!({ &*groups: [{ &*value: key }], &*metrics: [{ &*value: count }] });
+    assert_eq!(
+        data(db, &query(stage, "COUNT")).await[&aggregate],
+        json!([
+            row(json!("IN_REVIEW"), "1"),
+            row(json!("OPEN"), "2"),
+            row(json!("SIGNED_OFF"), "1")
+        ])
+    );
+    assert_eq!(
+        data(db, &query(previous, "COUNT")).await[&aggregate],
+        json!([
+            row(json!(null), "0"),
+            row(json!("IN_REVIEW"), "1"),
+            row(json!("OPEN"), "1"),
+            row(json!("SIGNED_OFF"), "1")
+        ])
+    );
+
+    for (column, field, name) in [
+        ("stage", EnumTicketAggregateField::Stage, "stage"),
+        (
+            "previous_stage",
+            EnumTicketAggregateField::Previous,
+            "previous",
+        ),
+    ] {
+        assert!(EnumTicket::aggregate(db).min(field).is_err());
+        assert!(EnumTicket::aggregate(db).max(field).is_err());
+        let stored = if column == "stage" {
+            "OPEN"
+        } else {
+            "SIGNED_OFF"
+        };
+        execute(
+            db,
+            &format!("UPDATE enum_tickets SET {column} = '{MARKER}' WHERE id = 'd'"),
+        )
+        .await?;
+        let log = OrmLog::default();
+        {
+            let _log = tracing::subscriber::set_default(log.clone());
+            for operator in ["COUNT", "MIN", "MAX"] {
+                let response = graphql(db, &query(f(name), operator)).await;
+                let client = serde_json::to_string(&response)?;
+                assert!(!response.errors.is_empty(), "{client}");
+                for hidden in [MARKER, "stored text", "TicketStage"] {
+                    assert!(!client.contains(hidden), "{client}");
+                }
+                assert!(!format!("{response:?}").contains(MARKER));
+            }
+            let query = || EnumTicket::aggregate(db).group_by(field)?.count_rows();
+            let mut errors = vec![query()?.fetch().await.expect_err("unknown group key")];
+            if BACKEND != DatabaseBackend::Mssql {
+                let options = graphql_orm::graphql::orm::AggregateGroupPageOptions {
+                    order: graphql_orm::graphql::orm::AggregateGroupOrder::Binary,
+                    exclude_blank: false,
+                    context: "enum-text".to_owned(),
+                };
+                let page = query()?.fetch_group_page(options, None).await;
+                errors.push(page.expect_err("unknown group key"));
+            }
+            for error in errors {
+                let mut chain = format!("{error:?}");
+                let mut source: Option<&dyn std::error::Error> = Some(&error);
+                while let Some(error) = source {
+                    chain.push_str(&format!("\n{error}"));
+                    source = error.source();
+                }
+                assert!(
+                    chain.contains(&format!(
+                        "entity `EnumTicket` field `{name}`: the stored text is not a value of the GraphQL enum `TicketStage`"
+                    )),
+                    "{chain}"
+                );
+                assert!(!chain.contains(MARKER), "{chain}");
+            }
+        }
+        let log = log.0.lock().expect("log").clone();
+        assert!(!log.contains(MARKER), "{log}");
+        execute(
+            db,
+            &format!("UPDATE enum_tickets SET {column} = '{stored}' WHERE id = 'd'"),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn upsert_resolves_the_enum_in_its_conflict_key(db: &Database) -> TestResult {
     let (region, stage, marker, maximum) = (f("region"), f("stage"), f("marker"), f("maximum"));
     let (upsert, entity) = (r("upsertEnumStageLimit"), f("enumStageLimit"));
@@ -804,6 +976,7 @@ async fn enum_text_round_trips_through_every_generated_surface() -> TestResult {
     keyset_pages_follow_the_stored_text(db).await?;
     projections_decode_the_enum(db).await?;
     unknown_text_is_a_named_decode_error(db).await?;
+    aggregates_check_the_stored_text(db).await?;
     upsert_resolves_the_enum_in_its_conflict_key(db).await?;
     compare_and_swap_matches_the_enum(db).await?;
     defaults_transforms_hooks_and_events(db).await?;
@@ -827,8 +1000,8 @@ async fn json_columns_migrate_with_the_documented_statements(db: &Database) -> T
         DatabaseBackend::Postgres => (
             "CREATE TABLE former_json_tickets (id BIGINT PRIMARY KEY, stage JSONB NOT NULL, previous JSONB)",
             &[
-                "ALTER TABLE former_json_tickets ALTER COLUMN stage TYPE TEXT USING CASE stage #>> '{}' WHEN 'open' THEN 'OPEN' WHEN 'in-review' THEN 'IN_REVIEW' WHEN 'done' THEN 'SIGNED_OFF' ELSE stage #>> '{}' END",
-                "ALTER TABLE former_json_tickets ALTER COLUMN previous TYPE TEXT USING CASE previous #>> '{}' WHEN 'open' THEN 'OPEN' WHEN 'in-review' THEN 'IN_REVIEW' WHEN 'done' THEN 'SIGNED_OFF' ELSE previous #>> '{}' END",
+                r#"ALTER TABLE former_json_tickets ALTER COLUMN stage TYPE TEXT USING CASE stage::text WHEN '"open"' THEN 'OPEN' WHEN '"in-review"' THEN 'IN_REVIEW' WHEN '"done"' THEN 'SIGNED_OFF' ELSE stage::text END"#,
+                r#"ALTER TABLE former_json_tickets ALTER COLUMN previous TYPE TEXT USING CASE previous::text WHEN '"open"' THEN 'OPEN' WHEN '"in-review"' THEN 'IN_REVIEW' WHEN '"done"' THEN 'SIGNED_OFF' ELSE previous::text END"#,
             ],
         ),
         _ => (
@@ -844,7 +1017,7 @@ async fn json_columns_migrate_with_the_documented_statements(db: &Database) -> T
     execute(db, create).await?;
     execute(
         db,
-        r#"INSERT INTO former_json_tickets (id, stage, previous) VALUES (1, '"open"', NULL), (2, '"done"', '"in-review"')"#,
+        r#"INSERT INTO former_json_tickets (id, stage, previous) VALUES (1, '"open"', NULL), (2, '"done"', '"in-review"'), (3, '"OPEN"', NULL), (4, '"open"', 'null')"#,
     )
     .await?;
     for statement in statements {
@@ -854,7 +1027,46 @@ async fn json_columns_migrate_with_the_documented_statements(db: &Database) -> T
         let row = FormerJsonTicket::find_by_id(db, &id).await?.expect("row");
         assert_eq!((row.stage, row.previous), (stage, previous));
     }
-    // Nothing is left to change but the index of the filterable column.
+    // A serde name without a mapping keeps its quotes, so it cannot become the
+    // value with that GraphQL name. JSON null is no SQL NULL. Both fail a read.
+    for (id, field) in [(3, "stage"), (4, "previous")] {
+        let error = FormerJsonTicket::find_by_id(db, &id)
+            .await
+            .expect_err("an unmapped value must not decode");
+        assert!(
+            error.to_string().contains(&format!("field `{field}`")),
+            "{error}"
+        );
+    }
+    execute(
+        db,
+        r#"UPDATE former_json_tickets SET stage = 'OPEN' WHERE id = 3 AND stage = '"OPEN"'"#,
+    )
+    .await?;
+    execute(
+        db,
+        "UPDATE former_json_tickets SET previous = NULL WHERE id = 4 AND previous = 'null'",
+    )
+    .await?;
+    for id in [3, 4] {
+        let row = FormerJsonTicket::find_by_id(db, &id).await?.expect("row");
+        assert_eq!((row.stage, row.previous), (Open, None), "{id}");
+    }
+
+    // Nothing is left to change but the index of the filterable column, and
+    // nothing at all once that exists.
+    let plan = former_json_plan(db).await?;
+    assert!(!plan.is_empty());
+    for statement in &plan {
+        assert!(statement.starts_with("CREATE INDEX"), "{plan:?}");
+        execute(db, statement).await?;
+    }
+    let again = former_json_plan(db).await?;
+    assert!(again.is_empty(), "{again:?}");
+    Ok(())
+}
+
+async fn former_json_plan(db: &Database) -> TestResult<Vec<String>> {
     #[cfg(feature = "sqlite")]
     let live = graphql_orm::graphql::orm::introspect_sqlite_schema(db).await?;
     #[cfg(feature = "postgres")]
@@ -865,15 +1077,7 @@ async fn json_columns_migrate_with_the_documented_statements(db: &Database) -> T
     live.tables
         .retain(|table| table.table_name.contains("former_json_tickets"));
     let target = SchemaModel::from_entities(&[FormerJsonTicket::metadata()]);
-    let plan = build_migration_plan(BACKEND, &live, &target);
-    assert!(
-        plan.statements
-            .iter()
-            .all(|statement| statement.starts_with("CREATE INDEX")),
-        "{:?}",
-        plan.statements
-    );
-    Ok(())
+    Ok(build_migration_plan(BACKEND, &live, &target).statements)
 }
 
 /// Filters stay exact on a case-insensitive column.
@@ -881,7 +1085,7 @@ async fn json_columns_migrate_with_the_documented_statements(db: &Database) -> T
 async fn declared_varchar_columns_compare_exactly(db: &Database) -> TestResult {
     execute(
         db,
-        "CREATE TABLE dbo.varchar_tickets (id BIGINT NOT NULL PRIMARY KEY, region NVARCHAR(450) NOT NULL, stage VARCHAR(20) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL, previous VARCHAR(20) COLLATE SQL_Latin1_General_CP1_CI_AS NULL, UNIQUE (region, stage))",
+        "CREATE TABLE dbo.varchar_tickets (id BIGINT NOT NULL PRIMARY KEY, region NVARCHAR(450) NOT NULL, stage VARCHAR(20) COLLATE Latin1_General_CI_AI NOT NULL, previous VARCHAR(20) COLLATE SQL_Latin1_General_CP1_CI_AS NULL, UNIQUE (region, stage))",
     )
     .await?;
     let input = |id, previous| CreateVarcharTicketInput {
@@ -1092,4 +1296,72 @@ fn semantic_metadata_declares_an_enum_field_and_filter() {
         EnumFilter::<TicketStage>::graphql_semantic_filter_input()
     );
     filter.validate().expect("valid contract");
+}
+
+/// Fields that the generated object does not show still name the enum in their
+/// inputs.
+#[test]
+fn hidden_fields_declare_enum_inputs() {
+    use graphql_orm::graphql::orm::{
+        GraphqlGeneratedInputKind as Kind, GraphqlSemanticTypeKind, GraphqlSemanticTypeRef,
+    };
+    let entity = HiddenStage::graphql_semantic_metadata().expect("metadata");
+    for name in ["internal", "written"] {
+        for (kind, nullable) in [(Kind::Create, name == "written"), (Kind::Update, true)] {
+            let member = entity
+                .generated_input_members
+                .iter()
+                .find(|member| member.kind == kind && member.field_name == f(name))
+                .unwrap_or_else(|| panic!("{kind:?} {name}"));
+            assert_eq!(
+                member.type_ref,
+                GraphqlSemanticTypeRef::named(
+                    "TicketStage",
+                    GraphqlSemanticTypeKind::Enum,
+                    nullable
+                ),
+                "{kind:?} {name}"
+            );
+        }
+    }
+}
+
+/// MIN and MAX would be the alphabetically first and last stored name.
+#[test]
+fn aggregate_metadata_offers_only_counts() {
+    use graphql_orm::graphql::orm::{GraphqlAggregateOperator, GraphqlAggregateValueKind};
+    let entity = EnumTicket::graphql_semantic_metadata().expect("metadata");
+    for name in ["stage", "previous"] {
+        let field = entity
+            .fields
+            .iter()
+            .find(|field| field.field_name == f(name))
+            .expect("field");
+        assert!(field.groupable);
+        assert_eq!(field.aggregate_operators, [GraphqlAggregateOperator::Count]);
+        assert_eq!(
+            field.aggregate_value_kind,
+            Some(GraphqlAggregateValueKind::Count)
+        );
+    }
+}
+
+/// The runtime schema has no closed enum, so it must not show the column as a
+/// plain string.
+#[test]
+fn runtime_schema_conversion_refuses_the_entity() {
+    use graphql_orm::graphql::orm::{RuntimeSchema, RuntimeSchemaDiagnosticCode};
+    for converted in [
+        RuntimeSchema::from_static_entities(&[FormerJsonTicket::metadata()]),
+        RuntimeSchema::from_static_entities_for_repository(&[FormerJsonTicket::metadata()]),
+    ] {
+        let diagnostics = converted.expect_err("enum_text is not represented");
+        assert!(
+            diagnostics.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == RuntimeSchemaDiagnosticCode::UnsupportedCapability
+                    && diagnostic.message.contains("enum_text columns")
+            }),
+            "{diagnostics:?}"
+        );
+    }
 }

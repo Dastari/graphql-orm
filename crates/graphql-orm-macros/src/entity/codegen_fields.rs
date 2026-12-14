@@ -217,6 +217,7 @@ fn collect_persisted_field(
         semantic_lifetime,
         aggregate_field_variants,
         aggregate_field_match_arms,
+        aggregate_text_check_arms,
         sort_key_columns,
         sort_key_binds,
         sort_key_const_asserts,
@@ -318,7 +319,7 @@ fn collect_persisted_field(
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Max,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Sum,
             ] }
-        } else if groupable && !is_boolean {
+        } else if groupable && !is_boolean && !field_meta.enum_text {
             quote! { ::std::vec![
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count,
                 ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Min,
@@ -335,7 +336,7 @@ fn collect_persisted_field(
             } else {
                 quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Integral) }
             }
-        } else if groupable && !is_boolean {
+        } else if groupable && !is_boolean && !field_meta.enum_text {
             quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Text) }
         } else {
             quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Count) }
@@ -370,14 +371,10 @@ fn collect_persisted_field(
             };
         }
         let type_ref = if field_meta.enum_text {
-            let enum_type = super::enum_text::enum_type(field_type);
-            let nullable = is_option_type(field_type);
             quote! {
-                ::graphql_orm::graphql::orm::GraphqlSemanticTypeRef::named(
-                    <#enum_type as ::graphql_orm::async_graphql::OutputType>::type_name().into_owned(),
-                    ::graphql_orm::graphql::orm::GraphqlSemanticTypeKind::Enum,
-                    #nullable,
-                )
+                ::graphql_orm::graphql::orm::__parse_graphql_enum_type(
+                    &<#field_type as ::graphql_orm::async_graphql::OutputType>::qualified_type_name(),
+                ).expect("macro-generated public GraphQL field type must be valid")
             }
         } else {
             quote! {
@@ -550,7 +547,11 @@ fn collect_persisted_field(
                     ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Max,
                     ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Sum,
                 ] }
-            } else if groupable && type_name != "bool" && !field_meta.is_boolean_field {
+            } else if groupable
+                && type_name != "bool"
+                && !field_meta.is_boolean_field
+                && !field_meta.enum_text
+            {
                 quote! { &[
                     ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count,
                     ::graphql_orm::graphql::orm::GraphqlAggregateOperator::Min,
@@ -559,6 +560,15 @@ fn collect_persisted_field(
             } else {
                 quote! { &[::graphql_orm::graphql::orm::GraphqlAggregateOperator::Count] }
             };
+            if field_meta.enum_text {
+                let enum_type = super::enum_text::enum_type(field_type);
+                let entity = struct_name.to_string();
+                aggregate_text_check_arms.push(quote! {
+                    #rust_name => ::graphql_orm::graphql::orm::__enum_text_check::<#enum_type>(
+                        text, #column_name, #entity, #rust_name,
+                    )
+                });
+            }
             aggregate_field_variants.push(quote! { #variant });
             aggregate_field_match_arms.push(quote! {
                 #aggregate_field_name::#variant => {
@@ -1659,6 +1669,14 @@ pub(super) fn collect_derived_scalars(
                 .referenced_column_indices
                 .iter()
                 .any(|&idx| derived_column_infos[idx].read_policy.is_some());
+        // `parse_graphql_type` reads every name it does not know as an object,
+        // which is no filter operand. A derived enum without a filter keeps
+        // that kind, because its metadata could be read before.
+        let derived_type_parser = if derived.enum_type.is_some() && derived.filterable {
+            quote! { __parse_graphql_enum_type }
+        } else {
+            quote! { parse_graphql_type }
+        };
         let derived_filter_input = if derived.filterable {
             let filter_type_name = filter_struct.to_string();
             let op_eq =
@@ -1677,35 +1695,35 @@ pub(super) fn collect_derived_scalars(
                             ::graphql_orm::graphql::orm::GraphqlSemanticTypeKind::Object,
                             true,
                         ),
-                        ::graphql_orm::graphql::orm::parse_graphql_type(
+                        ::graphql_orm::graphql::orm::#derived_type_parser(
                             &<#out_ty as ::graphql_orm::async_graphql::OutputType>::qualified_type_name(),
                         ).expect("derived scalar output type must be valid"),
                         ::std::vec![
                             ::graphql_orm::graphql::orm::GraphqlSemanticFilterInputOperator {
                                 graphql_name: ::std::string::String::from(#op_eq),
                                 operator: ::graphql_orm::graphql::orm::GraphqlSemanticFilterOperator::Equal,
-                                operand_type: ::graphql_orm::graphql::orm::parse_graphql_type(
+                                operand_type: ::graphql_orm::graphql::orm::#derived_type_parser(
                                     &<::core::option::Option<#out_ty> as ::graphql_orm::async_graphql::InputType>::qualified_type_name(),
                                 ).expect("derived scalar eq operand type must be valid"),
                             },
                             ::graphql_orm::graphql::orm::GraphqlSemanticFilterInputOperator {
                                 graphql_name: ::std::string::String::from(#op_ne),
                                 operator: ::graphql_orm::graphql::orm::GraphqlSemanticFilterOperator::NotEqual,
-                                operand_type: ::graphql_orm::graphql::orm::parse_graphql_type(
+                                operand_type: ::graphql_orm::graphql::orm::#derived_type_parser(
                                     &<::core::option::Option<#out_ty> as ::graphql_orm::async_graphql::InputType>::qualified_type_name(),
                                 ).expect("derived scalar ne operand type must be valid"),
                             },
                             ::graphql_orm::graphql::orm::GraphqlSemanticFilterInputOperator {
                                 graphql_name: ::std::string::String::from(#op_in),
                                 operator: ::graphql_orm::graphql::orm::GraphqlSemanticFilterOperator::In,
-                                operand_type: ::graphql_orm::graphql::orm::parse_graphql_type(
+                                operand_type: ::graphql_orm::graphql::orm::#derived_type_parser(
                                     &<::core::option::Option<::std::vec::Vec<#out_ty>> as ::graphql_orm::async_graphql::InputType>::qualified_type_name(),
                                 ).expect("derived scalar in operand type must be valid"),
                             },
                             ::graphql_orm::graphql::orm::GraphqlSemanticFilterInputOperator {
                                 graphql_name: ::std::string::String::from(#op_not_in),
                                 operator: ::graphql_orm::graphql::orm::GraphqlSemanticFilterOperator::NotIn,
-                                operand_type: ::graphql_orm::graphql::orm::parse_graphql_type(
+                                operand_type: ::graphql_orm::graphql::orm::#derived_type_parser(
                                     &<::core::option::Option<::std::vec::Vec<#out_ty>> as ::graphql_orm::async_graphql::InputType>::qualified_type_name(),
                                 ).expect("derived scalar notIn operand type must be valid"),
                             },
@@ -1745,7 +1763,7 @@ pub(super) fn collect_derived_scalars(
                 ::graphql_orm::graphql::orm::GraphqlSemanticFieldMetadata {
                     field_name: ::std::string::String::from(#graphql_name),
                     description: ::std::string::String::from(#description),
-                    type_ref: ::graphql_orm::graphql::orm::parse_graphql_type(
+                    type_ref: ::graphql_orm::graphql::orm::#derived_type_parser(
                         &<#out_ty as ::graphql_orm::async_graphql::OutputType>::qualified_type_name(),
                     ).expect("derived scalar output type must be valid"),
                     selectable: true,

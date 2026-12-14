@@ -22,6 +22,15 @@ supersedes: []
 - Entities without the option keep their SDL, migrations, catalogues and
   fingerprints. A field that stores an enum with `json` still shows `JSON` in its
   inputs.
+- `RuntimeSchema::from_static_entities` refuses entities that use the option.
+- Reading the semantic metadata of an entity with a filterable `derived_scalar`
+  that has an `enum_type` panicked. The field and its filter now have the kind
+  `Enum`. A derived enum with `filterable = false` keeps its metadata.
+- On SQL Server, an upsert of an entity with `exact_string_filters = true` and a
+  `String` in its conflict key failed with error 468 when the column had another
+  collation than the database, which includes the `Latin1_General_100_BIN2` that
+  the option declares. The batch now compares such a key with the parameter. The
+  SQL of entities without the option is unchanged.
 
 ### Moving an enum from `json` to `enum_text`
 
@@ -39,8 +48,10 @@ not either: on PostgreSQL it would turn the quoted JSON into text.
 3. Stop the writers, take a backup, and run the statements for your database
    **before** you deploy the new attribute and before you plan a generated
    migration. Use your own names; these examples map `open`, `in-review` and
-   `done` to `OPEN`, `IN_REVIEW` and `SIGNED_OFF`. `ELSE` keeps an unmapped value,
-   so it is reported on read and not lost.
+   `done` to `OPEN`, `IN_REVIEW` and `SIGNED_OFF`. `ELSE` keeps an unmapped value
+   with its JSON quotes, so it fails on read and cannot become another value by
+   accident. JSON `null` stays the text `null` and fails too; map it to SQL `NULL`
+   yourself if your rows have it.
 4. Run the query of step 2 again: only GraphQL names may be left.
 
 SQLite:
@@ -57,11 +68,11 @@ PostgreSQL, where the `json` column is `JSONB`. Drop a column default first and
 set it again as text afterwards:
 
 ```sql
-ALTER TABLE jobs ALTER COLUMN state TYPE TEXT USING CASE state #>> '{}'
-  WHEN 'open' THEN 'OPEN'
-  WHEN 'in-review' THEN 'IN_REVIEW'
-  WHEN 'done' THEN 'SIGNED_OFF'
-  ELSE state #>> '{}' END;
+ALTER TABLE jobs ALTER COLUMN state TYPE TEXT USING CASE state::text
+  WHEN '"open"' THEN 'OPEN'
+  WHEN '"in-review"' THEN 'IN_REVIEW'
+  WHEN '"done"' THEN 'SIGNED_OFF'
+  ELSE state::text END;
 ```
 
 SQL Server, where the `json` column is `NVARCHAR(MAX)`. Keep `NULL` for an

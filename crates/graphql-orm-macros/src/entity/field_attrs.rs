@@ -1247,13 +1247,18 @@ pub(super) fn generated_hidden_input_members(
         let rust_name = field.ident.as_ref().expect("named fields").to_string();
         let name = graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
         let mut append = |kind: &str, input: String, ty: proc_macro2::TokenStream| {
+            let parser = if meta.enum_text && kind != "Where" {
+                quote! { __parse_graphql_enum_type }
+            } else {
+                quote! { parse_graphql_type }
+            };
             let kind = syn::Ident::new(kind, field.span());
             members.push(quote! {
                 ::graphql_orm::graphql::orm::GraphqlGeneratedInputMember {
                     kind: ::graphql_orm::graphql::orm::GraphqlGeneratedInputKind::#kind,
                     input_type: ::std::string::String::from(#input),
                     field_name: ::std::string::String::from(#name),
-                    type_ref: ::graphql_orm::graphql::orm::parse_graphql_type(
+                    type_ref: ::graphql_orm::graphql::orm::#parser(
                         &<#ty as ::graphql_orm::async_graphql::InputType>::qualified_type_name(),
                     ).expect("generated input member has a valid GraphQL type"),
                     required: <#ty as ::graphql_orm::async_graphql::InputType>::qualified_type_name().ends_with('!'),

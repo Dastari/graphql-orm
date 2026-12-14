@@ -1063,6 +1063,9 @@ impl EntityMetadata {
         if T::__gom_has_sort_keys() {
             super::super::__register_sort_keyed_table(T::TABLE_NAME);
         }
+        if T::__gom_has_enum_text() {
+            super::super::__register_enum_text_table(T::TABLE_NAME);
+        }
         Self {
             entity_name,
             table_name: T::TABLE_NAME,

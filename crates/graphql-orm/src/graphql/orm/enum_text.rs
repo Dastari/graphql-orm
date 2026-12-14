@@ -64,6 +64,42 @@ pub fn __enum_text_optional<T: EnumType + async_graphql::OutputType>(
         })
 }
 
+/// [`parse_graphql_type`](super::parse_graphql_type) of a type whose name is
+/// known to be an enum. A rendered type does not say so, and the parser reads
+/// every name it does not know as an object.
+///
+/// # Errors
+///
+/// As `parse_graphql_type`.
+#[doc(hidden)]
+pub fn __parse_graphql_enum_type(
+    rendered: &str,
+) -> Result<super::GraphqlSemanticTypeRef, super::GraphqlSemanticError> {
+    let mut parsed = super::parse_graphql_type(rendered)?;
+    let mut current = &mut parsed;
+    loop {
+        match current {
+            super::GraphqlSemanticTypeRef::Named { kind, .. } => {
+                *kind = super::GraphqlSemanticTypeKind::Enum;
+                return Ok(parsed);
+            }
+            super::GraphqlSemanticTypeRef::List { item, .. } => current = item,
+        }
+    }
+}
+
+/// Refuse text that is no value of the enum, for results that carry the stored
+/// text itself, such as aggregate group keys.
+#[doc(hidden)]
+pub fn __enum_text_check<T: EnumType + async_graphql::OutputType>(
+    stored: &str,
+    column: &str,
+    entity: &'static str,
+    field: &'static str,
+) -> crate::Result<()> {
+    __enum_text_optional::<T>(Some(stored.to_owned()), column, entity, field).map(|_| ())
+}
+
 /// Decode a required `enum_text` column.
 #[doc(hidden)]
 pub fn __enum_text_required<T: EnumType + async_graphql::OutputType>(

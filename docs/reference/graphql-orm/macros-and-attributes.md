@@ -274,8 +274,13 @@ type. `#[filterable]` generates `<EnumName>EnumFilter` with `eq`, `ne`,
 `inList`, `notIn` and `isNull`, shared by every field with that enum
 (`EnumFilter<T>` in Rust). Comparisons never match a null column, also not
 under `not`; list limits are those of [static filters](#static-filter-operand-limits).
-Sorting, keyset pages, grouping, `min` and `max` use the stored text, so the
-order is alphabetical by name and not the order of the declaration.
+Sorting, keyset pages and group order use the stored text, so the order is
+alphabetical by name and not the order of the declaration. With
+`aggregate = true` the field can be grouped and counted. `MIN` and `MAX` are
+refused, because they would be the alphabetically first and last name.
+
+`derived_scalar` expressions can test an `enum_text` column only with `IS NULL`
+and `IS NOT NULL`; a comparison with a value is refused at compile time.
 
 | Backend | Column type |
 | --- | --- |
@@ -284,21 +289,24 @@ order is alphabetical by name and not the order of the declaration.
 
 On SQL Server, `mssql_type` may select another `VARCHAR` or `NVARCHAR` length
 for an existing column or for longer names. Filters stay exact on such a column
-whatever its collation is. An upsert conflict key on such a column needs the
-database's default collation, like a `String` key.
+whatever its collation is, and the column can be an upsert conflict key under
+any collation.
 
 A read matches the stored text exactly, including its case. Text that is not a
 value of the enum fails the read with a `ColumnDecode` error such as
 ``entity `Job` field `state`: the stored text is not a value of the GraphQL enum `JobState` ``.
-The message never contains the stored text, and a GraphQL client receives only
-the generic internal error. Find such rows with
+Aggregate group keys are checked in the same way. The message never contains the
+stored text, and a GraphQL client receives only the generic internal error. Find such rows with
 `SELECT DISTINCT state FROM jobs`.
 
 Mutation hooks see a change as `SqlValue::String` with the GraphQL name, and an
 input transform sees the Rust enum. Backups and restores carry the stored text.
 Restored text is checked when the row is read. State captured for hooks uses the
-entity's `Serialize`, so there the enum has its serde name. Plain text is also
-what a schema built at run time from static entities sees.
+entity's `Serialize`, so there the enum has its serde name.
+
+`RuntimeSchema::from_static_entities` refuses an entity with an `enum_text`
+column with `UnsupportedCapability`: the runtime schema has no closed enum and
+would show and write the column as any text.
 
 These are refused at compile time: `json`, `spatial`, `date_field`,
 `boolean_field`, `decimal`, `mssql_money`, `time_offset_datetime`, `relation`,

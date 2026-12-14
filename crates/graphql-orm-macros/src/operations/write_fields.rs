@@ -10,8 +10,8 @@ use crate::backend::{
     BackendKind, backend_delimit_identifier, backend_placeholder, backend_render_identifier_path,
 };
 use crate::entity::{
-    decimal_definition_tokens, enum_text_insert_expr, is_bool_type, is_byte_vec_type,
-    is_option_type, is_serde_json_value_or_option, is_uuid_type, is_vec_type, option_inner_type,
+    decimal_definition_tokens, is_bool_type, is_byte_vec_type, is_option_type,
+    is_serde_json_value_or_option, is_uuid_type, is_vec_type, option_inner_type,
     parse_field_metadata, scalar_text_bind_tokens, spatial_geometry_type_tokens,
     type_path_last_ident,
 };
@@ -520,9 +520,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
 
             // Track columns for INSERT
             insert_columns.push(db_col.clone());
-            insert_value_exprs.push(if meta.enum_text {
-                enum_text_insert_expr(backend, &meta, "?")
-            } else {
+            insert_value_exprs.push(
                 meta.spatial
                     .as_ref()
                     .map(|spatial| {
@@ -532,8 +530,8 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                             "?".to_string()
                         }
                     })
-                    .unwrap_or_else(|| "?".to_string())
-            });
+                    .unwrap_or_else(|| "?".to_string()),
+            );
 
             // Generate bind value push based on field type
             // We push to bind_values vector to avoid lifetime issues with ::graphql_orm::sqlx::query
@@ -719,16 +717,12 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
             }
         } else if include_generated_default_in_create {
             insert_default_columns.push(db_col.clone());
-            let default = meta
-                .default
-                .as_deref()
-                // include_generated_default_in_create requires an explicit default.
-                .expect("generated create default must exist");
-            insert_default_exprs.push(if meta.enum_text {
-                enum_text_insert_expr(backend, &meta, default)
-            } else {
-                default.to_owned()
-            });
+            insert_default_exprs.push(
+                meta.default
+                    .clone()
+                    // include_generated_default_in_create requires an explicit default.
+                    .expect("generated create default must exist"),
+            );
         }
 
         // For update: wrap in Option to make all fields optional (skip PK, timestamps, skip_input)
