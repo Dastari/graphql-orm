@@ -612,15 +612,17 @@ fn costly_operations_are_refused_before_authorization_and_planning() {
         let send = |selected: &str| {
             let query = format!("query($v: Boolean!) {selected}");
             let body = json!({"query": query, "variables": {"v": true}});
-            router.graphql_at("/api/graphql", body, headers.as_slice())
+            router.graphql_response_at("/api/graphql", body, headers.as_slice())
         };
-        let response = send(&around(1, small.clone()));
+        let (status, response) = send(&around(1, small.clone()));
+        assert_eq!(status, 200, "{response}");
         assert_eq!(
             response["errors"][0]["extensions"]["code"], code,
             "{response}"
         );
         for selected in &costly {
-            let response = send(selected);
+            let (status, response) = send(selected);
+            assert_eq!(status, 400, "{response}");
             assert_eq!(response["errors"][0]["message"], refused, "{response}");
             assert_eq!(
                 response["errors"][0]["extensions"]["code"], "OPERATION_LIMIT_EXCEEDED",
