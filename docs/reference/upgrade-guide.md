@@ -70,8 +70,20 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.7**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
 
+- **Action needed** (AI 0.420.0, #1036) for hosts that write their own
+  `AiProvider`, call the provider methods of `AiRuntime` directly, or match on the
+  Codex-named variants of `ProviderError`: adapters are now identified by
+  `ProviderAdapterId`, and those errors have provider-neutral names and codes. One
+  runtime can hold several local harnesses, each bound to its provider profile. A
+  Codex or Grok call whose manifest names another profile than the registration is
+  refused before a budget is reserved. Unknown informational fields and
+  notifications of a harness no longer end the turn. Stored rows, backups and the
+  GraphQL schema are unchanged, and there is no schema migration.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04150-to-04200-provider-adapters-by-identity-and-neutral-provider-errors-1036)
+- **No action** (AI harnesses 0.10.0, #1036): follows `graphql-orm-ai` 0.420.0.
+  [Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#092-to-0100-follow-graphql-orm-ai-04200-1036)
 - **Action needed** (ORM/macros 0.334.0, #1564) on SQLite, only if a mutation hook
   or write transform uses its `MutationContext` and then writes through another
   connection or does slow work: use the same context for the extra write, or move
@@ -92,6 +104,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   into four themed harnesses with identical test coverage and no API, SDL, or
   runtime changes.
   [Migration](../../MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771)
+- **No action** (router 0.37.8) with the default `requestLimits`: the router
+  counts the cost of fragments on interfaces and unions before planning and
+  refuses an operation beyond the limit with 400 `OPERATION_LIMIT_EXCEEDED`.
+  Check your largest operations if your graph has interfaces or unions with many
+  object types, or if you raise `requestLimits.maxFields` above 1,500.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0377-to-0378-count-fragments-on-interfaces-and-unions-before-planning)
 - **No action** (router 0.37.7, #1578): `graphql-orm-router` builds
   `hive-router` with its `graphiql` feature so builds from source no longer
   need Node.js or npm and produce a smaller binary without Hive's unused
