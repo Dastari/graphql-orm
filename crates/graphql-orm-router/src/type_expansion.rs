@@ -16,27 +16,29 @@ use hive_router::query_planner::state::supergraph_state::{
 };
 
 use crate::document_limits::{DocumentRefusal, Fragments, field_size, is_dropped, selection_set};
+use crate::flattening::flattening_steps;
 
 /// The parts of one supergraph that decide how far an operation expands.
 pub(crate) struct TypeExpansion {
-    indexes: HashMap<String, usize>,
-    types: Vec<ExpandedType>,
+    pub(crate) indexes: HashMap<String, usize>,
+    pub(crate) types: Vec<ExpandedType>,
     query: Option<usize>,
     mutation: Option<usize>,
     subscription: Option<usize>,
 }
 
-struct ExpandedType {
+pub(crate) struct ExpandedType {
     /// Possible object types of an interface or union, or the type itself.
-    objects: Vec<usize>,
-    is_abstract: bool,
+    pub(crate) objects: Vec<usize>,
+    pub(crate) is_abstract: bool,
+    pub(crate) is_interface: bool,
     /// Fields that are copied for each object type or return a composite type.
-    fields: HashMap<String, ExpandedField>,
+    pub(crate) fields: HashMap<String, ExpandedField>,
 }
 
-struct ExpandedField {
-    output: Option<usize>,
-    copied: bool,
+pub(crate) struct ExpandedField {
+    pub(crate) output: Option<usize>,
+    pub(crate) copied: bool,
 }
 
 impl TypeExpansion {
@@ -119,6 +121,7 @@ impl TypeExpansion {
             types[index] = Some(ExpandedType {
                 objects,
                 is_abstract,
+                is_interface: matches!(definition, SupergraphDefinition::Interface(_)),
                 fields,
             });
         }
@@ -135,7 +138,8 @@ impl TypeExpansion {
     }
 
     /// Checks the operation that will run against the expanded size that is
-    /// `allowed` and against the configured field limit. The other limits on
+    /// `allowed`, the `steps` that may be taken to flatten its fragments and to
+    /// plan its response, and the configured field limit. The other limits on
     /// the document must hold already. Returns the size and the number of
     /// fields.
     ///
@@ -147,8 +151,28 @@ impl TypeExpansion {
         operation: &OperationDefinition<'static, String>,
         fragments: &Fragments<'_>,
         allowed: u64,
+        steps: u64,
         max_fields: usize,
     ) -> Result<(u64, usize), DocumentRefusal> {
+        let (mut walk, root) = self.walk(operation, fragments, allowed, max_fields)?;
+        walk.steps = steps;
+        if let Some(root) = root {
+            let set = selection_set(operation);
+            walk.spend_steps(flattening_steps(self, fragments, set, root))?;
+        }
+        walk.plan_response(root)?;
+        Ok((allowed - walk.remaining, walk.fields))
+    }
+
+    /// Reads the operation within the `allowed` size, and returns the type of
+    /// its root.
+    fn walk<'d>(
+        &'d self,
+        operation: &'d OperationDefinition<'static, String>,
+        fragments: &'d Fragments<'d>,
+        allowed: u64,
+        max_fields: usize,
+    ) -> Result<(Walk<'d>, Option<usize>), DocumentRefusal> {
         let root = match operation {
             OperationDefinition::SelectionSet(_) | OperationDefinition::Query(_) => self.query,
             OperationDefinition::Mutation(_) => self.mutation,
@@ -163,16 +187,19 @@ impl TypeExpansion {
             sets: 0,
             fields: 0,
             max_fields,
+            steps: 0,
+            selected: Vec::new(),
+            roots: Vec::new(),
         };
         walk.check(selection_set(operation), root)?;
         if walk.merging() > allowed.saturating_mul(MERGING_PER_UNIT) {
             return Err(DocumentRefusal::ExpandedSize);
         }
-        Ok((allowed - walk.remaining, walk.fields))
+        Ok((walk, root))
     }
 
     /// The object types two types have in common.
-    fn common_objects(&self, left: usize, right: usize) -> impl Iterator<Item = usize> {
+    pub(crate) fn common_objects(&self, left: usize, right: usize) -> impl Iterator<Item = usize> {
         let (left, right) = (&self.types[left].objects, &self.types[right].objects);
         let (short, long) = if left.len() < right.len() {
             (left, right)
@@ -248,6 +275,54 @@ const MERGING_PER_UNIT: u64 = 128;
 
 /// Comparisons of names that take as long as one visit while merging.
 const NAMES_PER_VISIT: u64 = 16;
+
+/// Steps that adding a selected field to the plan of the response takes.
+const STEPS_PER_PLANNED: u64 = 40;
+
+/// Steps that reading a field of that plan again takes, after another one was
+/// merged into one around it.
+const STEPS_PER_READ: u64 = 8;
+
+/// Steps that each object type of a place takes whenever the planner lists them
+/// or adds a field that returns them.
+const STEPS_PER_OBJECT: u64 = 100;
+
+/// How often the plan that shapes the response may merge one field in one
+/// place. Hive joins the conditions of each into one nested condition, whose
+/// depth this bounds.
+const MAX_MERGED: u64 = 1_000;
+
+/// What the fragments around a field narrow its selection set to.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Scope {
+    /// There is no fragment around it, or around any field above.
+    Everything,
+    /// A fragment on the type of the selection set, kept for its conditions, or
+    /// none directly around it but one further out. Hive keeps this apart from
+    /// `Everything`.
+    SameType,
+    Object(usize),
+}
+
+/// A field of the normalized operation, as the response plan reads it.
+struct Selected<'d> {
+    name: &'d str,
+    response_name: &'d str,
+    /// The type of the outermost fragment around it, up to the field above.
+    scope: Scope,
+    /// Indexes in [`Walk::selected`].
+    fields: Vec<usize>,
+}
+
+/// A field of the response plan.
+struct Planned {
+    above: Option<usize>,
+    /// Selected fields that were merged into it.
+    merged: u64,
+    /// Steps to merge the selection set below it once, without what is below
+    /// that.
+    listing: u64,
+}
 
 /// A selection set below one merged field.
 #[derive(Clone, Copy)]
@@ -338,6 +413,7 @@ struct FieldKey<'d> {
 /// Fields that normalization merges.
 #[derive(Default)]
 struct Merged<'d> {
+    name: &'d str,
     counted: bool,
     leaf: bool,
     selections: u64,
@@ -346,6 +422,7 @@ struct Merged<'d> {
 
 impl Merged<'_> {
     fn add(&mut self, mut other: Self) {
+        self.name = other.name;
         self.counted |= other.counted;
         self.leaf |= other.leaf;
         self.selections += other.selections;
@@ -372,6 +449,10 @@ struct Copies {
     fragments: u64,
     size: u64,
 }
+
+/// The selection sets below one merged field, with its indexes in
+/// [`Walk::parents`] and [`Walk::selected`].
+type Pending<'d> = (Option<usize>, Option<usize>, Vec<Member<'d>>);
 
 /// What is read for one merged field.
 #[derive(Default)]
@@ -602,6 +683,11 @@ struct Walk<'d> {
     sets: usize,
     fields: usize,
     max_fields: usize,
+    /// Steps that are left to flatten fragments and to plan the response.
+    steps: u64,
+    selected: Vec<Selected<'d>>,
+    /// Indexes in `selected` of the root fields.
+    roots: Vec<usize>,
 }
 
 impl<'d> Walk<'d> {
@@ -609,6 +695,15 @@ impl<'d> Walk<'d> {
         self.remaining = self
             .remaining
             .checked_sub(size)
+            .ok_or(DocumentRefusal::ExpandedSize)?;
+        Ok(())
+    }
+
+    /// Takes steps to flatten fragments or to plan the response.
+    fn spend_steps(&mut self, steps: u64) -> Result<(), DocumentRefusal> {
+        self.steps = self
+            .steps
+            .checked_sub(steps)
             .ok_or(DocumentRefusal::ExpandedSize)?;
         Ok(())
     }
@@ -689,6 +784,104 @@ impl<'d> Walk<'d> {
         visits
     }
 
+    /// Counts the fields of the plan that shapes the response. Where a field is
+    /// selected both for every object type and for some of them, the plan gets a
+    /// copy of it, and of everything below it, for each object type. Such copies
+    /// nest. Each time a field is merged into another, Hive reads the result
+    /// again. Returns the number of fields.
+    fn plan_response(&mut self, root: Option<usize>) -> Result<usize, DocumentRefusal> {
+        let types = &self.expansion.types;
+        let selected = std::mem::take(&mut self.selected);
+        let mut planned = Vec::<Planned>::new();
+        let mut pending = vec![(None, std::mem::take(&mut self.roots), root)];
+        while let Some((above, fields, of_type)) = pending.pop() {
+            let objects = of_type.map_or(&[][..], |of_type| &types[of_type].objects);
+            let listing = objects.len() as u64 * STEPS_PER_OBJECT;
+            let mut names = HashMap::<&str, Vec<usize>>::new();
+            for field in fields {
+                let name = selected[field].response_name;
+                names.entry(name).or_default().push(field);
+            }
+            for fields in names.into_values() {
+                let mut scopes = HashMap::<_, Vec<usize>>::new();
+                for &field in &fields {
+                    scopes.entry(selected[field].scope).or_default().push(field);
+                }
+                let are_apart = |scope: &Scope| matches!(scope, Scope::Object(_));
+                let variants = if objects.len() < 2 {
+                    vec![(Scope::Everything, fields)]
+                } else if scopes.len() == 1 || scopes.keys().all(are_apart) {
+                    scopes.into_iter().collect()
+                } else {
+                    self.spend_steps((objects.len() * fields.len()) as u64)?;
+                    if let Some(above) = above {
+                        let above: &mut Planned = &mut planned[above];
+                        above.listing = listing;
+                    }
+                    // Hive plans what is below for the declared type first, and
+                    // copies that for each object type.
+                    objects
+                        .iter()
+                        .map(|&object| {
+                            let applies = |field: &usize| match selected[*field].scope {
+                                Scope::Object(narrowed) => narrowed == object,
+                                _ => true,
+                            };
+                            let fields = fields.iter().copied().filter(applies);
+                            (Scope::Everything, fields.collect::<Vec<_>>())
+                        })
+                        .collect()
+                };
+                for (scope, fields) in variants {
+                    let merged = fields.len() as u64;
+                    if merged > MAX_MERGED {
+                        return Err(DocumentRefusal::ExpandedSize);
+                    }
+                    let output = |of_type: usize| {
+                        let field = types[of_type].fields.get(selected[fields[0]].name);
+                        field.and_then(|field| field.output)
+                    };
+                    let output = match scope {
+                        Scope::Object(object) => {
+                            output(object).or_else(|| of_type.and_then(output))
+                        }
+                        _ => of_type.and_then(output),
+                    };
+                    let outputs = output.map_or(0, |output| types[output].objects.len() as u64);
+                    self.spend_steps(
+                        merged.saturating_mul(STEPS_PER_PLANNED + outputs * STEPS_PER_OBJECT),
+                    )?;
+                    let below = fields
+                        .iter()
+                        .flat_map(|&field| &selected[field].fields)
+                        .copied()
+                        .collect::<Vec<_>>();
+                    if !below.is_empty() {
+                        pending.push((Some(planned.len()), below, output));
+                    }
+                    planned.push(Planned {
+                        above,
+                        merged,
+                        listing: 0,
+                    });
+                }
+            }
+        }
+        // What contains a field comes before it.
+        let mut reads = vec![0_u64; planned.len()];
+        for (index, field) in planned.iter().enumerate().rev() {
+            let read = reads[index]
+                .saturating_add(STEPS_PER_READ)
+                .saturating_add(field.listing);
+            self.spend_steps(field.listing)?;
+            self.spend_steps((field.merged - 1).saturating_mul(read))?;
+            if let Some(above) = field.above {
+                reads[above] = reads[above].saturating_add(read);
+            }
+        }
+        Ok(planned.len())
+    }
+
     /// Visits every copy of every selection, so the size bounds the work.
     fn check(
         &mut self,
@@ -706,8 +899,8 @@ impl<'d> Walk<'d> {
             condition: None,
             declared: None,
         };
-        let mut pending = vec![(None::<usize>, vec![root])];
-        while let Some((above, members)) = pending.pop() {
+        let mut pending = vec![(None, None, vec![root])];
+        while let Some((above, selected, members)) = pending.pop() {
             let mut level = Level::default();
             // The object type is set below a fragment that narrows the type.
             let mut reading = Vec::new();
@@ -728,7 +921,7 @@ impl<'d> Walk<'d> {
                 self.count_parents(above)?;
                 self.count_field()?;
             }
-            self.places(&mut level, above, counted, &mut pending)?;
+            self.places(&mut level, above, selected, counted, &mut pending)?;
         }
         Ok(())
     }
@@ -739,8 +932,9 @@ impl<'d> Walk<'d> {
         &mut self,
         level: &mut Level<'d>,
         above: Option<usize>,
+        selected: Option<usize>,
         counted: bool,
-        pending: &mut Vec<(Option<usize>, Vec<Member<'d>>)>,
+        pending: &mut Vec<Pending<'d>>,
     ) -> Result<(), DocumentRefusal> {
         let mut fields = HashMap::<FieldKey<'d>, Merged<'d>>::with_capacity(level.fields.len());
         for (mut key, merged) in level.fields.drain() {
@@ -758,10 +952,17 @@ impl<'d> Walk<'d> {
         }
         // A fragment comes after the one around it.
         let mut parents = vec![None; level.places.len()];
+        let mut scopes = vec![Scope::Everything; level.places.len()];
         for (index, place) in level.places.iter().enumerate() {
             let above = match place.within {
-                Some(within) if !level.inlined.contains(&within) => parents[within],
-                _ => above,
+                Some(within) if !level.inlined.contains(&within) => {
+                    scopes[index] = scopes[within];
+                    parents[within]
+                }
+                _ => {
+                    scopes[index] = place.object.map_or(Scope::SameType, Scope::Object);
+                    above
+                }
             };
             parents[index] = Some(self.parents.len());
             self.parents.push(Parent {
@@ -777,8 +978,23 @@ impl<'d> Walk<'d> {
                 self.parents[parent].visits += names + names * names / NAMES_PER_VISIT;
             }
         }
+        let around = match selected.map(|around| self.selected[around].scope) {
+            None | Some(Scope::Everything) => Scope::Everything,
+            Some(_) => Scope::SameType,
+        };
         for (key, merged) in fields {
             let above = parent_of(key.place);
+            let index = self.selected.len();
+            self.selected.push(Selected {
+                name: merged.name,
+                response_name: key.response_name,
+                scope: key.place.map_or(around, |place| scopes[place]),
+                fields: Vec::new(),
+            });
+            match selected {
+                Some(around) => self.selected[around].fields.push(index),
+                None => self.roots.push(index),
+            }
             if merged.leaf {
                 self.count_parents(above)?;
                 self.count_field()?;
@@ -791,7 +1007,7 @@ impl<'d> Walk<'d> {
                     selections: merged.selections,
                     visits: 0,
                 });
-                pending.push((Some(parent), merged.sets));
+                pending.push((Some(parent), Some(index), merged.sets));
             }
         }
         Ok(())
@@ -912,6 +1128,7 @@ impl<'d> Walk<'d> {
                 arguments: arguments.clone(),
             };
             let merged = level.fields.entry(key).or_default();
+            merged.name = &field.name;
             merged.counted |= counted;
             merged.leaf |= leaf;
             merged.selections += 1;
@@ -1050,8 +1267,14 @@ mod tests {
         federation::{ActiveGraph, CandidateSubgraph, build_active_graph},
     };
     use hive_router::{
-        executor::introspection::partition::partition_operation,
-        graphql_tools::parser::{parse_query, query::Document},
+        executor::{
+            introspection::{partition::partition_operation, schema::SchemaWithMetadata},
+            projection::plan::ProjectionPlan,
+        },
+        graphql_tools::parser::{
+            parse_query,
+            query::{Definition, Document},
+        },
         query_planner::ast::normalization::normalize_operation,
     };
     use std::sync::Arc;
@@ -1291,6 +1514,65 @@ mod tests {
             check(&graph, &query(1_000, 1_500), None, 500),
             Err(DocumentRefusal::ExpandedSize)
         );
+    }
+
+    /// The fields of the plan that Hive shapes the response with, and how many
+    /// this module counts.
+    fn response_fields(graph: &ActiveGraph, query: &str) -> (usize, usize) {
+        let document = document(query);
+        let supergraph = &graph.hive.planner.supergraph;
+        let normalized = normalize_operation(supergraph, &document, None).unwrap();
+        let metadata = graph.hive.planner.consumer_schema.schema_metadata();
+        let (_, plan) = ProjectionPlan::from_operation(&normalized.operation, &metadata);
+        let plan = plan.to_string();
+        let planned = plan.lines().filter(|line| line.trim().ends_with(": {"));
+        let expansion = TypeExpansion::new(supergraph);
+        let fragments = Fragments::new(&document);
+        let operation = document.definitions.iter().find_map(|definition| {
+            let Definition::Operation(operation) = definition else {
+                return None;
+            };
+            Some(operation)
+        });
+        let (mut walk, root) = expansion
+            .walk(operation.unwrap(), &fragments, u64::MAX / 1_000, usize::MAX)
+            .unwrap();
+        walk.steps = u64::MAX;
+        (planned.count(), walk.plan_response(root).unwrap())
+    }
+
+    /// Selects `related` for every object type and for the first one, at each
+    /// of `levels`.
+    fn overlapping_query(levels: usize) -> String {
+        let selected = (0..levels).fold("id".to_owned(), |inner, _| {
+            format!("related {{ {inner} }} ... on Book {{ related {{ id }} }}")
+        });
+        format!("{{ item {{ {selected} }} }}")
+    }
+
+    #[test]
+    fn response_fields_match_the_plan() {
+        let graph = graph(&[LIBRARY]);
+        for query in [
+            "{ item { id } }",
+            "{ item { id ... on Book { id pages } ... on Film { title } } }",
+            "{ item { related { id } ... on Book { related { title } } } }",
+            "{ item { related { id ... on Film { title } } ... on Film { related { id } } } }",
+            "{ item { ... on Book { related { id } } ... on Film { related { id } } } }",
+            "query($v: Boolean!) { item { related { id } ... @include(if: $v) { related { title } } } }",
+            "query($v: Boolean!) { item { related { id } ... on Item @include(if: $v) { related { title } } } }",
+            "query($v: Boolean!) { item { ... @include(if: $v) { related { id } ... on Book { related { title } } } } }",
+            &overlapping_query(2),
+            &overlapping_query(6),
+        ] {
+            let (planned, counted) = response_fields(&graph, query);
+            assert!(planned <= counted, "{planned} > {counted}: {query}");
+            assert!(counted <= planned * 2, "{counted} > {planned} * 2: {query}");
+        }
+        let refused = Err(DocumentRefusal::ExpandedSize);
+        let check = |levels| check(&graph, &overlapping_query(levels), None, 500);
+        assert!(check(6).is_ok());
+        assert_eq!(check(18), refused);
     }
 
     #[test]

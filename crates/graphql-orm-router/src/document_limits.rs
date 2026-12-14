@@ -53,6 +53,13 @@ const COMPARISONS: RangeInclusive<u64> = 250_000..=500_000;
 /// Comparisons allowed for each field of `max_fields`.
 const COMPARISONS_PER_FIELD: u64 = 500;
 
+/// Steps that flattening the fragments of an operation and planning its
+/// response may take, see [`crate::flattening`]. A step is about 4 nanoseconds.
+const PLANNING_STEPS: RangeInclusive<u64> = 50_000_000..=150_000_000;
+
+/// Steps that each field of a `max_fields` beyond the default makes room for.
+const PLANNING_STEPS_PER_FIELD: u64 = 100_000;
+
 /// Longest GraphQL name in bytes.
 const MAX_NAME_BYTES: usize = 1_024;
 
@@ -168,6 +175,7 @@ pub(crate) struct DocumentLimits {
     nesting: usize,
     expansion: u64,
     comparisons: u64,
+    planning_steps: u64,
     max_fields: usize,
 }
 
@@ -191,6 +199,7 @@ impl DocumentLimits {
             nesting: limits.max_depth.clamp(*NESTING.start(), *NESTING.end()),
             expansion: scaled(EXPANSION, EXPANSION_PER_FIELD),
             comparisons: scaled(COMPARISONS, COMPARISONS_PER_FIELD),
+            planning_steps: scaled(PLANNING_STEPS, PLANNING_STEPS_PER_FIELD),
             max_fields: limits.max_fields,
         }
     }
@@ -293,6 +302,7 @@ impl DocumentLimits {
                 operations[index],
                 &fragments,
                 allowed,
+                self.planning_steps,
                 self.max_fields,
             )?),
             _ => None,
@@ -1214,16 +1224,17 @@ mod tests {
 
     #[test]
     fn size_and_overlap_limits_follow_the_configured_fields_up_to_their_maximum() {
-        for (configured, size, comparisons) in [
-            (1, 80_000, 250_000),
-            (500, 80_000, 250_000),
-            (600, 96_000, 300_000),
-            (1_000, 160_000, 500_000),
-            (1_000_000, 200_000, 500_000),
+        for (configured, size, comparisons, steps) in [
+            (1, 80_000, 250_000, 50_000_000),
+            (500, 80_000, 250_000, 50_000_000),
+            (600, 96_000, 300_000, 60_000_000),
+            (1_000, 160_000, 500_000, 100_000_000),
+            (1_000_000, 200_000, 500_000, 150_000_000),
         ] {
             let limits = DocumentLimits::new(&RequestLimits::new().with_max_fields(configured));
             assert_eq!(limits.expansion, size, "{configured}");
             assert_eq!(limits.comparisons, comparisons, "{configured}");
+            assert_eq!(limits.planning_steps, steps, "{configured}");
         }
     }
 

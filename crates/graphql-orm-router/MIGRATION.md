@@ -10,6 +10,43 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.37.7 to 0.37.8: count fragments on interfaces and unions before planning
+
+**No action** for a deployment with the default `requestLimits`. No API,
+configuration, dependency or message-format change. Refresh consumer lockfiles
+with `graphql-orm-router` `0.37.8`.
+
+A fragment on an interface or union is copied for each of its object types, also
+where most of those copies are dropped again. A field that is selected both for
+every object type and for one of them is planned for each object type, with
+everything below it. Both multiply when they are nested. The router now counts
+this work before planning, next to the expanded size that it counted already,
+and refuses an operation beyond the limit with the same 400
+`OPERATION_LIMIT_EXCEEDED` response and message ("GraphQL operation exceeds the
+size limit for expanded fragments"), or an `error` message over the WebSocket
+gateway.
+
+Run your largest operations against 0.37.8 before you upgrade in these cases:
+
+- **Your graph has interfaces or unions with many object types,** and clients
+  nest conditional fragments on them several levels deep.
+- **You raised `requestLimits.maxFields` above 1,500.** The setting is still
+  accepted and still limits the normalized operation, but the new limit stops
+  growing there.
+
+If an operation is refused, any of these brings it within the limit:
+
+- Name the object types a fragment is for, instead of the interface or union.
+- Use fewer fragments with `@include` or `@skip` inside each other. Put the
+  condition on the innermost fragment or field.
+- Select a nested object once for the interface, instead of once there and again
+  in a fragment on one object type.
+- Split the operation.
+- Raise `requestLimits.maxFields`. Each field above 500 adds to the limit, up to
+  1,500.
+
+See [request limits](docs/configuration.md#request-and-websocket-limits).
+
 ## 0.37.6 to 0.37.7: build without Hive Laboratory or npm (#1578)
 
 **No action.** No API, configuration, or client-facing runtime change. Refresh
