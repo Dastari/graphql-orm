@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.333.1 aligns the proc-macro crate version with `graphql-orm` 0.333.1
+(refs #771; test-harness consolidation only, no macro code changes). See
+[ORM 0.333.1](../../MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771).
+
 Version 0.333.0 aligns the proc-macro crate version with `graphql-orm` 0.333.0
 (#1554; no macro code changes). See
 [ORM 0.333.0](../../MIGRATION.md#03330-take-sqlite-write-locks-immediately-in-managed-search-and-journal-upgrades-1554).

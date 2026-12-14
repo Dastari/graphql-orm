@@ -14,6 +14,18 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.333.1
+
+- **No action (#771):** Test-harness consolidation only: groups 18 PostgreSQL
+  owned-lane integration test binaries of `graphql-orm` into four themed
+  harnesses (`postgres_rls_contracts`, `postgres_legacy_write_contracts`,
+  `postgres_legacy_policy_subscriptions`, and
+  `postgres_legacy_schema_relations`) with identical test coverage across the
+  owned PostgreSQL and default SQLite lanes and no API, macro, SDL, or runtime
+  behavior changes.
+
+  [Migration](MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771)
+
 ## Unreleased - 0.333.0
 
 - **No action (#1554):** On SQLite, managed search reset (`reset_runtime_search`)

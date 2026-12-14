@@ -308,7 +308,8 @@ def check_orm_split(old, new):
                          '--test host_timestamps --test point_read_visibility_backends --test visible_row_pages --locked -- --ignored')
                 if line.startswith('cargo test -p graphql-orm ') else line for line in expected]
     expected += [
-        'cargo test -p graphql-orm --locked --no-default-features --features postgres --test postgres_rls --test postgres_rls_drift -- --include-ignored --test-threads=1',
+        # postgres_rls and postgres_rls_drift share the postgres_rls_contracts harness (#771).
+        'cargo test -p graphql-orm --locked --no-default-features --features postgres --test postgres_rls_contracts -- --include-ignored --test-threads=1',
         'cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test dependent_delete_repro -- --include-ignored --test-threads=1',
         # Fail closed if the filtered catalog_read_cancellation test matches nothing (#1539).
         'scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1',
