@@ -716,7 +716,7 @@ async fn database_parity_owner_cancellation_closes_wait_when_linked_row_is_missi
         assert_eq!(run.state, "cancelled", "{missing}");
         assert_eq!(
             run.error_code.as_deref(),
-            Some("owner_cancelled"),
+            Some("owner_cancelled_effect_uncertain"),
             "{missing}"
         );
 

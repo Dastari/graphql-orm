@@ -153,7 +153,11 @@ impl OrmAiSubscriptionWaitService {
                 serde_json::from_value::<PrincipalReference>(waiter.principal_reference.clone())
                 && (crate::orm_support::reference_principal_kind(&reference)
                     != session.owner_principal_kind
-                    || reference.subject != session.owner_subject)
+                    || reference.subject != session.owner_subject
+                    || reference
+                        .tenant_id
+                        .as_ref()
+                        .is_some_and(|tenant_id| session.tenant_id.as_ref() != Some(tenant_id)))
             {
                 return Err(AiError::PersistenceFailed);
             }

@@ -12,15 +12,16 @@ use crate::AiRunState;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persisted_state::ToolCallState;
 use crate::persistence::{
-    AiApprovalRecord, AiApprovalRecordWhereInput, AiProviderBackgroundSubmissionRecord,
+    AiApprovalRecord, AiApprovalRecordWhereInput, AiNativeApprovalCandidateRecord,
+    AiNativeApprovalCandidateRecordWhereInput, AiProviderBackgroundSubmissionRecord,
     AiProviderBackgroundSubmissionRecordWhereInput, AiRunAttemptOutcomeRecord, AiRunAttemptRecord,
     AiRunAttemptRecordWhereInput, AiRunRecord, AiRunStepRecord, AiRunStepRecordWhereInput,
     AiSubscriptionWaitAdoptionRecord, AiSubscriptionWaitAdoptionRecordWhereInput,
     AiSubscriptionWaiterRecord, AiSubscriptionWaiterRecordWhereInput, AiToolCallRecord,
     AiToolCallRecordWhereInput, CreateAiRunAttemptOutcomeRecordInput, UpdateAiApprovalRecordInput,
-    UpdateAiProviderBackgroundSubmissionRecordInput, UpdateAiRunStepRecordInput,
-    UpdateAiSubscriptionWaitAdoptionRecordInput, UpdateAiSubscriptionWaiterRecordInput,
-    UpdateAiToolCallRecordInput,
+    UpdateAiNativeApprovalCandidateRecordInput, UpdateAiProviderBackgroundSubmissionRecordInput,
+    UpdateAiRunStepRecordInput, UpdateAiSubscriptionWaitAdoptionRecordInput,
+    UpdateAiSubscriptionWaiterRecordInput, UpdateAiToolCallRecordInput,
 };
 
 pub(super) struct MissingLinkedRow {
@@ -29,7 +30,8 @@ pub(super) struct MissingLinkedRow {
     pub(super) reason_code: &'static str,
 }
 
-const OPEN_TOOL_STATES: [ToolCallState; 4] = [
+const OPEN_TOOL_STATES: [ToolCallState; 5] = [
+    ToolCallState::ApprovalPrepared,
     ToolCallState::Executing,
     ToolCallState::SourceRetained,
     ToolCallState::WaitingApproval,
@@ -76,6 +78,112 @@ async fn revoke_approval_if_open(
     Ok(())
 }
 
+async fn abandon_native_approval_candidates_for_cancellation(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    run_id: Uuid,
+    now: i64,
+    missing_rows: &mut Vec<MissingLinkedRow>,
+    handled_call_ids: &mut HashSet<Uuid>,
+) -> Result<(), OrmPublicError> {
+    let candidates = tx
+        .query::<AiNativeApprovalCandidateRecord>()
+        .filter(AiNativeApprovalCandidateRecordWhereInput {
+            run_id: Some(UuidFilter {
+                eq: Some(run_id),
+                ..Default::default()
+            }),
+            state: Some(StringFilter {
+                eq: Some("prepared".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .internal_limit(2)
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    if candidates.len() > 1 {
+        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+    }
+    for candidate in candidates {
+        if candidate.final_approval_id.is_some() {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+        }
+        handled_call_ids.insert(candidate.id);
+        if let Some(call) =
+            crate::orm_support::heap_future(|| tx.find_by_id::<AiToolCallRecord>(&candidate.id))
+                .await
+                .map_err(OrmPublicError::from)?
+        {
+            if call.run_id != run_id
+                || call.lease_generation != candidate.lease_generation
+                || call.state != "approval_prepared"
+                || call.approval_id.is_some()
+            {
+                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+            }
+            crate::orm_runs::close_tool_call_record(
+                tx,
+                &call,
+                "cancelled",
+                "native_approval_abandoned",
+                now,
+            )
+            .await?;
+        } else {
+            missing_rows.push(MissingLinkedRow {
+                resource_kind: "ai_tool_call",
+                resource_reference: candidate.id,
+                reason_code: "owner_cancelled_tool_call_missing",
+            });
+        }
+        if let Some(step) =
+            crate::orm_support::heap_future(|| tx.find_by_id::<AiRunStepRecord>(&candidate.id))
+                .await
+                .map_err(OrmPublicError::from)?
+        {
+            if step.run_id != run_id
+                || step.lease_generation != candidate.lease_generation
+                || step.state != "approval_prepared"
+            {
+                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+            }
+            crate::orm_runs::close_run_step_record(
+                tx,
+                &step,
+                "cancelled",
+                Some(now),
+                Some("native_approval_abandoned"),
+            )
+            .await?;
+        } else {
+            missing_rows.push(MissingLinkedRow {
+                resource_kind: "ai_run_step",
+                resource_reference: candidate.id,
+                reason_code: "owner_cancelled_run_step_missing",
+            });
+        }
+        if !matches!(
+            crate::orm_support::heap_future(|| tx
+                .compare_and_swap::<AiNativeApprovalCandidateRecord>(
+                    &candidate.id,
+                    candidate.row_version,
+                    AiNativeApprovalCandidateRecordWhereInput::default(),
+                    UpdateAiNativeApprovalCandidateRecordInput {
+                        state: Some("abandoned".to_owned()),
+                        ..Default::default()
+                    },
+                ))
+            .await
+            .map_err(OrmPublicError::from)?,
+            ConditionalUpdateOutcome::Updated(_)
+        ) {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn cancel_active_tool_calls(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     run: &AiRunRecord,
@@ -84,8 +192,15 @@ pub(super) async fn cancel_active_tool_calls(
     now: i64,
     missing_rows: &mut Vec<MissingLinkedRow>,
 ) -> Result<(), OrmPublicError> {
-    crate::orm_runs::abandon_native_approval_candidates(tx, run.id, AiRunState::Cancelled, now)
-        .await?;
+    let mut handled_call_ids = HashSet::new();
+    abandon_native_approval_candidates_for_cancellation(
+        tx,
+        run.id,
+        now,
+        missing_rows,
+        &mut handled_call_ids,
+    )
+    .await?;
     let calls = tx
         .query::<AiToolCallRecord>()
         .filter(AiToolCallRecordWhereInput {
@@ -106,7 +221,7 @@ pub(super) async fn cancel_active_tool_calls(
     if calls.len() > maximum {
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
-    let mut handled_call_ids = HashSet::with_capacity(calls.len());
+    handled_call_ids.reserve(calls.len());
     for call in calls {
         handled_call_ids.insert(call.id);
         if let Some(approval_id) = call.approval_id {
@@ -204,7 +319,8 @@ pub(super) async fn cancel_active_tool_calls(
             || step.finished_at.is_some()
             || !matches!(
                 step.state.as_str(),
-                "running"
+                "approval_prepared"
+                    | "running"
                     | "executing"
                     | "source_retained"
                     | "waiting_approval"

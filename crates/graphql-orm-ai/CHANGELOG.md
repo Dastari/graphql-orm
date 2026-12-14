@@ -12,9 +12,12 @@ supersedes: []
 
 ## Unreleased - 0.412.0
 
-No schema, GraphQL or Rust API change. The
+No schema, GraphQL or Rust API change. Deleted sessions with stuck tool rows
+from earlier versions are now repaired automatically by session retention on
+SQLite and PostgreSQL; the
 [migration guide](MIGRATION.md#04111-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
-includes an idempotent repair for sessions already stuck from earlier versions.
+includes an optional idempotent repair for pre-existing stuck rows on active or
+archived sessions and on SQL Server.
 
 - **Fixed (#1529): closed runs no longer leave tool calls open, unblocking
   deleted-session purge after crashes and invalid approval waits.** Lease
@@ -30,26 +33,34 @@ includes an idempotent repair for sessions already stuck from earlier versions.
   run whose step row is missing and stamps its progress so healthy runs behind
   it are not starved; restore closure and active worker completion still close
   the run and call while auditing the skipped step (`ai.runtime_recovery.restore_tool_step_missing`,
-  `ai.run.finish.tool_step_missing`). Session retention now accepts
-  `recovery_required` and `cancelled` calls with retained output or terminal
-  approvals, skips proven-absent steps, approvals, or checkpoints when purging a
-  deleting session, and handles proven-absent or reappearing steps during active
-  raw-payload retention.
+  `ai.run.finish.tool_step_missing`; other damaged-run cases that still stop a
+  restore are listed in the migration and recovery guides). Session retention
+  now accepts `recovery_required` and `cancelled` calls with retained output or
+  terminal approvals, skips proven-absent steps, approvals, or checkpoints when
+  purging a deleting session, and handles proven-absent or reappearing steps
+  during active raw-payload retention.
 - **Fixed (#1530): owner run cancellation closes a run and every readable
   linked row even when a linked row is missing or hidden.**
   `OrmAiRunCancellationService::request_cancellation` no longer fails when an
-  approval, step, tool call, latest checkpoint, or attempt row cannot be read
-  (budget reservations are not read by cancellation and remain handled by
-  existing budget settlement). It still closes every linked row it can read
-  (including steps and approvals whose tool call row is missing, and still
-  refuses to cancel a run that already produced assistant output), durably
-  audits each missing row as `ai.run.cancel.linked_row_missing`, and logs a
-  redacted `WARN` after commit. Retry evidence treats a missing or hidden tool
-  call as potentially dispatched. If a hidden row later becomes visible, the
-  closed run still refuses approval decisions, approved-handoff claims, and
-  approval consumption, and session retention closes leftover open calls, steps,
-  and approvals of closed non-completed runs once visible while continuing to
-  refuse while any row remains hidden.
+  approval, step, tool call, prepared native approval candidate, latest
+  checkpoint, or attempt row cannot be read (budget reservations are not read by
+  cancellation and remain handled by existing budget settlement). It still
+  closes every linked row it can read (including steps, approvals, and
+  `approval_prepared` calls whose linked row is missing, while still refusing to
+  cancel a run that already produced assistant output), durably audits each
+  missing row as `ai.run.cancel.linked_row_missing`, and logs a redacted `WARN`
+  after commit. When a tool call is missing or when row filtering cannot be
+  excluded for a started run (including when a policy hides both the call and
+  its step, or on SQL Server), cancellation records
+  `error_code = "owner_cancelled_effect_uncertain"` on the run so retry refuses
+  fail-closed without querying the audit table; unstarted queued runs remain
+  retryable and visible `application_tool` steps without a call also keep retry
+  refused. If a hidden row later becomes visible, the closed run still refuses
+  approval decisions, approved-handoff claims, and approval consumption, and
+  session retention closes leftover open calls, steps, prepared native approval
+  candidates, and approvals of closed non-completed runs once visible while
+  continuing to refuse without mutating rows while any linked row remains
+  hidden.
 - **Fixed (#1531): waits of a deleting session close even when
   `run.principal_reference` cannot be decoded.** Approval-wait reconciliation,
   expired OpenAI background closure, subscription-wait closure, and terminal

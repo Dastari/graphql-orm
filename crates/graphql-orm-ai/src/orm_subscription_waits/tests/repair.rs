@@ -847,4 +847,56 @@ async fn database_parity_subscription_wait_unreadable_principal_closes_only_when
             "{damage}: deleting session with unreadable principal_reference must purge"
         );
     }
+
+    // Direct `open_claim` path (Finding 7, fault 7): claim while active, then
+    // mark the session deleting and corrupt `waiter.principal_reference` before
+    // `process_claim` runs. `open_claim` must close the wait rather than failing
+    // with `PersistenceFailed` on decoding the reference first.
+    let fixture = wait_fixture().await;
+    let claimed_wait = fixture.register().await;
+    let claimed_id = claimed_wait.waiter_id().0;
+    let claim = fixture
+        .service
+        .claim_next("open-claim-deleting-worker")
+        .await
+        .expect("claim while active should succeed")
+        .expect("waiter should be claimed");
+    assert_eq!(claim.waiter_id.0, claimed_id);
+    let claimed_graph = Graph::load(&fixture, claimed_id).await;
+    let claimed_session_id = claimed_graph.waiter.session_id;
+    AiSessionRecord::update_by_id(
+        &fixture.database,
+        &claimed_session_id,
+        UpdateAiSessionRecordInput {
+            state: Some("deleting".to_owned()),
+            deleted_at: Some(Some(TEST_NOW - 120)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    AiSubscriptionWaiterRecord::update_by_id(
+        &fixture.database,
+        &claimed_id,
+        UpdateAiSubscriptionWaiterRecordInput {
+            principal_reference: Some(serde_json::json!({"corrupted": true})),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    fixture
+        .service
+        .process_claim(claim)
+        .await
+        .expect("open_claim on deleting session with unreadable waiter principal_reference must close the wait");
+    let after_open_claim = Graph::load(&fixture, claimed_id).await;
+    assert_eq!(after_open_claim.waiter.state, "failed");
+    assert_eq!(after_open_claim.call.as_ref().unwrap().state, "failed");
+    assert_eq!(after_open_claim.run.as_ref().unwrap().state, "failed");
+    #[cfg(not(feature = "_mssql"))]
+    assert!(
+        delete_and_purge(&fixture, claimed_session_id, async |_| {}).await,
+        "deleting session closed via open_claim must purge"
+    );
 }

@@ -273,6 +273,7 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
         let session_id = input.session_id;
         let run_id = input.run_id;
         let client_request_id = input.client_request_id;
+        let filtering_excluded = crate::orm_runs::recovery_filtering_excluded(&self.database).await;
         let prepared = PreparedCancellation {
             session_id,
             run_id,
@@ -290,6 +291,7 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
             final_inbox_payload,
             now_unix,
             maximum_active_tool_calls,
+            filtering_excluded,
         };
         let (view, missing_rows) =
             retry_transaction(crate::orm_runs::DEFAULT_TRANSACTION_RETRIES, || {

@@ -339,6 +339,212 @@ impl PurgeFixture {
         )
     }
 
+    pub(super) fn disposition_service(
+        &self,
+        database: Database<AiOrmBackend>,
+    ) -> crate::OrmAiRunDispositionService {
+        crate::OrmAiRunDispositionService::new(
+            database,
+            Arc::new(AllowAccess),
+            Arc::new(Protection(self.scope.clone())),
+            Arc::new(crate::DatabaseManagedContentProtector),
+            Arc::new(Resolver {
+                principal: self.principal.clone(),
+                clock: self.clock.clone(),
+            }),
+            self.clock.clone(),
+            crate::AiRunDispositionLimits::default(),
+        )
+    }
+
+    pub(super) async fn ensure_user_message(&self, session_id: Uuid, run_id: Uuid) -> Uuid {
+        let run = AiRunRecord::find_by_id(&self.database, &run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        if AiMessageRecord::find_by_id(&self.database, &run.input_message_id)
+            .await
+            .unwrap()
+            .is_none()
+        {
+            AiMessageRecord::insert(
+                &self.database,
+                CreateAiMessageRecordInput {
+                    id: run.input_message_id,
+                    session_id,
+                    sequence: 1,
+                    message_role: "user".to_owned(),
+                    author_principal_kind: Some("user".to_owned()),
+                    author_subject: Some(self.principal.subject().to_owned()),
+                    client_message_id: Some(Uuid::new_v4()),
+                    content_hash: Some("1".repeat(64)),
+                    run_id: Some(run_id),
+                    provider_kind: None,
+                    provider_model: None,
+                    protected_preview: None,
+                    block_count: 1,
+                    completion_state: "complete".to_owned(),
+                    finalized_at: Some(self.clock.now().unix_timestamp()),
+                    content_purged_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        run.input_message_id
+    }
+
+    pub(super) async fn stage_prepared_native_approval(&self) -> (AiRunLease, AiToolCallId, Uuid) {
+        let session_id = AiSessionId::new();
+        let run_id = AiRunId::new();
+        let message_id = Uuid::new_v4();
+        AiSessionRecord::insert(
+            &self.database,
+            CreateAiSessionRecordInput {
+                execution_selection: None,
+                id: session_id.0,
+                owner_principal_kind: "user".to_owned(),
+                owner_subject: self.principal.subject().to_owned(),
+                tenant_id: self.scope.tenant_id.clone(),
+                scope_kind: self.scope.kind.clone(),
+                scope_id: self.scope.id.clone(),
+                title: "Purge native approval title".to_owned(),
+                title_revision: 0,
+                title_source: "default".to_owned(),
+                state: "active".to_owned(),
+                stream_head: 0,
+                message_head: 0,
+                last_activity_at: self.clock.now().unix_timestamp(),
+                archived_at: None,
+                deleted_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        AiRunRecord::insert(
+            &self.database,
+            CreateAiRunRecordInput {
+                recovery_epoch_id: None,
+                execution_selection: None,
+                id: run_id.0,
+                session_id: session_id.0,
+                input_message_id: message_id,
+                principal_reference: serde_json::to_value(self.principal.reference()).unwrap(),
+                state: "queued".to_owned(),
+                attempt_id: None,
+                lease_owner: None,
+                lease_generation: 0,
+                lease_expires_at: None,
+                lease_heartbeat_at: None,
+                retry_count: 0,
+                next_attempt_at: Some(self.clock.now().unix_timestamp()),
+                error_code: None,
+                latest_checkpoint_id: None,
+                cancellation_request_id: None,
+                cancellation_requested_at: None,
+                recovery_examined_at: 0,
+            },
+        )
+        .await
+        .unwrap();
+        let lease = self
+            .run_service
+            .claim_next("purge-native-worker")
+            .await
+            .unwrap()
+            .unwrap();
+        let lease = self.run_service.start(&lease).await.unwrap();
+        let budget = AiBudgetReservationRecord::insert(
+            &self.database,
+            CreateAiBudgetReservationRecordInput {
+                budget_counter_ids: serde_json::json!([]),
+                scope_kind: self.scope.kind.clone(),
+                scope_id: self.scope.id.clone(),
+                tenant_id: self.scope.tenant_id.clone(),
+                principal_kind: "user".to_owned(),
+                principal_subject: self.principal.subject().to_owned(),
+                session_id: lease.session_id().0,
+                run_id: lease.run_id().0,
+                attempt_id: lease.attempt_id(),
+                lease_generation: lease.lease_generation(),
+                provider_kind: "local_harness".to_owned(),
+                provider_model: "purge-test".to_owned(),
+                reasoning_effort: "unspecified".to_owned(),
+                pricing_policy_version: "purge-pricing-v1".to_owned(),
+                reserved_input_tokens: 1,
+                reserved_output_tokens: 1,
+                reserved_tool_units: 1,
+                reserved_image_units: 0,
+                reserved_cost_microunits: 1,
+                reserved_runs: 1,
+                actual_input_tokens: Some(1),
+                actual_cached_input_tokens: Some(0),
+                actual_output_tokens: Some(1),
+                actual_tool_units: Some(1),
+                actual_image_units: Some(0),
+                actual_cost_microunits: Some(1),
+                actual_runs: Some(1),
+                idempotency_key: format!("purge-native-turn-{}", lease.run_id().0),
+                state: "uncertain".to_owned(),
+                expires_at: (self.clock.now() + Duration::hours(1)).unix_timestamp(),
+                reconciled_at: None,
+                settlement_examined_at: 0,
+            },
+        )
+        .await
+        .unwrap();
+        let call_id = Uuid::new_v4();
+        let prepared = self
+            .run_service
+            .prepare_native_approval(
+                &lease,
+                PreparedToolCallStart {
+                    execution_provenance: None,
+                    native_preflight_refusal: None,
+                    id: call_id,
+                    provider_call_key: format!("purge-native-key-{call_id}"),
+                    provider_call_id: format!("call-{call_id}"),
+                    provider_kind: "local_harness".to_owned(),
+                    provider_model: "purge-test".to_owned(),
+                    provider_response_id: Some(format!("resp-{call_id}")),
+                    budget_reservation_id: budget.id,
+                    provider_turn_index: 0,
+                    tool_call_index: 0,
+                    tool_id: "application.change".to_owned(),
+                    tool_fingerprint: self.tool_fingerprint.clone(),
+                    provider_tool_id: None,
+                    provider_tool_fingerprint: None,
+                    protected_arguments: serde_json::json!({"ciphertext": "native-args"}),
+                    argument_hash: "argument-hash-v1".to_owned(),
+                    risk: "high_impact".to_owned(),
+                    idempotency_key: None,
+                    correlation_id: "purge-native-correlation".to_owned(),
+                    causation_id: "purge-native-causation".to_owned(),
+                    delegation_reference: None,
+                    started_event: None,
+                    expected_owner_principal_kind: "user".to_owned(),
+                    expected_owner_subject: self.principal.subject().to_owned(),
+                    expected_scope_kind: self.scope.kind.clone(),
+                    expected_scope_id: self.scope.id.clone(),
+                    expected_tenant_id: self.scope.tenant_id.clone(),
+                },
+                crate::orm_native_approvals::PreparedNativeApprovalCandidate {
+                    binding_hash: "a".repeat(64),
+                    preview_hash: "c".repeat(64),
+                    protected_preparation: serde_json::json!({"ciphertext": "native-prep"}),
+                    prepared_event: crate::orm_runs::PreparedToolLifecycleEvent {
+                        event_id: Uuid::new_v4(),
+                        inbox_event_id: Uuid::new_v4(),
+                        protected_event: serde_json::json!({"ciphertext": "prep-event"}),
+                        protected_inbox_event: serde_json::json!({"ciphertext": "prep-inbox"}),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        (prepared.lease().clone(), AiToolCallId(call_id), budget.id)
+    }
+
     pub(super) fn approval_binding(
         &self,
         lease: &AiRunLease,

@@ -27,23 +27,32 @@ retention. If a row policy or PostgreSQL row-level security may hide the step
 row, lease recovery skips the run and moves it behind healthy ones instead of
 closing the call without its step; restore closure (`reconcile_restore`) and
 active worker completion (`OrmAiRunService::finish`) still close the run and
-its open tool calls while auditing the skipped step so one damaged run cannot
-block restore or active completion.
+its open tool calls while auditing the skipped step. Other damaged runs still
+stop `reconcile_restore` as a whole: a missing step or call on a prepared native
+approval (`approval_prepared`), an unreadable `principal_reference` on an active
+or archived session, a session whose owner or tenant disagrees with a run, or a
+missing session row.
 
 **Owner cancellation with missing linked rows (#1530).**
 `OrmAiRunCancellationService::request_cancellation` now closes the run and every
-linked row it can read even when an approval, step, tool call, latest
-checkpoint, or attempt row is missing or hidden (budget reservations are not
-read by cancellation and are settled by existing budget settlement). Each
-missing row is recorded durably as an `ai.run.cancel.linked_row_missing` audit
-event (with outcome `skipped` and a static reason code) and logged at `WARN`
-after commit without content or principal data. Retry evidence treats a missing
-or hidden tool call as potentially dispatched so a cancelled run is not retried
-unsafely. If a hidden row later becomes visible, the closed run still refuses
+linked row it can read even when an approval, step, tool call, prepared native
+approval candidate, latest checkpoint, or attempt row is missing or hidden
+(budget reservations are not read by cancellation and are settled by existing
+budget settlement). Each missing row is recorded durably as an
+`ai.run.cancel.linked_row_missing` audit event (with outcome `skipped` and a
+static reason code) and logged at `WARN` after commit without content or
+principal data. When a tool call is missing or when row filtering cannot be
+excluded for a started run (including when a policy hides both the call and its
+step, or on SQL Server), cancellation records `error_code =
+"owner_cancelled_effect_uncertain"` on the run so retry refuses fail-closed
+without scanning the audit table; unstarted queued runs remain retryable, and
+missing tool calls with a visible `application_tool` step also keep retry
+refused. If a hidden row later becomes visible, the closed run still refuses
 any decision, handoff claim, or approval consumption; session retention closes
-leftover open calls, steps, and approvals of closed non-completed runs once
-visible (and handles proven-missing or reappearing steps during active
-raw-payload retention) while continuing to refuse while a row is still hidden.
+leftover open calls, steps, prepared native approval candidates, and approvals
+of closed non-completed runs once visible (and handles proven-missing or
+reappearing steps during active raw-payload retention) while continuing to
+refuse without mutating rows while any linked row remains hidden.
 
 **Unreadable principal references on deleting sessions (#1531).** Approval-wait
 reconciliation, expired OpenAI background closure, subscription-wait closure,
@@ -60,11 +69,17 @@ with the rest of the page. See
 [Sessions whose owner differs from a run](docs/recovery-and-restore.md#sessions-whose-owner-differs-from-a-run)
 for the detection query and operator settlement steps.
 
-**Optional: sessions already stuck with open or mismatched tool rows on closed runs (#1529, #1530).**
+**Optional: active/archived sessions (or SQL Server) already stuck with open or mismatched tool rows on closed runs (#1529, #1530).**
 Earlier versions could close a run (for example after a worker crash during a
 tool call, `approval_wait_linkage_invalid`, or a row hidden during cancellation)
-while leaving a tool call, step, or approval open or mismatched. This query
-finds them on SQLite, PostgreSQL, and SQL Server:
+while leaving a tool call, step, or approval open or mismatched. **Deleted
+sessions on SQLite and PostgreSQL no longer need this SQL**: 0.412.0 session
+retention closes those leftover rows automatically once all linked rows are
+visible (or proven absent). Only operators who want to settle pre-existing open
+or mismatched tool rows on **active or archived sessions** (so raw-payload
+retention can purge expired payloads) or on **SQL Server** (which has no session
+retention) still need this repair. This query finds affected rows on SQLite,
+PostgreSQL, and SQL Server:
 
 ```sql
 SELECT c.id, c.run_id, r.session_id, c.state, r.state AS run_state, r.error_code
@@ -84,16 +99,13 @@ WHERE r.state IN ('cancelled', 'failed', 'recovery_required')
   );
 ```
 
-If it returns rows and you want retention to purge those deleted sessions
-(while preserving all approvals, provenance, and audit rows), take a full backup
-and run these idempotent statements in one transaction (supported on SQLite,
-PostgreSQL, and SQL Server). Because the original close timestamp was not stored
-on the tool call, the run's `created_at` stands in for it. Note that these
-statements also touch affected active sessions, so their raw tool payloads may
-become eligible for raw-payload retention earlier than the configured period
-intends; to restrict the repair to deleting sessions only, add
-`AND r.session_id IN (SELECT id FROM graphql_orm_ai_sessions WHERE state = 'deleting')`
-to each subquery:
+If it returns rows on active or archived sessions (or on SQL Server) and you
+want to settle them while preserving all approvals, provenance, and audit rows,
+take a full backup and run these idempotent statements in one transaction
+(supported on SQLite, PostgreSQL, and SQL Server). Because the original close
+timestamp was not stored on the tool call, the run's `created_at` stands in for
+it, so raw tool payloads on affected active sessions may become eligible for
+raw-payload retention earlier than the configured period intends:
 
 ```sql
 UPDATE graphql_orm_ai_run_steps
@@ -173,8 +185,8 @@ SET state = 'recovery_required',
 WHERE state IN ('executing', 'source_retained', 'waiting_approval', 'waiting_subscription')
   AND completed_at IS NULL
   AND run_id IN (
-    SELECT id FROM graphql_orm_ai_runs
-    WHERE state IN ('cancelled', 'failed', 'recovery_required')
+    SELECT r.id FROM graphql_orm_ai_runs r
+    WHERE r.state IN ('cancelled', 'failed', 'recovery_required')
   );
 
 UPDATE graphql_orm_ai_approvals

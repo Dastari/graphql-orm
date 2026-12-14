@@ -74,17 +74,21 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
 
 - **No action** (AI 0.412.0, #1529, #1530, #1531, #1532). Non-completed run
   closures now close still-open tool calls and steps as `recovery_required`
-  (with restore closure and active worker completion auditing any missing step
-  instead of failing) so deleted sessions purge after worker crashes or invalid
-  approval waits. Owner run cancellation closes the run and every readable
-  linked row even when a linked row is missing or hidden, audits each missing
-  row, keeps retry evidence conservative, and lets retention close leftover rows
-  once visible. Waits of deleting sessions close even when `principal_reference`
-  cannot be decoded (active and archived sessions stay open). Owner-mismatched
-  sessions keep refusing automatically while logging `session_id`; the recovery
-  guide documents how to find and settle drifted session rows, and the migration
-  guide has an idempotent repair for sessions already stuck from earlier
-  versions.
+  (with restore closure and active worker completion auditing a missing step on
+  an open call instead of failing) so deleted sessions purge after worker
+  crashes or invalid approval waits. Owner run cancellation closes the run and
+  every readable linked row even when an approval, step, tool call, prepared
+  native approval candidate, checkpoint, or attempt row is missing or hidden,
+  audits each missing row, marks `owner_cancelled_effect_uncertain` on the run
+  when a call is missing or filtering cannot be excluded for a started run so
+  retries refuse fail-closed without scanning the audit table, and lets
+  retention close leftover rows once visible. Waits of deleting sessions close
+  even when `principal_reference` cannot be decoded (active and archived
+  sessions stay open). Owner-mismatched sessions keep refusing automatically
+  while logging `session_id`; the recovery guide documents how to find
+  owner/tenant mismatches and settle drifted session owners, and the migration
+  guide has an optional idempotent repair for pre-existing stuck rows on active
+  or archived sessions and SQL Server.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04111-to-04120-deleted-session-purge-and-run-closure-1529-1530-1531-1532)
 - **Action needed** (ORM/macros 0.331.0, #1522) on SQLite: a read of `NULL` in a
   non-`Option` field fails with an error naming the column instead of returning a

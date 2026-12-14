@@ -3,7 +3,7 @@ title: "Recovery, Retention, Backup, and Restore"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -72,8 +72,9 @@ contradict each other are a defect everywhere.
 | Approval-wait reconciliation | Run closes as `recovery_required` | Wait is skipped |
 | Provider-session cleanup | Parked session is deleted at the provider | Parked session is kept until its wait or binding expires; cleanup goes on with the ones behind it |
 | Background reconciliation | Submission is postponed | Submission is refused; see [OpenAI background runs](openai-background.md) |
-| Restore closure (`reconcile_restore`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.runtime_recovery.restore_tool_step_missing`) | Same: restore closes the run and call and audits the skipped step so one damaged run cannot block reopening the runtime |
+| Restore closure (`reconcile_restore`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.runtime_recovery.restore_tool_step_missing`) | Same for a missing step on an open tool call; other damaged runs still fail `reconcile_restore` as a whole (missing step or call on a prepared native approval, unreadable `principal_reference` on an active/archived session, session/run owner or tenant disagreement, or a missing session row) |
 | Active worker completion (`finish`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.finish.tool_step_missing`) | Same: the active lease holder closes the run and call and audits the skipped step |
+| Session retention (`prune_session_content`) | Skips proven-absent steps, approvals, or checkpoints of closed non-completed runs; closes leftover open calls, steps, prepared native approval candidates, and orphaned unconsumed approvals of closed runs so deleting-session and raw-payload retention can finish | Blocks the session without mutating open rows or failing (`sessions_failed` stays 0); with a row policy or active row security, a session whose row is really gone waits forever without counting as failed |
 
 `claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
 claimed nothing and a candidate failed this way. Work continues with the next
@@ -99,7 +100,7 @@ expired approval does not close the run either. What is left depends on the row:
 
 | Missing row | Way out |
 |---|---|
-| Approval, step, tool call, latest checkpoint, or attempt | The owner cancels the run (`OrmAiRunCancellationService::request_cancellation`). Cancellation closes the run and every linked row it can read, and records each missing row as an `ai.run.cancel.linked_row_missing` audit event (budget reservations are not read by cancellation and are settled by existing budget settlement). If a hidden row later becomes visible, the cancelled run still refuses approval decisions, approved-handoff claims, and approval consumption, and session retention closes leftover open rows of closed non-completed runs once visible. |
+| Approval, step, tool call, prepared native approval candidate, latest checkpoint, or attempt | The owner cancels the run (`OrmAiRunCancellationService::request_cancellation`). Cancellation closes the run and every linked row it can read, records each missing row as an `ai.run.cancel.linked_row_missing` audit event (budget reservations are not read by cancellation and are settled by existing budget settlement), and marks `error_code = "owner_cancelled_effect_uncertain"` on the run when a tool call is missing or when row filtering cannot be excluded for a started run. If a hidden row later becomes visible, the cancelled run still refuses approval decisions, approved-handoff claims, and approval consumption, and session retention closes leftover open rows of closed non-completed runs once visible. |
 | Run or session | None: there is nothing that could be cancelled |
 
 On SQLite and PostgreSQL, one pass by a worker that reads every row, without a
@@ -232,9 +233,13 @@ To settle an affected session after taking a full backup:
    principals, there is no documented SQL settlement step: do not overwrite
    ownership in place; review the audit trail and affected records before
    deciding how to settle the session.
-2. When only the session row drifted from the single verified owner recorded on
-   its runs, approvals, and inbox events, restore the session owner with this
-   idempotent statement (supported on SQLite and PostgreSQL):
+2. When only the session row's owner (`owner_principal_kind` or
+   `owner_subject`) drifted from the single verified owner recorded on its
+   runs, approvals, and inbox events — and its `tenant_id` already agrees —
+   restore the session owner with this idempotent statement (supported on
+   SQLite and PostgreSQL). This statement **cannot repair a drifted session
+   `tenant_id`** because tenant scope also governs `scope_key` and scope-bound
+   policy rows; investigate tenant mismatches without overwriting them in place:
 
 ```sql
 UPDATE graphql_orm_ai_sessions

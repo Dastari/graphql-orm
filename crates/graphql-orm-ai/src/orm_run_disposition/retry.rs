@@ -23,6 +23,7 @@ pub(super) struct RetryRunInsert<'a> {
     pub(super) input_message_id: Uuid,
     pub(super) principal_reference: serde_json::Value,
     pub(super) now_unix: i64,
+    pub(super) filtering_excluded: bool,
 }
 
 pub(super) async fn admit_and_insert_retry_run(
@@ -38,6 +39,7 @@ pub(super) async fn admit_and_insert_retry_run(
         input_message_id,
         principal_reference,
         now_unix,
+        filtering_excluded,
     } = insert;
 
     // Re-decide admission from committed rows inside the
@@ -46,8 +48,12 @@ pub(super) async fn admit_and_insert_retry_run(
         terminal,
         produced_assistant_output: run_produced_assistant_output(tx, session_id, run_id).await?,
         provider_dispatch_possible: run_provider_dispatch_possible(tx, run_id).await?,
-        consequential_tool_dispatch_possible: run_consequential_tool_dispatch_possible(tx, run_id)
-            .await?,
+        consequential_tool_dispatch_possible: run_consequential_tool_dispatch_possible(
+            tx,
+            run,
+            filtering_excluded,
+        )
+        .await?,
     };
     let admission = classify_run_retry(evidence, run.error_code.as_deref());
     if admission != AiRunRetryAdmission::Allowed {
