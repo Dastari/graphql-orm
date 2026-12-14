@@ -13,10 +13,10 @@ use crate::{
 };
 
 /// SQL Server gives no proof that a row is not hidden.
-const FILTERING_CAN_BE_EXCLUDED: bool = cfg!(not(feature = "_mssql"));
+pub(super) const FILTERING_CAN_BE_EXCLUDED: bool = cfg!(not(feature = "_mssql"));
 
 impl PurgeFixture {
-    async fn set_state(&self, table: &str, id: Uuid, columns: &str) {
+    pub(super) async fn set_state(&self, table: &str, id: Uuid, columns: &str) {
         crate::seeded_rows::execute(
             &self.database,
             &format!("UPDATE {table} SET {columns} WHERE id = '{id}'"),
@@ -24,14 +24,14 @@ impl PurgeFixture {
         .await;
     }
 
-    async fn run_record(&self, id: AiRunId) -> AiRunRecord {
+    pub(super) async fn run_record(&self, id: AiRunId) -> AiRunRecord {
         AiRunRecord::find_by_id(&self.database, &id.0)
             .await
             .unwrap()
             .unwrap()
     }
 
-    async fn retry_is_allowed(
+    pub(super) async fn retry_is_allowed(
         &self,
         database: graphql_orm::db::Database<crate::AiOrmBackend>,
         lease: &AiRunLease,
@@ -194,7 +194,7 @@ async fn database_parity_an_unused_approval_allows_a_retry_only_if_no_row_can_be
 }
 
 impl PurgeFixture {
-    async fn queued_retry(&self, lease: &AiRunLease) -> Uuid {
+    pub(super) async fn queued_retry(&self, lease: &AiRunLease) -> Uuid {
         AiRunRecord::query(self.database.pool())
             .fetch_all()
             .await

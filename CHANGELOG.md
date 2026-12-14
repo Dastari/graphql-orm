@@ -29,6 +29,29 @@ for historical context.
   PostgreSQL and SQL Server are unchanged.
   [Migration](MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
 
+## Unreleased - 0.333.3
+
+- **No action (#771):** Test-harness consolidation only: groups 7 SQL Server
+  owned-lane integration test binaries of `graphql-orm` into two themed
+  harnesses (`read_predicate_closure_contracts` and
+  `portable_quoting_and_row_scopes`) with identical test coverage across the
+  owned SQL Server, PostgreSQL, and default SQLite lanes and no API, macro,
+  SDL, or runtime behavior changes.
+
+  [Migration](MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771)
+
+## Unreleased - 0.333.1
+
+- **No action (#771):** Test-harness consolidation only: groups 18 PostgreSQL
+  owned-lane integration test binaries of `graphql-orm` into four themed
+  harnesses (`postgres_rls_contracts`, `postgres_legacy_write_contracts`,
+  `postgres_legacy_policy_subscriptions`, and
+  `postgres_legacy_schema_relations`) with identical test coverage across the
+  owned PostgreSQL and default SQLite lanes and no API, macro, SDL, or runtime
+  behavior changes.
+
+  [Migration](MIGRATION.md#03331-consolidate-postgresql-owned-lane-integration-test-binaries-771)
+
 ## Unreleased - 0.333.0
 
 - **No action (#1554):** On SQLite, managed search reset (`reset_runtime_search`)

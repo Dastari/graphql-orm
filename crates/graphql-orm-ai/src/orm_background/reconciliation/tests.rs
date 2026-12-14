@@ -211,6 +211,7 @@ impl Queue {
                     .map_err(OrmPublicError::from)?;
                     let run = tx
                         .insert::<AiRunRecord>(CreateAiRunRecordInput {
+                            effect_free_generation: None,
                             recovery_epoch_id: None,
                             execution_selection: None,
                             id: run_id,

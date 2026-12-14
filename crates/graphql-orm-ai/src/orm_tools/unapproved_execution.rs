@@ -216,6 +216,7 @@ impl OrmAiApplicationToolCallService {
             .begin_tool_call(
                 lease,
                 PreparedToolCallStart {
+                    awaits_approval: false,
                     execution_provenance: provenance.clone(),
                     native_preflight_refusal: None,
                     id: id.0,

@@ -194,6 +194,7 @@ impl OrmAiSessionService {
                         .map_err(OrmPublicError::from)?;
                     }
                     tx.insert::<AiRunRecord>(CreateAiRunRecordInput {
+                        effect_free_generation: None,
                         recovery_epoch_id: None,
                         execution_selection: current.execution_selection.clone(),
                         id: run_id,

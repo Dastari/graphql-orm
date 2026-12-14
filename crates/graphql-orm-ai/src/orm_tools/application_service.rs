@@ -135,6 +135,7 @@ impl OrmAiApplicationToolCallService {
             .await?;
         Ok((
             PreparedToolCallStart {
+                awaits_approval: false,
                 id: id.0,
                 provider_call_key: provider_call_key(lease, provider_call.call_id()),
                 provider_call_id: provider_call.call_id().to_owned(),

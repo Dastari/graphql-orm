@@ -3,7 +3,7 @@ title: "Session reliability adoption contract"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-08-21
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -123,7 +123,7 @@ authored for the same durable user message", not a state-machine transition:
 | `RecoveryRequired` | Never. Re-execution is what the guardrail forbids |
 | `Completed` | Never. The message already has its answer |
 | `Cancelled` | Only when the run produced no durable assistant message, no non-read-only tool call may have reached its resolver, and (for started runs) row filtering can be excluded (no row policy, no active PostgreSQL RLS, and never on SQL Server) |
-| `Failed` | Only for an explicitly allowlisted, proven-clean code |
+| `Failed` | Only when the run produced no durable assistant message, started no non-read-only tool call, and has an explicitly allowlisted, proven-clean code. See [Retry of a failed run](recovery-and-restore.md#retry-of-a-failed-run) |
 
 `Cancelled` is deliberately not a class. Cancellation is observed at two
 points with opposite correct answers: after the assistant output was durably
