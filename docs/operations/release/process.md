@@ -297,6 +297,10 @@ publication. In `release.yml` it requires:
   `scripts/run-filtered-cargo-test.sh` wrapper (or `cargo nextest run` without
   weakening `--no-tests`), under positive cargo subcommand and option allowlists,
   so a zero-test match fails closed;
+- every step that runs tests to contain only plain commands, and every script that
+  runs tests to match its digest in `config/test-script-digests.sha256`, as
+  [testing and verification](../../development/testing.md#lanes-shared-by-ci-and-release-validation)
+  describes;
 - every checkout to use `target_ref` of this repository.
 
 Many lanes run in

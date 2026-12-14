@@ -3,7 +3,7 @@ title: "Testing and verification"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-03-11
 supersedes: []
 ---
@@ -122,6 +122,28 @@ When you change a shared lane:
   through `scripts/run-filtered-cargo-test.sh` (or `cargo nextest run` in CI
   without weakening `--no-tests`), so a filter or `--ignored` selection that
   matches zero tests always fails.
+
+These rules apply to every workflow step and script that runs tests, also outside
+the shared lanes:
+
+- A step that mentions a test runner contains only plain commands: one `cargo`,
+  `echo`, `printf`, `unset` or repository script per line, and `for` loops over
+  literal words. Put anything else, such as a pipe or a condition, in another step.
+  A prefix such as `timeout` or `env` is not plain either.
+- A script that runs tests is pinned by its SHA-256 digest in
+  [`config/test-script-digests.sha256`](../../config/test-script-digests.sha256).
+  After each change to one, check that the change skips no test and hides no
+  failure. Then run this command, and commit the new digest with the script:
+
+  ```sh
+  python3 scripts/check-workflow-supply-chain.py --update-digests
+  ```
+
+  When two branches change the same script, their digests conflict. Merge the
+  script first, then run the command again.
+- To let a new script run tests, add it to `PINNED_SCRIPTS` in
+  `scripts/check-workflow-supply-chain.py`. The check refuses a test command or an
+  indirect shell in any other script that a workflow reaches.
 
 `scripts/check-workflow-supply-chain.py` enforces the security rules for shared
 lanes and for every release lane; see the
@@ -399,6 +421,7 @@ the lane.
 
 The existing `sqlserver-security` job executes `scripts/run-owned-database-lanes.sh mssql`,
 including the `mssql_integration` module in `mssql_owned_queries` (MONEY reads and two-parent paginated relation loading),
+and the `derived_scalar_filters` module with `chrono`,
 then the ignored owned TLS and query-notification tests. Both CI and release use
 the same lane script. SQLite/PostgreSQL SQLx fixtures are gated to their supported
 backends. Fixtures that select a backend through mutually exclusive feature

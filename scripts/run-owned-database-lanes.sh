@@ -122,6 +122,11 @@ run_mssql_chrono_temporal() {
     --test mssql_owned_queries temporal_parameters_are_independent_of_session_dateformat -- --ignored --test-threads=1
 }
 
+run_mssql_chrono_derived_scalars() {
+  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql,chrono \
+    --test filter_spatial_and_redaction_contracts derived_scalar_filters:: -- --ignored --test-threads=1
+}
+
 run_postgres() {
   run_runtime_locked_point_read postgres
   run_time_host_fields postgres
@@ -280,6 +285,7 @@ run_mssql() {
   run_runtime_locked_point_read mssql
   run_time_host_fields mssql
   run_mssql_chrono_temporal
+  run_mssql_chrono_derived_scalars
   run_nested_create mssql
   run_bounded_set_delete mssql
   run_keyset_decimals mssql
