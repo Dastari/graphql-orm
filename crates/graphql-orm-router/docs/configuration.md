@@ -523,7 +523,7 @@ parameters, also has a fixed nesting limit. It is refused with 400 `BAD_REQUEST`
 when arrays and objects nest more than 200 levels deep.
 
 The router checks every GraphQL document before validation, over HTTP and the
-WebSocket gateway. These limits need no configuration. Two grow with
+WebSocket gateway. These limits need no configuration. Three grow with
 `maxFields` and one with `maxDepth`, from the default upward, and each stops at
 a maximum:
 
@@ -532,23 +532,30 @@ a maximum:
 | Selection sets around a selection once fragments are expanded | 256 | Follows a `maxDepth` above 256, up to 512 | Every operation and fragment |
 | Growth once fragments and object types are expanded: selections, directives and argument values, with long names and strings counted by length | 80,000 above the size written | 160 for each field of a `maxFields` above 500, up to 200,000 | The selected operation, and all fragments together without object types |
 | Comparisons between overlapping selections | 250,000 above the size written | 500 for each field of a `maxFields` above 500, up to 500,000 | Every operation and fragment |
+| Steps to compare the copies of each field while planning | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 250,000,000 | The selected operation |
 | Text needed to report conflicting selections | 1 MiB | Fixed | Every operation and fragment |
 | Text needed to check variable uses in shared fragments | 8 MiB | Fixed | Every operation |
 | Bytes in one name | 1,024 | Fixed | Every operation and fragment |
 | Introspection lists (`fields`, `interfaces`, `possibleTypes`, `inputFields`) inside each other | 2 | Fixed | The selected operation |
 
 Lowering `maxFields` or `maxDepth` does not lower these limits, and neither does
-raising `maxFields` to 500 or `maxDepth` to 256 raise them. The limits on growth
-and comparisons estimate the work an operation takes; they do not measure it
+raising `maxFields` to 500 or `maxDepth` to 256 raise them. The limits on growth,
+comparisons and copies estimate the work an operation takes; they do not measure it
 exactly.
 
 - **Growth.** A document is never refused for the size it was written with. A
   fragment or field on an interface or union counts once for each object type
   the router expands it to, and repeating one very many times counts for merging
-  the copies as well. An operation is also refused as too large when comparing
-  its copies would take several seconds, which needs very many copies of the same
-  selections. A selection that a constant `@skip(if: true)` or
+  the copies as well. A selection that a constant `@skip(if: true)` or
   `@include(if: false)` drops does not count.
+- **Copies.** A field on an interface or union is copied for each object type,
+  and the copies multiply with each level of nesting. Planning compares each copy
+  with the earlier ones in the same place of the response, so this work grows
+  with the square of their number. Each object type around a copy counts as one
+  step, and each `@skip` or `@include` with a variable as ten, or more if the
+  variable's name is long. The refusal is the same as for growth. With the
+  default limit, the costliest operations found took less than half a second of
+  processor time to prepare.
 - **Comparisons.** Validation compares selections that give the same response
   name in one place, and remembers which fragments it has compared. The limit
   does so as well, so spreading one fragment many times costs little. A
@@ -567,7 +574,7 @@ fragment that spreads itself, directly or through other fragments, is refused
 with 400 `GRAPHQL_VALIDATION_FAILED`. Over the WebSocket gateway the client
 receives an `error` message with the same code, and the connection stays open.
 An operation that only exceeds `maxFields` after normalization receives the same
-code in a `next` message, followed by `complete`.
+`error` message.
 
 A document that fails validation is answered with at most 100 validation errors,
 each with a message of at most 1 KiB and 64 KiB together. They come in the same

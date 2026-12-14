@@ -12,10 +12,11 @@ supersedes: []
 
 ## Unreleased - 0.38.0
 
-- **Action needed for hosts that run the router on their own ntex runtime, and
-  for non-conforming clients (#1496).** Moves the pinned federation engine from
-  `hive-router` 0.2.19 to 0.3.27, which moves the listeners from ntex 3 to
-  ntex 4. Rust signatures, configuration and defaults are unchanged.
+- **Action needed for hosts that run the router on their own ntex runtime, for
+  very large operations, and for non-conforming clients (#1496).** Moves the
+  pinned federation engine from `hive-router` 0.2.19 to 0.3.27, which moves the
+  listeners from ntex 3 to ntex 4. Rust signatures, configuration and existing
+  defaults are unchanged.
   - **Embedding hosts:** a program that awaits `RouterConfig::prepare` or
     `PreparedRouter::run*` on its own ntex runtime must move its `ntex`
     dependency to 4. Otherwise the program fails to compile, or gets a
@@ -26,8 +27,9 @@ supersedes: []
     sets the earlier value for each one: literals in a client's operation are
     not turned into subgraph variables, unknown input fields and large integers
     are left to the subgraph, the listeners keep their buffer watermarks, long
-    `GET` targets, worker placement and lack of a response write timeout, and a
-    client that disconnects still cancels its subgraph requests.
+    `GET` targets, worker placement, time to send a request head and lack of a
+    response write timeout, and a client that disconnects still cancels its
+    subgraph requests.
   - **Security:** ntex 4 reads any UTF-8 header value as text. The router checks
     for visible ASCII itself, so a bearer token, internal secret or connection
     token outside that range is still refused before it reaches an
@@ -37,9 +39,10 @@ supersedes: []
   - **Stricter requests:** a missing, empty or repeated `Host`, an unencoded
     non-ASCII request target, and unsupported transfer codings are refused. An
     `Accept` header that rules out every response type gets `406`
-    `NOT_ACCEPTABLE`. A missing required input field, a `@oneOf` input with the
-    wrong number of fields, and a nested scalar of the wrong type are refused by
-    the router instead of the subgraph.
+    `NOT_ACCEPTABLE`. A request target over the limit gets `414`, not `431`. A
+    missing required input field, a `@oneOf` input with the wrong number of
+    fields, and a nested scalar of the wrong type are refused by the router
+    instead of the subgraph.
   - **Subgraph requests:** an operation that asks only for `__typename` is
     answered without calling a subgraph, and one whose fields are all skipped
     returns empty data instead of an error. Every subgraph request carries
@@ -57,10 +60,12 @@ supersedes: []
     workspace records both as accepted, with a review date.
   - **Operation limits:** selecting `__typename` at the top of a query or
     mutation no longer counts towards `maxFields`, because no subgraph answers
-    it. An operation with very many copies of the same selections on
-    interfaces or unions is refused with `OPERATION_LIMIT_EXCEEDED` when
-    planning them would take too long. This mostly concerns deployments that
-    raised `maxFields`.
+    it. A new limit on planning cost refuses an operation with very many copies
+    of the same selections on interfaces or unions with
+    `OPERATION_LIMIT_EXCEEDED`, before authorization and planning. It is 50
+    million steps by default and follows a `maxFields` above 500, by 100,000 for
+    each field, up to 250 million. It applies to default settings too, so test
+    your largest operations.
   - **Cached operations:** the estimate behind the 512 MiB budget includes what
     Hive 0.3 prepares for each subgraph request.
   - **Composition:** the composed graph now names the subgraphs of each union,

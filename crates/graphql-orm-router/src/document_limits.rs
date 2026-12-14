@@ -54,7 +54,7 @@ const COMPARISONS: RangeInclusive<u64> = 250_000..=500_000;
 const COMPARISONS_PER_FIELD: u64 = 500;
 
 /// Most steps that comparing the copies of fields takes, and how far a raised
-/// `max_fields` can raise it. A million steps take about two milliseconds.
+/// `max_fields` can raise it. A million steps take up to four milliseconds.
 const COPY_STEPS: RangeInclusive<u64> = 50_000_000..=250_000_000;
 
 /// Steps allowed for each field of `max_fields`.

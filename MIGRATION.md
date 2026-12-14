@@ -27,9 +27,12 @@ database or AI schema module changes.
 
 Every router deployment should also check its HTTP clients, proxies, alerts and
 subgraph timeouts: the router refuses some malformed requests and invalid input
-that it accepted before, and some error codes and paths changed. The
+that it accepted before, and some error codes and paths changed. Test your
+largest operations as well: a new limit on planning cost can refuse operations
+that nest selections on interfaces or unions several levels deep. The
 [router migration guide](crates/graphql-orm-router/MIGRATION.md#0374-to-0380-hive-router-0327-and-ntex-4-1496)
 lists each change.
+
 ## 0.331.0: page every stored form and reject SQLite NULLs in required columns (#1522, #1525, #1546)
 
 **Action needed** on SQLite if a live table holds `NULL` in a column that an entity

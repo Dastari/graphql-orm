@@ -13,8 +13,9 @@ supersedes: []
 ## 0.37.4 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
 
 **Action needed** if your program awaits `RouterConfig::prepare` or
-`PreparedRouter::run*` on its own ntex runtime, or if you run clients, proxies or
-alerts described below; otherwise **No action**. Refresh the consumer lockfile
+`PreparedRouter::run*` on its own ntex runtime, if your clients send very large
+operations on interfaces or unions, or if you run clients, proxies or alerts
+described below; otherwise **No action**. Refresh the consumer lockfile
 with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
 
 1. **Move your own `ntex` dependency to 4.** A prepared router runs on the ntex
@@ -34,7 +35,7 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    - a WebSocket upgrade that is not a `GET` with version 13 and both
      `Upgrade: websocket` and `Connection: upgrade`
 
-   Repeated header fields now each count towards the limit of 96 headers (`431`).
+   A request target over the limit now gets `414`; it was `431`. Repeated header fields now each count towards the limit of 96 headers (`431`).
 
    Two kinds of request that were refused before are now accepted. Valid trailers
    after a chunked body are read and dropped: they never become headers, so an
@@ -73,10 +74,24 @@ with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
    This workspace records both as accepted, with a review date, because neither
    Hive nor the router uses the reconnect helper that needs them. A consumer that
    audits its own lockfile needs its own decision.
-8. **Run large operations against 0.38.0 if you raised `requestLimits.maxFields`.**
-   An operation that repeats the same selections very many times on wide
-   interfaces or unions can now be refused with `OPERATION_LIMIT_EXCEEDED`,
-   because Hive 0.3 takes much longer to plan it. No setting raises this limit.
+8. **Run your largest operations against 0.38.0, also with default limits.**
+   The router has a new limit on planning cost. Hive 0.3 compares the copies of
+   each field, so an operation that nests selections on interfaces or unions
+   several levels deep takes much longer to plan than its size suggests. An
+   operation beyond the limit is refused with 400 `OPERATION_LIMIT_EXCEEDED` and
+   the message "GraphQL operation exceeds the size limit for expanded
+   fragments".
+   - **What counts:** the number of copies of the same field, squared, times the
+     object types and the variable `@skip` and `@include` conditions around them.
+     A condition counts about ten times as much as an object type.
+   - **Default:** 50 million steps, for a `requestLimits.maxFields` up to 500.
+   - **To raise it:** raise `maxFields`. Each field above 500 allows 100,000
+     steps more, up to 250 million at 2,500. The limit has no setting of its
+     own, and a lower `maxFields` does not lower it.
+   - **To stay below it:** nest fewer levels on interfaces, name the object types
+     you need, or put one condition on a field instead of on each level.
+
+   See [request and WebSocket limits](docs/configuration.md#request-and-websocket-limits).
    Selecting `__typename` at the top of a query or mutation no longer counts
    towards `maxFields`.
 9. **Expect a new fingerprint if your graph has unions.** The composed graph now
