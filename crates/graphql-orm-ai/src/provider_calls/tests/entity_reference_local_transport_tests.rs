@@ -883,7 +883,11 @@ mod grok_acp {
         fixture
             .runtime
             .close_provider_run(
-                &ProviderKind::LocalHarness,
+                fixture
+                    .runtime
+                    .provider_adapters()
+                    .find(|adapter| *adapter.kind() == ProviderKind::LocalHarness)
+                    .expect("the harness is registered"),
                 &binding,
                 crate::AiProviderRunCloseReason::Parked,
             )

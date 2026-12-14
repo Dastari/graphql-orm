@@ -5,7 +5,7 @@ use agql_auth::Clock;
 use crate::{
     AiBudgetReconciliation, AiBudgetReconciliationOutcome, AiBudgetReservationId, AiBudgetService,
     AiEgressDecisionAudit, AiError, AiProviderCallPlan, AiRunLease, AiRuntime, OrmAiRunService,
-    ProviderBackgroundBinding, ProviderBackgroundSubmission, ProviderKind, ProviderRequestContext,
+    ProviderBackgroundBinding, ProviderBackgroundSubmission, ProviderRequestContext,
 };
 
 use super::super::types::{AiOpenAiBackgroundReconciliationWindows, AiOpenAiBackgroundSubmission};
@@ -102,6 +102,11 @@ impl OrmAiOpenAiBackgroundSubmissionService {
             .resolve_current_principal(lease.principal_reference())
             .await?;
         require_access(&self.runtime, &principal, lease, plan.budget_request()).await?;
+        let adapter = self
+            .runtime
+            .provider_adapter(plan.provider_kind_ref(), plan.provider_profile_id())
+            .cloned()
+            .ok_or(AiError::PreTransportProviderFailed)?;
         let reservation = self
             .budget_service
             .reserve(&principal, plan.budget_request().clone())
@@ -260,7 +265,7 @@ impl OrmAiOpenAiBackgroundSubmissionService {
         let acknowledgement = match self
             .submit_with_heartbeats(
                 &mut renewed,
-                &ProviderKind::OpenAi,
+                &adapter,
                 dispatch_request,
                 context,
                 ProviderBackgroundBinding::new(
@@ -298,17 +303,14 @@ impl OrmAiOpenAiBackgroundSubmissionService {
     async fn submit_with_heartbeats(
         &self,
         lease: &mut AiRunLease,
-        provider_kind: &ProviderKind,
+        adapter: &crate::ProviderAdapterId,
         request: crate::ModelDispatchRequest,
         context: ProviderRequestContext,
         binding: ProviderBackgroundBinding,
     ) -> Result<ProviderBackgroundSubmission, AiError> {
-        let submission = self.runtime.submit_provider_background_request(
-            provider_kind,
-            request,
-            context,
-            binding,
-        );
+        let submission = self
+            .runtime
+            .submit_provider_background_request(adapter, request, context, binding);
         tokio::pin!(submission);
         let heartbeat_delay = std::cmp::max(
             self.run_service.lease_ttl().unsigned_abs() / 3,

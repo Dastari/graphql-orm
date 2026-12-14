@@ -106,7 +106,7 @@ fn protocol_admits_only_content_free_reasoning_item_lifecycle() {
                     "type": "reasoning",
                     "content": [],
                     "summary": [],
-                    "extra": true,
+                    "rawContent": ["hidden reasoning"],
                 },
             }),
         )),
@@ -330,8 +330,8 @@ fn protocol_keeps_timed_reasoning_strict_on_everything_else() {
     };
 
     for (key, value) in [
-        ("extra", json!(true)),
-        ("durationMs", json!(1)),
+        ("toolCall", json!(true)),
+        ("rawContent", json!("hidden reasoning")),
         ("content", json!(["hidden reasoning"])),
         ("summary", json!(["unrequested summary"])),
         ("id", json!("has spaces\n")),

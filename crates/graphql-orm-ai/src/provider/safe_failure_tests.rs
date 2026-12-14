@@ -204,23 +204,24 @@ fn provider_failure_categories_are_closed_and_content_free() {
     let sensitive = "secret-provider-body bearer-token cursor-value";
     let error = ProviderError::Classified(AiProviderFailureCategory::ProtocolViolation);
     assert!(!format!("{error:?} {error}").contains(sensitive));
-    let bound =
-        ProviderError::NewlyBoundTurnRejected(AiCodexBoundTurnRejection::FrozenDefinitionMismatch);
+    let bound = ProviderError::NewlyBoundTurnRejected(
+        AiProviderBoundTurnRejection::FrozenDefinitionMismatch,
+    );
     assert_eq!(
         bound.safe_category(),
         AiProviderFailureCategory::ProviderRejection
     );
     let bound_text = format!("{bound:?} {bound}");
-    assert!(bound_text.contains("codex_bound_turn_frozen_definition_mismatch"));
+    assert!(bound_text.contains("provider_bound_turn_frozen_definition_mismatch"));
     assert!(!bound_text.contains(sensitive));
     let retained =
-        ProviderError::RetainedTurnRejected(AiCodexRetainedTurnRejection::ResumeLifecycle);
+        ProviderError::RetainedTurnRejected(AiProviderRetainedTurnRejection::ResumeLifecycle);
     assert_eq!(
         retained.safe_category(),
         AiProviderFailureCategory::RetainedResumeRejection
     );
     let retained_text = format!("{retained:?} {retained}");
-    assert!(retained_text.contains("codex_retained_turn_resume_lifecycle"));
+    assert!(retained_text.contains("provider_retained_turn_resume_lifecycle"));
     assert!(!retained_text.contains(sensitive));
 
     struct DefaultBoundTurnSink(std::sync::Mutex<Vec<AiProviderFailureCategory>>);
@@ -233,8 +234,10 @@ fn provider_failure_categories_are_closed_and_content_free() {
         }
     }
     let sink = DefaultBoundTurnSink(std::sync::Mutex::new(Vec::new()));
-    sink.record_newly_bound_turn_rejection(AiCodexBoundTurnRejection::BootstrapFingerprintMismatch);
-    sink.record_retained_turn_rejection(AiCodexRetainedTurnRejection::TurnPreparation);
+    sink.record_newly_bound_turn_rejection(
+        AiProviderBoundTurnRejection::BootstrapFingerprintMismatch,
+    );
+    sink.record_retained_turn_rejection(AiProviderRetainedTurnRejection::TurnPreparation);
     assert_eq!(
         sink.0
             .lock()

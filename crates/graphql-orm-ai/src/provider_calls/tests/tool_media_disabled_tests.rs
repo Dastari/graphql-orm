@@ -26,8 +26,8 @@ struct MediaCapableProvider;
 
 #[async_trait]
 impl crate::AiProvider for MediaCapableProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::OpenAiCompatible
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_kind(ProviderKind::OpenAiCompatible)
     }
 
     fn capabilities(&self) -> crate::ProviderCapabilities {
@@ -291,14 +291,14 @@ fn preflight_tool_result_media_fails_closed_for_media_descriptor_and_allows_plai
     else {
         panic!("non-media runtime should build");
     };
-    let provider_kind = ProviderKind::OpenAiCompatible;
+    let adapter = crate::ProviderAdapterId::for_kind(ProviderKind::OpenAiCompatible);
 
     assert!(matches!(
-        runtime.preflight_tool_result_media(&media_descriptor, &provider_kind),
+        runtime.preflight_tool_result_media(&media_descriptor, Some(&adapter)),
         Err(AiError::Forbidden)
     ));
     runtime
-        .preflight_tool_result_media(&plain_descriptor, &provider_kind)
+        .preflight_tool_result_media(&plain_descriptor, Some(&adapter))
         .expect("descriptor without result_media should pass preflight");
 }
 

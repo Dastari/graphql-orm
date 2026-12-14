@@ -1,34 +1,29 @@
 //! Provider session setup, run interruption/close lifecycle, and background jobs.
 
 use crate::{
-    ModelRequest, ProviderBackgroundBinding, ProviderBackgroundObservation,
+    ModelRequest, ProviderAdapterId, ProviderBackgroundBinding, ProviderBackgroundObservation,
     ProviderBackgroundRetrievalBinding, ProviderBackgroundRetrievalContext,
-    ProviderBackgroundSubmission, ProviderError, ProviderKind, ProviderRequestContext,
+    ProviderBackgroundSubmission, ProviderError, ProviderRequestContext,
 };
 
+use super::provider_dispatch::validate_adapter_request;
+use super::provider_registry::require_unchanged_identity;
 use super::types::AiRuntime;
 
 impl AiRuntime {
     pub(crate) async fn create_empty_provider_session(
         &self,
-        provider_kind: &ProviderKind,
         binding: &crate::AiProviderRunBinding,
         descriptor: &crate::AiProviderSessionDescriptor,
         request: &ModelRequest,
     ) -> Result<crate::AiProviderSessionCursor, ProviderError> {
-        if !self.start_gate.is_ready() || descriptor.provider_kind() != provider_kind {
+        if !self.start_gate.is_ready() {
             return Err(ProviderError::Rejected);
         }
         self.validate_provider_tool_bindings(request)?;
-        let provider = self
+        let (_, provider) = self
             .providers
-            .get(provider_kind)
-            .ok_or(ProviderError::Unsupported)?;
-        if provider.provider_kind() != *provider_kind {
-            return Err(ProviderError::InvalidConfiguration(
-                "provider registry kind mismatch".to_owned(),
-            ));
-        }
+            .resolve(descriptor.provider_kind(), descriptor.provider_profile_id())?;
         provider
             .capabilities()
             .validate_reasoning_effort(&request.model, request.reasoning_effort)?;
@@ -39,19 +34,13 @@ impl AiRuntime {
 
     pub(crate) async fn discard_empty_provider_session(
         &self,
-        provider_kind: &ProviderKind,
         binding: &crate::AiProviderRunBinding,
         descriptor: &crate::AiProviderSessionDescriptor,
         cursor: &crate::AiProviderSessionCursor,
     ) -> Result<(), ProviderError> {
-        let provider = self
+        let (_, provider) = self
             .providers
-            .get(provider_kind)
-            .ok_or(ProviderError::Unsupported)?;
-        if provider.provider_kind() != *provider_kind || descriptor.provider_kind() != provider_kind
-        {
-            return Err(ProviderError::Rejected);
-        }
+            .resolve(descriptor.provider_kind(), descriptor.provider_profile_id())?;
         provider
             .discard_empty_session(binding, descriptor, cursor)
             .await
@@ -66,22 +55,14 @@ impl AiRuntime {
     ///
     /// # Errors
     ///
-    /// Returns a provider error when the registered kind is absent/mismatched
+    /// Returns a provider error when the adapter is not registered
     /// or bounded interruption fails.
     pub async fn interrupt_provider_run(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         binding: &crate::AiProviderRunBinding,
     ) -> Result<crate::AiProviderRunInterruptOutcome, ProviderError> {
-        let provider = self
-            .providers
-            .get(provider_kind)
-            .ok_or(ProviderError::Unsupported)?;
-        if provider.provider_kind() != *provider_kind {
-            return Err(ProviderError::InvalidConfiguration(
-                "provider registry kind mismatch".to_owned(),
-            ));
-        }
+        let provider = self.providers.get(adapter)?;
         provider.interrupt_run(binding).await
     }
 
@@ -92,23 +73,15 @@ impl AiRuntime {
     ///
     /// # Errors
     ///
-    /// Returns a provider error when the registered kind is absent/mismatched
+    /// Returns a provider error when the adapter is not registered
     /// or bounded resource shutdown cannot be confirmed.
     pub async fn close_provider_run(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         binding: &crate::AiProviderRunBinding,
         reason: crate::AiProviderRunCloseReason,
     ) -> Result<crate::AiProviderRunCloseOutcome, ProviderError> {
-        let provider = self
-            .providers
-            .get(provider_kind)
-            .ok_or(ProviderError::Unsupported)?;
-        if provider.provider_kind() != *provider_kind {
-            return Err(ProviderError::InvalidConfiguration(
-                "provider registry kind mismatch".to_owned(),
-            ));
-        }
+        let provider = self.providers.get(adapter)?;
         provider.close_run(binding, reason).await
     }
 
@@ -163,13 +136,9 @@ impl AiRuntime {
         let mut requested = 0_u64;
         let mut settlement = crate::AiRunInterruptSettlement::NotActive;
         let mut first_error = None;
-        for (kind, provider) in &self.providers {
-            if provider.provider_kind() != *kind {
-                first_error.get_or_insert_with(|| {
-                    ProviderError::InvalidConfiguration(
-                        "provider registry kind mismatch".to_owned(),
-                    )
-                });
+        for (id, provider) in self.providers.iter() {
+            if let Err(error) = require_unchanged_identity(id, provider) {
+                first_error.get_or_insert(error);
                 continue;
             }
             match provider.interrupt_run(binding).await {
@@ -208,13 +177,9 @@ impl AiRuntime {
     ) -> Result<u64, ProviderError> {
         let mut closed = 0_u64;
         let mut first_error = None;
-        for (kind, provider) in &self.providers {
-            if provider.provider_kind() != *kind {
-                first_error.get_or_insert_with(|| {
-                    ProviderError::InvalidConfiguration(
-                        "provider registry kind mismatch".to_owned(),
-                    )
-                });
+        for (id, provider) in self.providers.iter() {
+            if let Err(error) = require_unchanged_identity(id, provider) {
+                first_error.get_or_insert(error);
                 continue;
             }
             match provider.close_run(binding, reason).await {
@@ -244,18 +209,18 @@ impl AiRuntime {
     /// request proof fails closed.
     pub async fn submit_provider_background(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         request: ModelRequest,
         context: ProviderRequestContext,
         binding: ProviderBackgroundBinding,
     ) -> Result<ProviderBackgroundSubmission, ProviderError> {
-        self.submit_provider_background_request(provider_kind, request.into(), context, binding)
+        self.submit_provider_background_request(adapter, request.into(), context, binding)
             .await
     }
 
     pub(crate) async fn submit_provider_background_request(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         dispatch: crate::ModelDispatchRequest,
         context: ProviderRequestContext,
         binding: ProviderBackgroundBinding,
@@ -266,17 +231,9 @@ impl AiRuntime {
                 "AI runtime is not ready".to_owned(),
             ));
         }
-        context.validate_request(provider_kind, request)?;
+        validate_adapter_request(&context, adapter, request)?;
         self.validate_provider_tool_bindings(request)?;
-        let provider = self
-            .providers
-            .get(provider_kind)
-            .ok_or(ProviderError::Unsupported)?;
-        if provider.provider_kind() != *provider_kind {
-            return Err(ProviderError::InvalidConfiguration(
-                "provider registry kind mismatch".to_owned(),
-            ));
-        }
+        let provider = self.providers.get(adapter)?;
         let capabilities = provider.capabilities();
         capabilities.validate_reasoning_effort(&request.model, request.reasoning_effort)?;
         if !capabilities.background {
@@ -295,7 +252,7 @@ impl AiRuntime {
     /// exact retrieval proof fails closed.
     pub async fn retrieve_provider_background(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         binding: ProviderBackgroundRetrievalBinding,
         context: ProviderBackgroundRetrievalContext,
     ) -> Result<ProviderBackgroundObservation, ProviderError> {
@@ -304,17 +261,15 @@ impl AiRuntime {
                 "AI runtime is not ready".to_owned(),
             ));
         }
-        let provider = self
-            .providers
-            .get(provider_kind)
-            .ok_or(ProviderError::Unsupported)?;
-        if provider.provider_kind() != *provider_kind {
-            return Err(ProviderError::InvalidConfiguration(
-                "provider registry kind mismatch".to_owned(),
-            ));
-        }
+        let provider = self.providers.get(adapter)?;
         if !provider.capabilities().background {
             return Err(ProviderError::Unsupported);
+        }
+        if adapter
+            .profile_id()
+            .is_some_and(|profile_id| profile_id != binding.provider_profile_id())
+        {
+            return Err(ProviderError::EgressDenied);
         }
         provider.retrieve_background(binding, context).await
     }

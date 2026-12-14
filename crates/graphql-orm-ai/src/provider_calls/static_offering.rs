@@ -99,10 +99,10 @@ impl AiProviderCallExecutor {
         // thread installs the whole surface once at registration, and its turn carries only the
         // per-turn share. Every other plan keeps the whole fresh figure.
         let required_tokens = if plan.frozen_tool_surface_admission {
-            if !self
-                .runtime
-                .provider_freezes_session_tool_surface(&plan.provider_kind)
-            {
+            if !self.runtime.provider_freezes_session_tool_surface(
+                self.runtime
+                    .provider_adapter(&plan.provider_kind, plan.provider_profile_id()),
+            ) {
                 return Err(AiError::PreTransportBudgetDenied);
             }
             inference_tokens.saturating_sub(
@@ -175,7 +175,6 @@ impl AiProviderCallExecutor {
                 }
                 let cursor = heap_future(|| {
                     self.runtime.create_empty_provider_session(
-                        planned.descriptor().provider_kind(),
                         &binding,
                         planned.descriptor(),
                         &fresh_request,
@@ -186,7 +185,6 @@ impl AiProviderCallExecutor {
                 if cursor.fingerprint() == original_cursor_fingerprint {
                     let _ = heap_future(|| {
                         self.runtime.discard_empty_provider_session(
-                            planned.descriptor().provider_kind(),
                             &binding,
                             planned.descriptor(),
                             &cursor,
@@ -207,7 +205,6 @@ impl AiProviderCallExecutor {
                     Err(error) => {
                         let _ = heap_future(|| {
                             self.runtime.discard_empty_provider_session(
-                                planned.descriptor().provider_kind(),
                                 &binding,
                                 planned.descriptor(),
                                 &cursor,

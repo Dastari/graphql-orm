@@ -208,6 +208,9 @@ async fn chat_completions_profiles_round_trip_and_refuse_retention() {
     let provider =
         ChatCompletionsProvider::new(config, Arc::new(LoopbackChat), Arc::new(NoSecrets))
             .expect("authorized endpoint should build");
-    assert_eq!(provider.provider_kind(), ProviderKind::ChatCompletions);
+    assert_eq!(
+        provider.adapter_id(),
+        ProviderAdapterId::for_kind(ProviderKind::ChatCompletions)
+    );
     assert!(provider.capabilities().stateless_continuation);
 }

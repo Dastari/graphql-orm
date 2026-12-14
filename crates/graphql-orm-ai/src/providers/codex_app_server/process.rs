@@ -79,8 +79,8 @@ pub trait AiCodexAppServerRunProcess: Send + Sync {
     /// The implementation must enforce the supplied output-token ceiling or
     /// reject the request before starting it. It must normalize only visible
     /// assistant text and authoritative usage/completion events, and abort the
-    /// process on every forbidden or unknown protocol event, except an explicitly
-    /// opted-in `IgnoredNotification` from the reviewed actor policy. That result
+    /// process on every frame that the actor rejects. An `IgnoredNotification`
+    /// is a frame that the actor accepted and dropped. That result
     /// must emit no event and cannot reset liveness or extend a deadline.
     ///
     /// # Errors

@@ -250,6 +250,14 @@ impl OrmAiConsequentialToolCallService {
                 .descriptor(&resolved.tool_id)
                 .is_some()
         {
+            let selection = session
+                .execution_selection
+                .as_deref()
+                .map(crate::AiSessionExecutionSelection::decode)
+                .transpose()?;
+            self.application_tools
+                .runtime
+                .require_selected_adapter(selection.as_ref(), provider_result)?;
             Some(
                 crate::AiToolExecutionProvenance::from_provider_call(
                     lease,
@@ -257,11 +265,7 @@ impl OrmAiConsequentialToolCallService {
                     provider_call.call_id(),
                     &descriptor,
                     &request,
-                    session
-                        .execution_selection
-                        .as_deref()
-                        .map(crate::AiSessionExecutionSelection::decode)
-                        .transpose()?,
+                    selection,
                 )
                 .map_err(|_| AiError::Conflict)?,
             )
@@ -273,9 +277,15 @@ impl OrmAiConsequentialToolCallService {
                 .bind_original_provider_cursor(lease, provenance)
         })
         .await?;
-        self.application_tools
-            .runtime
-            .preflight_tool_result_media(&descriptor, provider_result.provider_kind())?;
+        self.application_tools.runtime.preflight_tool_result_media(
+            &descriptor,
+            self.application_tools.runtime.provider_adapter(
+                provider_result.provider_kind(),
+                &provider_result
+                    .model_inference_manifest()
+                    .provider_profile_id,
+            ),
+        )?;
         let call = PreparedToolCallStart {
             awaits_approval: true,
             execution_provenance: provenance,

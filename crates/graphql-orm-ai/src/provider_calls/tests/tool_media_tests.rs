@@ -312,8 +312,8 @@ struct MediaProvider {
 }
 #[async_trait]
 impl crate::AiProvider for MediaProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::OpenAiCompatible
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_kind(ProviderKind::OpenAiCompatible)
     }
     fn capabilities(&self) -> crate::ProviderCapabilities {
         crate::ProviderCapabilities {

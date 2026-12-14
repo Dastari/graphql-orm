@@ -69,6 +69,8 @@ mod tests_run_pool_lifecycle;
 #[cfg(test)]
 mod tests_schema_projection;
 #[cfg(test)]
+mod tests_tolerance;
+#[cfg(test)]
 mod tests_version_readiness;
 #[cfg(test)]
 mod tests_web_search;

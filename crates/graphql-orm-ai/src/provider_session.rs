@@ -9,6 +9,7 @@
 mod binding;
 mod claim;
 mod cleanup;
+mod deletion_router;
 mod identity;
 mod limits;
 mod rebind;
@@ -34,6 +35,7 @@ pub use cleanup::{
     AiProviderSessionAbsenceProof, AiProviderSessionCleanupClaim, AiProviderSessionDeletionRequest,
     AiProviderSessionDeletionService,
 };
+pub use deletion_router::AiProviderSessionDeletionRouter;
 pub use identity::{AiProviderSessionCursor, AiProviderSessionDescriptor};
 pub(crate) use identity::{parse_provider_kind, provider_kind_value};
 pub use limits::AiProviderSessionLimits;

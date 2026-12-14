@@ -45,11 +45,15 @@ impl AiProviderCallExecutor {
         crate::withhold_request_entity_references(&mut plan.request);
         // Without a bound retained session the whole surface may travel with this turn, so a
         // per-turn-share admission is refused here, before any reservation or transport.
+        let adapter = self
+            .runtime
+            .provider_adapter(&plan.provider_kind, plan.provider_profile_id())
+            .cloned();
         if plan.frozen_tool_surface_admission
             && (provider_session.is_none()
                 || !self
                     .runtime
-                    .provider_freezes_session_tool_surface(&plan.provider_kind))
+                    .provider_freezes_session_tool_surface(adapter.as_ref()))
         {
             return Err(AiError::PreTransportBudgetDenied);
         }
@@ -102,6 +106,13 @@ impl AiProviderCallExecutor {
         if !scope_access.is_allowed() || !session_access.is_allowed() {
             return Err(classify_unstarted_provider_error(AiError::Forbidden));
         }
+
+        // No registered adapter serves the authorized kind and profile. There
+        // is no other adapter to fall back to, so nothing is reserved.
+        let Some(adapter) = adapter else {
+            self.record_provider_error(&ProviderError::UnknownAdapter);
+            return Err(AiError::PreTransportProviderFailed);
+        };
 
         let reservation = match crate::orm_support::heap_future(|| {
             self.budget_service.reserve(&principal, plan.budget.clone())
@@ -491,13 +502,13 @@ impl AiProviderCallExecutor {
         // OpenAI adapter sends `store` equal to this declaration.
         let provider_retains_responses = self
             .runtime
-            .provider_capabilities(&plan.provider_kind)
+            .provider_capabilities(&adapter)
             .is_some_and(|capabilities| capabilities.provider_retained_continuation);
         let dispatch = if let Some(responder) = &dynamic_responder {
             let responder: Arc<dyn ProviderDynamicToolResponder> = responder.clone();
             heap_future(|| {
                 self.runtime.dispatch_provider_request_with_dynamic_tools(
-                    &plan.provider_kind,
+                    &adapter,
                     dispatch_request,
                     context,
                     responder,
@@ -506,11 +517,8 @@ impl AiProviderCallExecutor {
             .await
         } else {
             heap_future(|| {
-                self.runtime.dispatch_provider_request(
-                    &plan.provider_kind,
-                    dispatch_request,
-                    context,
-                )
+                self.runtime
+                    .dispatch_provider_request(&adapter, dispatch_request, context)
             })
             .await
         };

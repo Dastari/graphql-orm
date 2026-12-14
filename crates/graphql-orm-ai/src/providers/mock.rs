@@ -48,7 +48,7 @@ impl std::fmt::Debug for WireCapture {
 /// Deterministic, network-free provider fixture.
 #[derive(Clone, Debug)]
 pub struct MockProvider {
-    kind: ProviderKind,
+    adapter_id: crate::ProviderAdapterId,
     capabilities: ProviderCapabilities,
     events: Arc<[ProviderEvent]>,
     #[cfg(test)]
@@ -140,7 +140,7 @@ impl MockProvider {
     /// Creates a local mock provider yielding the supplied events in order.
     pub fn new(events: impl Into<Vec<ProviderEvent>>) -> Self {
         Self {
-            kind: ProviderKind::OpenAiCompatible,
+            adapter_id: crate::ProviderAdapterId::for_kind(ProviderKind::OpenAiCompatible),
             capabilities: ProviderCapabilities {
                 streaming: true,
                 custom_tools: true,
@@ -180,9 +180,16 @@ impl MockProvider {
         }
     }
 
-    /// Changes the provider family exposed by the fixture.
-    pub fn with_kind(mut self, kind: ProviderKind) -> Self {
-        self.kind = kind;
+    /// Changes the provider family exposed by the fixture. The fixture is then
+    /// the only adapter of that family.
+    pub fn with_kind(self, kind: ProviderKind) -> Self {
+        self.with_adapter_id(crate::ProviderAdapterId::for_kind(kind))
+    }
+
+    /// Changes the adapter identity exposed by the fixture, for example to
+    /// register several fixtures of one family in a runtime.
+    pub fn with_adapter_id(mut self, adapter_id: crate::ProviderAdapterId) -> Self {
+        self.adapter_id = adapter_id;
         self
     }
 
@@ -337,8 +344,8 @@ impl MockProvider {
 
 #[async_trait]
 impl AiProvider for MockProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        self.kind.clone()
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        self.adapter_id.clone()
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -350,7 +357,7 @@ impl AiProvider for MockProvider {
         request: &ModelRequest,
         context: &ProviderRequestContext,
     ) -> Result<(), ProviderError> {
-        context.validate_request(&self.kind, request)?;
+        context.validate_request(self.adapter_id.kind(), request)?;
         #[cfg(test)]
         if let Some(category) = self.prepare_failure {
             return Err(ProviderError::Classified(category));
@@ -363,7 +370,7 @@ impl AiProvider for MockProvider {
         dispatch: crate::ModelDispatchRequest,
         context: ProviderRequestContext,
     ) -> Result<ProviderEventStream, ProviderError> {
-        context.validate_request(&self.kind, dispatch.request())?;
+        context.validate_request(self.adapter_id.kind(), dispatch.request())?;
         self.capture_wire(&dispatch);
         #[cfg(test)]
         if let Some(category) = self.stream_failure {
@@ -407,7 +414,8 @@ impl AiProvider for MockProvider {
         descriptor: &crate::AiProviderSessionDescriptor,
         request: &ModelRequest,
     ) -> Result<crate::AiProviderSessionCursor, ProviderError> {
-        if descriptor.provider_kind() != &self.kind || descriptor.provider_model() != request.model
+        if descriptor.provider_kind() != self.adapter_id.kind()
+            || descriptor.provider_model() != request.model
         {
             return Err(ProviderError::Rejected);
         }
@@ -426,7 +434,7 @@ impl AiProvider for MockProvider {
         descriptor: &crate::AiProviderSessionDescriptor,
         cursor: &crate::AiProviderSessionCursor,
     ) -> Result<(), ProviderError> {
-        if descriptor.provider_kind() != &self.kind || cursor.kind().is_empty() {
+        if descriptor.provider_kind() != self.adapter_id.kind() || cursor.kind().is_empty() {
             return Err(ProviderError::Rejected);
         }
         #[cfg(test)]
@@ -448,7 +456,7 @@ impl AiProvider for MockProvider {
         context: ProviderRequestContext,
         binding: ProviderBackgroundBinding,
     ) -> Result<ProviderBackgroundSubmission, ProviderError> {
-        context.validate_request(&self.kind, dispatch.request())?;
+        context.validate_request(self.adapter_id.kind(), dispatch.request())?;
         self.capture_wire(&dispatch);
         #[cfg_attr(not(test), allow(unused_variables))]
         let (request, _) = dispatch.into_parts();
@@ -493,7 +501,7 @@ impl AiProvider for MockProvider {
         binding: ProviderBackgroundRetrievalBinding,
         context: ProviderBackgroundRetrievalContext,
     ) -> Result<ProviderBackgroundObservation, ProviderError> {
-        if !context.permits(&self.kind, &binding) {
+        if !context.permits(self.adapter_id.kind(), &binding) {
             return Err(ProviderError::EgressDenied);
         }
         #[cfg(test)]

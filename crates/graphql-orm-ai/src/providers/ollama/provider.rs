@@ -253,8 +253,8 @@ impl OllamaProvider {
 
 #[async_trait]
 impl AiProvider for OllamaProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::Ollama
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_kind(ProviderKind::Ollama)
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

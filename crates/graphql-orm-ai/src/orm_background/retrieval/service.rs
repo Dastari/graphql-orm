@@ -124,6 +124,11 @@ impl OrmAiOpenAiBackgroundRetrievalService {
         {
             return Err(AiError::EgressDenied);
         }
+        let adapter = self
+            .runtime
+            .provider_adapter(&ProviderKind::OpenAi, &claim.provider_profile_id)
+            .cloned()
+            .ok_or(AiError::EgressDenied)?;
         let scope = claim_scope(claim);
         self.require_current_authority(claim, &scope).await?;
 
@@ -166,7 +171,7 @@ impl OrmAiOpenAiBackgroundRetrievalService {
         let observation = match tokio::time::timeout(
             request_timeout,
             self.runtime
-                .retrieve_provider_background(&ProviderKind::OpenAi, binding, context),
+                .retrieve_provider_background(&adapter, binding, context),
         )
         .await
         {

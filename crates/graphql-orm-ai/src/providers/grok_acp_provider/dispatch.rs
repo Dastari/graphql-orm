@@ -74,8 +74,11 @@ impl ProviderDynamicToolResponder for RejectionTrackingResponder {
 
 #[async_trait]
 impl AiProvider for AiGrokAcpProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::LocalHarness
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_registered_profile(
+            ProviderKind::LocalHarness,
+            self.registration.provider_profile_id(),
+        )
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

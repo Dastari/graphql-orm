@@ -3,11 +3,28 @@
 use std::sync::Arc;
 
 use crate::{
-    AiToolId, ModelRequest, ProviderError, ProviderEventStream, ProviderKind,
+    AiToolId, ModelRequest, ProviderAdapterId, ProviderError, ProviderEventStream,
     ProviderRequestContext,
 };
 
 use super::types::AiRuntime;
+
+/// Validates the request proofs for the adapter that will receive the call.
+///
+/// A profile-bound adapter accepts only transfers that were authorized for its
+/// own profile, so a decision for one harness cannot be spent on another one
+/// of the same kind.
+pub(super) fn validate_adapter_request(
+    context: &ProviderRequestContext,
+    adapter: &ProviderAdapterId,
+    request: &ModelRequest,
+) -> Result<(), ProviderError> {
+    context.validate_request(adapter.kind(), request)?;
+    match adapter.profile_id() {
+        Some(profile_id) => context.validate_provider_profile(adapter.kind(), request, profile_id),
+        None => Ok(()),
+    }
+}
 
 impl AiRuntime {
     /// Calls a registered provider only after start readiness and exact egress
@@ -15,14 +32,11 @@ impl AiRuntime {
     /// as in [`Self::dispatch_provider`].
     pub async fn stream_provider(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         request: ModelRequest,
         context: ProviderRequestContext,
     ) -> Result<ProviderEventStream, ProviderError> {
-        match self
-            .dispatch_provider(provider_kind, request, context)
-            .await
-        {
+        match self.dispatch_provider(adapter, request, context).await {
             crate::AiProviderDispatchOutcome::Dispatched(stream) => Ok(stream),
             crate::AiProviderDispatchOutcome::RejectedBeforeDispatch(error)
             | crate::AiProviderDispatchOutcome::FailedAfterPossibleDispatch(error) => Err(error),
@@ -37,11 +51,11 @@ impl AiRuntime {
     /// [`crate::AiProviderCallExecutor`] for current-principal resolution.
     pub async fn dispatch_provider(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         request: ModelRequest,
         context: ProviderRequestContext,
     ) -> crate::AiProviderDispatchOutcome {
-        self.dispatch_provider_request(provider_kind, request.into(), context)
+        self.dispatch_provider_request(adapter, request.into(), context)
             .await
     }
 
@@ -77,7 +91,7 @@ impl AiRuntime {
 
     pub(crate) async fn dispatch_provider_request(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         dispatch: crate::ModelDispatchRequest,
         mut context: ProviderRequestContext,
     ) -> crate::AiProviderDispatchOutcome {
@@ -88,17 +102,9 @@ impl AiRuntime {
                     "AI runtime is not ready".to_owned(),
                 ));
             }
-            context.validate_request(provider_kind, request)?;
+            validate_adapter_request(&context, adapter, request)?;
             self.validate_provider_tool_bindings(request)?;
-            let provider = self
-                .providers
-                .get(provider_kind)
-                .ok_or(ProviderError::Unsupported)?;
-            if provider.provider_kind() != *provider_kind {
-                return Err(ProviderError::InvalidConfiguration(
-                    "provider registry kind mismatch".to_owned(),
-                ));
-            }
+            let provider = self.providers.get(adapter)?;
             if !context.retained_tool_result_images().is_empty()
                 && (!provider.capabilities().image_input || !provider.supports_tool_result_images())
             {
@@ -139,13 +145,13 @@ impl AiRuntime {
     /// capability, or adapter failure.
     pub async fn stream_provider_with_dynamic_tools(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         request: ModelRequest,
         context: ProviderRequestContext,
         responder: Arc<dyn crate::ProviderDynamicToolResponder>,
     ) -> Result<ProviderEventStream, ProviderError> {
         match self
-            .dispatch_provider_with_dynamic_tools(provider_kind, request, context, responder)
+            .dispatch_provider_with_dynamic_tools(adapter, request, context, responder)
             .await
         {
             crate::AiProviderDispatchOutcome::Dispatched(stream) => Ok(stream),
@@ -159,13 +165,13 @@ impl AiRuntime {
     /// grants no run principal for inference.
     pub async fn dispatch_provider_with_dynamic_tools(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         request: ModelRequest,
         context: ProviderRequestContext,
         responder: Arc<dyn crate::ProviderDynamicToolResponder>,
     ) -> crate::AiProviderDispatchOutcome {
         self.dispatch_provider_request_with_dynamic_tools(
-            provider_kind,
+            adapter,
             request.into(),
             context,
             responder,
@@ -175,7 +181,7 @@ impl AiRuntime {
 
     pub(crate) async fn dispatch_provider_request_with_dynamic_tools(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
         dispatch: crate::ModelDispatchRequest,
         mut context: ProviderRequestContext,
         responder: Arc<dyn crate::ProviderDynamicToolResponder>,
@@ -187,17 +193,9 @@ impl AiRuntime {
                     "AI runtime is not ready".to_owned(),
                 ));
             }
-            context.validate_request(provider_kind, request)?;
+            validate_adapter_request(&context, adapter, request)?;
             self.validate_provider_tool_bindings(request)?;
-            let provider = self
-                .providers
-                .get(provider_kind)
-                .ok_or(ProviderError::Unsupported)?;
-            if provider.provider_kind() != *provider_kind {
-                return Err(ProviderError::InvalidConfiguration(
-                    "provider registry kind mismatch".to_owned(),
-                ));
-            }
+            let provider = self.providers.get(adapter)?;
             for definition in &request.tools {
                 let id = AiToolId::parse(definition.tool_id.clone())
                     .map_err(|_| ProviderError::Rejected)?;
@@ -205,7 +203,7 @@ impl AiRuntime {
                     // Admission of a declared protected result requires the actual adapter's
                     // final source guards before launch. The owning callback repeats this
                     // check before any effect; ordinary definitions need no media capability.
-                    self.preflight_tool_result_media(descriptor, provider_kind)
+                    self.preflight_tool_result_media(descriptor, Some(adapter))
                         .map_err(|_| ProviderError::Unsupported)?;
                 }
             }

@@ -1,6 +1,7 @@
 //! Provider-neutral model adapter contract.
 
 mod adapter;
+mod adapter_id;
 mod background;
 mod capabilities;
 mod context;
@@ -16,6 +17,8 @@ mod safe_failure_tests;
 mod tool_offer_tests;
 
 pub use adapter::AiProvider;
+pub use adapter_id::ProviderAdapterId;
+pub(crate) use adapter_id::{ProviderAdapterMap, valid_profile_id};
 pub use background::{
     ProviderBackgroundBinding, ProviderBackgroundObservation, ProviderBackgroundRetrievalBinding,
     ProviderBackgroundRetrievalContext, ProviderBackgroundStatus, ProviderBackgroundSubmission,
@@ -34,8 +37,8 @@ pub use dynamic_tools::{
     classify_safe_application_tool_error,
 };
 pub use errors::{
-    AiCodexBoundTurnRejection, AiCodexRetainedTurnRejection, AiProviderFailureCategory,
-    AiProviderFailureDiagnosticSink, ProviderError,
+    AiProviderBoundTurnRejection, AiProviderFailureCategory, AiProviderFailureDiagnosticSink,
+    AiProviderLaunchRefusal, AiProviderRetainedTurnRejection, ProviderError,
 };
 pub use events::{
     AiProviderDispatchOutcome, AiProviderDispatchPhase, ProviderCitation, ProviderEvent,

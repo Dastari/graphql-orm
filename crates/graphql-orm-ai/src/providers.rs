@@ -55,6 +55,20 @@ mod ollama;
 #[cfg(feature = "provider-chat-completions-core")]
 mod chat_completions;
 
+#[cfg(any(
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "local-harness"
+))]
+#[cfg_attr(
+    not(feature = "provider-codex-app-server"),
+    allow(
+        dead_code,
+        reason = "each harness uses its own part of the shared rule"
+    )
+)]
+pub(crate) mod harness_tolerance;
+
 #[cfg(feature = "provider-codex-app-server")]
 mod codex_version_readiness;
 #[cfg(feature = "provider-codex-app-server")]

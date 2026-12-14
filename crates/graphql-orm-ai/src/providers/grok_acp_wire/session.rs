@@ -9,6 +9,7 @@ use super::process::{AiGrokAcpWireProcess, FIXED_TITLE, FRAME, SERVER, TOTAL, re
 use super::prompt::PromptText;
 use crate::providers::grok_acp::AiGrokAcpSdkBroker;
 use crate::providers::grok_acp_provider::{AiGrokAcpPromptInput, AiGrokAcpRunProcess};
+use crate::providers::harness_tolerance::tolerates_unknown_fields;
 use crate::{
     AiProviderSessionCursor, ProviderDynamicToolResponder, ProviderError, ProviderEventStream,
 };
@@ -56,15 +57,19 @@ impl AiGrokAcpRunProcess for AiGrokAcpWireProcess {
                 json!({"sessionId":session,"cwd":self.cwd,"title":FIXED_TITLE}),
             )
             .await?;
-        if renamed != json!({"success":true}) {
+        if renamed["success"] != true
+            || !renamed
+                .as_object()
+                .is_some_and(|fields| tolerates_unknown_fields(fields, &["success"]))
+        {
             return Err(rejected());
         }
         let closed = self
             .rpc(&mut state, "session/close", json!({"sessionId":session}))
             .await?;
-        if closed
+        if !closed
             .as_object()
-            .is_none_or(|object| object.keys().any(|key| key != "_meta"))
+            .is_some_and(|fields| tolerates_unknown_fields(fields, &["_meta"]))
             || closed.get("_meta").is_some_and(|meta| !meta.is_object())
         {
             return Err(rejected());

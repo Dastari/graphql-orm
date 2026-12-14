@@ -87,7 +87,7 @@ pub(super) enum EmptyThreadActivation {
     Consumed,
 }
 
-pub(super) fn bound_turn_rejected(reason: crate::AiCodexBoundTurnRejection) -> ProviderError {
+pub(super) fn bound_turn_rejected(reason: crate::AiProviderBoundTurnRejection) -> ProviderError {
     ProviderError::NewlyBoundTurnRejected(reason)
 }
 
@@ -235,18 +235,18 @@ impl AiCodexAppServerRunPool {
             Ok(Ok(process)) => process,
             _ if registration.supported_versions.is_some() => {
                 // Launch is initialization only: no thread/model operation was invoked.
-                return Err(ProviderError::CodexVersionRefused(
-                    AiCodexAppServerVersionReadiness::ProbeFailed,
+                return Err(ProviderError::LaunchRefused(
+                    crate::AiProviderLaunchRefusal::ProbeFailed,
                 ));
             }
             Ok(Err(error)) => return Err(error),
             Err(_) => return Err(ProviderError::Unavailable),
         };
         let readiness = registration.version_readiness(&process.version_observation);
-        if !readiness.is_ready() {
+        if let Some(refusal) = readiness.launch_refusal() {
             // No thread or model operation has crossed transport. Drop kills the tree,
             // and the local admission guard releases capacity on this return.
-            return Err(ProviderError::CodexVersionRefused(readiness));
+            return Err(ProviderError::LaunchRefused(refusal));
         }
         let entry = Arc::new(RunEntry {
             registration_identity: registration.identity().to_owned(),

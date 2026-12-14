@@ -19,7 +19,9 @@ use super::{
     AiCodexAppServerLaunchedProcess, AiCodexAppServerRegistration, AiCodexAppServerRunLimits,
     AiCodexAppServerRunPool, AiCodexAppServerRunProcessFactory,
 };
-use crate::{AiProviderDispatchOutcome, ModelReasoningEffort, ProviderError};
+use crate::{
+    AiProviderDispatchOutcome, AiProviderLaunchRefusal, ModelReasoningEffort, ProviderError,
+};
 
 #[tokio::test]
 async fn declared_versions_refuse_legacy_launch_before_thread_creation() {
@@ -148,7 +150,7 @@ async fn version_readiness_rechecks_launch_and_preserves_cleanup() {
                 panic!("launch admitted incompatible image")
             };
             assert!(
-                matches!(codex_dispatch_outcome(Err(error)), AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::CodexVersionRefused(r)) if r == expected)
+                matches!(codex_dispatch_outcome(Err(error)), AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::LaunchRefused(r)) if Some(r) == expected.launch_refusal())
             );
         }
         assert_eq!(counters.kills.load(Ordering::SeqCst), 1);
@@ -201,8 +203,8 @@ async fn unsupported_registered_image_can_still_delete_old_retained_resources() 
     );
     assert!(matches!(
         pool.entry(binding(), registration.clone()).await,
-        Err(ProviderError::CodexVersionRefused(
-            AiCodexAppServerVersionReadiness::Unsupported
+        Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::VersionUnsupported
         ))
     ));
     let cursor =
@@ -279,8 +281,8 @@ async fn declared_version_launch_failure_and_timeout_are_pre_transport() {
         };
         assert!(matches!(
             codex_dispatch_outcome(Err(error)),
-            AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::CodexVersionRefused(
-                AiCodexAppServerVersionReadiness::ProbeFailed
+            AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::ProbeFailed
             ))
         ));
         assert_eq!(pool.inner.admission.available_permits(), 1);
@@ -325,7 +327,7 @@ fn supported_version_does_not_relax_protocol_validation() {
     let mut actor = initialized_protocol_actor();
     assert!(
         actor
-            .accept(br#"{"method":"unknown/future/frame","params":{}}"#)
+            .accept(br#"{"method":"unknown/future/request","params":{}}"#)
             .is_err()
     );
 }
@@ -334,18 +336,18 @@ fn supported_version_does_not_relax_protocol_validation() {
 fn dispatch_classifier_proves_only_typed_pre_turn_rejections() {
     assert!(matches!(
         codex_dispatch_outcome(Err(ProviderError::RetainedTurnRejected(
-            crate::AiCodexRetainedTurnRejection::ResumeLifecycle,
+            crate::AiProviderRetainedTurnRejection::ResumeLifecycle,
         ))),
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::RetainedTurnRejected(
-            crate::AiCodexRetainedTurnRejection::ResumeLifecycle
+            crate::AiProviderRetainedTurnRejection::ResumeLifecycle
         ))
     ));
     assert!(matches!(
         codex_dispatch_outcome(Err(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::ActivationUnavailable,
+            crate::AiProviderBoundTurnRejection::ActivationUnavailable,
         ))),
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::ActivationUnavailable
+            crate::AiProviderBoundTurnRejection::ActivationUnavailable
         ))
     ));
     assert!(matches!(

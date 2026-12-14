@@ -11,12 +11,13 @@ use crate::AiApprovalBinding;
 use crate::{
     AiAccessPolicy, AiApprovalRule, AiContentProtectionPolicyResolver, AiContentProtector,
     AiDeploymentEgressBoundary, AiDisclosureEvaluation, AiEgressPolicy,
-    AiGeneratedGraphqlTargetPolicySet, AiProposalCatalog, AiProvider, AiSecretStore, AiToolCatalog,
-    AiToolDescriptor, AuthenticatedToolBridge, ProviderKind, ToolGraphqlRequest,
+    AiGeneratedGraphqlTargetPolicySet, AiProposalCatalog, AiSecretStore, AiToolCatalog,
+    AiToolDescriptor, AuthenticatedToolBridge, ProviderAdapterId, ToolGraphqlRequest,
     ToolGraphqlResponse, ToolMaturity,
 };
 
 use super::compaction::CompactionProviderAdmission;
+use super::provider_registry::ProviderRegistry;
 use super::readiness::AiRuntimeStartGate;
 
 /// Built project-agnostic runtime.
@@ -38,8 +39,8 @@ pub struct AiRuntime {
     pub(super) secret_store: Arc<dyn AiSecretStore>,
     pub(super) content_protection_policy_resolver: Arc<dyn AiContentProtectionPolicyResolver>,
     pub(super) content_protector: Arc<dyn AiContentProtector>,
-    pub(super) providers: BTreeMap<ProviderKind, Arc<dyn AiProvider>>,
-    pub(super) compaction_admission: BTreeMap<ProviderKind, CompactionProviderAdmission>,
+    pub(super) providers: ProviderRegistry,
+    pub(super) compaction_admission: BTreeMap<ProviderAdapterId, CompactionProviderAdmission>,
     pub(super) entity_references: Option<crate::AiEntityReferenceRegistry>,
     pub(super) start_gate: AiRuntimeStartGate,
 }

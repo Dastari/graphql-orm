@@ -783,7 +783,11 @@ Codes: `codex_version_not_declared` skips policy; `codex_version_supported` pass
 `codex_version_probe_failed` and `codex_version_identity_mismatch` refuse. Only supported
 passes a declared policy. Unsupported takes precedence over identity mismatch for an
 out-of-list version. Log codes only, never paths, raw output or user-agent text.
-Failed or timed-out initialization under a declaration reports `codex_version_probe_failed`
+Those codes belong to `check_version_readiness`. A refused launch is the neutral
+`ProviderError::LaunchRefused` with `provider_launch_version_unsupported`,
+`provider_launch_evidence_missing`, `provider_launch_version_unreadable`,
+`provider_launch_probe_failed` or `provider_launch_identity_mismatch`.
+Failed or timed-out initialization under a declaration reports `provider_launch_probe_failed`
 because no successful launch observation exists. Launch refusals are proven pre-transport provider failures, with the existing clean
 reservation-release and retry refusal classification; they are not uncertain model effects.
 Strict detached deletion and fresh absence confirmation remain available during version

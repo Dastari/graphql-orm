@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::constants::{
     DEPRECATION_NOTICE, MAXIMUM_RUNTIME_WARNING_BYTES_PER_WINDOW,
     MAXIMUM_RUNTIME_WARNING_MESSAGE_BYTES, MAXIMUM_RUNTIME_WARNINGS_PER_WINDOW,
-    REMOTE_CONTROL_STATUS_CHANGED, RUNTIME_WARNING,
+    OPTED_OUT_NOTIFICATION_METHODS, REMOTE_CONTROL_STATUS_CHANGED, RUNTIME_WARNING,
 };
 use super::protocol_actor::AiCodexAppServerProtocolActor;
 use super::protocol_envelopes::{
@@ -17,6 +17,9 @@ use super::protocol_types::{
 };
 use super::validation::{valid_identifier, valid_reference};
 use crate::ProviderError;
+use crate::providers::harness_tolerance::{
+    MAXIMUM_UNKNOWN_NOTIFICATIONS, tolerates_unknown_notification,
+};
 
 impl AiCodexAppServerProtocolActor {
     pub(super) fn ignore_read_state_notification(
@@ -60,6 +63,55 @@ impl AiCodexAppServerProtocolActor {
             method = "thread/readState/changed",
             "ignored Codex notification"
         );
+        Ok(AiCodexAppServerInbound::IgnoredNotification)
+    }
+
+    /// Drops one unknown notification that reports no effect and names no
+    /// other thread. Every other unknown notification is rejected.
+    ///
+    /// The notifications that initialization opts out of are known. They keep
+    /// their reviewed refusal, because some of them report approvals, settings
+    /// or unconstrained content.
+    pub(super) fn ignore_unknown_notification(
+        &mut self,
+        notification: &CodexAppServerNotificationEnvelope,
+        frame_bytes: usize,
+    ) -> Result<AiCodexAppServerInbound, ProviderError> {
+        let params = notification
+            .params
+            .as_object()
+            .ok_or(ProviderError::Rejected)?;
+        let names_another_thread = params.get("threadId").is_some_and(|thread_id| {
+            thread_id
+                .as_str()
+                .is_none_or(|thread_id| self.active_thread_id.as_deref() != Some(thread_id))
+        });
+        if !self.initialization_complete
+            || self.thread_lifecycle_phase == ThreadLifecyclePhase::Deleted
+            || self.deleting_thread_id.is_some()
+            || self.thread_absence_scan.is_some()
+            || self.pending.values().any(|method| {
+                matches!(
+                    method,
+                    ClientMethod::TurnInterrupt
+                        | ClientMethod::ThreadDelete
+                        | ClientMethod::ThreadList
+                )
+            })
+            || names_another_thread
+            || OPTED_OUT_NOTIFICATION_METHODS.contains(&notification.method.as_str())
+            || self.unknown_notification_count >= MAXIMUM_UNKNOWN_NOTIFICATIONS
+            || !tolerates_unknown_notification(
+                &notification.method,
+                params,
+                &["threadId"],
+                frame_bytes,
+            )
+        {
+            return Err(ProviderError::Rejected);
+        }
+        self.unknown_notification_count += 1;
+        tracing::debug!("dropped an unknown informational Codex notification");
         Ok(AiCodexAppServerInbound::IgnoredNotification)
     }
 

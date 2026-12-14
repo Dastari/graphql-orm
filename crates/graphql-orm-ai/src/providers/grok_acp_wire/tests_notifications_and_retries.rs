@@ -30,7 +30,7 @@ fn rejected_notifications_report_closed_reasons_without_provider_content() {
         ),
         (
             "session/update",
-            json!({"sessionUpdate":"sensitive-unknown-update"}),
+            json!({"sessionUpdate":"sensitive-unknown-tool"}),
             Failure::ProtocolUnknownNotification,
         ),
         (
@@ -560,7 +560,7 @@ async fn only_exact_internal_reload_and_manual_fixed_title_are_accepted() {
     );
     assert!(
         AiGrokAcpWireProcess::internal_reload(
-            &json!({"jsonrpc":"2.0","id":"workflows-reload","result":{"result":{"reloaded":1,"extra":true}}}),
+            &json!({"jsonrpc":"2.0","id":"workflows-reload","result":{"result":{"reloaded":1,"changedCommands":["x"]}}}),
             &mut state
         )
         .is_err()

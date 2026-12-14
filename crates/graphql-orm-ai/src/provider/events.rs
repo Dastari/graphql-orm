@@ -195,6 +195,25 @@ pub enum ProviderEvent {
     },
 }
 
+#[cfg(feature = "local-harness")]
+impl ProviderEvent {
+    /// Serialized `type` of every event.
+    pub(crate) const WIRE_TYPES: [&'static str; 12] = [
+        "response_started",
+        "text_delta",
+        "reasoning_summary_delta",
+        "tool_call_started",
+        "tool_arguments_delta",
+        "tool_call_completed",
+        "builtin_tool_started",
+        "builtin_tool_completed",
+        "citation",
+        "usage",
+        "response_completed",
+        "unknown",
+    ];
+}
+
 /// Provider event stream.
 pub type ProviderEventStream =
     Pin<Box<dyn Stream<Item = Result<ProviderEvent, ProviderError>> + Send + 'static>>;
@@ -239,6 +258,59 @@ impl AiProviderDispatchOutcome {
             Self::FailedAfterPossibleDispatch(_) => {
                 AiProviderDispatchPhase::FailedAfterPossibleExecution
             }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "local-harness"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_types_name_every_event() {
+        // A new variant must be added here and to `WIRE_TYPES`. Otherwise a
+        // malformed event of that type could be dropped as an unknown one.
+        let position = |event: &ProviderEvent| match event {
+            ProviderEvent::ResponseStarted { .. } => 0,
+            ProviderEvent::TextDelta { .. } => 1,
+            ProviderEvent::ReasoningSummaryDelta { .. } => 2,
+            ProviderEvent::ToolCallStarted { .. } => 3,
+            ProviderEvent::ToolArgumentsDelta { .. } => 4,
+            ProviderEvent::ToolCallCompleted { .. } => 5,
+            ProviderEvent::BuiltinToolStarted { .. } => 6,
+            ProviderEvent::BuiltinToolCompleted { .. } => 7,
+            ProviderEvent::Citation { .. } => 8,
+            ProviderEvent::Usage { .. } => 9,
+            ProviderEvent::ResponseCompleted { .. } => 10,
+            ProviderEvent::Unknown { .. } => 11,
+        };
+        for (index, wire_type) in ProviderEvent::WIRE_TYPES.into_iter().enumerate() {
+            let event: ProviderEvent = serde_json::from_value(serde_json::json!({
+                "type": wire_type,
+                "response_id": null,
+                "text": "",
+                "call_id": "",
+                "tool_id": "",
+                "delta": "",
+                "arguments": null,
+                "kind": "",
+                "result": null,
+                "citation": {
+                    "source_url": "https://example.com/",
+                    "title": null,
+                    "output_item_id": "item-1",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "start_index": 0,
+                    "end_index": 1,
+                },
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_input_tokens": 0,
+                "event_type": "",
+            }))
+            .unwrap_or_else(|error| panic!("{wire_type}: {error}"));
+            assert_eq!(position(&event), index, "{wire_type}");
         }
     }
 }

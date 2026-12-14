@@ -22,7 +22,7 @@ pub(super) fn codex_dispatch_outcome(
     match result {
         Ok(stream) => AiProviderDispatchOutcome::Dispatched(stream),
         Err(
-            error @ (ProviderError::CodexVersionRefused(_)
+            error @ (ProviderError::LaunchRefused(_)
             | ProviderError::NewlyBoundTurnRejected(_)
             | ProviderError::RetainedTurnRejected(_)),
         ) => AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
@@ -129,8 +129,11 @@ impl crate::AiProviderSessionDeletionService for AiCodexAppServerProviderSession
 
 #[async_trait]
 impl AiProvider for AiCodexAppServerProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::LocalHarness
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_registered_profile(
+            ProviderKind::LocalHarness,
+            self.registration.provider_profile_id(),
+        )
     }
 
     // Dynamic tools are installed once by `thread/start`; bound `turn/start` requests carry

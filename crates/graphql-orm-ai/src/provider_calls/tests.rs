@@ -1,5 +1,6 @@
 //! SQLite unit tests for provider-call planning, egress, dispatch and settlement.
 
+mod adapter_identity_tests;
 #[cfg(feature = "provider-openai-core")]
 mod background_fixtures;
 #[cfg(feature = "provider-openai-core")]

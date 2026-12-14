@@ -228,37 +228,37 @@ impl AiCodexAppServerRunPool {
         let input_instruction_fingerprint = input.instruction_fingerprint()?;
         if session.activation() != crate::AiProviderSessionActivation::NewlyBoundEmpty {
             return Err(bound_turn_rejected(
-                crate::AiCodexBoundTurnRejection::ActivationNotNewlyBound,
+                crate::AiProviderBoundTurnRejection::ActivationNotNewlyBound,
             ));
         }
         if !opened_session_matches(binding, registration, session) {
             return Err(bound_turn_rejected(
-                crate::AiCodexBoundTurnRejection::OpenedSessionMismatch,
+                crate::AiProviderBoundTurnRejection::OpenedSessionMismatch,
             ));
         }
         if !retained_session_matches_effort(registration, session, input.reasoning_effort()) {
             return Err(bound_turn_rejected(
-                crate::AiCodexBoundTurnRejection::ReasoningEffortMismatch,
+                crate::AiProviderBoundTurnRejection::ReasoningEffortMismatch,
             ));
         }
         if input.model() != registration.logical_model() {
             return Err(bound_turn_rejected(
-                crate::AiCodexBoundTurnRejection::ModelMismatch,
+                crate::AiProviderBoundTurnRejection::ModelMismatch,
             ));
         }
         let Some(entry) = self.inner.entries.lock().await.get(&binding).cloned() else {
             return Err(bound_turn_rejected(
-                crate::AiCodexBoundTurnRejection::ProcessBindingMissing,
+                crate::AiProviderBoundTurnRejection::ProcessBindingMissing,
             ));
         };
         if entry.is_poisoned() {
             return Err(bound_turn_rejected(
-                crate::AiCodexBoundTurnRejection::ProcessPoisoned,
+                crate::AiProviderBoundTurnRejection::ProcessPoisoned,
             ));
         }
         if entry.registration_identity != registration.identity() {
             return Err(bound_turn_rejected(
-                crate::AiCodexBoundTurnRejection::RegistrationIdentityMismatch,
+                crate::AiProviderBoundTurnRejection::RegistrationIdentityMismatch,
             ));
         }
         if entry
@@ -267,7 +267,7 @@ impl AiCodexAppServerRunPool {
             .is_err()
         {
             return Err(bound_turn_rejected(
-                crate::AiCodexBoundTurnRejection::TurnAlreadyActive,
+                crate::AiProviderBoundTurnRejection::TurnAlreadyActive,
             ));
         }
         let activation_rejection = {
@@ -281,15 +281,15 @@ impl AiCodexAppServerRunPool {
                     web_search,
                 } => {
                     if cursor_fingerprint != &session.cursor().fingerprint() {
-                        Some(crate::AiCodexBoundTurnRejection::CursorFingerprintMismatch)
+                        Some(crate::AiProviderBoundTurnRejection::CursorFingerprintMismatch)
                     } else if bootstrap_fingerprint != &input_instruction_fingerprint {
-                        Some(crate::AiCodexBoundTurnRejection::BootstrapFingerprintMismatch)
+                        Some(crate::AiProviderBoundTurnRejection::BootstrapFingerprintMismatch)
                     } else if *reasoning_effort != input.reasoning_effort() {
-                        Some(crate::AiCodexBoundTurnRejection::ReasoningEffortMismatch)
+                        Some(crate::AiProviderBoundTurnRejection::ReasoningEffortMismatch)
                     } else if dynamic_tools != input.tools()
                         || web_search.as_ref() != input.web_search()
                     {
-                        Some(crate::AiCodexBoundTurnRejection::FrozenDefinitionMismatch)
+                        Some(crate::AiProviderBoundTurnRejection::FrozenDefinitionMismatch)
                     } else {
                         *activation = EmptyThreadActivation::Consumed;
                         None
@@ -298,7 +298,7 @@ impl AiCodexAppServerRunPool {
                 EmptyThreadActivation::Vacant
                 | EmptyThreadActivation::Creating
                 | EmptyThreadActivation::Consumed => {
-                    Some(crate::AiCodexBoundTurnRejection::ActivationUnavailable)
+                    Some(crate::AiProviderBoundTurnRejection::ActivationUnavailable)
                 }
             }
         };

@@ -238,8 +238,8 @@ impl ChatCompletionsProvider {
 
 #[async_trait]
 impl AiProvider for ChatCompletionsProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::ChatCompletions
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_kind(ProviderKind::ChatCompletions)
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

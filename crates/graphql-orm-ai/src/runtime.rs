@@ -7,6 +7,7 @@ mod egress;
 mod mutation_capabilities;
 mod provider_dispatch;
 mod provider_lifecycle;
+mod provider_registry;
 mod query_capabilities;
 mod readiness;
 mod subscriptions;

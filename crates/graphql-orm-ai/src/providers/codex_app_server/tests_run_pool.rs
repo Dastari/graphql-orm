@@ -932,7 +932,7 @@ async fn newly_bound_turn_reports_content_free_activation_phase() {
         )
         .await,
         Err(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::ModelMismatch
+            crate::AiProviderBoundTurnRejection::ModelMismatch
         ))
     ));
 
@@ -955,7 +955,7 @@ async fn newly_bound_turn_reports_content_free_activation_phase() {
         )
         .await,
         Err(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::OpenedSessionMismatch
+            crate::AiProviderBoundTurnRejection::OpenedSessionMismatch
         ))
     ));
 
@@ -971,15 +971,15 @@ async fn newly_bound_turn_reports_content_free_activation_phase() {
         )
         .await,
         Err(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::BootstrapFingerprintMismatch
+            crate::AiProviderBoundTurnRejection::BootstrapFingerprintMismatch
         ))
     ));
     assert_eq!(counters.bound_turns.load(Ordering::SeqCst), 0);
     let encoded = format!(
         "{}",
-        crate::AiCodexBoundTurnRejection::FrozenDefinitionMismatch
+        crate::AiProviderBoundTurnRejection::FrozenDefinitionMismatch
     );
-    assert_eq!(encoded, "codex_bound_turn_frozen_definition_mismatch");
+    assert_eq!(encoded, "provider_bound_turn_frozen_definition_mismatch");
     assert!(!encoded.contains("cursor"));
     assert!(!encoded.contains("prompt"));
 }
@@ -1064,7 +1064,7 @@ async fn newly_bound_tool_free_activation_is_exact_and_one_shot() {
         pool.start_bound_turn(binding, registration, replay, turn())
             .await,
         Err(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::ActivationUnavailable
+            crate::AiProviderBoundTurnRejection::ActivationUnavailable
         ))
     ));
 }
@@ -1119,7 +1119,7 @@ async fn newly_bound_activation_rejects_cursor_process_and_tool_swaps() {
             )
             .await,
         Err(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::CursorFingerprintMismatch
+            crate::AiProviderBoundTurnRejection::CursorFingerprintMismatch
         ))
     ));
     assert_eq!(counters.bound_turns.load(Ordering::SeqCst), 0);
@@ -1141,7 +1141,7 @@ async fn newly_bound_activation_rejects_cursor_process_and_tool_swaps() {
             )
             .await,
         Err(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::ProcessBindingMissing
+            crate::AiProviderBoundTurnRejection::ProcessBindingMissing
         ))
     ));
     assert_eq!(other_counters.launches.load(Ordering::SeqCst), 0);
@@ -1225,7 +1225,7 @@ async fn newly_bound_activation_rejects_changed_frozen_tool_definition() {
         )
         .await,
         Err(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::FrozenDefinitionMismatch
+            crate::AiProviderBoundTurnRejection::FrozenDefinitionMismatch
         ))
     ));
     assert_eq!(counters.bound_turns.load(Ordering::SeqCst), 0);
@@ -1270,7 +1270,7 @@ async fn close_before_newly_bound_turn_prevents_business_content() {
         )
         .await,
         Err(ProviderError::NewlyBoundTurnRejected(
-            crate::AiCodexBoundTurnRejection::ProcessBindingMissing
+            crate::AiProviderBoundTurnRejection::ProcessBindingMissing
         ))
     ));
     assert_eq!(counters.bound_turns.load(Ordering::SeqCst), 0);

@@ -6,14 +6,36 @@ use serde_json::{Value, json};
 use super::constants::MAXIMUM_TEXT_BYTES;
 use super::validation::{direct_reference, valid_reference};
 use crate::ProviderError;
+use crate::providers::harness_tolerance::{DroppedFields, DroppedUsageFields};
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct CodexAppServerNotificationEnvelope {
     pub(super) method: String,
     pub(super) params: Value,
     #[serde(default, rename = "emittedAtMs")]
     emitted_at_ms: OptionalNotificationTimestamp,
+    // `id`, `result` and `error` would make this another kind of message.
+    #[serde(default, rename = "id")]
+    _id: Absent,
+    #[serde(default, rename = "result")]
+    _result: Absent,
+    #[serde(default, rename = "error")]
+    _error: Absent,
+    #[serde(flatten)]
+    _dropped: DroppedFields,
+}
+
+/// A field that must not be present, not even as `null`.
+#[derive(Default)]
+struct Absent;
+
+impl<'de> Deserialize<'de> for Absent {
+    fn deserialize<D>(_: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Err(serde::de::Error::custom("protocol field refused"))
+    }
 }
 
 impl CodexAppServerNotificationEnvelope {
@@ -79,7 +101,7 @@ impl<'de> Deserialize<'de> for OptionalNotificationTimestamp {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub(super) struct DisabledRemoteControlStatusParams {
     #[serde(rename = "status")]
     _status: DisabledRemoteControlStatus,
@@ -87,40 +109,49 @@ pub(super) struct DisabledRemoteControlStatusParams {
     pub(super) installation_id: String,
     #[serde(rename = "environmentId")]
     _environment_id: (),
+    #[serde(flatten)]
+    _dropped: DroppedFields,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct DeprecationNoticeParams {
     pub(super) summary: String,
     pub(super) details: Option<String>,
+    #[serde(flatten)]
+    _dropped: DroppedFields,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub(super) struct RuntimeWarningParams {
     pub(super) thread_id: Option<String>,
     pub(super) message: String,
+    #[serde(flatten)]
+    _dropped: DroppedFields,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub(super) struct ThreadTokenUsageUpdatedParams {
     pub(super) thread_id: String,
     pub(super) turn_id: String,
     token_usage: ThreadTokenUsage,
+    #[serde(flatten)]
+    _dropped: DroppedFields,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 struct ThreadTokenUsage {
     last: TokenUsageBreakdown,
     total: TokenUsageBreakdown,
     model_context_window: Option<i64>,
+    #[serde(flatten)]
+    _dropped: DroppedFields,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 struct TokenUsageBreakdown {
     input_tokens: i64,
     cached_input_tokens: i64,
@@ -129,6 +160,8 @@ struct TokenUsageBreakdown {
     output_tokens: i64,
     reasoning_output_tokens: i64,
     total_tokens: i64,
+    #[serde(flatten)]
+    dropped: DroppedUsageFields,
 }
 
 impl TokenUsageBreakdown {
@@ -143,6 +176,13 @@ impl TokenUsageBreakdown {
         ]
         .into_iter()
         .any(|value| value < 0)
+        {
+            return Err(ProviderError::Rejected);
+        }
+        // An added counter is dropped only when it is a breakdown of the known
+        // input and output. Tokens outside both would be lost to accounting.
+        if self.dropped.any()
+            && self.input_tokens.checked_add(self.output_tokens) != Some(self.total_tokens)
         {
             return Err(ProviderError::Rejected);
         }
@@ -168,6 +208,31 @@ pub(super) fn validate_thread_token_usage(
         return Err(ProviderError::Rejected);
     }
     Ok(usage)
+}
+
+impl ThreadTokenUsageUpdatedParams {
+    /// The known numeric fields only. Dropped fields never leave the actor.
+    pub(super) fn project(&self) -> Value {
+        let breakdown = |usage: &TokenUsageBreakdown| {
+            json!({
+                "inputTokens": usage.input_tokens,
+                "cachedInputTokens": usage.cached_input_tokens,
+                "cacheWriteInputTokens": usage.cache_write_input_tokens,
+                "outputTokens": usage.output_tokens,
+                "reasoningOutputTokens": usage.reasoning_output_tokens,
+                "totalTokens": usage.total_tokens,
+            })
+        };
+        json!({
+            "threadId": self.thread_id,
+            "turnId": self.turn_id,
+            "tokenUsage": {
+                "last": breakdown(&self.token_usage.last),
+                "total": breakdown(&self.token_usage.total),
+                "modelContextWindow": self.token_usage.model_context_window,
+            },
+        })
+    }
 }
 
 #[derive(Deserialize)]

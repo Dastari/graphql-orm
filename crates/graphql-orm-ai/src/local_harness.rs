@@ -878,6 +878,7 @@ impl AiLocalHarnessDriver for AiJsonLinesLocalHarnessDriver {
 pub struct AiLocalHarnessProvider {
     registry: AiLocalHarnessRegistry,
     driver: Arc<dyn AiLocalHarnessDriver>,
+    adapter_id: crate::ProviderAdapterId,
 }
 
 impl std::fmt::Debug for AiLocalHarnessProvider {
@@ -885,21 +886,48 @@ impl std::fmt::Debug for AiLocalHarnessProvider {
         formatter
             .debug_struct("AiLocalHarnessProvider")
             .field("registry", &self.registry)
+            .field("adapter_id", &self.adapter_id)
             .finish_non_exhaustive()
     }
 }
 
 impl AiLocalHarnessProvider {
     /// Creates a provider over a frozen deployment registry and safe driver.
+    ///
+    /// The adapter is kind-wide: it is the only [`ProviderKind::LocalHarness`]
+    /// adapter of its runtime and serves every provider profile. Use
+    /// [`Self::with_provider_profile`] to register it beside other harnesses.
     pub fn new(registry: AiLocalHarnessRegistry, driver: Arc<dyn AiLocalHarnessDriver>) -> Self {
-        Self { registry, driver }
+        Self {
+            registry,
+            driver,
+            adapter_id: crate::ProviderAdapterId::for_kind(ProviderKind::LocalHarness),
+        }
+    }
+
+    /// Binds this provider to one provider profile.
+    ///
+    /// Other profile-bound local harnesses can then be registered in the same
+    /// runtime. Only calls whose every egress transfer names `profile_id` are
+    /// accepted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-configuration error for a malformed profile ID.
+    pub fn with_provider_profile(
+        mut self,
+        profile_id: impl Into<String>,
+    ) -> Result<Self, crate::AiError> {
+        self.adapter_id =
+            crate::ProviderAdapterId::for_profile(ProviderKind::LocalHarness, profile_id)?;
+        Ok(self)
     }
 }
 
 #[async_trait]
 impl AiProvider for AiLocalHarnessProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::LocalHarness
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        self.adapter_id.clone()
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -918,6 +946,13 @@ impl AiProvider for AiLocalHarnessProvider {
         // consumes it in its one write to the harness process or, by default,
         // discards it and sends the unavailable marker.
         context.validate_request(&ProviderKind::LocalHarness, dispatch.request())?;
+        if let Some(profile_id) = self.adapter_id.profile_id() {
+            context.validate_provider_profile(
+                &ProviderKind::LocalHarness,
+                dispatch.request(),
+                profile_id,
+            )?;
+        }
         let registration = self
             .registry
             .registration(&dispatch.request().model)
@@ -992,6 +1027,7 @@ fn normalized_process_stream(
                         }
                         let event: ProviderEvent = match serde_json::from_slice(&frame) {
                             Ok(event) => event,
+                            Err(_) if state.drop_unknown_event(&frame) => continue,
                             Err(_) => {
                                 stop_process(process.as_mut(), limits.shutdown_timeout()).await;
                                 Err(ProviderError::Rejected)?
@@ -1031,6 +1067,7 @@ struct HarnessEventState {
     maximum_output_tokens: u64,
     offered_tool_ids: BTreeSet<String>,
     tool_calls: BTreeMap<String, bool>,
+    unknown_events: u16,
 }
 
 impl HarnessEventState {
@@ -1047,7 +1084,32 @@ impl HarnessEventState {
             maximum_output_tokens,
             offered_tool_ids,
             tool_calls: BTreeMap::new(),
+            unknown_events: 0,
         }
+    }
+
+    /// Drops one event of an unknown type when it is informational, by the
+    /// shared rule of `providers::harness_tolerance`. An event with an `id`
+    /// expects an answer and is refused. A known type that did not parse is
+    /// malformed and is refused too.
+    fn drop_unknown_event(&mut self, frame: &[u8]) -> bool {
+        use crate::providers::harness_tolerance as tolerance;
+        let Ok(serde_json::Value::Object(mut event)) = serde_json::from_slice(frame) else {
+            return false;
+        };
+        let Some(serde_json::Value::String(event_type)) = event.remove("type") else {
+            return false;
+        };
+        if self.completed
+            || self.unknown_events >= tolerance::MAXIMUM_UNKNOWN_NOTIFICATIONS
+            || event.contains_key("id")
+            || ProviderEvent::WIRE_TYPES.contains(&event_type.as_str())
+            || !tolerance::tolerates_unknown_notification(&event_type, &event, &[], frame.len())
+        {
+            return false;
+        }
+        self.unknown_events += 1;
+        true
     }
 
     fn accept(&mut self, event: &ProviderEvent) -> Result<(), ()> {
