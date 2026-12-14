@@ -3,8 +3,8 @@ title: Workspace release process
 kind: runbook
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-11
-review_by: 2027-03-11
+last_reviewed: 2026-12-14
+review_by: 2027-03-14
 supersedes: []
 ---
 
@@ -217,7 +217,10 @@ The protected `release` environment is the human authorization boundary and
 gates the workflow's entry job, so no release lane runs before approval. The
 workflow then:
 
-1. proves the requested commit is current `main` and the workspace tag is new;
+1. proves the requested commit is current `main` and the workspace tag is new
+   (and, when `include_router_artifact` is enabled, validates
+   `router_distribution_approval` and checks `config/router-notice-review.v1.json`
+   against the resolved router dependency set before any matrix lane starts);
 2. for `full`, reruns documentation, dependency, package, macros/schema-export,
    backend, provider, provider TLS, Clippy, and Rustdoc release lanes with the lockfile fixed, as parallel jobs that each
    own their `target/`, one per AI provider lane, all of which must succeed
@@ -501,14 +504,61 @@ builder-local source paths. The bundle also retains the matching Rust standard-l
 copyright notices shipped with the matching Rust compiler installation.
 
 `config/router-notice-review.v1.json` binds these notice-source exceptions to
-the lockfile hash, SBOM component set, target, and features. A dependency/profile
-change requires a fresh review of those bindings and supplemental sources;
-generation fails if the existing record does not match. This configuration is
-technical evidence, not distribution approval. The designated owner must
-review source-only notice dispositions, legacy license expressions, applicable
-source obligations, and the actual delivery contents before providing the
-workflow's `router_distribution_approval` reference. Do not treat a missing
-notice as an automatically approved exception.
+the router binary's resolved dependency set (name, version, source, lockfile
+checksum, declared license, `licenseFile`, and workspace local notice digests
+for every normal/build package in the `graphql-orm-router` `auth-agql` graph for
+`x86_64-unknown-linux-gnu`), the root `graphql-orm-router` crate metadata
+(declared license, `licenseFile`, workspace `LICENSE` SHA-256, `links`,
+`custom-build` script presence and build script SHA-256 digests, and local
+notice files), SBOM component set, target, and features, and retains the exact
+`resolvedRoot` and `resolvedPackages` snapshot alongside
+`routerDependenciesSha256` and `componentsSha256`. The root crate's own version
+is intentionally excluded so code-only router version bumps without dependency,
+native-linking, build-script, or license changes stay valid; any local notice or
+license file placed inside `crates/graphql-orm-router` is refused rather than
+silently omitted. Unrelated workspace version bumps outside the router
+dependency graph do not invalidate the review, whereas any router dependency,
+source, checksum, component, root build-script/`links`, or license change fails
+`python3 scripts/generate-router-notices.py --check` in pull request CI
+(`workspace-integrity`), in the release workflow's `guard` job when
+`include_router_artifact=true`, and during release notice generation, printing
+both recorded and current digests along with the added, removed, or changed
+packages and root fields. `--check` validates supplement URLs (`https://`),
+SHA-256 syntax, and graph membership offline without fetching upstream URLs;
+supplement downloads and content SHA-256 verification occur only at bundle time
+during `release-bundle` notice generation. Stale `supplements` entries and
+`sourceOnlyNoticePackages` entries for packages outside the graph or packages
+that already ship notices are rejected.
+
+To refresh `config/router-notice-review.v1.json` after an intentional router
+dependency, root build-script/`links`, or license change:
+
+1. Run `python3 scripts/generate-router-notices.py --check` to inspect the
+   recorded vs current digests and the exact added, removed, or changed
+   packages and root fields.
+2. Review every new or updated crate's declared license expression (including
+   legacy slash expressions and MPL-2.0 source obligations), packaged notice
+   files, native linking, and dependency-audit status
+   (`python3 scripts/check-dependency-audit.py`). Add reviewed `supplements`
+   (pinned HTTPS URLs and SHA-256 digests at exact upstream commits) or obtain
+   owner approval before adding any `sourceOnlyNoticePackages` entry, and remove
+   any stale supplement or source-only entry whose package left the graph or now
+   ships notices.
+3. Run `python3 scripts/generate-router-notices.py --refresh` to recompute
+   `routerDependenciesSha256`, `componentsSha256`, `resolvedRoot`, and
+   `resolvedPackages` (the command validates notices and dispositions before
+   writing and refuses to write if any package lacks notice coverage or has a
+   stale disposition).
+4. Inspect `git diff config/router-notice-review.v1.json`, verify with
+   `python3 scripts/generate-router-notices.py --check` and
+   `python3 scripts/test-router-notices.py`, and list every added or changed
+   crate, license change, and owner-confirmation item in the pull request body.
+
+This configuration is technical evidence, not distribution approval. The
+designated owner must review source-only notice dispositions, legacy license
+expressions, applicable source obligations, and the actual delivery contents
+before providing the workflow's `router_distribution_approval` reference. Do not
+treat a missing notice as an automatically approved exception.
 
 External `agql-auth` dependencies select a reviewed full revision, or may select an
 actually published `v<version>` release tag. The manifest keeps its full locked commit
