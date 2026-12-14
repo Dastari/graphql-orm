@@ -6,6 +6,7 @@ use graphql_orm::graphql::orm::MutationContext;
 use uuid::Uuid;
 
 use super::super::context::{PruneLimits, SessionPruneTarget};
+use super::reconcile_leftovers::is_leftover_open_call;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_session_retention::support::{
     BoundedRetentionRows, ToolPayloadRetentionMode, bounded_retention_rows,
@@ -57,10 +58,22 @@ pub(super) async fn collect_tool_payload_candidates(
     else {
         return Ok(None);
     };
-    let Some(approvals) =
-        load_session_approvals(tx, target.session.id, limits, mode, &eligible_call_ids).await?
-    else {
-        return Ok(None);
+    // An active session needs them for the calls whose payload has expired and
+    // for those that this pass closes.
+    let needs_approvals = mode == ToolPayloadRetentionMode::DeletingSession
+        || !eligible_call_ids.is_empty()
+        || calls.iter().any(|call| {
+            call.approval_id.is_some()
+                && runs.closed_runs.contains_key(&call.run_id)
+                && is_leftover_open_call(call)
+        });
+    let approvals = if needs_approvals {
+        let Some(approvals) = load_session_approvals(tx, target.session.id, limits).await? else {
+            return Ok(None);
+        };
+        approvals
+    } else {
+        Vec::new()
     };
     Ok(Some(CollectedToolPayloads {
         run_ids: runs.run_ids,
@@ -192,12 +205,7 @@ async fn load_session_approvals(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     session_id: Uuid,
     limits: &PruneLimits,
-    mode: ToolPayloadRetentionMode,
-    eligible_call_ids: &HashSet<Uuid>,
 ) -> Result<Option<Vec<AiApprovalRecord>>, OrmPublicError> {
-    if mode != ToolPayloadRetentionMode::DeletingSession && eligible_call_ids.is_empty() {
-        return Ok(Some(Vec::new()));
-    }
     let maximum_approvals = usize::try_from(limits.approval_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
     let approvals = bounded_retention_rows!(

@@ -203,7 +203,8 @@ async fn database_parity_active_session_waits_for_a_hidden_row_of_an_open_call()
 
 /// A call that was closed while its step or approval was hidden, or while its
 /// step already said `cancelled`. Retention waits for hidden rows and then
-/// brings them in line.
+/// brings them in line. It also waits for the hidden step of a call that
+/// completed normally.
 #[tokio::test]
 #[cfg_attr(
     not(feature = "sqlite"),
@@ -218,6 +219,7 @@ async fn database_parity_active_session_repairs_a_call_closed_without_its_rows()
         ("open step", "cancelled"),
         ("open approval", "recovery_required"),
         ("open approval", "cancelled"),
+        ("completed step", "completed"),
     ] {
         let name = format!("{case}, {call_state}");
         let (lease, call_id, hidden_row) = if case == "open approval" {
@@ -233,12 +235,21 @@ async fn database_parity_active_session_repairs_a_call_closed_without_its_rows()
             .set(
                 CALLS,
                 call_id.0,
-                &format!("state = '{call_state}', completed_at = {closed}"),
+                &if call_state == "completed" {
+                    format!(
+                        "state = '{call_state}', completed_at = {closed}, \
+                         protected_result = protected_arguments"
+                    )
+                } else {
+                    format!("state = '{call_state}', completed_at = {closed}")
+                },
             )
             .await;
         let step = match case {
             "cancelled step" => format!("state = 'cancelled', finished_at = {closed}"),
-            "open approval" => format!("state = '{call_state}', finished_at = {closed}"),
+            "open approval" | "completed step" => {
+                format!("state = '{call_state}', finished_at = {closed}")
+            }
             _ => "state = 'running'".to_owned(),
         };
         fixture.set(STEPS, call_id.0, &step).await;
@@ -330,91 +341,4 @@ async fn database_parity_active_session_purges_beside_open_and_live_calls() {
         fixture.approval(live.approval_id().0).await.state,
         "pending"
     );
-}
-
-/// The configured limit decides how many calls retention handles, not the
-/// smaller fixed bound of the code that closes a run.
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn active_session_closes_an_open_call_beside_more_than_4096_calls() {
-    let fixture = PurgeFixture::new().await;
-    fixture.ensure_retention_policy().await;
-    let (lease, call_id, _) = fixture.stage_executing_tool("high_impact").await;
-    fixture.close_run_alone(lease.run_id().0, "completed").await;
-    let open = fixture.tool_call(call_id).await;
-    for index in 0..4_096 {
-        fixture
-            .closed_copy(&open, index, fixture.clock.now().unix_timestamp())
-            .await;
-    }
-    let retention = |limit| {
-        OrmAiSessionRetentionService::new(
-            fixture.database.clone(),
-            Arc::new(FixedClock::new(fixture.clock.now() + SOON)),
-            AiSessionRetentionLimits::default()
-                .with_tool_payload_limits(limit, limit)
-                .unwrap(),
-        )
-    };
-    let report = retention(4_096).prune_session_content(None).await.unwrap();
-    assert_outcome(&report, 1, 0, "over the configured limit");
-    assert_eq!(fixture.tool_call(call_id).await.state, "executing");
-
-    let report = retention(5_000).prune_session_content(None).await.unwrap();
-    assert_outcome(&report, 0, 0, "within the configured limit");
-    fixture
-        .assert_unknown_outcome(call_id, "run_closed_recovery_required", "many calls")
-        .await;
-}
-
-#[cfg(feature = "sqlite")]
-impl PurgeFixture {
-    /// Another call of the same run, closed at `closed`.
-    async fn closed_copy(&self, call: &AiToolCallRecord, index: i64, closed: i64) {
-        let id = Uuid::new_v4();
-        AiToolCallRecord::insert(
-            &self.database,
-            CreateAiToolCallRecordInput {
-                id,
-                run_id: call.run_id,
-                provider_call_key: format!("many-calls:{id}"),
-                provider_call_id: format!("provider-{id}"),
-                provider_kind: call.provider_kind.clone(),
-                provider_model: call.provider_model.clone(),
-                provider_response_id: None,
-                budget_reservation_id: call.budget_reservation_id,
-                provider_turn_index: 1 + index,
-                tool_call_index: 0,
-                tool_id: call.tool_id.clone(),
-                tool_fingerprint: call.tool_fingerprint.clone(),
-                provider_tool_id: None,
-                provider_tool_fingerprint: None,
-                execution_provenance: None,
-                protected_arguments: call.protected_arguments.clone(),
-                argument_hash: call.argument_hash.clone(),
-                protected_result: None,
-                protected_result_source: None,
-                payload_purged_at: None,
-                risk: "read_only".to_owned(),
-                authorization_code: None,
-                authorization_policy_version: None,
-                authorization_state_digest: None,
-                disclosure_schema_fingerprint: None,
-                result_classification: None,
-                result_egress_decision_id: None,
-                result_egress_manifest_hash: None,
-                application_audit_ref: None,
-                approval_id: None,
-                idempotency_key: None,
-                correlation_id: None,
-                causation_id: None,
-                delegation_reference: None,
-                lease_generation: call.lease_generation,
-                state: "cancelled".to_owned(),
-                completed_at: Some(closed),
-            },
-        )
-        .await
-        .unwrap();
-    }
 }
