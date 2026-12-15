@@ -519,10 +519,33 @@ impl OrmAiApprovalWaitReconciliationService {
                         .fetch_all()
                         .await
                         .map_err(OrmPublicError::from)?;
+                    let latest_checkpoint = match run.latest_checkpoint_id {
+                        Some(checkpoint_id) => tx
+                            .query::<AiRunCheckpointRecord>()
+                            .filter(AiRunCheckpointRecordWhereInput {
+                                id: Some(UuidFilter {
+                                    eq: Some(checkpoint_id),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            })
+                            .internal_limit(1)
+                            .fetch_one()
+                            .await
+                            .map_err(OrmPublicError::from)?,
+                        None => None,
+                    };
+                    // The staged call belongs to the generation that requested the
+                    // approval. The run of a parked wait has a later one after
+                    // claims that were given back unused.
+                    let wait_generation = latest_checkpoint
+                        .as_ref()
+                        .filter(|latest| latest.checkpoint_kind == "approval_wait_parked")
+                        .map_or(run.lease_generation, |parked| parked.lease_generation);
                     let waiting_calls = calls
                         .iter()
                         .filter(|call| {
-                            call.lease_generation == run.lease_generation
+                            call.lease_generation == wait_generation
                                 && call.state == ToolCallState::WaitingApproval.as_str()
                         })
                         .collect::<Vec<_>>();
@@ -554,22 +577,6 @@ impl OrmAiApprovalWaitReconciliationService {
                     };
                     linked_row_missing |= approval.is_none()
                         && call.as_ref().is_some_and(|call| call.approval_id.is_some());
-                    let latest_checkpoint = match run.latest_checkpoint_id {
-                        Some(checkpoint_id) => tx
-                            .query::<AiRunCheckpointRecord>()
-                            .filter(AiRunCheckpointRecordWhereInput {
-                                id: Some(UuidFilter {
-                                    eq: Some(checkpoint_id),
-                                    ..Default::default()
-                                }),
-                                ..Default::default()
-                            })
-                            .internal_limit(1)
-                            .fetch_one()
-                            .await
-                            .map_err(OrmPublicError::from)?,
-                        None => None,
-                    };
                     linked_row_missing |=
                         run.latest_checkpoint_id.is_some() && latest_checkpoint.is_none();
                     let (checkpoint, parked_checkpoint, attempt_outcome) = match latest_checkpoint {

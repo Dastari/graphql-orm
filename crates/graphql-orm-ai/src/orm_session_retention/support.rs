@@ -20,10 +20,11 @@ pub(super) const RUN_CHECKPOINT_RETENTION_POLICY: &str =
 /// age-based phase does not select it and keeps the turn it refers to.
 pub(super) const PARKED_APPROVAL_WAIT_KIND: &str = "approval_wait_parked";
 
-pub(super) const PROTECTED_RUN_CHECKPOINT_KINDS: [&str; 7] = [
+pub(super) const PROTECTED_RUN_CHECKPOINT_KINDS: [&str; 8] = [
     "provider_turn_persisted",
     "tool_batch_persisted",
     "supervised_tool_batch_persisted",
+    "automatic_mutation_batch_persisted",
     "subscription_wait_parked",
     "subscription_wait_adopted",
     native_checkpoints::SOURCE,

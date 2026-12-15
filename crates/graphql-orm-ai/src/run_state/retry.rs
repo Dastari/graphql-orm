@@ -74,6 +74,10 @@ pub struct AiRunRetryEvidence {
 pub(crate) const CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE: &str =
     "checkpoint_adoption_retry_exhausted";
 
+/// The code of a run whose approved action no attempt started within the run's
+/// retries. The approval was never used.
+pub(crate) const APPROVAL_CLAIM_RETRY_EXHAUSTED_CODE: &str = "approval_claim_retry_exhausted";
+
 /// Classifies whether a terminal run may be retried as a new run.
 ///
 /// The rules are deliberately conservative:
@@ -188,6 +192,7 @@ const fn is_retryable_failure_code(code: &str) -> bool {
             | b"agent_rule_budget_exceeded"
             | b"agent_rule_changed_after_provider"
             | b"agent_turn_limit_reached"
+            | b"approval_claim_retry_exhausted"
             | b"provider_unavailable"
             | b"provider_rate_limited"
             | b"provider_request_rejected"

@@ -88,7 +88,8 @@ pub trait AiAgentSupervisedCheckpointControl: Send + Sync {
     /// [`AiError::PersistenceFailed`] and [`AiError::RuntimeNotReady`] mean that
     /// nothing could be decided now: the coordinator stops without closing the
     /// run, so that another attempt tries again, up to the run's retry limit.
-    /// The same holds for [`Self::consume`] and [`Self::consume_subscription`].
+    /// The same holds for [`Self::consume`], [`Self::consume_automatic`] and
+    /// [`Self::consume_subscription`].
     /// Return any other error when the checkpoint must not be tried again.
     async fn adopt_classified(
         &self,
@@ -270,7 +271,8 @@ impl AiAgentSupervisedCheckpointControl for OrmAiCoordinatorCheckpointService {
         &self,
         lease: &AiRunLease,
     ) -> Result<Option<AiAdoptedAutomaticMutationBatch>, AiError> {
-        self.adopt_automatic_mutation_batch(lease).await
+        self.keep_hidden_rows_open(self.adopt_automatic_mutation_batch(lease).await)
+            .await
     }
 
     async fn consume_automatic(
@@ -278,8 +280,11 @@ impl AiAgentSupervisedCheckpointControl for OrmAiCoordinatorCheckpointService {
         lease: &AiRunLease,
         adopted: &AiAdoptedAutomaticMutationBatch,
     ) -> Result<AiRunLease, AiError> {
-        self.consume_automatic_mutation_before_provider(lease, adopted)
-            .await
+        self.keep_hidden_rows_open(
+            self.consume_automatic_mutation_before_provider(lease, adopted)
+                .await,
+        )
+        .await
     }
 }
 

@@ -227,6 +227,19 @@ so maintenance can repair confirmation without replay. Stateless waits retain
 their historical owner/expiry/heartbeat rotation within the same attempt. Two
 concurrent workers cannot both receive an `AiApprovedRunClaim`. The returned
 claim is still only queue ownership: all steps above remain mandatory.
+
+A worker may stop after its claim, or fail before it uses the approval, for
+example because the identity service does not answer. Its lease then runs out, and
+`recover_expired_leases` returns the approval to `approved` and the run to
+`WaitingApproval` (audited as `ai.run.approval_claim_released`). The next claim
+checks everything again and the former worker can no longer use the approval. Each
+return uses one of the run's retries. After `maximum_run_retries` the run closes
+as `failed` with `approval_claim_retry_exhausted`, the approval expires unused,
+and the owner may retry the run if it changed nothing before. An approval that
+expired meanwhile is not offered again: approval-wait reconciliation closes its
+run, as for any other wait. A claimed approval cannot be revoked; it can be once
+the claim is returned, with the same result.
+
 Snapshot restore never uses this live handoff; restored
 `WaitingApproval`/`WaitingTool` runs require reconciliation even if no external
 effect was recorded.
@@ -300,9 +313,11 @@ boundary either durably completes the exact result or converges the run to
 `RecoveryRequired`; the mutation is never replayed. A successful result is
 protected as the distinct `automatic_mutation_batch_persisted` checkpoint.
 The coordinator selects that exact checkpoint kind, reopens its
-`AutonomousWrite`/`None`, non-idempotent, provider, rule, principal, egress and
+`AutonomousWrite`/`None`, write-risk, provider, rule, principal, egress and
 lease proofs, consumes it once, and continues the provider normally. It is
-never interpreted as a read-only or approval-bearing checkpoint.
+never interpreted as a read-only or approval-bearing checkpoint. If the worker
+stops between storing and consuming it, lease recovery queues the run again and
+the next attempt continues from it, without running the mutation again.
 
 A worker passes the exact one-owner `AiApprovedRunClaim` to
 `execute_approved_claim`. The resume service executes the mutation and protects
@@ -342,7 +357,8 @@ re-proves the exact terminal run, closed attempt outcome, committed budget,
 one correlated call/approval, and absent current pointer. A current supervised
 checkpoint or any incomplete dependency remains protected and non-purgeable.
 
-An exact complete provider-retained result can be requeued after lease loss,
+An exact complete provider-retained result, of an approved or an automatic
+mutation, can be requeued after lease loss,
 reopened under current principal/rule/protection authority, and consumed once
 before later transport without executing the resolver again. The coordinator
 checks provider-turn capacity before consuming that evidence and refuses to

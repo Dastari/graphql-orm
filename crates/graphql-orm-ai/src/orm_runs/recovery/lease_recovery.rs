@@ -14,6 +14,9 @@ use super::filtering::{
     recovery_state_invalid,
 };
 use crate::orm_read_bounds::InternalReadBound as _;
+use crate::orm_runs::approval_handoff::{
+    LapsedApprovalClaim, holds_unused_approval_claim, release_lapsed_approval_claim,
+};
 use crate::orm_runs::events::terminal_event_session;
 use crate::orm_runs::{
     AiRunRecoveryReport, AiRunServiceLimits, MissingToolStepPolicy, OrmAiRunService,
@@ -26,7 +29,9 @@ use crate::persistence::{
     AiAuditEventRecord, AiRunRecord, AiRunRecordOrderByInput, AiRunRecordWhereInput,
     CreateAiAuditEventRecordInput, UpdateAiRunRecordInput,
 };
-use crate::run_state::CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE;
+use crate::run_state::{
+    APPROVAL_CLAIM_RETRY_EXHAUSTED_CODE, CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE,
+};
 use crate::{AiError, AiOrmBackend, AiRunState, AiRunTerminalEvent};
 
 impl OrmAiRunService {
@@ -42,7 +47,9 @@ impl OrmAiRunService {
     /// against the attempt that wrote it and the run is requeued for adoption
     /// again, bounded by the run retry ceiling. The unconsumed outcome of a
     /// durable subscription wait is requeued in the same way and with the same
-    /// limit. Live `WaitingApproval` runs are
+    /// limit. A run whose worker claimed its approval and did not use it goes
+    /// back to `WaitingApproval`, and the approval can be claimed again, also
+    /// within that limit. Live `WaitingApproval` runs are
     /// excluded because the bounded approval-wait reconciler owns their current
     /// policy, decision, and cutoff handling without heartbeating the human
     /// wait. Every other running or waiting state becomes `RecoveryRequired`;
@@ -157,6 +164,9 @@ impl OrmAiRunService {
                     Ok(ExpiredLeaseRecovery::Quarantined) => {
                         report.quarantined = report.quarantined.saturating_add(1);
                     }
+                    Ok(ExpiredLeaseRecovery::ApprovalReleased) => {
+                        report.requeued = report.requeued.saturating_add(1);
+                    }
                     Ok(ExpiredLeaseRecovery::Recovered(state, code)) => {
                         let counter = match (state, code) {
                             (AiRunState::Completed, _) => &mut report.completed,
@@ -251,6 +261,8 @@ const UNREADABLE_ROW_PACE: time::Duration = time::Duration::minutes(15);
 enum ExpiredLeaseRecovery {
     /// The row changed or renewed after the scan; nothing was written.
     Unchanged,
+    /// A claimed approval was not used, and its run waits for a claim again.
+    ApprovalReleased,
     /// The row moved to the transition's state.
     Recovered(AiRunState, &'static str),
     /// The row's durable lease or checkpoint state was malformed and it was
@@ -349,6 +361,33 @@ async fn recover_expired_run(
         .ok_or_else(recovery_state_invalid)
         .and_then(|_| lease_from_record(&current).map_err(|_| recovery_state_invalid()));
     let classified = match &lease {
+        Ok(lease) if holds_unused_approval_claim(&current) => {
+            match crate::orm_support::heap_future(|| {
+                release_lapsed_approval_claim(
+                    tx,
+                    &current,
+                    lease,
+                    now,
+                    limits.maximum_run_retries,
+                    filtering_excluded,
+                )
+            })
+            .await
+            {
+                Ok(LapsedApprovalClaim::Released) => {
+                    return Ok(ExpiredLeaseRecovery::ApprovalReleased);
+                }
+                // Nothing of the approved action started.
+                Ok(LapsedApprovalClaim::RetriesExhausted) => Ok(ExpiredLeaseTransition {
+                    next_state: AiRunState::Failed,
+                    outcome_code: APPROVAL_CLAIM_RETRY_EXHAUSTED_CODE,
+                    next_retry_count: current.retry_count,
+                    next_attempt_at: None,
+                    provider_response_id: None,
+                }),
+                Err(error) => Err(error),
+            }
+        }
         Ok(lease) => {
             classify_expired_lease(tx, &current, lease, now, limits, filtering_excluded).await
         }

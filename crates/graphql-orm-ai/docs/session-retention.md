@@ -586,7 +586,8 @@ separate dependency and is not removed by this age-based phase.
 
 A separate database-enforced append-only maintenance transaction applies the
 same checked raw cutoff to protected `provider_turn_persisted`,
-`tool_batch_persisted`, and `supervised_tool_batch_persisted` checkpoints. It
+`tool_batch_persisted`, `supervised_tool_batch_persisted`, and
+`automatic_mutation_batch_persisted` checkpoints. It
 selects a deterministic created-time/ID page only from terminal runs and skips
 every checkpoint named by a current run pointer. Without loading
 `protected_state`, it re-proves the exact current scope policy, checkpoint
@@ -598,8 +599,8 @@ ended for a retry needs neither, because that attempt produced no output.
 This holds only when no row policy or active row-level security can hide rows:
 otherwise its call may only be hidden, and the phase stays blocked.
 Tool-batch checkpoints require at least one exact terminal tombstoned call;
-supervised batches and both checkpoints of a subscription wait require exactly
-one. Every call that names the turn's budget reservation must fit the turn. Every
+supervised and automatic batches and both checkpoints of a subscription wait
+require exactly one. Every call that names the turn's budget reservation must fit the turn. Every
 optional one-shot approval must be exact, terminal, and tombstoned.
 
 A row policy or row-level security on the retention worker must show it either
