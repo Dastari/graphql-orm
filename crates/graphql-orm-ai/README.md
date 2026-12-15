@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.422.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`)
+refuses `"id": null` on known JSON Lines events uniformly with Codex and Grok,
+tightens harness-tolerance discriminator matching (`content_filter`,
+`rate_limited`, `fatal`, and versioned discriminator keys such as `statusV2`),
+and records `ProviderError::UnknownAdapter` with
+`AiError::PreTransportProviderFailed` before retained-session creation when no
+adapter is registered for a turn's kind and profile (#1615). See the
+[migration guide](MIGRATION.md#04220-to-04221-harness-tolerance-and-retained-turn-adapter-lookup-follow-ups-1615).
+
 AI 0.422.0 (**Action needed** for custom `AiProvider` implementations, direct
 provider calls and matches on Codex-named errors; `AI_SCHEMA_MODULE_VERSION` remains
 `"0.94.0"`) identifies provider adapters by kind and provider profile, so one

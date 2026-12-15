@@ -296,12 +296,18 @@ they do not know:
    `fooKey`, `fooRef`, `fooCursor` or `threadIdV2`, or names a thread, session,
    conversation or chat, such as `parentConversation`. Values are free text and
    are not read, except under a discriminator key (`type`, `kind`, `status`,
-   `state`, `phase`, `outcome`, `stopReason`, `finishReason` and similar): such
-   a value is refused when it names an effect, a permission or an outcome, so
-   `status: "timeout"` or `stopReason: "safety"` ends the turn while
-   `mimeType: "text/plain"` does not. `null` counts as absent. This holds for
-   unknown fields of known JSON Lines events too. Unknown fields have no limit
-   of their own: they are bounded by the frame limit of the adapter.
+   `state`, `phase`, `outcome`, `stopReason`, `finishReason` and similar,
+   including versioned forms such as `statusV2` after stripping trailing version
+   and digit tokens): such a value is refused when it names an effect, a
+   permission, accounting or an outcome, so `status: "timeout"`,
+   `status: "rate_limited"`, `finishReason: "content_filter"`,
+   `severity: "fatal"`, `statusV2: "failed"` or `stopReason: "safety"` ends the
+   turn while `mimeType: "text/plain"`, `finishReason: "length"` and
+   `status: "thinking"` do not. `null` counts as absent, except that any `"id"`
+   key (including `"id": null`) on a JSON Lines event (known or unknown) is
+   refused just as in Codex and Grok. This holds for unknown fields of known
+   JSON Lines events too. Unknown fields have no limit of their own: they are
+   bounded by the frame limit of the adapter.
 3. **An unknown notification is dropped under the same rule**, when it is at most
    8 KiB, has an object payload, names no other thread or session, and its name
    says nothing about a turn, an item, or the start or end of an activity. A

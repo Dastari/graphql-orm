@@ -14,6 +14,9 @@ mod types;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use heartbeat::{ProviderTurnFailure, classify_provider_turn_failure};
+
 pub(crate) use admission::{adoption_failure_code, apply_subscription_admission};
 pub use boundaries::{
     AiAgentProviderOutputWriter, AiAgentProviderTurnExecutor, AiAgentReadOnlyToolExecutor,

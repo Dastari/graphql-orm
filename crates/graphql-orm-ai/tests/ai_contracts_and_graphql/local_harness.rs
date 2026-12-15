@@ -722,6 +722,7 @@ async fn unknown_fields_of_known_events_follow_the_same_rule() {
         r#"{"type":"text_delta","text":"x","priceUsd":50}"#,
         r#"{"type":"text_delta","text":"x","conversationId":"other"}"#,
         r#"{"type":"text_delta","text":"x","id":7}"#,
+        r#"{"type":"text_delta","text":"x","id":null}"#,
         r#"{"type":"text_delta","text":"x","stopReason":"timeout"}"#,
     ] {
         let (events, _) = run_with_extra_frames(format!("{frame}\n").as_bytes()).await;
@@ -751,6 +752,7 @@ async fn unknown_events_with_a_possible_effect_terminate_the_process() {
         r#"{"type":"display_label","status":"waitingOnApproval"}"#,
         // It expects an answer.
         r#"{"type":"display_label","id":1}"#,
+        r#"{"type":"display_label","id":null}"#,
         // A known type with a missing field is malformed, not unknown.
         r#"{"type":"text_delta"}"#,
         r#"{"label":"peer-canary"}"#,

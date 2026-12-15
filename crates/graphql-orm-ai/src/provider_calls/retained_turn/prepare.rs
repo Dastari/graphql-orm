@@ -55,14 +55,17 @@ impl AiProviderCallExecutor {
             return Err(classify_unstarted_provider_error(AiError::Conflict));
         }
         let lease = lease_state.lock().await.clone();
-        // A mismatched harness must never create or bind a session.
-        if let Some(adapter) = self
+        // No registered adapter serves the authorized kind and profile, and a
+        // mismatched harness must never create or bind a session.
+        let Some(adapter) = self
             .runtime
             .provider_adapter(&plan.provider_kind, plan.provider_profile_id())
             .cloned()
-        {
-            self.require_run_selected_adapter(&lease, &adapter).await?;
-        }
+        else {
+            self.record_provider_error(&ProviderError::UnknownAdapter);
+            return Err(AiError::PreTransportProviderFailed);
+        };
+        self.require_run_selected_adapter(&lease, &adapter).await?;
         let binding = crate::AiProviderRunBinding::from_lease(&lease)
             .map_err(classify_unstarted_provider_error)?;
         if let Some(context) = &plan.task_context {
