@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.422.0**; **`graphql-orm-ai-harnesses` 0.10.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.1**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.422.0**; **`graphql-orm-ai-harnesses` 0.10.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.3**.
 
 - **Action needed** (AI 0.422.0, #1036) for hosts that write their own
   `AiProvider`, call the provider methods of `AiRuntime` directly, or match on the
@@ -85,6 +85,17 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04190-to-04220-provider-adapters-by-identity-and-neutral-provider-errors-1036)
 - **No action** (AI harnesses 0.10.0, #1036): follows `graphql-orm-ai` 0.422.0.
   [Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#092-to-0100-follow-graphql-orm-ai-04220-1036)
+- **No action** (router 0.38.3, #1610). Queued subscription `next` frames
+  carrying a router document refusal are now restored to `error` (and marked
+  with `outcome: "refused"` when `refusalOutcome` is enabled) before charging
+  the per-connection WebSocket result budget, queued `error` and `complete`
+  frames always charge their re-serialized length even when `refusalOutcome` is
+  off, the continuity watch returns early when the connection is already
+  `Closed` between lost subscription IDs, and the migration notes document that
+  a `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
+  per-connection budget closes the socket with `1008` instead of being buffered
+  past it (behaviour since `0.38.2`).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0382-to-0383-websocket-result-budget-accounting-and-continuity-watch-follow-ups-1610)
 - **No action** (router 0.38.2, #1603). Queued subscription `error` and
   `complete` frames now charge the per-connection WebSocket result budget with
   the JSON-escaped client-visible operation ID length (including any

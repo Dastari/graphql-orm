@@ -1754,16 +1754,40 @@ fn enqueue_subscription_frame(
             Err(hive_router::tokio::sync::mpsc::error::TrySendError::Closed(_)) => None,
         };
     }
-    if refusal_outcome
-        && let BridgeFrame::Message {
-            message, raw_bytes, ..
-        } = &mut frame
-        && message.get("type").and_then(Value::as_str) == Some("error")
+    if let BridgeFrame::Next {
+        internal_id,
+        payload,
+        ..
+    } = &frame
+        && let Some(mut message) = restore_document_refusal_message(internal_id, payload)
     {
-        // Apply any `outcome: "refused"` markers before charging so the
-        // queued byte reservation matches the final serialized frame size.
-        // `public_server_message` runs the same idempotent check on drain.
-        crate::outcome::mark_hive_websocket_refusal(message);
+        // A subscription `next` frame carrying the router's own document
+        // refusal is sent as a restored `error` frame (and marked when
+        // `refusal_outcome` is enabled). Restore and mark it before charging
+        // so the queued byte reservation matches the final serialized frame
+        // size.
+        if refusal_outcome {
+            crate::outcome::mark_refused_frame(&mut message);
+        }
+        let raw_bytes = message.to_string().len();
+        frame = BridgeFrame::Message {
+            message,
+            raw_bytes,
+            _queued: None,
+        };
+    } else if let BridgeFrame::Message {
+        message, raw_bytes, ..
+    } = &mut frame
+    {
+        if refusal_outcome && message.get("type").and_then(Value::as_str) == Some("error") {
+            // Apply any `outcome: "refused"` markers before charging so the
+            // queued byte reservation matches the final serialized frame size.
+            // `public_server_message` runs the same idempotent check on drain.
+            crate::outcome::mark_hive_websocket_refusal(message);
+        }
+        // `public_server_message` sends `message.to_string()`, which can
+        // differ from the raw wire length when the engine emits non-canonical
+        // JSON (for example scientific-notation numbers).
         *raw_bytes = message.to_string().len();
     }
     let unsent = external_sink
@@ -2551,6 +2575,20 @@ fn may_be_document_refusal_payload(payload: &[u8]) -> bool {
             .any(|code| contains_bytes(payload, code.as_bytes()))
 }
 
+/// Parses and restores a `next` payload carrying a refusal from the router's
+/// own parse hook into its `error` frame without mutating connection state.
+fn restore_document_refusal_message(internal_id: &str, payload: &[u8]) -> Option<Value> {
+    if !may_be_document_refusal_payload(payload) {
+        return None;
+    }
+    let payload = serde_json::from_slice::<Value>(payload).ok()?;
+    let mut message = json!({"id": internal_id, "type": "next", "payload": payload});
+    if !crate::outcome::restore_document_refusal(&mut message) {
+        return None;
+    }
+    Some(message)
+}
+
 /// Turns a `next` frame that carries a refusal from the router's own parse
 /// hook back into an `error` frame, as [`public_server_message`] does, and ends
 /// the operation; Hive's trailing `complete` then has no operation to name.
@@ -2561,14 +2599,7 @@ fn restored_document_refusal(
     id: &str,
     state: &mut ConnectionState,
 ) -> Option<String> {
-    if !may_be_document_refusal_payload(payload) {
-        return None;
-    }
-    let payload = serde_json::from_slice::<Value>(payload).ok()?;
-    let mut message = json!({"id": internal_id, "type": "next", "payload": payload});
-    if !crate::outcome::restore_document_refusal(&mut message) {
-        return None;
-    }
+    let mut message = restore_document_refusal_message(internal_id, payload)?;
     state.remove_operation(id);
     if state.gateway.refusal_outcome {
         crate::outcome::mark_refused_frame(&mut message);
@@ -3619,30 +3650,40 @@ fn spawn_continuity_watch(
                 }
                 (ids, state.internal_sink.clone())
             };
-            for (id, internal_id) in ids {
-                if !send_bounded_control_or_terminate(
-                    &sink,
-                    &state,
-                    continuity_error(&id).to_string(),
-                )
-                .await
-                {
-                    return;
-                }
-                if let Some(internal) = &internal {
-                    let complete = json!({"id": internal_id, "type": "complete"});
-                    let metrics = state.borrow().gateway.metrics.clone();
-                    send_best_effort(
-                        internal,
-                        ws::Message::Text(complete.to_string().into()),
-                        &metrics,
-                    )
-                    .await;
-                }
+            if !notify_lost_subscriptions(ids, internal.as_ref(), &sink, &state).await {
+                return;
             }
         }
     };
     spawn_connection_task("WebSocket continuity watch", watched, watched_sink, task);
+}
+
+async fn notify_lost_subscriptions(
+    ids: Vec<(String, String)>,
+    internal: Option<&impl ControlSink>,
+    sink: &PublicWsSink,
+    state: &SharedConnectionState,
+) -> bool {
+    for (id, internal_id) in ids {
+        if state.borrow().phase == ConnectionPhase::Closed {
+            return false;
+        }
+        if !send_bounded_control_or_terminate(sink, state, continuity_error(&id).to_string()).await
+        {
+            return false;
+        }
+        if let Some(internal) = internal {
+            let complete = json!({"id": internal_id, "type": "complete"});
+            let metrics = state.borrow().gateway.metrics.clone();
+            send_best_effort(
+                internal,
+                ws::Message::Text(complete.to_string().into()),
+                &metrics,
+            )
+            .await;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -8078,5 +8119,474 @@ mod tests {
                 "ordinary small event must leave operation {op_id} active"
             );
         }
+    }
+
+    fn decode_wire_frames(sink: &PublicWsSink) -> Vec<ws::Frame> {
+        let mut bytes = sink.io().with_write_dst(|buf| {
+            let mut out = hive_router::ntex::util::BytesMut::with_capacity(buf.len());
+            for slice in buf.iter() {
+                out.extend_from_slice(slice);
+            }
+            out
+        });
+        let codec = ntex_ws::Codec::new().set_client_mode().max_size(usize::MAX);
+        let mut frames = Vec::new();
+        while let Some(frame) = hive_router::ntex::codec::Decoder::decode(&codec, &mut bytes)
+            .expect("valid server websocket frame")
+        {
+            frames.push(frame);
+        }
+        assert!(
+            bytes.is_empty(),
+            "unexpected trailing undecoded bytes: {}",
+            bytes.len()
+        );
+        frames
+    }
+
+    async fn prefill_sink_to_exact_unsent(sink: &PublicWsSink, target_unsent: usize) {
+        let header_len = if target_unsent.saturating_sub(4) < 65_536 {
+            4
+        } else {
+            10
+        };
+        sink.send(ws::Message::Text(
+            "f".repeat(target_unsent - header_len).into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(sink.unsent_bytes(), target_unsent);
+    }
+
+    #[ntex::test]
+    async fn queued_subscription_refusal_outcome_next_document_refusal_charges_marked_size() {
+        let gateway = SubscriptionGateway::new(
+            SubscriptionConfig::default().with_max_result_bytes(64 * 1024),
+            Arc::new(UnusedAuthentication),
+            InternalSubscriptionEndpoint::generate().unwrap(),
+            "127.0.0.1:12345".parse().unwrap(),
+            Arc::new(RouterMetrics::default()),
+            None,
+            true,
+            DocumentLimits::default(),
+            None,
+        );
+        let state = operation_test_state(gateway);
+        let limit = state.borrow().gateway.connection_result_text_limit_bytes();
+        let epoch = state.borrow().gateway.internal.continuity.epoch();
+        let long_sub = format!("sub-long-{}", "s".repeat(300));
+        let oneshot_id = "oneshot-a".to_owned();
+        {
+            let mut s = state.borrow_mut();
+            s.insert_operation(
+                long_sub.clone(),
+                Operation {
+                    internal_id: "L".to_owned(),
+                    epoch,
+                    subscription: true,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                oneshot_id.clone(),
+                Operation {
+                    internal_id: "A".to_owned(),
+                    epoch,
+                    subscription: false,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+        }
+        let (_client, server) = hive_router::ntex::io::testing::IoTest::create();
+        server.remote_buffer_cap(0);
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+
+        let refusal = crate::document_limits::DocumentRefusal::Fields;
+        let refusal_payload = json!({
+            "errors": [{
+                "message": refusal.message(),
+                "extensions": {"code": refusal.code()}
+            }]
+        })
+        .to_string();
+        let raw = format!(r#"{{"id":"L","type":"next","payload":{refusal_payload}}}"#);
+        let expected_public = json!({
+            "id": long_sub,
+            "type": "error",
+            "payload": [{
+                "message": refusal.message(),
+                "extensions": {"code": refusal.code(), "outcome": "refused"}
+            }]
+        })
+        .to_string();
+        let expected_marked_charge = expected_public.len() + 16;
+        let old_next_charge = refusal_payload.len() + json_string_encoded_len(&long_sub) + 48;
+        assert_eq!(expected_marked_charge, old_next_charge + 10);
+
+        let payload = hive_router::ntex::util::Bytes::from(format!(
+            r#"{{"data":{{"v":"{}"}}}}"#,
+            "p".repeat(2_000)
+        ));
+        let (json_id_len, reserve_a) = one_shot_complete_reserve(&oneshot_id);
+        let need_a = payload.len() + json_id_len + 48 + reserve_a;
+
+        // Leave room for the old unmarked `next` charge + A, but NOT the marked
+        // restored `error` charge + A.
+        let free_target = old_next_charge + need_a + 2;
+        assert!(free_target < expected_marked_charge + need_a);
+        prefill_sink_to_exact_unsent(&sink, limit - free_target).await;
+
+        let (tx, mut rx) = hive_router::tokio::sync::mpsc::channel(8);
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(raw.into())),
+                Some(&sink),
+                &state,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            state.borrow().queue_bytes.get(),
+            expected_marked_charge,
+            "queued subscription next carrying a document refusal with refusal_outcome enabled must charge the final marked error size"
+        );
+
+        forward_one_shot_next("A", payload, &sink, &state, limit).await;
+        assert!(
+            !state.borrow().operations.contains_key(&oneshot_id),
+            "one-shot A must be refused with RESPONSE_BUFFER_EXCEEDED rather than admitted against an undercounted queue"
+        );
+        assert_eq!(state.borrow().reserved_complete_bytes, 0);
+
+        let Ok(BridgeFrame::Message {
+            message,
+            raw_bytes,
+            _queued,
+        }) = rx.try_recv()
+        else {
+            panic!("expected restored document refusal to be queued as BridgeFrame::Message");
+        };
+        assert!(
+            forward_queued_message(message, raw_bytes, _queued, &sink, &state, limit).await,
+            "draining the restored marked refusal must succeed without closing 1008"
+        );
+        assert_ne!(state.borrow().phase, ConnectionPhase::Closed);
+        assert_eq!(state.borrow().queue_bytes.get(), 0);
+        assert_eq!(state.borrow().reserved_complete_bytes, 0);
+        assert!(!state.borrow().operations.contains_key(&long_sub));
+
+        let frames = decode_wire_frames(&sink);
+        let Some(ws::Frame::Text(last_frame)) = frames.last() else {
+            panic!("expected final frame to be the restored error text frame");
+        };
+        assert_eq!(last_frame.as_ref(), expected_public.as_bytes());
+
+        // Non-refusal small `next` frame (carrying a subgraph `service`
+        // extension) must NOT be restored and must remain `BridgeFrame::Next`
+        // charged at its raw `next` size.
+        let sub2 = "sub-subgraph-err".to_owned();
+        state.borrow_mut().insert_operation(
+            sub2.clone(),
+            Operation {
+                internal_id: "S".to_owned(),
+                epoch,
+                subscription: true,
+                lost: false,
+                oversized_queued: false,
+                complete_reserve_bytes: 0,
+                continuity: None,
+                life: None,
+            },
+        );
+        let subgraph_payload = json!({
+            "errors": [{
+                "message": refusal.message(),
+                "extensions": {"code": refusal.code(), "service": "products"}
+            }]
+        })
+        .to_string();
+        let subgraph_raw = format!(r#"{{"id":"S","type":"next","payload":{subgraph_payload}}}"#);
+        let expected_next_charge = subgraph_payload.len() + json_string_encoded_len(&sub2) + 48;
+        let (tx2, mut rx2) = hive_router::tokio::sync::mpsc::channel(8);
+        assert!(
+            enqueue_subscription_frame(
+                &tx2,
+                InternalFrame::Frame(ws::Frame::Text(subgraph_raw.into())),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        assert_eq!(state.borrow().queue_bytes.get(), expected_next_charge);
+        assert!(matches!(rx2.try_recv(), Ok(BridgeFrame::Next { .. })));
+        assert_eq!(state.borrow().queue_bytes.get(), 0);
+    }
+
+    #[ntex::test]
+    async fn continuity_watch_returns_early_when_closed_between_ids() {
+        struct PausingInternalSink {
+            entered: RefCell<Option<hive_router::tokio::sync::oneshot::Sender<()>>>,
+            resume: RefCell<Option<hive_router::tokio::sync::oneshot::Receiver<()>>>,
+            sent: RefCell<Vec<String>>,
+        }
+
+        impl ControlSink for PausingInternalSink {
+            async fn send_control(&self, message: ws::Message) -> bool {
+                if let ws::Message::Text(text) = message {
+                    self.sent.borrow_mut().push(text.to_string());
+                }
+                if let Some(tx) = self.entered.borrow_mut().take() {
+                    let _ = tx.send(());
+                }
+                let rx = self.resume.borrow_mut().take();
+                if let Some(rx) = rx {
+                    let _ = rx.await;
+                }
+                true
+            }
+        }
+
+        let state = operation_test_state(test_gateway());
+        let (_client, server) = hive_router::ntex::io::testing::IoTest::create();
+        server.remote_buffer_cap(0);
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let watch_sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+        // Separate PublicWsSink clone with its own ntex_ws::Codec, matching the
+        // forward loop's sink so watch_sink's codec does not observe CLOSED.
+        let forward_sink = watch_sink.clone();
+
+        let (entered_tx, entered_rx) = hive_router::tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = hive_router::tokio::sync::oneshot::channel();
+        let internal = Rc::new(PausingInternalSink {
+            entered: RefCell::new(Some(entered_tx)),
+            resume: RefCell::new(Some(resume_rx)),
+            sent: RefCell::new(Vec::new()),
+        });
+
+        let (done_tx, done_rx) = hive_router::tokio::sync::oneshot::channel();
+        let ids = vec![
+            ("sub-1".to_owned(), "L1".to_owned()),
+            ("sub-2".to_owned(), "L2".to_owned()),
+        ];
+        {
+            let internal = Rc::clone(&internal);
+            let watch_sink = watch_sink.clone();
+            let state = Rc::clone(&state);
+            rt::spawn(async move {
+                let completed =
+                    notify_lost_subscriptions(ids, Some(internal.as_ref()), &watch_sink, &state)
+                        .await;
+                let _ = done_tx.send(completed);
+            });
+        }
+
+        // Wait until the first continuity error has been encoded and the loop
+        // is suspended on the internal complete send for sub-1.
+        entered_rx.await.unwrap();
+        let expected_first = continuity_error("sub-1").to_string();
+
+        // Forward loop closes the connection via its own sink clone.
+        close_stalled_connection(&forward_sink, &state).await;
+        assert_eq!(state.borrow().phase, ConnectionPhase::Closed);
+        let unsent_after_close = watch_sink.unsent_bytes();
+
+        // Resume the internal send and let the continuity watch finish.
+        resume_tx.send(()).unwrap();
+        let completed = done_rx.await.unwrap();
+        assert!(
+            !completed,
+            "continuity watch must return early once phase is Closed"
+        );
+        assert_eq!(
+            watch_sink.unsent_bytes(),
+            unsent_after_close,
+            "continuity watch must not write any frame after Close"
+        );
+        assert_eq!(
+            internal.sent.borrow().as_slice(),
+            &[json!({"id": "L1", "type": "complete"}).to_string()]
+        );
+
+        let frames = decode_wire_frames(&watch_sink);
+        assert_eq!(frames.len(), 2, "expected only sub-1 error and Close(1008)");
+        match &frames[0] {
+            ws::Frame::Text(text) => assert_eq!(text.as_ref(), expected_first.as_bytes()),
+            other => panic!("expected first frame to be Text, got {other:?}"),
+        }
+        match &frames[1] {
+            ws::Frame::Close(Some(reason)) => {
+                assert_eq!(reason.code, ws::CloseCode::Policy);
+                assert_eq!(
+                    reason.description.as_deref(),
+                    Some(STALLED_CLIENT_CLOSE_REASON)
+                );
+            }
+            other => panic!("expected second frame to be Close(1008), got {other:?}"),
+        }
+    }
+
+    #[ntex::test]
+    async fn queued_subscription_error_with_refusal_outcome_off_charges_serialized_size() {
+        let gateway = SubscriptionGateway::new(
+            SubscriptionConfig::default().with_max_result_bytes(64 * 1024),
+            Arc::new(UnusedAuthentication),
+            InternalSubscriptionEndpoint::generate().unwrap(),
+            "127.0.0.1:12345".parse().unwrap(),
+            Arc::new(RouterMetrics::default()),
+            None,
+            false,
+            DocumentLimits::default(),
+            None,
+        );
+        let state = operation_test_state(gateway);
+        let limit = state.borrow().gateway.connection_result_text_limit_bytes();
+        let epoch = state.borrow().gateway.internal.continuity.epoch();
+        let long_sub = format!("sub-long-{}", "s".repeat(300));
+        let oneshot_id = "oneshot-a".to_owned();
+        {
+            let mut s = state.borrow_mut();
+            s.insert_operation(
+                long_sub.clone(),
+                Operation {
+                    internal_id: "L".to_owned(),
+                    epoch,
+                    subscription: true,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                oneshot_id.clone(),
+                Operation {
+                    internal_id: "A".to_owned(),
+                    epoch,
+                    subscription: false,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+        }
+        let (_client, server) = hive_router::ntex::io::testing::IoTest::create();
+        server.remote_buffer_cap(0);
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+
+        // Scientific-notation number expands by 14 bytes when re-serialized:
+        // `1e15` (4 bytes) -> `1000000000000000.0` (18 bytes).
+        let raw = r#"{"id":"L","type":"error","payload":[{"message":"bad input","extensions":{"code":"BAD_USER_INPUT","limit":1e15}}]}"#;
+        let mut expected_public: Value = serde_json::from_str(raw).unwrap();
+        expected_public["id"] = Value::String(long_sub.clone());
+        let expected_public_text = expected_public.to_string();
+        let expected_serialized_charge = expected_public_text.len() + 16;
+        let old_raw_charge =
+            message_frame_bytes(raw.len(), Some("L"), json_string_encoded_len(&long_sub));
+        assert_eq!(expected_serialized_charge, old_raw_charge + 14);
+
+        let payload = hive_router::ntex::util::Bytes::from(format!(
+            r#"{{"data":{{"v":"{}"}}}}"#,
+            "p".repeat(2_000)
+        ));
+        let (json_id_len, reserve_a) = one_shot_complete_reserve(&oneshot_id);
+        let need_a = payload.len() + json_id_len + 48 + reserve_a;
+
+        // Leave room for the raw charge + A, but NOT the re-serialized charge + A.
+        let free_target = old_raw_charge + need_a + 2;
+        assert!(free_target < expected_serialized_charge + need_a);
+        prefill_sink_to_exact_unsent(&sink, limit - free_target).await;
+
+        let (tx, mut rx) = hive_router::tokio::sync::mpsc::channel(8);
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(raw.as_bytes().into())),
+                Some(&sink),
+                &state,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            state.borrow().queue_bytes.get(),
+            expected_serialized_charge,
+            "queued error frame with refusal_outcome off must charge its re-serialized length"
+        );
+
+        forward_one_shot_next("A", payload, &sink, &state, limit).await;
+        assert!(
+            !state.borrow().operations.contains_key(&oneshot_id),
+            "one-shot A must be refused with RESPONSE_BUFFER_EXCEEDED rather than admitted against an undercounted queue"
+        );
+        assert_eq!(state.borrow().reserved_complete_bytes, 0);
+
+        let Ok(BridgeFrame::Message {
+            message,
+            raw_bytes,
+            _queued,
+        }) = rx.try_recv()
+        else {
+            panic!("expected queued BridgeFrame::Message");
+        };
+        assert!(
+            forward_queued_message(message, raw_bytes, _queued, &sink, &state, limit).await,
+            "draining the re-serialized error frame must succeed without closing 1008"
+        );
+        assert_ne!(state.borrow().phase, ConnectionPhase::Closed);
+        assert_eq!(state.borrow().queue_bytes.get(), 0);
+        assert_eq!(state.borrow().reserved_complete_bytes, 0);
+        assert!(!state.borrow().operations.contains_key(&long_sub));
+
+        let frames = decode_wire_frames(&sink);
+        let Some(ws::Frame::Text(last_frame)) = frames.last() else {
+            panic!("expected final frame to be the error text frame");
+        };
+        assert_eq!(last_frame.as_ref(), expected_public_text.as_bytes());
+
+        // A queued `complete` frame with extra raw whitespace is also charged
+        // at its exact re-serialized length.
+        let sub2 = "sub-complete".to_owned();
+        state.borrow_mut().insert_operation(
+            sub2.clone(),
+            Operation {
+                internal_id: "C".to_owned(),
+                epoch,
+                subscription: true,
+                lost: false,
+                oversized_queued: false,
+                complete_reserve_bytes: 0,
+                continuity: None,
+                life: None,
+            },
+        );
+        let padded_complete = r#"{   "id" : "C" ,   "type" : "complete"   }"#;
+        let expected_complete_charge =
+            json!({"id": sub2, "type": "complete"}).to_string().len() + 16;
+        let (tx2, mut rx2) = hive_router::tokio::sync::mpsc::channel(8);
+        assert!(
+            enqueue_subscription_frame(
+                &tx2,
+                InternalFrame::Frame(ws::Frame::Text(padded_complete.as_bytes().into())),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        assert_eq!(state.borrow().queue_bytes.get(), expected_complete_charge);
+        drop(rx2.try_recv().expect("queued complete"));
+        assert_eq!(state.borrow().queue_bytes.get(), 0);
     }
 }
