@@ -69,23 +69,33 @@ pub(crate) const WEBSOCKET_RESULT_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// exact 16 MiB bound on the projected payload.
 pub(crate) const WEBSOCKET_EARLY_REFUSAL_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 1024 * 1024;
 /// Normal buffering ceiling for the private engine-to-gateway WebSocket client
-/// codec, clearly above both [`WEBSOCKET_RESULT_MAX_BYTES`] and
-/// [`WEBSOCKET_EARLY_REFUSAL_BYTES`]. Any text frame from the engine larger
-/// than this ceiling is drained on the fly without buffering its payload and
-/// without resetting the private connection.
-const INTERNAL_FRAME_MAX_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 2 * 1024 * 1024;
+/// codec: the 16 MiB WebSocket gateway result bound plus 64 KiB envelope
+/// headroom. Any text frame from the engine larger than this ceiling is drained
+/// on the fly without buffering its payload and without resetting the private
+/// connection.
+const INTERNAL_FRAME_MAX_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 64 * 1024;
 /// Per-connection byte budget covering queued subscription frames in the bridge
 /// queue plus unsent bytes in the public socket write buffer. Sized to deliver
 /// one full-size 16 MiB WebSocket gateway result plus 64 KiB of framing and
 /// control headroom, regardless of `broadcast_capacity` or
 /// `max_operations_per_connection`.
 pub(crate) const CONNECTION_RESULT_BUFFER_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 64 * 1024;
+/// Headroom reserved inside [`CONNECTION_RESULT_BUFFER_BYTES`] so cutting off a
+/// stalled client can always encode a WebSocket `Close` frame (code `1008`)
+/// without exceeding the hard budget.
+const CLOSE_FRAME_HEADROOM: usize = 64;
+/// Maximum combined buffered bytes allowed for text/data frames before
+/// reserving [`CLOSE_FRAME_HEADROOM`] for a stalled-client `Close` frame.
+const CONNECTION_RESULT_TEXT_LIMIT_BYTES: usize =
+    CONNECTION_RESULT_BUFFER_BYTES - CLOSE_FRAME_HEADROOM;
 const RESPONSE_TOO_LARGE_MESSAGE: &str =
     "GraphQL WebSocket response exceeds the maximum frame size";
 const RESPONSE_TOO_LARGE_CODE: &str = "RESPONSE_TOO_LARGE";
 const RESPONSE_BUFFER_EXCEEDED_MESSAGE: &str =
     "WebSocket connection response buffer limit exceeded";
 const RESPONSE_BUFFER_EXCEEDED_CODE: &str = "RESPONSE_BUFFER_EXCEEDED";
+const STALLED_CLIENT_CLOSE_CODE: u16 = 1008;
+const STALLED_CLIENT_CLOSE_REASON: &str = "Response buffer exceeded";
 const MAX_AUTHORIZATION_VARIABLE_VALUE_BYTES: usize = 1024;
 /// Grace period after a server-initiated WebSocket `Close` frame for the
 /// client to complete the closing handshake before the router shuts down the
@@ -789,6 +799,9 @@ struct Operation {
     epoch: u64,
     subscription: bool,
     lost: bool,
+    /// Set once an oversized subscription frame has been queued behind earlier
+    /// events so trailing frames are dropped while earlier events drain in order.
+    oversized_queued: bool,
     continuity: Option<crate::subscription_continuity::OperationContinuityHandle>,
     /// Whether Hive still works on the operation, once it has accepted it.
     life: Option<recovery::OperationLife>,
@@ -1662,9 +1675,6 @@ fn enqueue_subscription_frame(
     state: &SharedConnectionState,
 ) -> Option<BridgeFrame> {
     let mut frame = BridgeFrame::parse(frame)?;
-    if matches!(frame, BridgeFrame::OversizedResult { .. }) {
-        return Some(frame);
-    }
     let id = frame.internal_id().map(str::to_owned);
     let mut state = state.borrow_mut();
     if let Some(id) = id.as_deref()
@@ -1684,12 +1694,24 @@ fn enqueue_subscription_frame(
     }) else {
         return Some(frame);
     };
-    if operation.lost {
+    if operation.lost || operation.oversized_queued {
         return None;
+    }
+    if matches!(frame, BridgeFrame::OversizedResult { .. }) {
+        // Queue the refusal behind any earlier valid events for this
+        // subscription so they deliver in order before the terminal
+        // RESPONSE_TOO_LARGE error. If the queue is already full, return it
+        // inline so the terminal refusal is sent immediately.
+        operation.oversized_queued = true;
+        return match tx.try_send(frame) {
+            Ok(()) => None,
+            Err(hive_router::tokio::sync::mpsc::error::TrySendError::Full(frame)) => Some(frame),
+            Err(hive_router::tokio::sync::mpsc::error::TrySendError::Closed(_)) => None,
+        };
     }
     let unsent = external_sink.map_or(0, PublicWsSink::unsent_bytes);
     let Some(guard) =
-        queue_bytes.try_reserve(frame.byte_len(), unsent, CONNECTION_RESULT_BUFFER_BYTES)
+        queue_bytes.try_reserve(frame.byte_len(), unsent, CONNECTION_RESULT_TEXT_LIMIT_BYTES)
     else {
         operation.lost = true;
         state
@@ -1734,10 +1756,38 @@ fn operation_result_error_next(id: &str, message: &str, code: &str) -> Value {
     })
 }
 
+/// Closes a stalled public socket that reached the hard per-connection byte
+/// budget by encoding a non-blocking WebSocket `Close` frame (`1008`,
+/// `"Response buffer exceeded"`) into the reserved [`CLOSE_FRAME_HEADROOM`]
+/// bytes and scheduling a forced transport teardown if the peer never reads.
+async fn close_stalled_connection(sink: &PublicWsSink, state: &SharedConnectionState) {
+    let metrics = {
+        let mut state = state.borrow_mut();
+        state.terminate_and_close_internal();
+        state.gateway.metrics.clone()
+    };
+    send_best_effort(
+        sink,
+        close_message(STALLED_CLIENT_CLOSE_CODE, STALLED_CLIENT_CLOSE_REASON),
+        &metrics,
+    )
+    .await;
+    let io = sink.io().clone();
+    rt::spawn(async move {
+        hive_router::tokio::select! {
+            _ = hive_router::tokio::time::sleep(CLOSE_HANDSHAKE_GRACE) => {
+                io.terminate();
+            }
+            _ = io.on_disconnect() => {}
+        }
+    });
+}
+
 /// Sends a small protocol/error/completion frame on `sink` while keeping the
-/// unsent write buffer within [`CONNECTION_RESULT_BUFFER_BYTES`]. If a stalled
-/// peer has already filled the socket to the hard budget, terminates the
-/// connection instead of growing the buffer further.
+/// unsent write buffer within [`CONNECTION_RESULT_TEXT_LIMIT_BYTES`] (reserving
+/// [`CLOSE_FRAME_HEADROOM`] for a close frame). If a stalled peer has already
+/// filled the socket to the budget, closes the connection with code `1008`
+/// instead of growing the buffer further.
 async fn send_bounded_control_or_terminate(
     sink: &PublicWsSink,
     state: &SharedConnectionState,
@@ -1747,10 +1797,9 @@ async fn send_bounded_control_or_terminate(
         .unsent_bytes()
         .saturating_add(text.len())
         .saturating_add(16)
-        > CONNECTION_RESULT_BUFFER_BYTES
+        > CONNECTION_RESULT_TEXT_LIMIT_BYTES
     {
-        state.borrow_mut().terminate_and_close_internal();
-        sink.io().terminate();
+        close_stalled_connection(sink, state).await;
         return false;
     }
     if sink.send(ws::Message::Text(text.into())).await.is_err() {
@@ -1962,18 +2011,20 @@ async fn connect_internal(
                             let over_budget = unsent
                                 .saturating_add(queued_bytes)
                                 .saturating_add(frame_bytes)
-                                > CONNECTION_RESULT_BUFFER_BYTES;
-                            if sink.io().is_wr_backpressure() || over_budget {
+                                > CONNECTION_RESULT_TEXT_LIMIT_BYTES;
+                            if over_budget {
+                                drop(payload);
                                 handle_one_shot_buffer_exceeded(&internal_id, &sink, &state).await;
                             } else if let Some(text) =
                                 public_next_message(&internal_id, &payload, &state)
                             {
+                                drop(payload);
                                 if sink
                                     .unsent_bytes()
                                     .saturating_add(state.borrow().queue_bytes.get())
                                     .saturating_add(text.len())
                                     .saturating_add(16)
-                                    > CONNECTION_RESULT_BUFFER_BYTES
+                                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES
                                 {
                                     handle_one_shot_buffer_exceeded(&internal_id, &sink, &state)
                                         .await;
@@ -2099,21 +2150,22 @@ async fn forward_internal_messages(
                     .unsent_bytes()
                     .saturating_add(queued_bytes)
                     .saturating_add(frame_bytes)
-                    > CONNECTION_RESULT_BUFFER_BYTES;
-                if external_sink.io().is_wr_backpressure() || over_budget {
+                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES;
+                if over_budget {
                     state.borrow_mut().lose_connection_subscriptions();
                 }
                 let Some(text) = public_next_message(&internal_id, &payload, &state) else {
                     continue;
                 };
+                drop(payload);
                 if external_sink
                     .unsent_bytes()
                     .saturating_add(text.len())
                     .saturating_add(16)
-                    > CONNECTION_RESULT_BUFFER_BYTES
+                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES
                 {
                     end = ForwardEnd::ExternalFailure;
-                    external_sink.io().terminate();
+                    close_stalled_connection(&external_sink, &state).await;
                     break;
                 }
                 if external_sink
@@ -2126,10 +2178,19 @@ async fn forward_internal_messages(
                 }
             }
             BridgeFrame::Message {
-                message, _queued, ..
+                message,
+                raw_bytes,
+                _queued,
             } => {
                 drop(_queued);
-                if external_sink.io().is_wr_backpressure() {
+                let queued_bytes = state.borrow().queue_bytes.get();
+                let over_budget = external_sink
+                    .unsent_bytes()
+                    .saturating_add(queued_bytes)
+                    .saturating_add(raw_bytes)
+                    .saturating_add(16)
+                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES;
+                if over_budget {
                     state.borrow_mut().lose_connection_subscriptions();
                 }
                 let Some(text) = public_server_message(message, &state) else {
@@ -2139,10 +2200,10 @@ async fn forward_internal_messages(
                     .unsent_bytes()
                     .saturating_add(text.len())
                     .saturating_add(16)
-                    > CONNECTION_RESULT_BUFFER_BYTES
+                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES
                 {
                     end = ForwardEnd::ExternalFailure;
-                    external_sink.io().terminate();
+                    close_stalled_connection(&external_sink, &state).await;
                     break;
                 }
                 if external_sink
@@ -2446,6 +2507,7 @@ async fn forward_subscribe(
                 epoch,
                 subscription,
                 lost: false,
+                oversized_queued: false,
                 continuity,
                 life: None,
             },
@@ -3360,6 +3422,7 @@ mod tests {
                     )
                     .unwrap(),
                     lost: false,
+                    oversized_queued: false,
                     continuity: None,
                     life: None,
                 },
@@ -3963,6 +4026,7 @@ mod tests {
                     epoch: 0,
                     subscription: true,
                     lost: false,
+                    oversized_queued: false,
                     continuity: None,
                     life: None,
                 },
@@ -4006,6 +4070,7 @@ mod tests {
                 epoch: gateway.internal.continuity.epoch(),
                 subscription: true,
                 lost: false,
+                oversized_queued: false,
                 continuity: None,
                 life: None,
             },
@@ -5616,6 +5681,7 @@ mod tests {
                     epoch: 0,
                     subscription: true,
                     lost: false,
+                    oversized_queued: false,
                     continuity: None,
                     life: None,
                 },
@@ -5793,6 +5859,7 @@ mod tests {
                     epoch: 0,
                     subscription: true,
                     lost: false,
+                    oversized_queued: false,
                     continuity: None,
                     life: None,
                 },
@@ -5804,6 +5871,7 @@ mod tests {
                     epoch: 0,
                     subscription: true,
                     lost: false,
+                    oversized_queued: false,
                     continuity: None,
                     life: None,
                 },
@@ -5915,6 +5983,7 @@ mod tests {
                 epoch: 0,
                 subscription: false,
                 lost: false,
+                oversized_queued: false,
                 continuity: None,
                 life: None,
             },
@@ -5938,6 +6007,7 @@ mod tests {
                 epoch: 0,
                 subscription: true,
                 lost: false,
+                oversized_queued: false,
                 continuity: None,
                 life: None,
             },
@@ -5960,25 +6030,137 @@ mod tests {
         assert_eq!(state.borrow().queue_bytes.get(), 0);
         assert!(sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES);
 
-        // Filling the write buffer right up to the hard budget causes
-        // send_bounded_control_or_terminate to close the stalled socket instead of
-        // exceeding CONNECTION_RESULT_BUFFER_BYTES.
-        let remaining = CONNECTION_RESULT_BUFFER_BYTES
+        // Filling the write buffer right up to the text budget causes
+        // send_bounded_control_or_terminate to encode a Close(1008) frame in the
+        // reserved headroom and close the stalled socket without exceeding
+        // CONNECTION_RESULT_BUFFER_BYTES.
+        let remaining = CONNECTION_RESULT_TEXT_LIMIT_BYTES
             .saturating_sub(sink.unsent_bytes())
             .saturating_sub(128);
         sink.send(ws::Message::Text("d".repeat(remaining).into()))
             .await
             .expect("buffer up to hard budget");
-        assert!(sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES);
+        let before_close = sink.unsent_bytes();
+        assert!(before_close <= CONNECTION_RESULT_TEXT_LIMIT_BYTES);
         let sent = send_bounded_control_or_terminate(&sink, &state, "x".repeat(256)).await;
         assert!(
             !sent,
-            "stalled socket at the hard budget must terminate instead of growing past it"
+            "stalled socket at the hard budget must close instead of growing past it"
+        );
+        assert!(
+            sink.unsent_bytes() > before_close,
+            "stalled socket cutoff must encode a Close(1008) frame in the reserved headroom"
         );
         assert!(
             sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES,
-            "unsent bytes must never exceed CONNECTION_RESULT_BUFFER_BYTES"
+            "unsent bytes including Close(1008) frame must never exceed CONNECTION_RESULT_BUFFER_BYTES"
         );
         assert_eq!(state.borrow().phase, ConnectionPhase::Closed);
+    }
+
+    #[ntex::test]
+    async fn oversized_subscription_event_delivers_earlier_queued_events_before_refusal() {
+        let state = operation_test_state(test_gateway());
+        state.borrow_mut().insert_operation(
+            "pub-sub".to_owned(),
+            Operation {
+                internal_id: "7".to_owned(),
+                epoch: 0,
+                subscription: true,
+                lost: false,
+                oversized_queued: false,
+                continuity: None,
+                life: None,
+            },
+        );
+        let (tx, mut rx) = hive_router::tokio::sync::mpsc::channel(8);
+        let first_event = hive_router::ntex::util::Bytes::from_static(
+            br#"{"type":"next","id":"7","payload":{"data":{"n":1}}}"#,
+        );
+        let second_event = hive_router::ntex::util::Bytes::from_static(
+            br#"{"type":"next","id":"7","payload":{"data":{"n":2}}}"#,
+        );
+        let trailing_event = hive_router::ntex::util::Bytes::from_static(
+            br#"{"type":"next","id":"7","payload":{"data":{"n":3}}}"#,
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(first_event)),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(second_event)),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        // Oversized event enters the queue behind the two valid events rather
+        // than jumping ahead and dropping them.
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::OversizedText {
+                    prefix: br#"{"type":"next","id":"7","payload":{"data":"huge"#.to_vec(),
+                },
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        // Any trailing event after the oversized event is dropped.
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(trailing_event)),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+
+        let f1 = rx.try_recv().expect("first valid event must stay queued");
+        let f2 = rx.try_recv().expect("second valid event must stay queued");
+        let f3 = rx
+            .try_recv()
+            .expect("oversized refusal must follow earlier valid events");
+        assert!(rx.try_recv().is_err(), "trailing event must be dropped");
+
+        match f1 {
+            BridgeFrame::Next {
+                internal_id,
+                payload,
+                ..
+            } => {
+                let text = public_next_message(&internal_id, &payload, &state).unwrap();
+                let parsed: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(parsed["id"], "pub-sub");
+                assert_eq!(parsed["payload"]["data"]["n"], 1);
+            }
+            _ => panic!("expected first Next frame"),
+        }
+        match f2 {
+            BridgeFrame::Next {
+                internal_id,
+                payload,
+                ..
+            } => {
+                let text = public_next_message(&internal_id, &payload, &state).unwrap();
+                let parsed: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(parsed["id"], "pub-sub");
+                assert_eq!(parsed["payload"]["data"]["n"], 2);
+            }
+            _ => panic!("expected second Next frame"),
+        }
+        assert!(matches!(
+            f3,
+            BridgeFrame::OversizedResult { internal_id } if internal_id.as_deref() == Some("7")
+        ));
     }
 }

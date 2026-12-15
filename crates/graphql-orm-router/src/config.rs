@@ -834,10 +834,15 @@ impl SubscriptionConfig {
     /// reached, new upgrades are refused with `503` before any budget is used.
     ///
     /// Each authenticated connection has a 16 MiB + 64 KiB budget for queued
-    /// subscription frames plus unsent public-socket response bytes, so
-    /// worst-case gateway result buffering scales linearly with
-    /// `max_connections` (up to ~16 GiB at the default `1024`). Lower
-    /// `max_connections` in tighter memory environments.
+    /// subscription frames plus unsent public-socket response bytes and a
+    /// separate 16 MiB + 64 KiB private engine-to-gateway read buffer ceiling
+    /// (**32 MiB + 128 KiB** steady-state per connection, plus a brief
+    /// transient copy of up to 16 MiB + 64 KiB while rewriting one `next`
+    /// frame's public ID). Worst-case steady-state gateway buffering therefore
+    /// scales linearly with `max_connections` (about **32.13 GiB** at the
+    /// default `1024`, or up to ~48.19 GiB instantaneous peak; engine-side
+    /// execution memory is separate, as for HTTP). Lower `max_connections` in
+    /// tighter memory environments.
     #[must_use]
     pub fn with_max_connections(mut self, value: usize) -> Self {
         self.max_connections = value;
@@ -912,8 +917,8 @@ impl SubscriptionConfig {
     /// queue frame cap clamped to `32..=4096` frames. Regardless of
     /// `broadcast_capacity`, total queued subscription frames plus unsent
     /// public-socket response bytes for one connection stay bounded to
-    /// 16 MiB + 64 KiB (the tightest budget that can deliver one full-size
-    /// 16 MiB WebSocket gateway result with framing headroom).
+    /// 16 MiB + 64 KiB (with a separate 16 MiB + 64 KiB private read buffer
+    /// ceiling, for 32 MiB + 128 KiB steady-state per connection).
     #[must_use]
     pub fn with_broadcast_capacity(mut self, value: usize) -> Self {
         self.broadcast_capacity = value;

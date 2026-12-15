@@ -78,7 +78,7 @@ than merely raising defaults.
 | Subscription fan-out / upstream buffers | 32 / 1024 | Hive lagged/dropped counters |
 | Client WebSocket message | 64 KiB | enforced in the frame codec before payload buffering; close code 4400 |
 | WebSocket gateway result | 16 MiB | `RESPONSE_TOO_LARGE` for that operation only (one-shot `next` + `complete`, or terminal subscription `error`); sibling subscriptions keep running. HTTP responses have no byte bound of their own. |
-| WebSocket per-connection result buffer | 16 MiB + 64 KiB (`maxConnections × (16 MiB + 64 KiB)` per router, ~16.06 GiB at default 1,024) | `RESPONSE_BUFFER_EXCEEDED` for one-shots under backpressure or over budget; `SUBSCRIPTION_CONTINUITY_LOST` for subscriptions; stalled socket terminated at hard budget |
+| WebSocket per-connection gateway buffers | 16 MiB + 64 KiB result buffer budget + 16 MiB + 64 KiB private read buffer ceiling (32 MiB + 128 KiB steady-state per connection, ~32.13 GiB at default `maxConnections = 1,024`, plus a brief transient copy up to 16 MiB + 64 KiB while rewriting one `next` frame; engine execution memory excluded, as for HTTP) | `RESPONSE_BUFFER_EXCEEDED` for over-budget one-shots; `SUBSCRIPTION_CONTINUITY_LOST` for over-budget subscriptions; stalled socket closed with close code `1008` at the hard budget |
 | Connection-init deadline | 3 s | close code 4408 |
 | WebSocket idle / ping watchdog | 60 s idle / 30 s ping | server `Ping`; close code 4408 when unresponsive |
 | Graceful drain | 10 s | shutdown duration and listener release |
@@ -169,6 +169,11 @@ Clients use `graphql-transport-ws` and place one bearer in
 in-place token replacement. Legacy `subscriptions-transport-ws` (`graphql-ws`)
 is not supported; requests without the supported subprotocol close with 4406.
 
+- `1008`: the connection filled its 16 MiB + 64 KiB result buffer budget while
+  stalled (`"Response buffer exceeded"`). The router encodes the `Close` frame
+  into reserved budget headroom and forcibly tears down the transport after the
+  1-second close grace period if the peer does not read. Drain reads faster and
+  reconnect.
 - `4401`: credential expired, invalid, or revoked after key rotation; obtain a
   valid token and open a new connection.
 - `4408`: `connection_init` deadline or idle watchdog elapsed; send
@@ -193,12 +198,16 @@ is not supported; requests without the supported subprotocol close with 4406.
 - `RESPONSE_TOO_LARGE`: the projected result exceeded the 16 MiB WebSocket
   gateway result bound (HTTP responses have no byte bound of their own). A
   one-shot operation receives a `next` frame with this error followed by
-  `complete`; a subscription receives a terminal `error` frame and ends. The
-  internal transport is not reset, and sibling operations and the connection
-  remain usable.
-- `RESPONSE_BUFFER_EXCEEDED`: the public socket was under write backpressure or
-  buffering the one-shot result would exceed the 16 MiB + 64 KiB per-connection
-  result buffer budget. Drain reads from the socket and retry the operation.
+  `complete`; a subscription receives a terminal `error` frame and ends (earlier
+  queued valid events for that subscription are delivered in order before the
+  error unless the queue is already full, in which case the error is sent
+  immediately and queued frames for that subscription are dropped). The internal
+  transport is not reset, and sibling operations and the connection remain
+  usable.
+- `RESPONSE_BUFFER_EXCEEDED`: buffering the one-shot result would exceed the
+  16 MiB + 64 KiB per-connection result buffer budget (queued subscription
+  frames plus unsent public-socket write-buffer bytes). Drain reads from the
+  socket and retry the operation.
 - `INTERNAL_SERVER_ERROR`: the operation failed unexpectedly. The connection
   remains usable unless it closes with `1011`. Do not repeat a mutation before
   you have checked its effect.
@@ -220,20 +229,25 @@ secondary bridge close.
 Router-owned loss is local. The bridge queue holds subscription frames only
 (stored as raw UTF-8 `next` payloads) and is bounded by both frame count
 (`broadcastCapacity.clamp(32, 4096)`) and a shared 16 MiB + 64 KiB
-per-connection byte budget covering queued subscription frames plus unsent
-public-socket write-buffer bytes: a frame-count or byte-budget overflow retires
-only the subscription identified by that frame with
-`SUBSCRIPTION_CONTINUITY_LOST`. One-shot query/mutation results and connection
-controls bypass the subscription queue, but one-shot results still check both
-public-socket write backpressure and the 16 MiB + 64 KiB per-connection byte
+per-connection result buffer budget covering queued subscription frames plus
+unsent public-socket write-buffer bytes (excluding the separate 16 MiB + 64 KiB
+private engine-to-gateway read buffer ceiling). A frame-count or byte-budget
+overflow when enqueueing a subscription frame retires only the subscription
+identified by that frame with `SUBSCRIPTION_CONTINUITY_LOST`. When dequeuing a
+subscription frame to write to the public socket, a byte-budget overflow retires
+all active subscriptions on that connection with `SUBSCRIPTION_CONTINUITY_LOST`.
+One-shot query/mutation results and connection controls bypass the subscription
+queue, and one-shot results check the same 16 MiB + 64 KiB per-connection byte
 budget before buffering, refusing only that operation with
-`RESPONSE_BUFFER_EXCEEDED` (`next` + `complete`). Public-socket write
-backpressure retires that connection's subscriptions; if a stalled client fills
-the socket write buffer to the 16 MiB + 64 KiB hard budget, the gateway
-terminates that connection rather than growing its buffer further. Neither path
-publishes a runtime loss signal or affects other connections. Operation
-classification uses the executable AST and `operationName`; requests without an
-explicit, unambiguous operation fail before execution.
+`RESPONSE_BUFFER_EXCEEDED` (`next` + `complete`). Brief read pauses that stay
+within the 16 MiB + 64 KiB budget do not retire subscriptions or refuse
+one-shots. If a stalled client reaches the hard budget (leaving only the 64-byte
+close-frame headroom), the gateway closes that connection with WebSocket close
+code `1008` (`"Response buffer exceeded"`) and forcibly tears down the transport
+after 1 second if the peer never reads. Neither path publishes a runtime loss
+signal or affects other connections. Operation classification uses the
+executable AST and `operationName`; requests without an explicit, unambiguous
+operation fail before execution.
 
 Hive 0.2.19's synchronous dropped/lagged metric calls are observed directly,
 independently of exporters, sampling, or polling intervals. Exported metrics are

@@ -84,10 +84,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   own): results up to 16 MiB succeed without disrupting sibling subscriptions,
   any one-shot result or subscription event above 16 MiB fails for that
   operation only with `RESPONSE_TOO_LARGE` without resetting the internal
-  connection, a 16 MiB + 64 KiB per-connection result buffer budget and
-  one-shot backpressure check bound gateway memory (`RESPONSE_BUFFER_EXCEEDED`
-  / `SUBSCRIPTION_CONTINUITY_LOST`), and `maxClientMessageBytes` still limits
-  incoming client messages unchanged.
+  connection, a shared 16 MiB + 64 KiB per-connection result buffer budget
+  gates both one-shots (`RESPONSE_BUFFER_EXCEEDED`) and subscriptions
+  (`SUBSCRIPTION_CONTINUITY_LOST`, replacing the ~16 KiB socket write-watermark
+  cutoff so brief read pauses during large results preserve subscriptions;
+  stalled sockets hitting the hard budget close with `1008`), and
+  `maxClientMessageBytes` still limits incoming client messages unchanged.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597).
 
 - **No action** (ORM/macros 0.333.5, #1588): New option

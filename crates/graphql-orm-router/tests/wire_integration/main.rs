@@ -73,6 +73,7 @@ const WS_MAX_CLIENT_MESSAGE_BYTES_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_CL
 const WS_MAX_OPERATIONS_PER_CONNECTION_ENV: &str =
     "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_OPERATIONS_PER_CONNECTION";
 const WS_IDLE_TIMEOUT_MS_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_IDLE_TIMEOUT_MS";
+const WS_BROADCAST_CAPACITY_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_BROADCAST_CAPACITY";
 const WS_SUBGRAPH_BUFFER_CAPACITY_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_SUBGRAPH_BUFFER_CAPACITY";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -329,6 +330,11 @@ fn router_child_entrypoint() {
                         sub_config = sub_config.with_idle_timeout(Duration::from_millis(
                             idle_ms.parse().expect("valid idle_timeout_ms"),
                         ));
+                    }
+                    if let Ok(capacity) = env::var(WS_BROADCAST_CAPACITY_ENV) {
+                        sub_config = sub_config.with_broadcast_capacity(
+                            capacity.parse().expect("valid broadcast_capacity"),
+                        );
                     }
                     if let Ok(capacity) = env::var(WS_SUBGRAPH_BUFFER_CAPACITY_ENV) {
                         sub_config = sub_config.with_subgraph_buffer_capacity(
@@ -8770,9 +8776,9 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
     );
 
     // 1. Subscription event over the 16 MiB WebSocket gateway result bound (between 16 MiB and
-    //    the 18 MiB internal frame buffer ceiling): only that subscription fails with
+    //    the 16 MiB + 64 KiB internal frame buffer ceiling): only that subscription fails with
     //    RESPONSE_TOO_LARGE, and the sibling subscription keeps receiving events.
-    reviews.set_review_body_len(17_000_000);
+    reviews.set_review_body_len(16 * 1024 * 1024 + 8 * 1024);
     socket.subscribe(
         "sub-over-16m",
         "subscription { productChanged(id: \"p1\") { id name reviews { body } } }",
@@ -8796,17 +8802,17 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
         "after-sub-over-16m"
     );
 
-    // 2. Subscription event above the 18 MiB internal frame buffer ceiling: drained on the fly
-    //    without resetting the internal connection, answered with RESPONSE_TOO_LARGE for that
-    //    subscription only, and the sibling subscription keeps receiving events.
+    // 2. Subscription event above the 16 MiB + 64 KiB internal frame buffer ceiling: drained on
+    //    the fly without resetting the internal connection, answered with RESPONSE_TOO_LARGE for
+    //    that subscription only, and the sibling subscription keeps receiving events.
     reviews.set_review_body_len(19_000_000);
     socket.subscribe(
-        "sub-over-18m",
+        "sub-over-ceiling",
         "subscription { productChanged(id: \"p1\") { id name reviews { body } } }",
     );
     let sub_drain_err = socket.next_message();
     assert_eq!(
-        sub_drain_err["id"], "sub-over-18m",
+        sub_drain_err["id"], "sub-over-ceiling",
         "unexpected reply: {sub_drain_err}"
     );
     assert_eq!(
@@ -8817,13 +8823,13 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
         sub_drain_err["payload"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
         "subscription event above internal frame ceiling must fail with RESPONSE_TOO_LARGE: {sub_drain_err}"
     );
-    products.quiet.push_live_event("after-sub-over-18m");
-    let after_18m = socket.next_message();
-    assert_eq!(after_18m["id"], "sibling", "{after_18m}");
-    assert_eq!(after_18m["type"], "next", "{after_18m}");
+    products.quiet.push_live_event("after-sub-over-ceiling");
+    let after_ceiling = socket.next_message();
+    assert_eq!(after_ceiling["id"], "sibling", "{after_ceiling}");
+    assert_eq!(after_ceiling["type"], "next", "{after_ceiling}");
     assert_eq!(
-        after_18m["payload"]["data"]["productChanged"]["name"],
-        "after-sub-over-18m"
+        after_ceiling["payload"]["data"]["productChanged"]["name"],
+        "after-sub-over-ceiling"
     );
 
     // 3. One-shot whose raw subgraph data is below 16 MiB (passing the approximate pre-projection
@@ -8896,14 +8902,20 @@ fn websocket_non_reading_client_cannot_buffer_past_connection_budget() {
         reviews_sdl.endpoint(),
         products_protocol.endpoint(),
         reviews_protocol.endpoint(),
-        &[(WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32")],
+        &[
+            (WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32"),
+            (WS_BROADCAST_CAPACITY_ENV, "32"),
+            (WS_SUBGRAPH_BUFFER_CAPACITY_ENV, "32"),
+        ],
     );
     router.wait_until_ready();
 
-    // 1. A non-reading client subscribed to a burst of 24 x 1 MiB events (24 MiB total, bounded
-    //    in test memory) hits write backpressure and the 16 MiB + 64 KiB per-connection budget,
-    //    receiving SUBSCRIPTION_CONTINUITY_LOST (or connection close) rather than buffering all
-    //    24 MiB in the gateway.
+    // A non-reading client subscribed to a burst of 28 x 1 MiB events (28 < 32 frame cap for
+    // Hive's broadcast/subgraph buffers and the bridge queue, so frame-count limits cannot fire)
+    // exceeds the 16 MiB + 64 KiB per-connection byte budget and receives
+    // SUBSCRIPTION_CONTINUITY_LOST (or close code 1008) rather than buffering all 28 MiB in
+    // the gateway. Because subscriptions gate on the byte budget alone (not the 16 KiB socket
+    // watermark), this test fails if the byte budget is removed.
     let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
     socket.connection_init();
     socket.subscribe(
@@ -8914,7 +8926,7 @@ fn websocket_non_reading_client_cannot_buffer_past_connection_budget() {
         products.quiet.active_ordinals() == [1]
     });
 
-    const TOTAL_EVENTS: usize = 24;
+    const TOTAL_EVENTS: usize = 30;
     const EVENT_BYTES: usize = 1024 * 1024;
     let payload = "m".repeat(EVENT_BYTES);
     for _ in 0..TOTAL_EVENTS {
@@ -8977,5 +8989,343 @@ fn websocket_non_reading_client_cannot_buffer_past_connection_budget() {
     );
     assert_eq!(healthy["data"]["product"]["id"], "p1");
 
+    router.stop();
+}
+
+#[test]
+fn websocket_small_oneshot_after_large_oneshot_succeeds_for_normal_reader() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_mode_with_env(
+        "auth-subscriptions",
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+        &[(WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32")],
+    );
+    router.wait_until_ready();
+
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init();
+
+    // Repeatedly send a large one-shot immediately followed by a small one-shot on the same
+    // socket while reading normally: gating on the 16 MiB + 64 KiB budget alone (not ntex's
+    // ~16 KiB write watermark) delivers every follow-up small query without RESPONSE_BUFFER_EXCEEDED.
+    const LARGE_BYTES: usize = 1024 * 1024;
+    let large_query = format!("query {{ product(id: \"sized-{LARGE_BYTES}\") {{ id name }} }}");
+    let small_query = "query { product(id: \"p1\") { id name } }";
+    for round in 0..5 {
+        let large_id = format!("large-{round}");
+        let small_id = format!("small-{round}");
+        socket.subscribe(&large_id, &large_query);
+        socket.subscribe(&small_id, small_query);
+
+        let mut saw_large = false;
+        let mut saw_small = false;
+        let mut completed = 0_usize;
+        while completed < 2 {
+            let msg = socket.next_message();
+            match (msg["id"].as_str(), msg["type"].as_str()) {
+                (Some(id), Some("next")) if id == large_id => {
+                    assert!(
+                        msg["payload"].get("errors").is_none(),
+                        "round {round} large one-shot must succeed: {msg}"
+                    );
+                    assert_eq!(
+                        msg["payload"]["data"]["product"]["name"]
+                            .as_str()
+                            .map(str::len),
+                        Some(LARGE_BYTES)
+                    );
+                    saw_large = true;
+                }
+                (Some(id), Some("next")) if id == small_id => {
+                    assert!(
+                        msg["payload"].get("errors").is_none(),
+                        "round {round} small one-shot after large one-shot must not fail: {msg}"
+                    );
+                    assert_eq!(msg["payload"]["data"]["product"]["id"], "p1");
+                    saw_small = true;
+                }
+                (_, Some("complete")) => completed += 1,
+                _ => panic!("round {round} unexpected WebSocket message: {msg}"),
+            }
+        }
+        assert!(
+            saw_large && saw_small,
+            "round {round} missing one-shot reply"
+        );
+    }
+
+    socket.close();
+    router.stop();
+}
+
+#[test]
+fn websocket_sibling_subscription_survives_brief_read_pause_during_large_oneshot() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    products.quiet.enabled.store(true, Ordering::Release);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_mode_with_env(
+        "auth-subscriptions",
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+        &[(WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32")],
+    );
+    router.wait_until_ready();
+
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init();
+    socket.subscribe(
+        "sibling",
+        "subscription { productChanged(id: \"p1\") { id name } }",
+    );
+    wait_until("sibling subscription to start", || {
+        products.quiet.active_ordinals() == [1]
+    });
+    products.quiet.push_live_event("baseline");
+    let baseline = socket.next_message();
+    assert_eq!(baseline["id"], "sibling");
+    assert_eq!(
+        baseline["payload"]["data"]["productChanged"]["name"],
+        "baseline"
+    );
+
+    // Send a large one-shot well inside the 16 MiB + 64 KiB budget, pause reading briefly
+    // while a sibling subscription event arrives, then resume reading: the sibling subscription
+    // must keep receiving events without SUBSCRIPTION_CONTINUITY_LOST.
+    const ONESHOT_BYTES: usize = 10 * 1024 * 1024;
+    socket.subscribe(
+        "large-oneshot",
+        &format!("query {{ product(id: \"sized-{ONESHOT_BYTES}\") {{ id name }} }}"),
+    );
+    socket
+        .stream
+        .set_nonblocking(true)
+        .expect("set nonblocking for peek");
+    wait_until("10 MiB one-shot to start filling public socket", || {
+        let mut probe = [0_u8; 1];
+        matches!(socket.stream.peek(&mut probe), Ok(1))
+    });
+    socket
+        .stream
+        .set_nonblocking(false)
+        .expect("restore blocking mode");
+    // Kept: intentional brief read pause while the 10 MiB one-shot sits unread in the socket
+    // buffer (~6 MiB unsent in gateway) and a sibling event arrives.
+    products.quiet.push_live_event("during-pause");
+    thread::sleep(Duration::from_millis(300));
+
+    let mut saw_oneshot_data = false;
+    let mut saw_oneshot_complete = false;
+    let mut saw_during = false;
+    while !(saw_oneshot_data && saw_oneshot_complete && saw_during) {
+        let msg = socket.next_message();
+        match (msg["id"].as_str(), msg["type"].as_str()) {
+            (Some("large-oneshot"), Some("next")) => {
+                assert!(msg["payload"].get("errors").is_none(), "{msg}");
+                assert_eq!(
+                    msg["payload"]["data"]["product"]["name"]
+                        .as_str()
+                        .map(str::len),
+                    Some(ONESHOT_BYTES)
+                );
+                saw_oneshot_data = true;
+            }
+            (Some("large-oneshot"), Some("complete")) => saw_oneshot_complete = true,
+            (Some("sibling"), Some("next")) => {
+                assert_eq!(
+                    msg["payload"]["data"]["productChanged"]["name"],
+                    "during-pause"
+                );
+                saw_during = true;
+            }
+            _ => panic!("sibling subscription must survive brief read pause, got: {msg}"),
+        }
+    }
+
+    products.quiet.push_live_event("after-pause");
+    let after = socket.next_message();
+    assert_eq!(after["id"], "sibling", "{after}");
+    assert_eq!(after["type"], "next", "{after}");
+    assert_eq!(
+        after["payload"]["data"]["productChanged"]["name"],
+        "after-pause"
+    );
+
+    socket.close();
+    router.stop();
+}
+
+#[test]
+fn websocket_oneshot_exceeding_remaining_connection_budget_gets_buffer_exceeded() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    products.quiet.enabled.store(true, Ordering::Release);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_mode_with_env(
+        "auth-subscriptions",
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+        &[
+            (WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32"),
+            (WS_BROADCAST_CAPACITY_ENV, "32"),
+            (WS_SUBGRAPH_BUFFER_CAPACITY_ENV, "32"),
+        ],
+    );
+    router.wait_until_ready();
+
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init();
+    socket.subscribe(
+        "sub",
+        "subscription { productChanged(id: \"p1\") { id name } }",
+    );
+    wait_until("subscription to start", || {
+        products.quiet.active_ordinals() == [1]
+    });
+    products.quiet.push_live_event("baseline");
+    let baseline = socket.next_message();
+    assert_eq!(baseline["id"], "sub");
+    assert_eq!(
+        baseline["payload"]["data"]["productChanged"]["name"],
+        "baseline"
+    );
+
+    // Start a 10 MiB one-shot (valid under the 16 MiB result bound) and hold it at the
+    // subgraph while pushing one 15 MiB subscription event to this non-reading client.
+    // Waiting on `TcpStream::peek` (which does not consume any bytes) confirms deterministically
+    // that the gateway has already written the 15 MiB frame into the public socket (~4 MiB
+    // in kernel TCP buffers, ~11 MiB in the gateway's unsent write buffer). Releasing the
+    // 10 MiB one-shot then pushes combined buffered bytes (~21 MiB) past the 16 MiB + 64 KiB
+    // budget, so the one-shot budget gate refuses it with RESPONSE_BUFFER_EXCEEDED. Removing
+    // the one-shot budget gate causes this test to fail because the 10 MiB payload is delivered.
+    const ONESHOT_BYTES: usize = 10 * 1024 * 1024;
+    socket.subscribe(
+        "over-budget-oneshot",
+        &format!("query {{ product(id: \"slow-sized-{ONESHOT_BYTES}\") {{ id name }} }}"),
+    );
+    products.slow_gate.wait_for_started();
+
+    const FILL_EVENT_BYTES: usize = 15 * 1024 * 1024;
+    products.quiet.push_live_event("f".repeat(FILL_EVENT_BYTES));
+    socket
+        .stream
+        .set_nonblocking(true)
+        .expect("set nonblocking for peek");
+    wait_until("15 MiB fill event to reach public socket buffer", || {
+        let mut probe = [0_u8; 1];
+        matches!(socket.stream.peek(&mut probe), Ok(1))
+    });
+    socket
+        .stream
+        .set_nonblocking(false)
+        .expect("restore blocking mode");
+
+    products.release_slow_request();
+    // Kept: allow the released 10 MiB one-shot to reach the gateway while the client still
+    // holds the 15 MiB event unread in the socket buffer.
+    thread::sleep(Duration::from_secs(1));
+
+    socket
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set drain timeout");
+    let mut sub_events_seen = 0_usize;
+    let mut saw_buffer_exceeded = false;
+    let mut saw_oneshot_complete = false;
+    loop {
+        match read_websocket_frame(&mut socket.stream) {
+            Ok((0x1, frame)) => {
+                let message: Value = serde_json::from_slice(&frame).expect("WS JSON frame");
+                if message["id"] == "sub" && message["type"] == "next" {
+                    sub_events_seen += 1;
+                } else if message["id"] == "over-budget-oneshot" {
+                    match message["type"].as_str() {
+                        Some("next") => {
+                            let code =
+                                message["payload"]["errors"][0]["extensions"]["code"].as_str();
+                            assert_eq!(
+                                code,
+                                Some("RESPONSE_BUFFER_EXCEEDED"),
+                                "one-shot exceeding remaining budget must return RESPONSE_BUFFER_EXCEEDED (sub_events_seen={sub_events_seen}, errors={:?}, has_data={})",
+                                message["payload"].get("errors"),
+                                message["payload"].get("data").is_some(),
+                            );
+                            saw_buffer_exceeded = true;
+                        }
+                        Some("complete") => {
+                            saw_oneshot_complete = true;
+                            break;
+                        }
+                        _ => panic!("unexpected frame for over-budget-oneshot: {message}"),
+                    }
+                }
+            }
+            Ok((0x9, ping)) => {
+                let _ = write_websocket_frame(&mut socket.stream, 0xA, &ping);
+            }
+            Ok((0x8, _)) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    assert!(
+        saw_buffer_exceeded && saw_oneshot_complete,
+        "expected RESPONSE_BUFFER_EXCEEDED + complete for over-budget one-shot (saw_buffer_exceeded={saw_buffer_exceeded}, saw_oneshot_complete={saw_oneshot_complete})"
+    );
+
+    socket.close();
     router.stop();
 }

@@ -36,26 +36,20 @@ pub(super) enum InternalFrame {
 
 enum DrainState {
     Idle,
-    Draining {
-        remaining: u64,
-        fin: bool,
-        prefix: Vec<u8>,
-    },
-    DrainingContinuation {
-        prefix: Vec<u8>,
-    },
-}
-
-struct CodecState {
-    drain: DrainState,
-    text_fragment_prefix: Option<Vec<u8>>,
+    Draining { remaining: u64, prefix: Vec<u8> },
 }
 
 /// Client-mode WebSocket codec for the private loopback connection to Hive.
+///
+/// `hive-router` 0.2.19 (via `ntex::ws`) always encodes each `ws::Message::Text`
+/// as a single unfragmented frame and never sends continuation frames.
+/// Fragmented data frames or continuation frames from the private endpoint are
+/// rejected as a protocol error instead of being reassembled or drained across
+/// fragments.
 pub(super) struct InternalWsCodec {
     inner: ntex_ws::Codec,
     max_frame_size: usize,
-    state: RefCell<CodecState>,
+    state: RefCell<DrainState>,
 }
 
 impl InternalWsCodec {
@@ -63,10 +57,7 @@ impl InternalWsCodec {
         Self {
             inner: ntex_ws::Codec::new().max_size(max_frame_size).client_mode(),
             max_frame_size,
-            state: RefCell::new(CodecState {
-                drain: DrainState::Idle,
-                text_fragment_prefix: None,
-            }),
+            state: RefCell::new(DrainState::Idle),
         }
     }
 }
@@ -80,9 +71,12 @@ impl Encoder for InternalWsCodec {
     }
 }
 
-/// Peeks the RFC 6455 unmasked server-to-client frame header without consuming
-/// `src`. Returns `Ok(None)` when more header bytes are needed.
-fn peek_unmasked_header(src: &[u8]) -> Result<Option<(usize, bool, u8, u64)>, ()> {
+/// Peeks and validates the RFC 6455 unmasked server-to-client frame header
+/// without consuming `src`. Returns `Ok(None)` when more header bytes are
+/// needed.
+fn peek_unmasked_header(
+    src: &[u8],
+) -> Result<Option<(usize, bool, u8, u64)>, ntex_ws::error::ProtocolError> {
     if src.len() < 2 {
         return Ok(None);
     }
@@ -90,7 +84,7 @@ fn peek_unmasked_header(src: &[u8]) -> Result<Option<(usize, bool, u8, u64)>, ()
     let opcode = src[0] & 0x0F;
     let masked = src[1] & 0x80 != 0;
     if masked {
-        return Err(());
+        return Err(ntex_ws::error::ProtocolError::MaskedFrame);
     }
     let code = src[1] & 0x7F;
     let (header_len, payload_len) = match code {
@@ -100,6 +94,11 @@ fn peek_unmasked_header(src: &[u8]) -> Result<Option<(usize, bool, u8, u64)>, ()
                 return Ok(None);
             }
             let len = u16::from_be_bytes([src[2], src[3]]);
+            if len < 126 {
+                return Err(ntex_ws::error::ProtocolError::InvalidLength(usize::from(
+                    len,
+                )));
+            }
             (4, u64::from(len))
         }
         127 => {
@@ -109,10 +108,27 @@ fn peek_unmasked_header(src: &[u8]) -> Result<Option<(usize, bool, u8, u64)>, ()
             let len = u64::from_be_bytes([
                 src[2], src[3], src[4], src[5], src[6], src[7], src[8], src[9],
             ]);
+            // RFC 6455 §5.2 forbids the most significant bit of a 64-bit
+            // payload length and requires minimal length encoding.
+            if (len & (1 << 63)) != 0 || len <= u64::from(u16::MAX) {
+                let reported = usize::try_from(len).unwrap_or(usize::MAX);
+                return Err(ntex_ws::error::ProtocolError::InvalidLength(reported));
+            }
             (10, len)
         }
         _ => unreachable!("7-bit WebSocket length discriminator"),
     };
+    // RFC 6455 §5.5 forbids control frames with payload length > 125 bytes or
+    // fragmentation (`!fin`).
+    if opcode >= 0x8 {
+        if payload_len > 125 {
+            let reported = usize::try_from(payload_len).unwrap_or(usize::MAX);
+            return Err(ntex_ws::error::ProtocolError::InvalidLength(reported));
+        }
+        if !fin {
+            return Err(ntex_ws::error::ProtocolError::BadOpCode);
+        }
+    }
     Ok(Some((header_len, fin, opcode, payload_len)))
 }
 
@@ -123,12 +139,8 @@ impl Decoder for InternalWsCodec {
     fn decode(&self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         loop {
             let mut state = self.state.borrow_mut();
-            match &mut state.drain {
-                DrainState::Draining {
-                    remaining,
-                    fin,
-                    prefix,
-                } => {
+            match &mut *state {
+                DrainState::Draining { remaining, prefix } => {
                     if *remaining > 0 {
                         if src.is_empty() {
                             return Ok(None);
@@ -145,114 +157,40 @@ impl Decoder for InternalWsCodec {
                             return Ok(None);
                         }
                     }
-                    let finished = *fin;
                     let taken_prefix = std::mem::take(prefix);
-                    if finished {
-                        state.drain = DrainState::Idle;
-                        return Ok(Some(InternalFrame::OversizedText {
-                            prefix: taken_prefix,
-                        }));
-                    }
-                    state.drain = DrainState::DrainingContinuation {
+                    *state = DrainState::Idle;
+                    return Ok(Some(InternalFrame::OversizedText {
                         prefix: taken_prefix,
-                    };
-                    continue;
-                }
-                DrainState::DrainingContinuation { prefix } => {
-                    let header = match peek_unmasked_header(src) {
-                        Ok(Some(header)) => header,
-                        Ok(None) => return Ok(None),
-                        Err(()) => {
-                            state.drain = DrainState::Idle;
-                            drop(state);
-                            return self
-                                .inner
-                                .decode(src)
-                                .map(|opt| opt.map(InternalFrame::Frame));
-                        }
-                    };
-                    let (header_len, fin, opcode, payload_len) = header;
-                    // RFC 6455 allows control frames (Close/Ping/Pong) to be
-                    // interleaved between continuation fragments.
-                    if opcode >= 0x8 {
-                        drop(state);
-                        return self
-                            .inner
-                            .decode(src)
-                            .map(|opt| opt.map(InternalFrame::Frame));
-                    }
-                    if opcode != 0x0 {
-                        state.drain = DrainState::Idle;
-                        return Err(ntex_ws::error::ProtocolError::ContinuationStarted);
-                    }
-                    src.advance(header_len);
-                    let taken_prefix = std::mem::take(prefix);
-                    state.drain = DrainState::Draining {
-                        remaining: payload_len,
-                        fin,
-                        prefix: taken_prefix,
-                    };
-                    continue;
+                    }));
                 }
                 DrainState::Idle => {
-                    let header = match peek_unmasked_header(src) {
-                        Ok(Some(header)) => header,
-                        Ok(None) => return Ok(None),
-                        Err(()) => {
-                            drop(state);
-                            return self
-                                .inner
-                                .decode(src)
-                                .map(|opt| opt.map(InternalFrame::Frame));
-                        }
+                    let Some((header_len, fin, opcode, payload_len)) = peek_unmasked_header(src)?
+                    else {
+                        return Ok(None);
                     };
-                    let (header_len, fin, opcode, payload_len) = header;
+                    // Hive never fragments WebSocket messages; reject any
+                    // continuation or non-final data frame explicitly.
+                    if opcode == 0x0 || (opcode < 0x8 && !fin) {
+                        tracing::warn!(
+                            opcode,
+                            fin,
+                            "private subscription endpoint sent unsupported fragmented WebSocket frame"
+                        );
+                        return Err(ntex_ws::error::ProtocolError::ContinuationNotStarted);
+                    }
                     if opcode == 0x1 && payload_len > self.max_frame_size as u64 {
                         src.advance(header_len);
-                        state.text_fragment_prefix = None;
-                        state.drain = DrainState::Draining {
+                        *state = DrainState::Draining {
                             remaining: payload_len,
-                            fin,
                             prefix: Vec::new(),
                         };
                         continue;
                     }
-                    if opcode == 0x0
-                        && payload_len > self.max_frame_size as u64
-                        && let Some(prefix) = state.text_fragment_prefix.take()
-                    {
-                        src.advance(header_len);
-                        state.drain = DrainState::Draining {
-                            remaining: payload_len,
-                            fin,
-                            prefix,
-                        };
-                        continue;
-                    }
                     drop(state);
-                    let decoded = self.inner.decode(src)?;
-                    if let Some(ws::Frame::Continuation(ref item)) = decoded {
-                        let mut state = self.state.borrow_mut();
-                        match item {
-                            ntex_ws::Item::FirstText(bytes) => {
-                                let keep = bytes.len().min(OVERSIZED_PREFIX_BYTES);
-                                state.text_fragment_prefix = Some(bytes[..keep].to_vec());
-                            }
-                            ntex_ws::Item::FirstBinary(_) | ntex_ws::Item::Last(_) => {
-                                state.text_fragment_prefix = None;
-                            }
-                            ntex_ws::Item::Continue(bytes) => {
-                                if let Some(prefix) = state.text_fragment_prefix.as_mut()
-                                    && prefix.len() < OVERSIZED_PREFIX_BYTES
-                                {
-                                    let keep =
-                                        bytes.len().min(OVERSIZED_PREFIX_BYTES - prefix.len());
-                                    prefix.extend_from_slice(&bytes[..keep]);
-                                }
-                            }
-                        }
-                    }
-                    return Ok(decoded.map(InternalFrame::Frame));
+                    return self
+                        .inner
+                        .decode(src)
+                        .map(|opt| opt.map(InternalFrame::Frame));
                 }
             }
         }
@@ -611,42 +549,78 @@ mod tests {
     }
 
     #[test]
-    fn codec_drains_fragmented_oversized_frame_with_interleaved_ping() {
+    fn codec_refuses_fragmented_and_continuation_frames_from_engine() {
         let codec = InternalWsCodec::new(128);
-        let first = format!(
-            r#"{{"type":"next","id":"99","payload":"{}"#,
-            "x".repeat(200)
+        let mut fragmented = BytesMut::from(
+            encode_unmasked_frame(0x1, false, br#"{"type":"next","id":"1"}"#).as_slice(),
         );
-        let cont = format!(r#"{}"}}"#, "y".repeat(200));
-        let after = r#"{"type":"complete","id":"1"}"#;
-
-        let mut wire = encode_unmasked_frame(0x1, false, first.as_bytes());
-        wire.extend_from_slice(&encode_unmasked_frame(0x9, true, b"hb"));
-        wire.extend_from_slice(&encode_unmasked_frame(0x0, true, cont.as_bytes()));
-        wire.extend_from_slice(&encode_unmasked_frame(0x1, true, after.as_bytes()));
-
-        let mut src = BytesMut::from(wire.as_slice());
-        let mut decoded = Vec::new();
-        while let Some(item) = codec
-            .decode(&mut src)
-            .expect("codec must stay synchronized")
-        {
-            decoded.push(item);
-        }
-        assert_eq!(decoded.len(), 3);
         assert!(matches!(
-            &decoded[0],
-            InternalFrame::Frame(ws::Frame::Ping(bytes)) if bytes.as_ref() == b"hb"
+            codec.decode(&mut fragmented),
+            Err(ntex_ws::error::ProtocolError::ContinuationNotStarted)
         ));
-        match &decoded[1] {
-            InternalFrame::OversizedText { prefix } => {
-                assert_eq!(extract_prefix_id(prefix).as_deref(), Some("99"));
-            }
-            other => panic!("expected OversizedText, got {other:?}"),
-        }
+
+        let mut oversized_fragmented =
+            BytesMut::from(encode_unmasked_frame(0x1, false, &vec![b'a'; 256]).as_slice());
         assert!(matches!(
-            &decoded[2],
-            InternalFrame::Frame(ws::Frame::Text(bytes)) if bytes.as_ref() == after.as_bytes()
+            codec.decode(&mut oversized_fragmented),
+            Err(ntex_ws::error::ProtocolError::ContinuationNotStarted)
+        ));
+
+        let mut continuation = BytesMut::from(encode_unmasked_frame(0x0, true, b"tail").as_slice());
+        assert!(matches!(
+            codec.decode(&mut continuation),
+            Err(ntex_ws::error::ProtocolError::ContinuationNotStarted)
+        ));
+    }
+
+    #[test]
+    fn codec_refuses_rfc6455_forbidden_header_lengths() {
+        let codec = InternalWsCodec::new(128);
+
+        // 64-bit payload length with most significant bit set (RFC 6455 §5.2).
+        let mut msb_set = BytesMut::new();
+        msb_set.extend_from_slice(&[0x81, 127]);
+        msb_set.extend_from_slice(&(1_u64 << 63 | 256).to_be_bytes());
+        msb_set.extend_from_slice(&encode_unmasked_frame(0x1, true, b"after"));
+        assert!(matches!(
+            codec.decode(&mut msb_set),
+            Err(ntex_ws::error::ProtocolError::InvalidLength(_))
+        ));
+
+        // Non-minimal 16-bit encoding for length < 126.
+        let mut non_minimal_16 = BytesMut::new();
+        non_minimal_16.extend_from_slice(&[0x81, 126]);
+        non_minimal_16.extend_from_slice(&10_u16.to_be_bytes());
+        non_minimal_16.extend_from_slice(&[b'x'; 10]);
+        assert!(matches!(
+            codec.decode(&mut non_minimal_16),
+            Err(ntex_ws::error::ProtocolError::InvalidLength(10))
+        ));
+
+        // Non-minimal 64-bit encoding for length <= u16::MAX.
+        let mut non_minimal_64 = BytesMut::new();
+        non_minimal_64.extend_from_slice(&[0x81, 127]);
+        non_minimal_64.extend_from_slice(&200_u64.to_be_bytes());
+        non_minimal_64.extend_from_slice(&[b'x'; 200]);
+        assert!(matches!(
+            codec.decode(&mut non_minimal_64),
+            Err(ntex_ws::error::ProtocolError::InvalidLength(200))
+        ));
+
+        // Control frame (Ping) with payload > 125 bytes (RFC 6455 §5.5).
+        let mut long_ping =
+            BytesMut::from(encode_unmasked_frame(0x9, true, &[b'p'; 126]).as_slice());
+        assert!(matches!(
+            codec.decode(&mut long_ping),
+            Err(ntex_ws::error::ProtocolError::InvalidLength(126))
+        ));
+
+        // Fragmented control frame (`!fin`, RFC 6455 §5.5).
+        let mut fragmented_ping =
+            BytesMut::from(encode_unmasked_frame(0x9, false, b"hb").as_slice());
+        assert!(matches!(
+            codec.decode(&mut fragmented_ping),
+            Err(ntex_ws::error::ProtocolError::BadOpCode)
         ));
     }
 
@@ -679,38 +653,5 @@ mod tests {
             Some("88")
         );
         assert!(scan_envelope(br#"{"type":"next","id":"1","payload":{}} trailing"#).is_none());
-    }
-
-    #[test]
-    fn codec_drains_oversized_continuation_fragment_preserving_initial_prefix() {
-        let codec = InternalWsCodec::new(128);
-        let mut buf = BytesMut::new();
-        // First fragment fits within max_frame_size and carries the id.
-        let part1 = br#"{"type":"next","id":"55","payload":{"data":"#;
-        buf.extend_from_slice(&encode_unmasked_frame(0x1, false, part1));
-        // Second fragment exceeds max_frame_size.
-        let mut part2 = vec![b'z'; 512];
-        part2.extend_from_slice(br#""}}"#);
-        buf.extend_from_slice(&encode_unmasked_frame(0x0, true, &part2));
-        // Trailing normal frame proves the stream stays aligned.
-        let trailing = br#"{"type":"complete","id":"56"}"#;
-        buf.extend_from_slice(&encode_unmasked_frame(0x1, true, trailing));
-
-        match codec.decode(&mut buf).unwrap().unwrap() {
-            InternalFrame::Frame(ws::Frame::Continuation(ntex_ws::Item::FirstText(_))) => {}
-            other => panic!("expected FirstText, got {other:?}"),
-        }
-        match codec.decode(&mut buf).unwrap().unwrap() {
-            InternalFrame::OversizedText { prefix } => {
-                assert_eq!(extract_prefix_id(&prefix).as_deref(), Some("55"));
-            }
-            other => panic!("expected OversizedText, got {other:?}"),
-        }
-        match codec.decode(&mut buf).unwrap().unwrap() {
-            InternalFrame::Frame(ws::Frame::Text(bytes)) => {
-                assert_eq!(bytes.as_ref(), trailing);
-            }
-            other => panic!("expected trailing Text frame, got {other:?}"),
-        }
     }
 }
