@@ -799,7 +799,9 @@ result would exceed the budget, one-shot results fail for that operation with
 `RESPONSE_BUFFER_EXCEEDED`, subscriptions fail with
 `SUBSCRIPTION_CONTINUITY_LOST` (only the named subscription on queue overflow,
 or all active subscriptions on that connection on dequeue/socket-budget
-overflow), and a stalled client that reaches the hard budget is closed with
+overflow; a `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
+per-connection budget closes the socket with `1008` instead of being buffered
+past it), and a stalled client that reaches the hard budget is closed with
 WebSocket close code `1008` (`"Response buffer exceeded"`) and forcibly torn
 down after 1 second if it does not read.
 

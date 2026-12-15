@@ -81,6 +81,17 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   are unchanged.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0383-to-0384-count-comparing-returned-type-lists-1608)
 
+- **No action** (router 0.38.3, #1610). Queued subscription `next` frames
+  carrying a router document refusal are now restored to `error` (and marked
+  with `outcome: "refused"` when `refusalOutcome` is enabled) before charging
+  the per-connection WebSocket result budget, queued `error` and `complete`
+  frames always charge their re-serialized length even when `refusalOutcome` is
+  off, the continuity watch returns early when the connection is already
+  `Closed` between lost subscription IDs, and the migration notes document that
+  a `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
+  per-connection budget closes the socket with `1008` instead of being buffered
+  past it (behaviour since `0.38.2`).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0382-to-0383-websocket-result-budget-accounting-and-continuity-watch-follow-ups-1610)
 - **No action** (router 0.38.2, #1603). Queued subscription `error` and
   `complete` frames now charge the per-connection WebSocket result budget with
   the JSON-escaped client-visible operation ID length (including any

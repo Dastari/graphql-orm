@@ -28,6 +28,26 @@ supersedes: []
   same in every process and after every supergraph reload, and the limits are
   unchanged.
 
+## Unreleased - 0.38.3
+
+- **No action (#1610).** No API, configuration, or dependency change.
+  - Queued subscription `next` frames that carry a router document refusal are
+    now restored to their `error` frame (and marked with `outcome: "refused"`
+    when `refusalOutcome` is enabled) before charging the per-connection
+    WebSocket result budget so the queued reservation matches the final
+    serialized frame size.
+  - Queued subscription `error` and `complete` frames now always charge their
+    re-serialized JSON length even when `refusalOutcome` is off, accounting for
+    non-canonical JSON forms.
+  - The WebSocket continuity watch now checks whether the connection phase is
+    already `Closed` before each lost subscription ID and returns early instead
+    of encoding frames after a `Close` frame.
+  - Documents in `MIGRATION.md` and `docs/configuration.md` that a
+    `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
+    per-connection result budget closes the socket with `1008` instead of being
+    buffered past it (behaviour since `0.38.2`).
+  [Migration](MIGRATION.md#0382-to-0383-websocket-result-budget-accounting-and-continuity-watch-follow-ups-1610)
+
 ## Unreleased - 0.38.2
 
 - **No action (#1603).** No API, configuration, or dependency change.
