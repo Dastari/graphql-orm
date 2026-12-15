@@ -3,12 +3,18 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.38.1 counts the object types below a field once for the field as
+selected, as Hive does, instead of once for each object type's copy of it, so
+some ordinary operations on interfaces with hundreds of object types are no
+longer refused at the default `maxFields` (#1598; **No action**). See
+[MIGRATION.md](MIGRATION.md#0380-to-0381-count-listed-object-types-once-for-each-selected-field-1598).
 
 Version 0.38.0 moves to Hive Router 0.3.27 and ntex 4 (#1496; **Action needed**
 for hosts that run the router on their own ntex runtime, very large operations,
