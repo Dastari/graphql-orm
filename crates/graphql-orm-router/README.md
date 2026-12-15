@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.38.2 fixes per-connection WebSocket result-budget accounting for
+queued subscription `error` and `complete` frames so they charge the
+JSON-escaped client-visible operation ID length and respect held one-shot
+`complete` reserves before sending, and adds a byte pre-filter so ordinary
+small `next` events skip JSON parsing in the document-refusal restore path
+(#1603; **No action**). See
+[MIGRATION.md](MIGRATION.md#0381-to-0382-account-for-public-ids-and-held-reserves-on-queued-subscription-terminal-frames-1603).
+
 Version 0.38.0 moves to Hive Router 0.3.27 and ntex 4 (#1496; **Action needed**
 for hosts that run the router on their own ntex runtime, very large operations,
 `@requires` on types with more than one key, and non-conforming clients). See

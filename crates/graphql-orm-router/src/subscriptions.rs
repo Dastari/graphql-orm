@@ -1683,7 +1683,9 @@ impl BridgeFrame {
                 .len()
                 .saturating_add(public_id_json_len)
                 .saturating_add(48),
-            Self::Message { raw_bytes, .. } => *raw_bytes,
+            Self::Message { raw_bytes, .. } => {
+                message_frame_bytes(*raw_bytes, self.internal_id(), public_id_json_len)
+            }
             Self::OversizedResult { .. } | Self::Control(_) => 0,
         }
     }
@@ -1976,6 +1978,22 @@ async fn handle_one_shot_buffer_exceeded(
 /// Returns the JSON-escaped UTF-8 byte length of `value` (including quotes).
 fn json_string_encoded_len(value: &str) -> usize {
     serde_json::to_string(value).map_or(value.len().saturating_add(2), |encoded| encoded.len())
+}
+
+/// Returns the budgeted wire size of a queued non-`next` subscription message
+/// (`error` or `complete`), replacing the private internal ID length with the
+/// JSON-escaped client-visible ID length and including the 16-byte WebSocket
+/// frame-header margin checked at send time.
+fn message_frame_bytes(
+    raw_bytes: usize,
+    internal_id: Option<&str>,
+    public_id_json_len: usize,
+) -> usize {
+    let internal_id_json_len = internal_id.map_or(0, json_string_encoded_len);
+    raw_bytes
+        .saturating_sub(internal_id_json_len)
+        .saturating_add(public_id_json_len)
+        .saturating_add(16)
 }
 
 /// Returns the JSON-escaped byte length of `id` (including surrounding quotes)
@@ -2326,38 +2344,15 @@ async fn forward_internal_messages(
                 raw_bytes,
                 _queued,
             } => {
-                drop(_queued);
-                let (queued_bytes, reserved_complete_bytes) = {
-                    let state = state.borrow();
-                    (state.queue_bytes.get(), state.reserved_complete_bytes)
-                };
-                let over_budget = external_sink
-                    .unsent_bytes()
-                    .saturating_add(queued_bytes)
-                    .saturating_add(reserved_complete_bytes)
-                    .saturating_add(raw_bytes)
-                    .saturating_add(16)
-                    > text_limit_bytes;
-                if over_budget {
-                    state.borrow_mut().lose_connection_subscriptions();
-                }
-                let Some(text) = public_server_message(message, &state) else {
-                    continue;
-                };
-                if external_sink
-                    .unsent_bytes()
-                    .saturating_add(text.len())
-                    .saturating_add(16)
-                    > text_limit_bytes
-                {
-                    end = ForwardEnd::ExternalFailure;
-                    close_stalled_connection(&external_sink, &state).await;
-                    break;
-                }
-                if external_sink
-                    .send(ws::Message::Text(text.into()))
-                    .await
-                    .is_err()
+                if !forward_queued_message(
+                    message,
+                    raw_bytes,
+                    _queued,
+                    &external_sink,
+                    &state,
+                    text_limit_bytes,
+                )
+                .await
                 {
                     end = ForwardEnd::ExternalFailure;
                     break;
@@ -2421,6 +2416,61 @@ async fn forward_internal_messages(
     }
 }
 
+/// Forwards one dequeued non-`next` subscription message (`error` or `complete`)
+/// to the public WebSocket sink while honoring the connection result budget and
+/// any held one-shot `complete` reserves.
+async fn forward_queued_message(
+    message: Value,
+    raw_bytes: usize,
+    _queued: Option<QueuedBytesGuard>,
+    external_sink: &PublicWsSink,
+    state: &SharedConnectionState,
+    text_limit_bytes: usize,
+) -> bool {
+    drop(_queued);
+    let (queued_bytes, reserved_complete_bytes, frame_bytes) = {
+        let state = state.borrow();
+        let internal_id = message.get("id").and_then(Value::as_str);
+        let public_id_json_len = internal_id
+            .and_then(|id| state.public_id_for_internal(id))
+            .map_or_else(
+                || internal_id.map_or(0, json_string_encoded_len),
+                json_string_encoded_len,
+            );
+        (
+            state.queue_bytes.get(),
+            state.reserved_complete_bytes,
+            message_frame_bytes(raw_bytes, internal_id, public_id_json_len),
+        )
+    };
+    let over_budget = external_sink
+        .unsent_bytes()
+        .saturating_add(queued_bytes)
+        .saturating_add(reserved_complete_bytes)
+        .saturating_add(frame_bytes)
+        > text_limit_bytes;
+    if over_budget {
+        state.borrow_mut().lose_connection_subscriptions();
+    }
+    let Some(text) = public_server_message(message, state) else {
+        return true;
+    };
+    if external_sink
+        .unsent_bytes()
+        .saturating_add(state.borrow().reserved_complete_bytes)
+        .saturating_add(text.len())
+        .saturating_add(16)
+        > text_limit_bytes
+    {
+        close_stalled_connection(external_sink, state).await;
+        return false;
+    }
+    external_sink
+        .send(ws::Message::Text(text.into()))
+        .await
+        .is_ok()
+}
+
 /// Translates a `next` frame from its internal operation ID to its public ID
 /// without parsing the raw `payload` JSON bytes.
 fn public_next_message(
@@ -2464,6 +2514,25 @@ fn public_next_message(
 /// hook: one short error without data. Larger results keep the raw path.
 const DOCUMENT_REFUSAL_PAYLOAD_MAX_BYTES: usize = 1024;
 
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+/// Cheap byte pre-filter so ordinary small `next` events do not parse JSON in
+/// [`restored_document_refusal`]. Every refusal restored by
+/// [`crate::outcome::restore_document_refusal`] carries `"errors"` and one of
+/// [`crate::document_limits::DocumentRefusal::CODES`].
+fn may_be_document_refusal_payload(payload: &[u8]) -> bool {
+    payload.len() <= DOCUMENT_REFUSAL_PAYLOAD_MAX_BYTES
+        && contains_bytes(payload, br#""errors""#)
+        && crate::document_limits::DocumentRefusal::CODES
+            .iter()
+            .any(|code| contains_bytes(payload, code.as_bytes()))
+}
+
 /// Turns a `next` frame that carries a refusal from the router's own parse
 /// hook back into an `error` frame, as [`public_server_message`] does, and ends
 /// the operation; Hive's trailing `complete` then has no operation to name.
@@ -2474,7 +2543,7 @@ fn restored_document_refusal(
     id: &str,
     state: &mut ConnectionState,
 ) -> Option<String> {
-    if payload.len() > DOCUMENT_REFUSAL_PAYLOAD_MAX_BYTES {
+    if !may_be_document_refusal_payload(payload) {
         return None;
     }
     let payload = serde_json::from_slice::<Value>(payload).ok()?;
@@ -6939,5 +7008,394 @@ mod tests {
             .expect("frame 1 byte over ceiling must drain without error")
             .expect("drained frame must complete");
         assert!(matches!(drained, InternalFrame::OversizedText { .. }));
+    }
+
+    #[ntex::test]
+    async fn queued_subscription_terminal_frames_charge_public_id_len() {
+        let state = operation_test_state(test_gateway());
+        let (_client, server) = hive_router::ntex::io::testing::IoTest::create();
+        server.remote_buffer_cap(0);
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+
+        // Charge and release for queued subscription `error` and `complete`
+        // frames with long JSON-escaped client IDs must use the public ID
+        // length (including JSON escaping and frame-header margin), not the
+        // short internal ID length.
+        let sub_err_id = format!("sub-err-\"\\\u{0001}🦀-{}", "e".repeat(4_000));
+        let sub_done_id = format!("sub-done-\"\\\u{0001}🦀-{}", "d".repeat(4_000));
+        {
+            let mut s = state.borrow_mut();
+            s.insert_operation(
+                sub_err_id.clone(),
+                Operation {
+                    internal_id: "1".to_owned(),
+                    epoch: 0,
+                    subscription: true,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                sub_done_id.clone(),
+                Operation {
+                    internal_id: "2".to_owned(),
+                    epoch: 0,
+                    subscription: true,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+        }
+
+        let (tx, mut rx) = hive_router::tokio::sync::mpsc::channel(8);
+        let raw_err = hive_router::ntex::util::Bytes::from_static(
+            br#"{"id":"1","type":"error","payload":[{"message":"boom"}]}"#,
+        );
+        let raw_done =
+            hive_router::ntex::util::Bytes::from_static(br#"{"id":"2","type":"complete"}"#);
+        let expected_err_text =
+            json!({"id": sub_err_id, "type": "error", "payload": [{"message": "boom"}]})
+                .to_string();
+        let expected_done_text = json!({"id": sub_done_id, "type": "complete"}).to_string();
+        let expected_err_charge = expected_err_text.len() + 16;
+        let expected_done_charge = expected_done_text.len() + 16;
+
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(raw_err)),
+                Some(&sink),
+                &state,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            state.borrow().queue_bytes.get(),
+            expected_err_charge,
+            "queued subscription error frame must be charged with JSON-escaped public id length"
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(raw_done)),
+                Some(&sink),
+                &state,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            state.borrow().queue_bytes.get(),
+            expected_err_charge + expected_done_charge,
+            "queued subscription complete frame must be charged with JSON-escaped public id length"
+        );
+        drop(rx.try_recv().expect("queued error frame"));
+        assert_eq!(
+            state.borrow().queue_bytes.get(),
+            expected_done_charge,
+            "releasing queued error frame must match its exact charge"
+        );
+        drop(rx.try_recv().expect("queued complete frame"));
+        assert_eq!(
+            state.borrow().queue_bytes.get(),
+            0,
+            "releasing queued complete frame must match its exact charge"
+        );
+    }
+
+    #[ntex::test]
+    async fn interleaved_queued_subscription_error_and_one_shot_never_closes_1008() {
+        // Interleaved scenario (#1603): a subscription with a long client ID
+        // queues a terminal `error` frame while a one-shot near the budget runs
+        // with its `next` and `complete` separated, and `forward_queued_message`
+        // drains the queued subscription frame between `next(A)` and `complete(A)`.
+        // Without public-ID charging and reserve-aware final checks, A is
+        // admitted against the undercounted queue, the drained `error` frame
+        // consumes A's reserve, and `complete(A)` closes the connection with 1008.
+        let oneshot_id = format!("oneshot-a-{}", "a".repeat(250));
+        let long_sub_id = format!("sub-long-\"\\-{}", "s".repeat(500));
+        let state = operation_test_state(test_gateway());
+        let text_limit = state.borrow().gateway.connection_result_text_limit_bytes();
+        let (_client, server) = hive_router::ntex::io::testing::IoTest::create();
+        server.remote_buffer_cap(0);
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+
+        {
+            let mut s = state.borrow_mut();
+            s.insert_operation(
+                long_sub_id.clone(),
+                Operation {
+                    internal_id: "1".to_owned(),
+                    epoch: 0,
+                    subscription: true,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                oneshot_id.clone(),
+                Operation {
+                    internal_id: "2".to_owned(),
+                    epoch: 0,
+                    subscription: false,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                "sibling-sub".to_owned(),
+                Operation {
+                    internal_id: "3".to_owned(),
+                    epoch: 0,
+                    subscription: true,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+        }
+
+        let payload_a = hive_router::ntex::util::Bytes::from(format!(
+            r#"{{"data":{{"v":"{}"}}}}"#,
+            "p".repeat(32 * 1024)
+        ));
+        let next_a_len = public_next_message("2", &payload_a, &state)
+            .expect("one-shot A active")
+            .len();
+        let public_err_len =
+            json!({"id": long_sub_id, "type": "error", "payload": [{"message": "boom"}]})
+                .to_string()
+                .len();
+
+        // Leave room for next(A) + the public error frame (+24 bytes), which is
+        // less than next(A) + public error frame + complete_reserve(A), but
+        // enough to admit next(A) if the queued error frame was only charged
+        // with its 2-byte internal ID.
+        let target_slack = next_a_len + 10 + public_err_len + 24;
+        let prefill_len = text_limit.saturating_sub(target_slack);
+        sink.send(ws::Message::Text(
+            "f".repeat(prefill_len.saturating_sub(10)).into(),
+        ))
+        .await
+        .expect("prefill write buffer");
+
+        let (tx, mut rx) = hive_router::tokio::sync::mpsc::channel(8);
+        let queued_err = hive_router::ntex::util::Bytes::from_static(
+            br#"{"id":"1","type":"error","payload":[{"message":"boom"}]}"#,
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(queued_err)),
+                Some(&sink),
+                &state,
+            )
+            .is_none()
+        );
+
+        // One-shot A's `next` arrives while the subscription error is queued.
+        forward_one_shot_next("2", payload_a, &sink, &state, text_limit).await;
+
+        // Forward loop drains the queued subscription error BEFORE `complete(A)`.
+        match rx.try_recv().expect("queued subscription error frame") {
+            BridgeFrame::Message {
+                message,
+                raw_bytes,
+                _queued,
+            } => {
+                assert!(
+                    forward_queued_message(message, raw_bytes, _queued, &sink, &state, text_limit)
+                        .await,
+                    "draining queued subscription error must not close connection"
+                );
+            }
+            _ => panic!("expected queued BridgeFrame::Message"),
+        }
+        assert!(
+            state.borrow().public_id_for_internal("1").is_none(),
+            "forward_queued_message should end the subscription"
+        );
+
+        // Now Hive's separated `complete(A)` arrives.
+        if let Some(complete_text) =
+            super::public_server_message(json!({"id": "2", "type": "complete"}), &state)
+        {
+            let sent = send_bounded_control_or_terminate(&sink, &state, complete_text).await;
+            assert!(
+                sent,
+                "separated complete(A) must not close connection with 1008"
+            );
+        }
+
+        assert_ne!(
+            state.borrow().phase,
+            ConnectionPhase::Closed,
+            "interleaved queued subscription error and one-shot must not close with 1008"
+        );
+        assert!(
+            state.borrow().operations.contains_key("sibling-sub"),
+            "sibling subscription must survive"
+        );
+        assert_eq!(state.borrow().queue_bytes.get(), 0);
+        assert_eq!(state.borrow().reserved_complete_bytes, 0);
+    }
+
+    #[ntex::test]
+    async fn queued_subscription_message_final_check_respects_held_complete_reserves() {
+        // Direct guard on the final pre-send check of `BridgeFrame::Message`
+        // in `forward_queued_message`: a queued `complete` frame must never
+        // be written into a held one-shot `complete` reserve.
+        let oneshot_id = format!("oneshot-a-{}", "a".repeat(250));
+        let long_sub_id = format!("sub-long-\"\\-{}", "s".repeat(500));
+        let state = operation_test_state(test_gateway());
+        let text_limit = state.borrow().gateway.connection_result_text_limit_bytes();
+        let (_client, server) = hive_router::ntex::io::testing::IoTest::create();
+        server.remote_buffer_cap(0);
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+
+        let (_, reserve_a) = one_shot_complete_reserve(&oneshot_id);
+        let public_complete_len = json!({"id": long_sub_id, "type": "complete"})
+            .to_string()
+            .len();
+        {
+            let mut s = state.borrow_mut();
+            s.insert_operation(
+                long_sub_id.clone(),
+                Operation {
+                    internal_id: "1".to_owned(),
+                    epoch: 0,
+                    subscription: true,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                oneshot_id.clone(),
+                Operation {
+                    internal_id: "2".to_owned(),
+                    epoch: 0,
+                    subscription: false,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.hold_complete_reserve("2", reserve_a);
+        }
+        // Leave enough room for `complete(long_sub_id)` alone (+24 bytes), but
+        // NOT enough when `reserve_a` is also accounted for.
+        let slack = public_complete_len + 24;
+        assert!(slack < public_complete_len + 16 + reserve_a);
+        let prefill = text_limit.saturating_sub(slack);
+        sink.send(ws::Message::Text(
+            "f".repeat(prefill.saturating_sub(10)).into(),
+        ))
+        .await
+        .expect("prefill write buffer");
+
+        let raw_complete =
+            hive_router::ntex::util::Bytes::from_static(br#"{"id":"1","type":"complete"}"#);
+        let parsed = BridgeFrame::parse(InternalFrame::Frame(ws::Frame::Text(raw_complete)), 65536)
+            .expect("valid complete frame");
+        match parsed {
+            BridgeFrame::Message {
+                message,
+                raw_bytes,
+                _queued,
+            } => {
+                let _ =
+                    forward_queued_message(message, raw_bytes, _queued, &sink, &state, text_limit)
+                        .await;
+            }
+            _ => panic!("expected BridgeFrame::Message"),
+        }
+        assert!(
+            sink.unsent_bytes()
+                .saturating_add(state.borrow().reserved_complete_bytes)
+                <= text_limit,
+            "queued subscription complete frame must never encroach on held one-shot complete reserves"
+        );
+    }
+
+    #[test]
+    fn ordinary_small_next_events_skip_document_refusal_restore() {
+        use crate::document_limits::DocumentRefusal;
+
+        // Every DocumentRefusal code is covered by the byte pre-filter.
+        for refusal in DocumentRefusal::ALL {
+            assert!(
+                DocumentRefusal::CODES.contains(&refusal.code()),
+                "DocumentRefusal::CODES must include {:?}",
+                refusal.code()
+            );
+            let payload = json!({
+                "errors": [{
+                    "message": refusal.message(),
+                    "extensions": {"code": refusal.code()}
+                }]
+            })
+            .to_string();
+            assert!(
+                may_be_document_refusal_payload(payload.as_bytes()),
+                "pre-filter must admit {refusal:?}"
+            );
+        }
+
+        // Ordinary small events and non-refusal small errors are rejected by
+        // the byte pre-filter without parsing JSON and stay raw `next` frames.
+        let ordinary_event = br#"{"data": {"tick": 1, "label": "ok"}}"#;
+        let ordinary_error =
+            br#"{"data": null, "errors": [{"message": "not found", "extensions": {"code": "NOT_FOUND"}}]}"#;
+        let oversized_refusal = format!(
+            r#"{{"errors":[{{"message":"{}","extensions":{{"code":"OPERATION_LIMIT_EXCEEDED","pad":"{}"}}}}]}}"#,
+            DocumentRefusal::Fields.message(),
+            "x".repeat(DOCUMENT_REFUSAL_PAYLOAD_MAX_BYTES)
+        );
+        assert!(!may_be_document_refusal_payload(ordinary_event));
+        assert!(!may_be_document_refusal_payload(ordinary_error));
+        assert!(!may_be_document_refusal_payload(
+            oversized_refusal.as_bytes()
+        ));
+
+        for (op_id, raw) in [
+            ("sub", ordinary_event.as_slice()),
+            ("query", ordinary_event.as_slice()),
+            ("sub", ordinary_error.as_slice()),
+        ] {
+            let state = operation_test_state(test_gateway());
+            let text = public_next_message(op_id, raw, &state)
+                .expect("ordinary small event must translate as raw next frame");
+            let raw_str = std::str::from_utf8(raw).unwrap();
+            assert_eq!(
+                text,
+                format!(r#"{{"id":"{op_id}","type":"next","payload":{raw_str}}}"#),
+                "ordinary small event must keep its raw payload verbatim and not be restored"
+            );
+            assert!(
+                state.borrow().public_id_for_internal(op_id).is_some(),
+                "ordinary small event must leave operation {op_id} active"
+            );
+        }
     }
 }
