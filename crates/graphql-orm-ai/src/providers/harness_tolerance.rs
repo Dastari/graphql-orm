@@ -230,6 +230,13 @@ fn words(text: &str) -> Vec<String> {
 /// Whether `name` is one of `known` spelled with another case or other
 /// separators, such as `TextDelta` or `text-delta` for `text_delta`. Such a
 /// name is a malformed known message, never an unknown one.
+#[cfg_attr(
+    not(feature = "local-harness"),
+    allow(
+        dead_code,
+        reason = "only the JSON Lines adapter has a list of known types"
+    )
+)]
 pub(crate) fn names_known(name: &str, known: &[&str]) -> bool {
     let name = words(name).concat();
     known.iter().any(|known| words(known).concat() == name)

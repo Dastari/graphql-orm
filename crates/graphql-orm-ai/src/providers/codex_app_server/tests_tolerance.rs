@@ -41,7 +41,7 @@ fn unknown_informational_fields_are_dropped_and_never_reach_the_host() {
                 &usage(),
                 pointer,
                 "displayLabel",
-                json!({"text": CANARY}),
+                json!({"title": CANARY}),
             ))
             .unwrap_or_else(|_| panic!("{pointer} should tolerate a label"));
         assert_eq!(extended, plain, "{pointer}");
