@@ -572,7 +572,10 @@ mod tests {
             ("plan/updated", json!({})),
             ("summary/delta", json!({})),
             ("conversation/renamed", json!({"conversationId": "other"})),
-            ("display/label", json!({"conversationId": "other", "label": "x"})),
+            (
+                "display/label",
+                json!({"conversationId": "other", "label": "x"}),
+            ),
             ("account/rateLimits/updated", json!({})),
             ("x/outcome", json!({})),
             ("x/decision", json!({})),
@@ -588,7 +591,13 @@ mod tests {
     #[test]
     fn a_known_name_in_another_spelling_is_known() {
         let known = ["text_delta", "tool_call_started"];
-        for name in ["TextDelta", "textDelta", "text-delta", "TEXT_DELTA", "toolCallStarted"] {
+        for name in [
+            "TextDelta",
+            "textDelta",
+            "text-delta",
+            "TEXT_DELTA",
+            "toolCallStarted",
+        ] {
             assert!(names_known(name, &known), "{name}");
         }
         for name in ["text_delta_v2", "display_label", "text"] {

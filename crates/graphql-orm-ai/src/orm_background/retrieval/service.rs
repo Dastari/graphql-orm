@@ -135,7 +135,7 @@ impl OrmAiOpenAiBackgroundRetrievalService {
         let manifest = self.retrieval_manifest(claim)?;
         let decision = self
             .runtime
-            .authorize_egress(&claim.principal_reference, &manifest)
+            .authorize_durable_egress(&claim.principal_reference, &manifest)
             .await?;
         self.egress_audit.record(&manifest, &decision).await?;
         let proof = decision.authorize(&manifest)?;

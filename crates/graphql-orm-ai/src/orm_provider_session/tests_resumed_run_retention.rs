@@ -35,7 +35,8 @@ async fn prune(fixture: &ParkFixture, after: Duration) -> AiSessionRetentionRepo
 }
 
 /// Parks the run for an approval, resumes it with another worker and closes it.
-async fn closed_resumed_run() -> ParkFixture {
+/// The worker before that one may have given its claim back.
+async fn closed_resumed_run(claim_given_back: bool) -> ParkFixture {
     let fixture = parked_wait_fixture().await;
     let started = fixture.clock.now().unix_timestamp();
     let lease = &fixture.lease;
@@ -83,6 +84,9 @@ async fn closed_resumed_run() -> ParkFixture {
         .unwrap();
     let call_id = persist_approval_wait_graph(&fixture, &parked).await;
     fixture.service.confirm_parked_wait(&parked).await.unwrap();
+    if claim_given_back {
+        super::tests_support::let_approval_claim_lapse(&fixture).await;
+    }
     let resumed = consume_approval_and_reclaim_lease(&fixture, call_id).await;
     let now = fixture.clock.now().unix_timestamp();
     AiToolCallRecord::update_by_id(
@@ -111,7 +115,8 @@ async fn closed_resumed_run() -> ParkFixture {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(call.lease_generation, lease.lease_generation() + 1);
+    let resumed_generation = lease.lease_generation() + 1 + i64::from(claim_given_back);
+    assert_eq!(call.lease_generation, resumed_generation);
     crate::OrmAiRunService::new(
         fixture.database.clone(),
         fixture.clock.clone(),
@@ -133,7 +138,7 @@ async fn closed_resumed_run() -> ParkFixture {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(run.lease_generation, lease.lease_generation() + 1);
+    assert_eq!(run.lease_generation, resumed_generation);
     // Neither the message nor the provider session is part of these tests.
     AiMessageRecord::update_by_id(
         &fixture.database,
@@ -160,31 +165,33 @@ async fn closed_resumed_run() -> ParkFixture {
     ignore = "uses test-owned disposable PostgreSQL container"
 )]
 async fn database_parity_deleted_session_with_a_resumed_run_purges() {
-    let fixture = closed_resumed_run().await;
-    let session_id = fixture.lease.session_id().0;
-    AiSessionRecord::update_by_id(
-        &fixture.database,
-        &session_id,
-        UpdateAiSessionRecordInput {
-            state: Some("deleting".to_owned()),
-            deleted_at: Some(Some(fixture.clock.now().unix_timestamp())),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    let mut purged = 0;
-    for _ in 0..8 {
-        let report = prune(&fixture, Duration::minutes(5)).await;
-        assert_eq!(report.sessions_failed, 0, "{report:?}");
-        purged += report.deleting_session_run_checkpoints_deleted;
-    }
-    assert_eq!(purged, 2);
-    let session = AiSessionRecord::find_by_id(&fixture.database, &session_id)
+    for claim_given_back in [false, true] {
+        let fixture = closed_resumed_run(claim_given_back).await;
+        let session_id = fixture.lease.session_id().0;
+        AiSessionRecord::update_by_id(
+            &fixture.database,
+            &session_id,
+            UpdateAiSessionRecordInput {
+                state: Some("deleting".to_owned()),
+                deleted_at: Some(Some(fixture.clock.now().unix_timestamp())),
+                ..Default::default()
+            },
+        )
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(session.state, "deleted");
+        let mut purged = 0;
+        for _ in 0..8 {
+            let report = prune(&fixture, Duration::minutes(5)).await;
+            assert_eq!(report.sessions_failed, 0, "{report:?}");
+            purged += report.deleting_session_run_checkpoints_deleted;
+        }
+        assert_eq!(purged, 2);
+        let session = AiSessionRecord::find_by_id(&fixture.database, &session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.state, "deleted");
+    }
 }
 
 #[tokio::test]
@@ -193,19 +200,21 @@ async fn database_parity_deleted_session_with_a_resumed_run_purges() {
     ignore = "uses test-owned disposable PostgreSQL container"
 )]
 async fn database_parity_active_session_with_a_resumed_run_purges_the_approved_turn() {
-    let fixture = closed_resumed_run().await;
-    let mut purged = 0;
-    for _ in 0..3 {
-        let report = prune(&fixture, Duration::days(2)).await;
-        assert_eq!(report.sessions_failed, 0, "{report:?}");
-        assert_eq!(report.raw_checkpoint_purges_blocked, 0, "{report:?}");
-        purged += report.expired_run_checkpoints_deleted;
+    for claim_given_back in [false, true] {
+        let fixture = closed_resumed_run(claim_given_back).await;
+        let mut purged = 0;
+        for _ in 0..3 {
+            let report = prune(&fixture, Duration::days(2)).await;
+            assert_eq!(report.sessions_failed, 0, "{report:?}");
+            assert_eq!(report.raw_checkpoint_purges_blocked, 0, "{report:?}");
+            purged += report.expired_run_checkpoints_deleted;
+        }
+        assert_eq!(purged, 1);
+        assert!(
+            AiRunCheckpointRecord::find_by_id(&fixture.database, &fixture.source_checkpoint.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
-    assert_eq!(purged, 1);
-    assert!(
-        AiRunCheckpointRecord::find_by_id(&fixture.database, &fixture.source_checkpoint.id)
-            .await
-            .unwrap()
-            .is_none()
-    );
 }

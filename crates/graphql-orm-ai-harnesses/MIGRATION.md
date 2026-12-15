@@ -10,12 +10,12 @@ supersedes: []
 
 # Migration Guide
 
-## 0.9.2 to 0.10.0: follow `graphql-orm-ai` 0.420.0 (#1036)
+## 0.9.2 to 0.10.0: follow `graphql-orm-ai` 0.422.0 (#1036)
 
 **No action** for this package: its API and behaviour are unchanged. It requires
-`graphql-orm-ai` `0.420.0`, so a host that also uses that package directly follows
+`graphql-orm-ai` `0.422.0`, so a host that also uses that package directly follows
 its
-[migration guide](../graphql-orm-ai/MIGRATION.md#04150-to-04200-provider-adapters-by-identity-and-neutral-provider-errors-1036).
+[migration guide](../graphql-orm-ai/MIGRATION.md#04190-to-04220-provider-adapters-by-identity-and-neutral-provider-errors-1036).
 
 ## 0.9.1 to 0.9.2: inherit workspace dependencies (#1539)
 

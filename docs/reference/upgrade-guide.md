@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,20 +70,66 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.415.0; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.8.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.419.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.1**.
 
-- **Action needed** (AI 0.420.0, #1036) for hosts that write their own
+- **Action needed** (AI 0.422.0, #1036) for hosts that write their own
   `AiProvider`, call the provider methods of `AiRuntime` directly, or match on the
   Codex-named variants of `ProviderError`: adapters are now identified by
   `ProviderAdapterId`, and those errors have provider-neutral names and codes. One
   runtime can hold several local harnesses, each bound to its provider profile. A
   Codex or Grok call whose manifest names another profile than the registration is
-  refused before a budget is reserved. Unknown informational fields and
+  refused before a budget is reserved, and with several harnesses so is a turn
+  for another harness than the run selected. Unknown informational fields and
   notifications of a harness no longer end the turn. Stored rows, backups and the
   GraphQL schema are unchanged, and there is no schema migration.
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04150-to-04200-provider-adapters-by-identity-and-neutral-provider-errors-1036)
-- **No action** (AI harnesses 0.10.0, #1036): follows `graphql-orm-ai` 0.420.0.
-  [Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#092-to-0100-follow-graphql-orm-ai-04200-1036)
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04190-to-04220-provider-adapters-by-identity-and-neutral-provider-errors-1036)
+- **No action** (AI harnesses 0.10.0, #1036): follows `graphql-orm-ai` 0.422.0.
+  [Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#092-to-0100-follow-graphql-orm-ai-04220-1036)
+- **No action** — router 0.38.1 (#1598). The limit on planning cost counts the
+  object types below a field once for the field as selected, as Hive does, not
+  for each object type's copy of it. Some ordinary operations on interfaces with
+  hundreds of object types that 0.38.0 refused at the default `maxFields` are
+  accepted. Fields under many nested conditional fragments count with the
+  square of their conditions in each place, and returned object types count a
+  step more in each place. The count is the same in every process and
+  after every supergraph reload; the limits are unchanged.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0380-to-0381-count-listed-object-types-once-for-each-selected-field-1598)
+
+- **Action needed** for hosts that run the router on their own ntex runtime, for
+  very large operations, for graphs with `@requires` on types with more than
+  one key, and for non-conforming clients (router 0.38.0, #1496).
+  Moves the pinned engine to `hive-router` 0.3.27 and ntex 4. A host that awaits
+  `prepare()` or `PreparedRouter::run*` itself must move its own `ntex`
+  dependency to 4; otherwise it fails to compile or gets a
+  `RouterErrorKind::Runtime` error. Configuration and Rust signatures are
+  unchanged. Errors from entity fetches no longer carry a `path` beginning
+  `_entities`. The listeners refuse malformed HTTP/1 requests, an unsatisfiable
+  `Accept` header gets `406`, and the router refuses some invalid input values
+  that a subgraph refused before. `subgraphRequestTimeoutMs` also covers the
+  wait for a connection and reading the response body. An operation that asks
+  only for `__typename` no longer calls a subgraph, one whose fields are all
+  skipped returns empty data instead of an error, and every subgraph request
+  carries an explicit `accept` header. Queries and mutations with
+  `Accept: text/event-stream` or `multipart/mixed` now return data.
+  Chunked trailers are accepted and dropped, and `HTTP/1.2` request lines are
+  served as HTTP/1.1. An
+  over-long request target gets `414` instead of `431`. A new limit on planning
+  cost, which includes the copies of fragments on interfaces and unions for each
+  object type, applies to default settings too: test operations that nest selections on
+  interfaces or unions several levels deep, and raise `requestLimits.maxFields`
+  if a needed one is refused with `OPERATION_LIMIT_EXCEEDED`. A raised
+  `maxFields` can let the slowest accepted operation take up to about three
+  times as long to plan; the bound on planning memory stays fixed. A mutation can
+  have about 17 root fields that each need two subgraph requests at the same
+  time. An operation that selects a field with `@requires` on an entity type with
+  more than one key, counted over all subgraphs, is refused; give the type one
+  key, or stay on the 0.37 releases. `__typename` at the top of a query or
+  mutation no longer counts towards `maxFields`, and a graph with unions gets a
+  new fingerprint. Audits lose the `jsonwebtoken` 11
+  and `quick-xml` 0.39 findings and gain two unmaintained notices (`backoff`,
+  `instant`). Everything router 0.37.9 added, including
+  `subscriptions.maxResultBytes`, carries over unchanged.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0379-to-0380-hive-router-0327-and-ntex-4-1496)
 - **Action needed** (ORM/macros 0.334.0, #1564) on SQLite, only if a mutation hook
   or write transform uses its `MutationContext` and then writes through another
   connection or does slow work: use the same context for the extra write, or move
@@ -91,6 +137,101 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   from their first statement, so they wait for `busy_timeout` instead of failing
   at once with `database is locked`. PostgreSQL and SQL Server are unchanged.
   [Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
+- **Action needed if** the retention worker's database handle has an ORM row
+  policy, or its PostgreSQL role is subject to row-level security on an AI
+  table, and `message_retention_seconds` is enabled (AI 0.419.0, #1593).
+  Age-based message retention on active, archived, and pre-cutoff deleting
+  sessions now waits (`messages_blocked` plus the pass-level `WARN` naming
+  `orm_row_policy` or `database_row_security`) while row filtering cannot be
+  excluded so covering context-checkpoint summaries and provider-session
+  bindings are not left behind, and a later unfiltered pass automatically
+  deletes leftover context checkpoints covering already-purged messages. No
+  schema, GraphQL, or breaking Rust API change. See
+  [AI 0.418.0 to 0.419.0](../../crates/graphql-orm-ai/MIGRATION.md#04180-to-04190-active-session-message-retention-under-row-filtering-1593).
+
+### workspace-2026.12.15.1
+
+Commit `32790989baf7` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.15.1)
+
+Packages (changed in bold): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.418.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.9**.
+
+- **Action needed if** you match on the closing codes of runs
+  (`approval_claim_retry_exhausted` is new), implement
+  `AiAgentSupervisedCheckpointControl`, or run AI workers of several versions side
+  by side (AI 0.418.0, #1591, #1592). A run with the ORM checkpoint service now
+  continues after an automatic mutation instead of closing as `recovery_required`,
+  and a claimed approval that its worker did not use is offered to another worker,
+  within the run's retry limit. Nothing is used or run twice. See
+  [the AI migration guide](../../crates/graphql-orm-ai/MIGRATION.md#04170-to-04180-automatic-changes-and-claimed-approvals-are-continued-1591-1592).
+- **Action needed if** your worker closes a run itself when `execute_claimed` or
+  `execute_approved_claim` returns `PersistenceFailed` or `RuntimeNotReady`, you
+  match on the closing codes `subscription_claim_deadline_exceeded` (no longer
+  written) or `subscription_wait_overdue` (new), or you implement a coordinator
+  checkpoint trait (AI 0.417.0, #1527). Runs and subscription waits stay open for
+  another attempt when the database, the identity service or a linked row cannot
+  be read, instead of closing like a refusal. The attempts are limited: a run
+  closes after `maximum_run_retries`, a wait one hour after its own timeout. To
+  let work survive an identity outage, the principal resolver must report it as
+  `AuthServiceUnavailable`, `Store`, `AuthThrottled` or `AuthLocked`; a resolver
+  that does not keeps the behavior it had. No schema or breaking API change.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04160-to-04170-temporary-failures-do-not-close-waiting-work-1527)
+- **Action needed if** the retention worker's database handle has an ORM row
+  policy, or its PostgreSQL role is subject to row-level security on an AI
+  table (AI 0.416.0, #1568, #1577). Give `OrmAiSessionRetentionService` a
+  dedicated database handle with no ORM row policy registered and a PostgreSQL
+  role with row-level security inactive on every AI table. While row filtering
+  cannot be excluded, deleting sessions skip proposal purges, attachment
+  cleanup, terminal waiter deletion, checkpoint-pointer clearing, append-only
+  checkpoint deletion, and finalization, and every filtered pass logs a
+  pass-level `WARN` naming `orm_row_policy` or `database_row_security`. Once on
+  an unfiltered handle, retention automatically repairs damaged proposals and
+  orphaned subscription wait adoptions only for sessions still in `deleting`;
+  if retention previously ran on a filtered handle, run all 18 documented
+  read-only SQL audit queries to check for leftovers on sessions already
+  `deleted` and for orphaned `graphql_orm_ai_attachment_artifacts` rows. Bounded whole-session retention
+  scans now page by primary key in constant-size queries instead of growing
+  `not_in` lists. `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04150-to-04160-session-retention-under-row-filtering-and-constant-size-paging-1568-1577)
+- **No action** (ORM/macros 0.333.6, #1577): Adds
+  `MutationQuery::after_primary_key` for constant-size primary-key keyset
+  paging inside a `MutationContext` transaction with keyset-aligned value
+  binding and collation handling across SQLite, PostgreSQL, and SQL Server,
+  preserving entity, row, and field read policies and refusing unsupported key
+  types or explicit ordering with `INVALID_INPUT`.
+  [Migration](../../MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577)
+- **Action needed if** WebSocket clients pipeline more than about 1 MiB of
+  query or mutation results per connection over slow links, or need single
+  WebSocket results above 1 MiB: raise `subscriptions.maxResultBytes` (up to
+  16 MiB), and make clients retry on `RESPONSE_BUFFER_EXCEEDED` and reconnect
+  on close code `1008`. **No action** otherwise (router 0.37.9, #1596, #1597):
+  Refuses untyped inline fragments inside GraphQL introspection selections
+  (`__schema` and `__type`, including aliases, nested fields, and fragment
+  spreads) with 400 `GRAPHQL_VALIDATION_FAILED` over HTTP or a WebSocket
+  `error` frame before normalization instead of panicking with 500
+  `INTERNAL_SERVER_ERROR`, while leaving valid introspection (including typed
+  inline fragments and named fragments) untouched. Also decouples the internal
+  engine-to-gateway WebSocket result bound from
+  `subscriptions.maxClientMessageBytes` and adds
+  `subscriptions.maxResultBytes` (default 1 MiB, range 64 KiB–16 MiB; HTTP
+  responses are unchanged and have no byte bound of their own): results up to
+  `maxResultBytes` succeed without disrupting sibling subscriptions, any
+  one-shot result or subscription event above `maxResultBytes` fails for that
+  operation only with `RESPONSE_TOO_LARGE` without resetting the internal
+  connection, a shared `maxResultBytes + 64 KiB` per-connection result buffer
+  budget gates both one-shots (`RESPONSE_BUFFER_EXCEEDED`) and subscriptions
+  (`SUBSCRIPTION_CONTINUITY_LOST`, replacing the ~16 KiB socket write-watermark
+  cutoff so brief read pauses during large results preserve subscriptions;
+  stalled sockets hitting the hard budget close with `1008`), and
+  `maxClientMessageBytes` still limits incoming client messages unchanged.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597).
+- **No action** (ORM/macros 0.333.5, #1588): New option
+  `#[graphql_orm(enum_text)]` stores an async-graphql enum as its GraphQL value
+  names in a text column, with the enum type in generated inputs, outputs and a
+  new `EnumFilter`. Existing schemas do not change. Moving a field from `json`
+  needs a rewrite of its rows. Also fixes a panic when reading the metadata of a
+  filterable `derived_scalar` with an `enum_type`, and SQL Server error 468 in
+  upserts with an `exact_string_filters` string key.
+  [Migration](../../MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588)
 - **No action** (ORM/macros 0.333.3, #771): Test-harness consolidation only;
   groups 7 SQL Server owned-lane integration test binaries of `graphql-orm`
   into two themed harnesses with identical test coverage and no API, SDL, or

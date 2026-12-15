@@ -403,18 +403,26 @@ async fn raw_checkpoint_retention_accepts_a_resumed_subscription_wait() {
     }
 }
 
-/// An approved call that another worker resumed carries the generation after
-/// that of its turn. Nothing else moves a call away from its turn.
+/// An approved call that another worker resumed carries a generation after that
+/// of its turn. Nothing else moves a call away from its turn.
 #[tokio::test]
-async fn raw_checkpoint_retention_accepts_only_an_approved_call_of_the_next_generation() {
+async fn raw_checkpoint_retention_accepts_only_an_approved_call_of_a_later_generation() {
     for (case, approval, final_state, call_generation, run_generation, deleted) in [
         ("resumed", Some("consumed"), "waiting_approval", 2, 2, 1),
         (
-            "two generations on",
+            "resumed after a claim was given back",
             Some("consumed"),
             "waiting_approval",
             3,
             3,
+            1,
+        ),
+        (
+            "before its turn",
+            Some("consumed"),
+            "waiting_approval",
+            0,
+            2,
             0,
         ),
         (

@@ -89,7 +89,8 @@ pub(super) fn map_source(error: crate::AiSubscriptionSourceError) -> AiError {
         | crate::AiSubscriptionSourceError::LimitExceeded => {
             AiError::InvalidInput("subscription source returned invalid bounded state".to_owned())
         }
-        crate::AiSubscriptionSourceError::Unavailable => AiError::ToolExecutionFailed,
+        // Says nothing about the wait: a later attempt asks again.
+        crate::AiSubscriptionSourceError::Unavailable => AiError::PersistenceFailed,
     }
 }
 

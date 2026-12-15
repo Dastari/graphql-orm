@@ -327,7 +327,9 @@ impl AiRunCompletion {
 /// Bounded result of expired-lease reconciliation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AiRunRecoveryReport {
-    /// Claims that expired before provider execution and were safely requeued.
+    /// Claims that expired before provider execution and were safely requeued,
+    /// and approved runs whose claimed approval was not used and can be claimed
+    /// again.
     pub requeued: u32,
     /// Expired running attempts whose exact completed read-only tool batch was
     /// retained for current-principal validation and one fenced adoption.
@@ -335,7 +337,8 @@ pub struct AiRunRecoveryReport {
     /// Claims moved to manual/privileged recovery because external execution
     /// may have happened.
     pub recovery_required: u32,
-    /// Pre-provider claims failed because their retry ceiling was exhausted.
+    /// Pre-provider claims and unused approval claims failed because their retry
+    /// ceiling was exhausted.
     pub failed: u32,
     /// Expired attempts finalized successfully because an exact same-transaction
     /// assistant-output checkpoint proved final protected output persistence.
@@ -345,7 +348,9 @@ pub struct AiRunRecoveryReport {
     /// `lease_recovery_state_invalid` and audited; the pass continued.
     pub quarantined: u32,
     /// Rows or reservations whose reconciliation transaction failed in this
-    /// pass. They are unchanged and are retried by the next pass.
+    /// pass. The next pass tries them again. They are unchanged, except that a
+    /// run with a linked row that could not be read counts the pass as a retry,
+    /// at most once in 15 minutes.
     pub skipped: u32,
     /// Expired `reserved` or `uncertain` budget reservations whose attempt no
     /// longer holds a live lease, settled by committing the full reserved

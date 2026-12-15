@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -23,11 +23,12 @@ graphql-orm-router --config /etc/graphql-orm/router.json --check
 ```
 
 `GRAPHQL_ORM_ROUTER_CONFIG` may replace `--config`.
-`GRAPHQL_ORM_ROUTER_LISTENER` and
-`GRAPHQL_ORM_ROUTER_ADMIN_LISTENER` override the corresponding socket
-addresses. `--check` loads environment secrets, initializes JWKS, fetches every
-SDL and descriptor, composes the graph, and constructs the executable runtime;
-it does not bind a listener.
+`GRAPHQL_ORM_ROUTER_LISTENER` and `GRAPHQL_ORM_ROUTER_ADMIN_LISTENER` override
+the corresponding socket addresses. `--check` loads environment secrets,
+initializes JWKS, fetches every SDL and descriptor, composes the graph,
+constructs the executable runtime, and reports the graph identity (plus
+`websocket_max_result_bytes` when `subscriptions` is enabled); it does not bind
+a listener.
 
 On Unix, `--listen-stdin` consumes an already-bound TCP listener inherited as file
 descriptor 0, without releasing or rebinding its port. The actual socket address
@@ -539,8 +540,11 @@ a maximum:
 | Selection sets around a selection once fragments are expanded | 256 | Follows a `maxDepth` above 256, up to 512 | Every operation and fragment |
 | Growth once fragments and object types are expanded: selections, directives and argument values, with long names and strings counted by length | 80,000 above the size written | 160 for each field of a `maxFields` above 500, up to 200,000 | The selected operation, and all fragments together without object types |
 | Comparisons between overlapping selections | 250,000 above the size written | 500 for each field of a `maxFields` above 500, up to 500,000 | Every operation and fragment |
-| Steps to copy fragments on interfaces and unions for their object types and to plan the response | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 150,000,000 | The selected operation |
+| Steps to copy fragments on interfaces and unions for their object types, and to compare and merge the copies of each field while planning | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 150,000,000 | The selected operation |
 | Estimated memory to copy fragments on interfaces and unions, and estimated memory to plan the response | 250 MB for each of the two | Fixed | The selected operation |
+| Times one field can be merged in one place of the response | 1,000 | Fixed | The selected operation, as it is after identical selections were merged |
+| Ways through the subgraph requests of a mutation | 500,000 | Fixed | The selected operation, just before planning |
+| Object types of the interface and union fragments around each field, added up | 500,000 | Fixed | The selected operation, just before planning |
 | Text needed to report conflicting selections | 1 MiB | Fixed | Every operation and fragment |
 | Text needed to check variable uses in shared fragments | 8 MiB | Fixed | Every operation |
 | Bytes in one name | 1,024 | Fixed | Every operation and fragment |
@@ -559,11 +563,41 @@ not measure it exactly.
 - **Copies.** A fragment on an interface or union is copied for each object type,
   with what is in it. Copies that are dropped again, because they contain a
   fragment for another object type, count as well. So do the object types of an
-  interface, for each selection on it. Conditional fragments inside each other
-  are copied once more for each level. A field that is selected for every object
-  type and again for one of them is planned for each object type, with everything
-  below it. Steps and memory have separate limits. The refusal is the same as for
-  growth.
+  interface, for each selection on it. The copies multiply with each level of
+  nesting. Planning compares each copy
+  with the earlier ones in the same place of the response, so this work grows
+  with the square of their number. Where a field is planned for each object type,
+  the object types below it count once for the field as selected and once for
+  each merge, not for every copy. Each object type around a copy counts as one
+  step, and each `@skip` or `@include` with a variable as ten, or more if the
+  variable's name is long. Fragments with such conditions inside each other count
+  for everything in them, once more for each level, and every field in them
+  counts in each place of the plan with the square of the conditions around it.
+  So do the copies of a
+  mutation's root fields, and every field that is merged into the plan for the
+  response, for each object type it can return. A field inside a fragment on an
+  interface or union also counts for the object types of that fragment, and a
+  field that returns an enum for each of the enum's values. The same operation
+  always takes the same number of steps, in every process and after every
+  supergraph reload. The refusal is the same as for growth.
+- **Memory.** The router estimates the memory Hive takes to expand the fragments
+  of the selected operation and to plan its response, from the same counts, and
+  refuses an operation that would need more than 250 MB for either. The
+  estimate errs high. The bound is fixed, so a raised `maxFields` admits more
+  steps but not more memory.
+- **Raising `maxFields`.** At the highest limit on steps, the slowest operation
+  the router accepts can take up to about three times as long to plan as at the
+  default. Plan the router's CPU for that before raising `maxFields` above 500.
+  A million steps take up to about four milliseconds on a core that has nothing
+  else to do; other load on the host can make each step take longer.
+- **Mutations.** Hive runs the root fields of a mutation one after another, and
+  each waits for the last subgraph requests of the field before. A field that
+  needs two requests at the same time doubles the ways through all of them, one
+  that needs three triples them. A mutation can have about 17 root fields that
+  each need two such requests, or 11 that need three. Root fields that need one
+  request after another, or none but their own, hardly count. Split a larger
+  mutation into several operations. The message is "GraphQL mutation has too many
+  root fields that need several subgraph requests".
 - **Comparisons.** Validation compares selections that give the same response
   name in one place, and remembers which fragments it has compared. The limit
   does so as well, so spreading one fragment many times costs little. A
@@ -577,12 +611,35 @@ not measure it exactly.
 router can also find that an operation is at or beyond `maxFields` before it
 validates the document; the refusal is the same as after validation.
 
+The router also refuses an operation that selects a field with `@requires` on an
+entity type with more than one key. The pinned Hive version cannot plan these
+reliably. The message is "GraphQL operation selects a field with @requires on a
+type with more than one key", with the code `OPERATION_LIMIT_EXCEEDED`. The keys
+of a type are the different `fields` texts of its `@key` directives in all
+subgraphs, so the refusal covers a type with:
+
+- different keys, such as `@key(fields: "id")` in one subgraph and
+  `@key(fields: "sku")` in another;
+- several keys, also if every subgraph declares the same ones;
+- one key written in another order, such as `"id sku"` in one subgraph and
+  `"sku id"` in another;
+- a second key with `resolvable: false`.
+
+It applies as well when the field is selected through an interface, and to a
+field that requires such a field. Declare the same single key, written the same
+way, in every subgraph, or resolve the field without `@requires`. Fields with
+`@requires` on a type with one key, and the other fields of the type, are not
+affected.
+
 An operation beyond a limit is refused with 400 `OPERATION_LIMIT_EXCEEDED`. A
-fragment that spreads itself, directly or through other fragments, is refused
-with 400 `GRAPHQL_VALIDATION_FAILED`. Over the WebSocket gateway the client
-receives an `error` message with the same code, and the connection stays open.
-An operation that only exceeds `maxFields` after normalization receives the same
-code in a `next` message, followed by `complete`.
+fragment that spreads itself, directly or through other fragments, or an
+untyped inline fragment (`... { ... }`) inside a `__schema` or `__type`
+introspection selection (including through aliases, nested introspection
+fields, and fragment spreads), is refused with 400 `GRAPHQL_VALIDATION_FAILED`.
+Typed inline fragments and named fragments inside introspection remain allowed.
+Over the WebSocket gateway the client receives an `error` message with the same
+code, and the connection stays open. An operation that only exceeds `maxFields`
+after normalization receives the same `error` message.
 
 A document that fails validation is answered with at most 100 validation errors,
 each with a message of at most 1 KiB and 64 KiB together. They come in the same
@@ -624,7 +681,8 @@ Neither reaches the budget. Plan the memory of a deployment with these points in
 mind:
 
 - The sizes are estimates. They include the enum values and type names that a
-  cached operation keeps from the schema. The process can still hold more than
+  cached operation keeps from the schema, and the field lists that a query plan
+  prepares to read its responses. The process can still hold more than
   the estimate, usually less than twice as much, because the allocator cannot
   return all the memory between values that stay.
 - The router measures new entries every 100 milliseconds, so the caches can
@@ -642,7 +700,9 @@ The default `subscriptions` limits are 1024 process-wide authenticated
 connections, 384 process-wide connections waiting for `connection_init`, 128
 connection attempts per second with one second of burst capacity, 32
 operations per connection, downstream broadcast capacity 32, upstream buffer
-capacity 1024, 64 KiB client messages (enforced in the WebSocket frame codec),
+capacity 1024, 64 KiB client messages (`maxClientMessageBytes`, enforced in the
+WebSocket frame codec), 1 MiB server-to-client WebSocket gateway results
+(`maxResultBytes`, configurable from 64 KiB to 16 MiB),
 a 3000 ms `connection_init` deadline, a 60000 ms idle timeout (`idleTimeoutMs`,
 which with a 60-second lower limit also sets the failure-free period that
 restores one private-transport replacement),
@@ -688,10 +748,82 @@ authenticated connections and `router_pending_websocket_connections` for
 sockets still waiting for `connection_init`. A socket is counted in exactly one
 of them.
 
-The message limit applies to the complete serialized
-`graphql-transport-ws` message, including variables and base64 expansion. Bulk
-uploads belong on a bounded HTTP endpoint or an application chunk protocol,
-not in one WebSocket operation.
+The client message limit (`maxClientMessageBytes`, default and ceiling 64 KiB)
+applies only to incoming client `graphql-transport-ws` messages, including
+variables and base64 expansion. Bulk uploads belong on a bounded HTTP endpoint
+or an application chunk protocol, not in one WebSocket operation.
+
+Server-to-client GraphQL results over the WebSocket gateway are bounded
+independently by `subscriptions.maxResultBytes` (default **1 MiB**, valid range
+**64 KiB** to **16 MiB**; `SubscriptionConfig::with_max_result_bytes`; reported
+by `--check` as `websocket_max_result_bytes`). Values below 64 KiB or above
+16 MiB fail configuration load with `InvalidConfiguration`. HTTP GraphQL
+responses have no byte bound of their own.
+
+All gateway result bounds derive from `maxResultBytes`:
+
+- **Exact per-operation bound (`maxResultBytes`):** enforced by the WebSocket
+  gateway on every received frame for both one-shot results and subscription
+  events.
+- **Approximate pre-projection early refusal
+  (`maxResultBytes + clamp(maxResultBytes / 16, 64 KiB, 1 MiB)`):** refuses
+  oversized one-shot responses early before projection (`1 MiB + 64 KiB` at
+  the 1 MiB default; `17 MiB` at the 16 MiB maximum). Because this check runs
+  before projection and allows only 64 KiB of slack at the 1 MiB default, it
+  counts fields fetched only for federation planning (such as entity
+  `__typename`, unselected key fields, and `@requires` inputs), so results with
+  many joined entities can be refused somewhat below `maxResultBytes`.
+- **Private engine-to-gateway frame buffer ceiling
+  (`maxResultBytes + 64 KiB`):** engine frames above this ceiling are drained
+  on the fly without buffering or resetting the internal transport.
+- **Per-connection result buffer budget (`maxResultBytes + 64 KiB`):** shared
+  across queued subscription frames (stored as raw UTF-8 `next` payloads) and
+  unsent public-socket write-buffer bytes, regardless of `broadcastCapacity` or
+  `maxOperationsPerConnection`.
+
+Any one-shot result or subscription event above `maxResultBytes` fails for that
+operation only with `RESPONSE_TOO_LARGE` (one-shot `next` + `complete`, or
+terminal subscription `error`, with earlier queued valid events for that
+subscription delivered in order first unless the queue is already full), while
+sibling subscriptions and the connection keep running.
+
+Gating uses the `maxResultBytes + 64 KiB` byte budget alone rather than the
+socket's ~16 KiB write watermark, so a client that reads normally or pauses
+briefly while a large result drains keeps its subscriptions and receives
+follow-up one-shots as long as the budget is not exceeded. When buffering a
+result would exceed the budget, one-shot results fail for that operation with
+`RESPONSE_BUFFER_EXCEEDED`, subscriptions fail with
+`SUBSCRIPTION_CONTINUITY_LOST` (only the named subscription on queue overflow,
+or all active subscriptions on that connection on dequeue/socket-budget
+overflow), and a stalled client that reaches the hard budget is closed with
+WebSocket close code `1008` (`"Response buffer exceeded"`) and forcibly torn
+down after 1 second if it does not read.
+
+Counting the gateway's result buffers per connection—the
+`maxResultBytes + 64 KiB` result buffer budget plus the separate
+`maxResultBytes + 64 KiB` private engine-to-gateway read buffer ceiling—gives
+an approximate steady-state gateway result-buffer bound of
+`2 × (maxResultBytes + 64 KiB)` per connection:
+
+| `subscriptions.maxResultBytes` | Approximate steady-state result buffers per connection | Approximate steady-state result buffers per router (`maxConnections = 1,024`) |
+| --- | ---: | ---: |
+| **1 MiB** (default) | **2 MiB + 128 KiB** (~2.13 MiB) | **2.125 GiB** (~2.13 GiB) |
+| **16 MiB** (maximum) | **32 MiB + 128 KiB** (~32.13 MiB) | **32.125 GiB** (~32.13 GiB) |
+
+These figures are approximate and exclude:
+
+- the public read buffer (bounded by `maxClientMessageBytes` plus ntex
+  read-buffer growth slack, and the same per pending pre-init socket),
+- small unbudgeted control frames (`Ping`/`Pong`, `connection_ack`, and
+  protocol errors),
+- transient peak copies: up to `maxResultBytes + 64 KiB` while rewriting one
+  `next` frame's public ID, plus an extra read-buffer allocation temporarily
+  retained when queued subscription frames hold slices from a prior read
+  buffer before draining, and
+- engine-side execution memory inside Hive (separate, as it is for HTTP).
+
+Raise `maxResultBytes` only when clients require larger WebSocket results, and
+size `maxConnections` accordingly in tighter memory environments.
 
 ## Byte routes
 

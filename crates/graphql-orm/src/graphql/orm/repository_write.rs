@@ -1819,6 +1819,8 @@ where
     const __GOM_UPSERT_INSERT_COLUMNS: &'static [&'static str];
     const __GOM_UPSERT_INSERT_VALUES: &'static [&'static str];
     const __GOM_UPSERT_CONFLICT_COLUMNS: &'static [&'static str];
+    /// Conflict columns that SQL Server compares with the bind itself.
+    const __GOM_UPSERT_BOUND_COLUMNS: &'static [&'static str] = &[];
     const __GOM_UPSERT_UPDATE_COLUMNS: &'static [&'static str];
     const __GOM_UPSERT_MANAGED_VERSION_COLUMN: Option<&'static str>;
     const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];

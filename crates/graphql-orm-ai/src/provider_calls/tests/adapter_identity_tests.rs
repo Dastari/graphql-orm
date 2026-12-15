@@ -476,9 +476,9 @@ async fn turns_need_the_harness_that_the_run_selected() {
         .expect("test runtime should open");
     let runtime = Arc::new(runtime);
     let pinned = |profile_id: &str| {
-        bare_executor(&fixture, runtime.clone()).with_context_compaction_selection_reader(
-            Arc::new(RunSelection(Some(selection(profile_id)))),
-        )
+        bare_executor(&fixture, runtime.clone()).with_context_compaction_selection_reader(Arc::new(
+            RunSelection(Some(selection(profile_id))),
+        ))
     };
     // The run is pinned to `fast`, which routes to the second harness. A plan
     // for the first one, from a stale route or a planner fault, is refused

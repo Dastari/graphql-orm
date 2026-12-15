@@ -3095,7 +3095,7 @@ impl RuntimeSchema {
     /// [`Self::from_static_entities_with_backend`] for SQL Server metadata.
     ///
     /// Static declarations using capabilities the IR does not represent yet (spatial, search,
-    /// partial/GiST indexes, check constraints, conditional relations, statically unreadable fields) are reported as diagnostics rather than dropped.
+    /// partial/GiST indexes, check constraints, conditional relations, `enum_text` columns, statically unreadable fields) are reported as diagnostics rather than dropped.
     /// Legacy epoch-second defaults on DateTime fields are rejected with `UnsupportedDefault`;
     /// integer epoch-second defaults remain supported. Static declarations/storage are unchanged.
     pub fn from_static_entities(
@@ -3208,6 +3208,14 @@ impl RuntimeSchema {
                 diagnostics.push(RuntimeSchemaDiagnostic::scoped(
                     RuntimeSchemaDiagnosticCode::UnsupportedCapability,
                     "sort_normalizer columns are not represented in the runtime IR".to_string(),
+                    &cid,
+                    None,
+                ));
+            }
+            if super::is_enum_text_table(entity.table_name) {
+                diagnostics.push(RuntimeSchemaDiagnostic::scoped(
+                    RuntimeSchemaDiagnosticCode::UnsupportedCapability,
+                    "enum_text columns are not represented in the runtime IR".to_string(),
                     &cid,
                     None,
                 ));

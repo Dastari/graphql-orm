@@ -8,7 +8,9 @@ use graphql_orm::graphql::orm::{
 use uuid::Uuid;
 
 use super::super::service::OrmAiSessionRetentionService;
-use super::super::support::{DeletingRunCheckpointPurgeOutcome, checkpoint_attempts};
+use super::super::support::{
+    DeletingRunCheckpointPurgeOutcome, RETENTION_BATCH_SIZE, checkpoint_attempts,
+};
 use super::super::validation::checkpoint_fits_attempt;
 use super::context::{DeletingCheckpointLimits, load_deleting_checkpoint_target};
 use super::prerequisites::verify_session_content_purged;
@@ -31,6 +33,9 @@ impl OrmAiSessionRetentionService {
         now: i64,
         filtering_excluded: bool,
     ) -> Result<DeletingRunCheckpointPurgeOutcome, AiError> {
+        if !filtering_excluded {
+            return Ok(DeletingRunCheckpointPurgeOutcome::Blocked);
+        }
         let limits = DeletingCheckpointLimits::from_service(&self.database, &self.limits)?;
         self.database
             .retention_transaction(move |maintenance| {
@@ -86,26 +91,37 @@ async fn execute_deleting_checkpoint_purge(
     run_fences: &HashMap<Uuid, i64>,
     checkpoint_limit: i64,
 ) -> Result<DeletingRunCheckpointPurgeOutcome, OrmPublicError> {
-    let checkpoints = maintenance
-        .project::<AiRunCheckpointRetentionProjection>()
-        .filter(AiRunCheckpointRecordWhereInput {
-            run_id: Some(UuidFilter {
-                in_list: Some(run_fences.keys().copied().collect()),
+    let run_ids = run_fences.keys().copied().collect::<Vec<_>>();
+    let checkpoint_cap = usize::try_from(checkpoint_limit)
+        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    let mut checkpoints = Vec::new();
+    for chunk in run_ids.chunks(RETENTION_BATCH_SIZE) {
+        let mut batch = maintenance
+            .project::<AiRunCheckpointRetentionProjection>()
+            .filter(AiRunCheckpointRecordWhereInput {
+                run_id: Some(UuidFilter {
+                    in_list: Some(chunk.to_vec()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        })
-        .order_by_fields([
-            (
-                AiRunCheckpointRecordOrderField::CreatedAt,
-                OrderDirection::Asc,
-            ),
-            (AiRunCheckpointRecordOrderField::Id, OrderDirection::Asc),
-        ])
-        .internal_limit(checkpoint_limit)
-        .fetch_all()
-        .await
-        .map_err(OrmPublicError::from)?;
+            })
+            .order_by_fields([
+                (
+                    AiRunCheckpointRecordOrderField::CreatedAt,
+                    OrderDirection::Asc,
+                ),
+                (AiRunCheckpointRecordOrderField::Id, OrderDirection::Asc),
+            ])
+            .internal_limit(checkpoint_limit)
+            .fetch_all()
+            .await
+            .map_err(OrmPublicError::from)?;
+        checkpoints.append(&mut batch);
+    }
+    if run_ids.len() > RETENTION_BATCH_SIZE {
+        checkpoints.sort_by_key(|checkpoint| (checkpoint.created_at, checkpoint.id));
+        checkpoints.truncate(checkpoint_cap);
+    }
     let attempts = checkpoint_attempts!(maintenance, &checkpoints);
     let mut checkpoint_ids = Vec::with_capacity(checkpoints.len());
     for checkpoint in checkpoints {
@@ -128,25 +144,34 @@ async fn execute_deleting_checkpoint_purge(
     if checkpoint_ids.is_empty() {
         return Ok(DeletingRunCheckpointPurgeOutcome::Verified { deleted: 0 });
     }
-    let maximum = u32::try_from(checkpoint_ids.len())
-        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let outcome = purge_checkpoint_rows(
-        maintenance,
-        AiRunCheckpointRecordWhereInput {
-            id: Some(UuidFilter {
-                in_list: Some(checkpoint_ids),
+    let mut total_affected = 0usize;
+    for chunk in checkpoint_ids.chunks(RETENTION_BATCH_SIZE) {
+        let maximum = u32::try_from(chunk.len())
+            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        let outcome = purge_checkpoint_rows(
+            maintenance,
+            AiRunCheckpointRecordWhereInput {
+                id: Some(UuidFilter {
+                    in_list: Some(chunk.to_vec()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        },
-        MutationLimit::new(maximum)?,
-    )
-    .await?;
-    let RetentionPurgeOutcome::Purged { affected } = outcome else {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
-    };
-    if affected != maximum {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+            },
+            MutationLimit::new(maximum)?,
+        )
+        .await?;
+        let RetentionPurgeOutcome::Purged { affected } = outcome else {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        };
+        if affected != maximum {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        }
+        total_affected = total_affected
+            .checked_add(
+                usize::try_from(affected)
+                    .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
+            )
+            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
     }
     maintenance
         .insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
@@ -164,8 +189,7 @@ async fn execute_deleting_checkpoint_purge(
         .await
         .map_err(OrmPublicError::from)?;
     Ok(DeletingRunCheckpointPurgeOutcome::Verified {
-        deleted: usize::try_from(affected)
-            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
+        deleted: total_affected,
     })
 }
 

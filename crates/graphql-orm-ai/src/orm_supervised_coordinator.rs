@@ -20,6 +20,8 @@ mod tests_heartbeats_and_planning;
 mod tests_lifecycle;
 #[cfg(test)]
 mod tests_support;
+#[cfg(test)]
+mod tests_temporary_failures;
 
 // Private imports consumed by the existing `native` submodule (`use super::*;`).
 use std::sync::Arc;

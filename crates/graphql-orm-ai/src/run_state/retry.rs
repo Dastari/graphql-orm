@@ -69,6 +69,15 @@ pub struct AiRunRetryEvidence {
     pub consequential_tool_dispatch_possible: bool,
 }
 
+/// The code of a run whose stored checkpoint no attempt could adopt within the
+/// run's retries.
+pub(crate) const CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE: &str =
+    "checkpoint_adoption_retry_exhausted";
+
+/// The code of a run whose approved action no attempt started within the run's
+/// retries. The approval was never used.
+pub(crate) const APPROVAL_CLAIM_RETRY_EXHAUSTED_CODE: &str = "approval_claim_retry_exhausted";
+
 /// Classifies whether a terminal run may be retried as a new run.
 ///
 /// The rules are deliberately conservative:
@@ -76,7 +85,9 @@ pub struct AiRunRetryEvidence {
 /// - `RecoveryRequired` is retryable only when committed rows prove that no
 ///   assistant output exists and no provider dispatch was possible. This
 ///   repairs conservative pre-transport classifications without weakening the
-///   fail-closed boundary for an actually possible external effect.
+///   fail-closed boundary for an actually possible external effect. A run that
+///   closed with `checkpoint_adoption_retry_exhausted` is never retryable: it
+///   has a checkpoint, so it called a provider, whatever rows can be read.
 /// - `Completed` is never retryable; the message already has its answer.
 /// - `Cancelled` is retryable only when the run produced no durable assistant
 ///   output and committed rows prove that no consequential (non-read-only)
@@ -116,7 +127,9 @@ pub fn classify_run_retry(
         AiRunTerminalEvent::RecoveryRequired => {
             if evidence.produced_assistant_output {
                 AiRunRetryAdmission::RefusedAlreadyAnswered
-            } else if evidence.provider_dispatch_possible {
+            } else if evidence.provider_dispatch_possible
+                || outcome_code == Some(CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE)
+            {
                 AiRunRetryAdmission::RefusedUncertain
             } else {
                 AiRunRetryAdmission::Allowed
@@ -179,6 +192,7 @@ const fn is_retryable_failure_code(code: &str) -> bool {
             | b"agent_rule_budget_exceeded"
             | b"agent_rule_changed_after_provider"
             | b"agent_turn_limit_reached"
+            | b"approval_claim_retry_exhausted"
             | b"provider_unavailable"
             | b"provider_rate_limited"
             | b"provider_request_rejected"
@@ -245,6 +259,34 @@ pub(crate) fn planner_failure_code(
         "AI run planner refused to build a provider turn"
     );
     format!("{code}:{classification}")
+}
+
+/// Whether `error` says only that the step could not be decided now.
+///
+/// These are a failed read or write, a row that may be hidden, an unavailable
+/// identity service and a closed runtime gate. Nothing was decided, so the same
+/// step may succeed in a later attempt. Every other error is a refusal or a
+/// contradiction that no repetition changes, and an error this function does
+/// not know counts as one.
+pub(crate) const fn is_operational_failure(error: &crate::AiError) -> bool {
+    matches!(
+        error,
+        crate::AiError::PersistenceFailed | crate::AiError::RuntimeNotReady
+    )
+}
+
+/// Logs that an attempt stops before its checkpoint is consumed and leaves the
+/// run to expired-lease recovery.
+///
+/// `code` names the step, as the durable code of a refusal there would. The
+/// warning says nothing about what failed: a hidden row must not be told from a
+/// missing one.
+pub(crate) fn log_interrupted_attempt(lease: &crate::AiRunLease, code: &str) {
+    tracing::warn!(
+        run_id = %lease.run_id().0,
+        code,
+        "AI run attempt stopped on a temporary failure and left its checkpoint to the next one"
+    );
 }
 
 fn valid_error_classification(value: &str) -> bool {

@@ -230,7 +230,11 @@ impl AiGrokAcpWireProcess {
                 value,
                 method,
                 value["params"].as_object(),
-                if session.is_some() { &["sessionId"] } else { &[] },
+                if session.is_some() {
+                    &["sessionId"]
+                } else {
+                    &[]
+                },
                 tool_ids,
             ),
         }

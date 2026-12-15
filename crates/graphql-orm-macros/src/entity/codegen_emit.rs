@@ -107,6 +107,7 @@ pub(super) fn emit_entity_tokens(
         ref mut semantic_lifetime,
         ref aggregate_field_variants,
         ref aggregate_field_match_arms,
+        ref aggregate_text_check_arms,
         ref mut derived_order_field_variants,
         ref mut derived_order_field_arms,
         ..
@@ -405,6 +406,18 @@ pub(super) fn emit_entity_tokens(
                 }
             })
         };
+        let aggregate_text_check = if aggregate_text_check_arms.is_empty() {
+            quote! {}
+        } else {
+            quote! {
+                fn __check_text(rust_name: &str, text: &str) -> ::graphql_orm::Result<()> {
+                    match rust_name {
+                        #(#aggregate_text_check_arms,)*
+                        _ => ::core::result::Result::Ok(()),
+                    }
+                }
+            }
+        };
         quote! {
         #aggregate_enum_def
 
@@ -419,6 +432,7 @@ pub(super) fn emit_entity_tokens(
                     #(#aggregate_field_match_arms),*
                 }
             }
+            #aggregate_text_check
         }
 
         impl #struct_name {

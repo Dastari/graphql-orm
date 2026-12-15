@@ -537,7 +537,7 @@ pub(super) enum SessionEnd {
 impl SessionEnd {
     pub(super) async fn apply(
         self,
-        database: &Database<SqliteBackend>,
+        database: &Database<AiOrmBackend>,
         principal: &AuthPrincipal,
         session_id: AiSessionId,
     ) {
@@ -569,7 +569,7 @@ impl SessionEnd {
 pub(super) struct EndSessionAfterAudit {
     pub(super) audit: Arc<OrmAiEgressDecisionAudit>,
     pub(super) end: SessionEnd,
-    pub(super) database: Database<SqliteBackend>,
+    pub(super) database: Database<AiOrmBackend>,
     pub(super) principal: AuthPrincipal,
     pub(super) session_id: AiSessionId,
 }
@@ -944,7 +944,8 @@ impl crate::AiRunExecutionSelectionReader for CompactionSelectionReader {
 }
 
 pub(super) struct Fixture {
-    pub(super) database: Database<SqliteBackend>,
+    pub(super) _server: crate::migrated_test_database::TestServer,
+    pub(super) database: Database<AiOrmBackend>,
     pub(super) runtime: Arc<AiRuntime>,
     pub(super) run_service: OrmAiRunService,
     pub(super) budget_service: Arc<OrmAiBudgetService>,

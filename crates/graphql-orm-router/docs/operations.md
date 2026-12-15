@@ -3,7 +3,7 @@ title: graphql-orm-router operations runbook
 kind: runbook
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -77,6 +77,8 @@ than merely raising defaults.
 | Operations per WebSocket | 32 | operation limit errors |
 | Subscription fan-out / upstream buffers | 32 / 1024 | Hive lagged/dropped counters |
 | Client WebSocket message | 64 KiB | enforced in the frame codec before payload buffering; close code 4400 |
+| WebSocket gateway result | 1 MiB (`subscriptions.maxResultBytes`, range 64 KiB–16 MiB) | `RESPONSE_TOO_LARGE` for that operation only (one-shot `next` + `complete`, or terminal subscription `error`); sibling subscriptions keep running. HTTP responses have no byte bound of their own. |
+| WebSocket per-connection gateway result buffers | `maxResultBytes + 64 KiB` result buffer budget + `maxResultBytes + 64 KiB` private read buffer ceiling (approximate steady-state result buffers: **2 MiB + 128 KiB** per connection / **2.125 GiB** at default 1 MiB and 1,024 connections; **32 MiB + 128 KiB** / **32.125 GiB** at the 16 MiB maximum; excludes the public read buffer and transport read-buffer growth slack, small unbudgeted control frames, pending pre-init sockets, transient peak copies while rewriting a `next` frame or draining queued frames from a prior read buffer, and engine-side execution memory as for HTTP) | `RESPONSE_BUFFER_EXCEEDED` for over-budget one-shots; `SUBSCRIPTION_CONTINUITY_LOST` for over-budget subscriptions; stalled socket closed with close code `1008` at the hard budget |
 | Connection-init deadline | 3 s | close code 4408 |
 | WebSocket idle / ping watchdog | 60 s idle / 30 s ping | server `Ping`; close code 4408 when unresponsive |
 | Graceful drain | 10 s | shutdown duration and listener release |
@@ -116,9 +118,11 @@ logs; refresh failures log a redacted reason without URLs or header values.
 
 ### Public HTTP server defaults
 
-These limits come from the pinned engine (Hive 0.2.19 on ntex 3.12) and are not
-configurable through the router. Wire tests pin the stalled-head,
-GET-mutation, and batching behaviour.
+These limits come from the pinned engine (Hive 0.3.27 on ntex 4.11) and are not
+configurable through the router. Where ntex 4 or Hive 0.3 changed a default, the
+router sets the earlier value itself (`src/transport.rs` and
+`build_hive_config`). Tests pin the stalled-head, GET-mutation, batching,
+long-`GET`-target, and client-disconnect behaviour.
 
 - A request head must start arriving within 1 second and keep arriving at
   256 bytes per second or more, for at most 16 seconds. A stalled head is
@@ -132,8 +136,21 @@ GET-mutation, and batching behaviour.
 - `GET` serves queries only. A mutation over `GET` fails with
   `MUTATION_NOT_ALLOWED_OVER_HTTP_GET`. A JSON array body (request batching) is
   refused.
-- Subgraph responses have no byte limit of their own; `subgraphRequestTimeoutMs`
-  bounds them. Subgraph URLs are deployment-owned or trusted registrations.
+- HTTP/1 parsing is strict. A request with a missing, empty or repeated `Host`,
+  or with unencoded non-ASCII characters in its target, gets HTTP 400. An
+  unsupported transfer coding gets HTTP 501. Repeated header fields each count
+  towards the limit of 96 headers. A higher minor version, such as `HTTP/1.2`,
+  is served as HTTP/1.1. Valid chunked trailers are read and dropped; they never
+  become headers.
+- A client that closes its connection cancels the operation it was waiting for,
+  including the subgraph requests in flight. Closing only the sending side of
+  the connection has the same effect. Request headers, including `Upgrade`, do
+  not change this.
+- Public HTTP GraphQL responses and subgraph responses have no byte limit of
+  their own; `publicRequestTimeoutMs` and `subgraphRequestTimeoutMs` bound them.
+  Only the WebSocket gateway enforces `subscriptions.maxResultBytes` (default
+  1 MiB, up to 16 MiB). Subgraph URLs are deployment-owned or trusted
+  registrations.
 
 ## Reload and recovery
 
@@ -165,6 +182,11 @@ Clients use `graphql-transport-ws` and place one bearer in
 in-place token replacement. Legacy `subscriptions-transport-ws` (`graphql-ws`)
 is not supported; requests without the supported subprotocol close with 4406.
 
+- `1008`: the connection filled its `maxResultBytes + 64 KiB` result buffer
+  budget while stalled (`"Response buffer exceeded"`). The router encodes the
+  `Close` frame into reserved budget headroom and forcibly tears down the
+  transport after the 1-second close grace period if the peer does not read.
+  Drain reads faster and reconnect.
 - `4401`: credential expired, invalid, or revoked after key rotation; obtain a
   valid token and open a new connection.
 - `4408`: `connection_init` deadline or idle watchdog elapsed; send
@@ -186,6 +208,19 @@ is not supported; requests without the supported subprotocol close with 4406.
 - `UNAUTHENTICATED` on a role-bearing connection: the role-scope catalogue is
   past its maximum staleness. Subscriptions end; retry operations after backoff
   on the same connection once the catalogue recovers.
+- `RESPONSE_TOO_LARGE`: the projected result exceeded the configured
+  `subscriptions.maxResultBytes` WebSocket gateway result bound (default 1 MiB,
+  up to 16 MiB; HTTP responses have no byte bound of their own). A one-shot
+  operation receives a `next` frame with this error followed by `complete`; a
+  subscription receives a terminal `error` frame and ends (earlier queued valid
+  events for that subscription are delivered in order before the error unless
+  the queue is already full, in which case the error is sent immediately and
+  queued frames for that subscription are dropped). The internal transport is
+  not reset, and sibling operations and the connection remain usable.
+- `RESPONSE_BUFFER_EXCEEDED`: buffering the one-shot result would exceed the
+  `maxResultBytes + 64 KiB` per-connection result buffer budget (queued
+  subscription frames plus unsent public-socket write-buffer bytes). Drain
+  reads from the socket and retry the operation.
 - `INTERNAL_SERVER_ERROR`: the operation failed unexpectedly. The connection
   remains usable unless it closes with `1011`. Do not repeat a mutation before
   you have checked its effect.
@@ -204,15 +239,30 @@ bridge is connection-scoped and closes the public socket with 1011. The first
 terminal cause wins, so a client frame/protocol failure is not replaced by a
 secondary bridge close.
 
-Router-owned loss is local. The bounded 32-frame bridge queues subscription
-frames only: an overflow retires the operation identified by that frame.
-One-shot query/mutation results and connection controls bypass this queue.
-Public socket write backpressure retires only that connection's subscriptions.
-Neither path publishes a runtime loss signal or terminates sibling one-shot work.
+Router-owned loss is local. The bridge queue holds subscription frames only
+(stored as raw UTF-8 `next` payloads) and is bounded by both frame count
+(`broadcastCapacity.clamp(32, 4096)`) and a shared `maxResultBytes + 64 KiB`
+per-connection result buffer budget covering queued subscription frames plus
+unsent public-socket write-buffer bytes (excluding the separate
+`maxResultBytes + 64 KiB` private engine-to-gateway read buffer ceiling). A
+frame-count or byte-budget overflow when enqueueing a subscription frame
+retires only the subscription identified by that frame with
+`SUBSCRIPTION_CONTINUITY_LOST`. When dequeuing a subscription frame to write to
+the public socket, a byte-budget overflow retires all active subscriptions on
+that connection with `SUBSCRIPTION_CONTINUITY_LOST`. One-shot query/mutation
+results and connection controls bypass the subscription queue, and one-shot
+results check the same `maxResultBytes + 64 KiB` per-connection byte budget
+before buffering, refusing only that operation with `RESPONSE_BUFFER_EXCEEDED`
+(`next` + `complete`). Brief read pauses that stay within the budget do not
+retire subscriptions or refuse one-shots. If a stalled client reaches the hard
+budget (leaving only the 64-byte close-frame headroom), the gateway closes that
+connection with WebSocket close code `1008` (`"Response buffer exceeded"`) and
+forcibly tears down the transport after 1 second if the peer never reads.
+Neither path publishes a runtime loss signal or affects other connections.
 Operation classification uses the executable AST and `operationName`; requests
 without an explicit, unambiguous operation fail before execution.
 
-Hive 0.2.19's synchronous dropped/lagged metric calls are observed directly,
+Hive 0.3.27's synchronous dropped/lagged metric calls are observed directly,
 independently of exporters, sampling, or polling intervals. Exported metrics are
 preserved. The router hands off an out-of-band per-operation continuity binding
 on the authenticated private WebSocket bridge (consuming no WebSocket frame or
@@ -240,7 +290,7 @@ back to the runtime-wide epoch:
 - HTTP-client broadcast lag is excluded because it cannot skip frames for
   WebSocket receivers.
 - Losses emitted outside any bound `REQUEST_IDENTIFIERS` scope — notably Hive
-  0.2.19's WebSocket-subgraph executor drainer, which does not capture
+  0.3.27's WebSocket-subgraph executor drainer, which does not capture
   `RequestTaskScope` (tracked upstream in
   [`graphql-hive/router#1882`](https://github.com/graphql-hive/router/issues/1882))
   — fail closed through the runtime-wide fallback: active **subscriptions** on
@@ -253,7 +303,7 @@ streams are notified without waiting for a later source frame. Operation
 generations suppress all frames after error.
 
 Residual denial-of-service consideration: for subgraphs that use WebSocket
-subscriptions, an upstream executor-buffer overflow in pinned Hive 0.2.19 still
+subscriptions, an upstream executor-buffer overflow in pinned Hive 0.3.27 still
 reaches the unattributed fallback until upstream propagates request/operation
 identity into its WebSocket drainer ([#548](https://github.com/Dastari/graphql-orm/issues/548)).
 Enforce connection/operation limits, rate-limit subscription starts at ingress,
@@ -306,7 +356,7 @@ retrying the same frame.
 
 ## Startup hand-off and ownership
 
-Hive 0.2.19 registers plugins by type and builds each one from serialisable
+Hive 0.3.27 registers plugins by type and builds each one from serialisable
 configuration only, so it cannot be given a prepared instance. The router
 therefore passes each prepared runtime (graph lifecycle, authentication
 providers, request limits, persisted documents) to its Hive plugin through a

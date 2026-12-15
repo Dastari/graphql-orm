@@ -30,7 +30,7 @@ use hive_router::{
 
 use crate::{
     config::RequestLimits,
-    type_expansion::TypeExpansion,
+    type_expansion::{Expanded, TypeExpansion},
     validation_work::{COMPARISON, ValidationSchema, ValidationWork},
 };
 
@@ -53,13 +53,13 @@ const COMPARISONS: RangeInclusive<u64> = 250_000..=500_000;
 /// Comparisons allowed for each field of `max_fields`.
 const COMPARISONS_PER_FIELD: u64 = 500;
 
-/// Steps that flattening the fragments of an operation and planning its
-/// response may take, see [`crate::flattening`]. A step is about 4 nanoseconds.
-/// The memory for either has a limit of its own.
-const PLANNING_STEPS: RangeInclusive<u64> = 50_000_000..=150_000_000;
+/// Most steps that comparing the copies of fields takes, and how far a raised
+/// `max_fields` can raise it. A million steps take up to four milliseconds on an otherwise idle
+/// core.
+const COPY_STEPS: RangeInclusive<u64> = 50_000_000..=150_000_000;
 
-/// Steps that each field of a `max_fields` beyond the default makes room for.
-const PLANNING_STEPS_PER_FIELD: u64 = 100_000;
+/// Steps allowed for each field of `max_fields`.
+const COPY_STEPS_PER_FIELD: u64 = 100_000;
 
 /// Longest GraphQL name in bytes.
 const MAX_NAME_BYTES: usize = 1_024;
@@ -86,11 +86,31 @@ pub(crate) enum DocumentRefusal {
     VariableUses,
     NameLength,
     IntrospectionNesting,
+    UntypedIntrospectionFragment,
     /// The configured `max_fields`.
     Fields,
+    /// [`crate::plan_limits::MAX_PLAN_PATHS`], checked just before planning.
+    MutationPlan,
+    /// [`crate::plan_limits::requires_with_several_keys`], checked just before planning.
+    RequiresPlan,
 }
 
 impl DocumentRefusal {
+    pub(crate) const ALL: [Self; 12] = [
+        Self::Nesting,
+        Self::FragmentCycle,
+        Self::ExpandedSize,
+        Self::Overlap,
+        Self::Conflicts,
+        Self::VariableUses,
+        Self::NameLength,
+        Self::IntrospectionNesting,
+        Self::UntypedIntrospectionFragment,
+        Self::Fields,
+        Self::MutationPlan,
+        Self::RequiresPlan,
+    ];
+
     pub(crate) const fn message(self) -> &'static str {
         match self {
             Self::Nesting => "GraphQL operation exceeds the nesting limit",
@@ -101,13 +121,22 @@ impl DocumentRefusal {
             Self::VariableUses => "GraphQL document exceeds the limit for shared variable uses",
             Self::NameLength => "GraphQL document contains a name that is too long",
             Self::IntrospectionNesting => "GraphQL introspection exceeds the nesting limit",
+            Self::UntypedIntrospectionFragment => {
+                "GraphQL introspection inline fragments must include a type condition"
+            }
             Self::Fields => "GraphQL operation exceeds the configured field limit",
+            Self::MutationPlan => {
+                "GraphQL mutation has too many root fields that need several subgraph requests"
+            }
+            Self::RequiresPlan => {
+                "GraphQL operation selects a field with @requires on a type with more than one key"
+            }
         }
     }
 
     pub(crate) const fn code(self) -> &'static str {
         match self {
-            Self::FragmentCycle => "GRAPHQL_VALIDATION_FAILED",
+            Self::FragmentCycle | Self::UntypedIntrospectionFragment => "GRAPHQL_VALIDATION_FAILED",
             _ => "OPERATION_LIMIT_EXCEEDED",
         }
     }
@@ -115,7 +144,7 @@ impl DocumentRefusal {
 
 /// The parts of one supergraph that the limits need.
 pub(crate) struct DocumentSchema {
-    expansion: TypeExpansion,
+    pub(crate) expansion: TypeExpansion,
     validation: ValidationSchema,
     /// Belongs to the supergraph, so a new one checks every document again.
     checked: Mutex<CheckedDocuments>,
@@ -124,7 +153,7 @@ pub(crate) struct DocumentSchema {
 impl DocumentSchema {
     pub(crate) fn new(planner: &Planner) -> Self {
         Self {
-            expansion: TypeExpansion::new(&planner.supergraph),
+            expansion: TypeExpansion::new(planner.supergraph()),
             validation: ValidationSchema::new(&planner.consumer_schema.document),
             checked: Mutex::default(),
         }
@@ -176,7 +205,7 @@ pub(crate) struct DocumentLimits {
     nesting: usize,
     expansion: u64,
     comparisons: u64,
-    planning_steps: u64,
+    copy_steps: u64,
     max_fields: usize,
 }
 
@@ -184,9 +213,9 @@ pub(crate) struct DocumentLimits {
 pub(crate) struct Expansion {
     /// Units of the whole document as written.
     written: u64,
-    /// Units and fields of the selected operation, if there is a schema.
+    /// What the selected operation expands to, if there is a schema.
     #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) selected: Option<(u64, usize)>,
+    pub(crate) selected: Option<Expanded>,
 }
 
 impl DocumentLimits {
@@ -200,7 +229,7 @@ impl DocumentLimits {
             nesting: limits.max_depth.clamp(*NESTING.start(), *NESTING.end()),
             expansion: scaled(EXPANSION, EXPANSION_PER_FIELD),
             comparisons: scaled(COMPARISONS, COMPARISONS_PER_FIELD),
-            planning_steps: scaled(PLANNING_STEPS, PLANNING_STEPS_PER_FIELD),
+            copy_steps: scaled(COPY_STEPS, COPY_STEPS_PER_FIELD),
             max_fields: limits.max_fields,
         }
     }
@@ -297,13 +326,18 @@ impl DocumentLimits {
         {
             return Err(DocumentRefusal::IntrospectionNesting);
         }
+        if let Some(index) = selected
+            && spread.untyped_inline_in_introspection[fragments.definitions.len() + index]
+        {
+            return Err(DocumentRefusal::UntypedIntrospectionFragment);
+        }
 
         let selected = match (selected, schema) {
             (Some(index), Some(schema)) => Some(schema.expansion.check(
                 operations[index],
                 &fragments,
                 allowed,
-                self.planning_steps,
+                self.copy_steps,
                 self.max_fields,
             )?),
             _ => None,
@@ -455,6 +489,12 @@ struct Body {
     /// inside introspection and if it is not.
     lists_from_inside: usize,
     lists_from_outside: usize,
+    /// Whether this body contains a kept inline fragment without a type
+    /// condition anywhere in its selections.
+    untyped_inline: bool,
+    /// Whether this body contains a kept inline fragment without a type
+    /// condition inside a `__` introspection selection.
+    untyped_inline_in_introspection: bool,
     spreads: Vec<SpreadAt>,
 }
 
@@ -468,9 +508,13 @@ struct SpreadAt {
     position: Introspection,
 }
 
-/// Introspection lists around a selection within one body.
+/// Introspection position and list nesting around a selection within one body.
 #[derive(Clone, Copy, Default)]
 struct Introspection {
+    /// Whether a `__` introspection field encloses this selection in this body.
+    /// Hive's `flatten_fragments` skips the selection set of every `__` field,
+    /// leaving any untyped inline fragment below it without a type condition.
+    inside: bool,
     /// If the body is spread inside introspection.
     from_inside: usize,
     /// If it is not: none until `__schema` or `__type`.
@@ -479,6 +523,9 @@ struct Introspection {
 
 impl Introspection {
     fn enter(mut self, field: &str) -> Self {
+        if field.starts_with("__") {
+            self.inside = true;
+        }
         match field {
             "__schema" | "__type" => {
                 self.from_outside.get_or_insert(0);
@@ -581,6 +628,12 @@ impl Body {
                         }
                         self.directives(&fragment.directives);
                         let kept = kept && !is_dropped(&fragment.directives);
+                        if kept && fragment.type_condition.is_none() {
+                            self.untyped_inline = true;
+                            if position.inside {
+                                self.untyped_inline_in_introspection = true;
+                            }
+                        }
                         pending.push((&fragment.selection_set, level + 1, kept, position));
                         kept
                     }
@@ -675,6 +728,9 @@ struct Spread {
     size: Vec<u64>,
     /// [`Body::lists_from_outside`] with spreads.
     lists_from_outside: Vec<usize>,
+    /// Whether the body reaches a kept untyped inline fragment inside a `__`
+    /// introspection selection after following spreads.
+    untyped_inline_in_introspection: Vec<bool>,
 }
 
 impl Spread {
@@ -696,6 +752,8 @@ impl Spread {
         let mut size = vec![0; bodies.len()];
         let mut lists_from_inside = vec![0; bodies.len()];
         let mut lists_from_outside = vec![0; bodies.len()];
+        let mut untyped_inline = vec![false; bodies.len()];
+        let mut untyped_inline_in_introspection = vec![false; bodies.len()];
         let mut ready = (0..bodies.len())
             .filter(|&index| waiting[index] == 0)
             .collect::<Vec<_>>();
@@ -707,11 +765,16 @@ impl Spread {
             let mut units = body.normalized().units();
             let mut inside = body.lists_from_inside;
             let mut outside = body.lists_from_outside;
+            let mut has_untyped = body.untyped_inline;
+            let mut has_untyped_in_introspection = body.untyped_inline_in_introspection;
             for spread in &body.spreads {
                 let target = spread.target;
                 deepest = deepest.max(spread.around + depth[target]);
                 if spread.followed {
                     units = units.saturating_add(size[target]);
+                    has_untyped |= untyped_inline[target];
+                    has_untyped_in_introspection |= untyped_inline_in_introspection[target]
+                        || (spread.position.inside && untyped_inline[target]);
                 }
                 inside = inside.max(spread.position.from_inside + lists_from_inside[target]);
                 outside = outside.max(match spread.position.from_outside {
@@ -726,6 +789,8 @@ impl Spread {
             size[index] = units;
             lists_from_inside[index] = inside;
             lists_from_outside[index] = outside;
+            untyped_inline[index] = has_untyped;
+            untyped_inline_in_introspection[index] = has_untyped_in_introspection;
             for &user in &users[index] {
                 waiting[user] -= 1;
                 if waiting[user] == 0 {
@@ -740,6 +805,7 @@ impl Spread {
         Ok(Self {
             size,
             lists_from_outside,
+            untyped_inline_in_introspection,
         })
     }
 }
@@ -1225,7 +1291,7 @@ mod tests {
 
     #[test]
     fn size_and_overlap_limits_follow_the_configured_fields_up_to_their_maximum() {
-        for (configured, size, comparisons, steps) in [
+        for (configured, size, comparisons, copy_steps) in [
             (1, 80_000, 250_000, 50_000_000),
             (500, 80_000, 250_000, 50_000_000),
             (600, 96_000, 300_000, 60_000_000),
@@ -1235,7 +1301,7 @@ mod tests {
             let limits = DocumentLimits::new(&RequestLimits::new().with_max_fields(configured));
             assert_eq!(limits.expansion, size, "{configured}");
             assert_eq!(limits.comparisons, comparisons, "{configured}");
-            assert_eq!(limits.planning_steps, steps, "{configured}");
+            assert_eq!(limits.copy_steps, copy_steps, "{configured}");
         }
     }
 
@@ -1296,5 +1362,82 @@ mod tests {
         bound_errors(&mut short);
         assert_eq!(short[0].locations[0].line, 1);
         assert_eq!(short[0].message, "é".repeat(50));
+    }
+
+    #[test]
+    fn untyped_inline_fragment_inside_introspection_is_refused_in_every_shape() {
+        let cases = [
+            // Directly inside `__schema` and `__type`.
+            "query { __schema { ... { queryType { name } } } }",
+            "query { __type(name: \"Query\") { ... { name } } }",
+            // Aliased `__schema` and `__type`.
+            "query { s: __schema { ... { queryType { name } } } }",
+            "query { t: __type(name: \"Query\") { ... { name } } }",
+            // Nested introspection fields.
+            "query { __schema { queryType { ... { name } } } }",
+            "query { __schema { types { fields { type { ... { name } } } } } }",
+            "query { __type(name: \"Query\") { fields { ... { name } } } }",
+            // Untyped inline fragment nested inside a typed inline fragment.
+            "query { __schema { ... on __Schema { ... { queryType { name } } } } }",
+            "query { __type(name: \"Query\") { ... on __Type { ... { name } } } }",
+            // Named fragment spread into `__schema` / `__type` (direct, nested, chained).
+            "query { __schema { ...S } } fragment S on __Schema { ... { queryType { name } } }",
+            "query { __schema { types { ...T } } } fragment T on __Type { ... { name } }",
+            "query { __type(name: \"Query\") { ...T } } fragment T on __Type { fields { ... { name } } }",
+            "query { __schema { ...A } } fragment A on __Schema { ...B } fragment B on __Schema { ... { queryType { name } } }",
+            // Named fragment on Query wrapping introspection with an untyped inline fragment.
+            "query { ...Root } fragment Root on Query { __schema { ... { queryType { name } } } }",
+            "query { ... { __schema { ... { queryType { name } } } } }",
+            "query { ... on Query { __schema { ... { queryType { name } } } } }",
+            // Directives that normalization keeps.
+            "query($v: Boolean!) { __schema { ... @include(if: $v) { queryType { name } } } }",
+            "query { __schema { ... @skip(if: false) { queryType { name } } } }",
+        ];
+        for query in cases {
+            let refused =
+                check(query).expect_err(&format!("expected validation refusal for: {query}"));
+            assert_eq!(
+                refused.code(),
+                "GRAPHQL_VALIDATION_FAILED",
+                "unexpected error code for: {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_introspection_and_non_introspection_untyped_fragments_stay_allowed() {
+        let cases = [
+            STANDARD_INTROSPECTION,
+            // Typed inline fragments inside introspection.
+            "query { __schema { ... on __Schema { queryType { name } } } }",
+            "query { __type(name: \"Query\") { ... on __Type { name } } }",
+            "query { __schema { types { ... on __Type { name } } } }",
+            // Named fragments without untyped inline fragments.
+            "query { __schema { ...S } } fragment S on __Schema { queryType { name } }",
+            "query { __type(name: \"Query\") { ...T } } fragment T on __Type { name }",
+            // Untyped inline fragment outside introspection wrapping valid introspection.
+            "query { ... { __schema { queryType { name } } } }",
+            "query { ...Root } fragment Root on Query { ... { __schema { queryType { name } } } }",
+            // Untyped inline fragment as a sibling of valid introspection.
+            "query { __schema { queryType { name } } ... { product(id: \"p1\") { name } } }",
+            // Untyped inline fragment on ordinary fields.
+            "query { product(id: \"p1\") { ... { name } } }",
+            // Statically dropped untyped inline fragments or spreads inside introspection.
+            "query { __schema { ... @skip(if: true) { queryType { name } } queryType { name } } }",
+            "query { __schema { ... @include(if: false) { queryType { name } } queryType { name } } }",
+            "query { __schema @skip(if: true) { ... { queryType { name } } } __typename }",
+            "query { __schema { ...S @skip(if: true) queryType { name } } } fragment S on __Schema { ... { queryType { name } } }",
+        ];
+        for query in cases {
+            assert_eq!(check(query), Ok(()), "should allow: {query}");
+        }
+        // Selecting a valid operation in a multi-operation document is unaffected by another operation.
+        let multi = "query Good { __schema { queryType { name } } } query Bad { __schema { ... { queryType { name } } } }";
+        let defaults = RequestLimits::default();
+        assert_eq!(check_selected(multi, Some("Good"), &defaults), Ok(()));
+        assert_eq!(
+            check_selected(multi, Some("Bad"), &defaults).map_err(DocumentRefusal::code),
+            Err("GRAPHQL_VALIDATION_FAILED")
+        );
     }
 }

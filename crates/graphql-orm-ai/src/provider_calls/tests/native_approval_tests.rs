@@ -52,17 +52,20 @@ impl crate::AiContentProtector for NativeOutcomeFailureProtector {
     }
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn native_prepared_receipt_blocks_later_writes_but_allows_read_and_exact_accounting() {
     native_approval_lifecycle(false, false, NativeRecovery::Adopt).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn native_outcome_graph_defect_quarantines_but_a_refused_read_skips() {
     native_approval_lifecycle(false, false, NativeRecovery::CorruptGraph).await;
     native_approval_lifecycle(false, false, NativeRecovery::RefusedRead).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_partially_filtered_native_cohort_skips_but_a_missing_call_quarantines() {
     // Call index 0 is an earlier automatic call of the same turn.
@@ -70,21 +73,25 @@ async fn a_partially_filtered_native_cohort_skips_but_a_missing_call_quarantines
     native_approval_lifecycle(false, true, NativeRecovery::MissingFirstCall).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn an_approved_claim_passes_over_a_partially_filtered_native_cohort() {
     native_approval_lifecycle(false, true, NativeRecovery::ClaimWithHiddenFirstCall).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_parked_native_wait_is_kept_while_hidden_and_closed_once_its_session_is_deleted() {
     native_approval_lifecycle(false, true, NativeRecovery::ReconcileHiddenThenDeleted).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn native_approved_effect_without_outcome_checkpoint_stays_recovery_required() {
     native_approval_lifecycle(true, true, NativeRecovery::Adopt).await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn native_approval_resume_preserves_earlier_automatic_effect_without_replay() {
     native_approval_lifecycle(false, true, NativeRecovery::Adopt).await;
@@ -92,7 +99,7 @@ async fn native_approval_resume_preserves_earlier_automatic_effect_without_repla
 
 /// What happens to the native outcome checkpoint after it is written.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum NativeRecovery {
+pub(super) enum NativeRecovery {
     /// Adopt it on a replacement attempt.
     Adopt,
     /// Expire the lease after corrupting a persisted graph fact.
@@ -109,6 +116,9 @@ enum NativeRecovery {
     /// Claim the approved wait under a row policy that hides tool call
     /// index 0, before a worker that sees every row claims it.
     ClaimWithHiddenFirstCall,
+    /// Let the claim of the approved wait lapse unused, then resume it with
+    /// another worker, as in `Adopt`.
+    LapsedClaim,
     /// Reconcile the lease-free wait while linked rows are hidden, then
     /// delete its session and close it without a resolvable principal.
     ReconcileHiddenThenDeleted,
@@ -192,7 +202,7 @@ impl graphql_orm::graphql::orm::EntityPolicy<crate::AiOrmBackend> for RefuseCand
     }
 }
 
-async fn native_approval_lifecycle(
+pub(super) async fn native_approval_lifecycle(
     fail_outcome: bool,
     earlier_automatic: bool,
     recovery: NativeRecovery,
@@ -649,6 +659,11 @@ async fn native_approval_lifecycle(
         .await
         .unwrap()
         .unwrap();
+    let claimed = if recovery == NativeRecovery::LapsedClaim {
+        super::run_takeover_tests::take_over_lapsed_claim(&fixture, claimed).await
+    } else {
+        claimed
+    };
     assert!(claimed.lease().lease_generation() > fixture.lease.lease_generation());
     assert!(
         fixture
@@ -766,7 +781,10 @@ async fn native_approval_lifecycle(
         pending_index + 1,
         "earlier effects are not replayed and later write stays paused"
     );
-    if recovery != NativeRecovery::Adopt {
+    if !matches!(
+        recovery,
+        NativeRecovery::Adopt | NativeRecovery::LapsedClaim
+    ) {
         let run_id = protected.lease().run_id().0;
         let approval_id = approval.id;
         let corrupt = matches!(
@@ -878,6 +896,44 @@ async fn native_approval_lifecycle(
         adopted.continuation().input(),
         [ModelInputBlock::Json { .. }]
     ));
+    let service = |run_service| {
+        OrmAiCoordinatorCheckpointService::new(
+            run_service,
+            Arc::new(Resolver(fixture.principal.clone())),
+            Arc::new(AllowAccess),
+            Arc::new(ProtectionPolicy),
+            Arc::new(DatabaseManagedContentProtector),
+            Arc::new(NativeTestRuleResolver),
+            Arc::new(SystemClock),
+            AiCoordinatorCheckpointLimits::new(256 * 1024, Duration::seconds(30)).unwrap(),
+        )
+    };
+    let read = adopt_with_each_row_hidden(
+        &fixture,
+        protected.lease().run_id().0,
+        async |run_service| {
+            crate::AiAgentSupervisedCheckpointControl::adopt_classified(
+                &service(run_service),
+                protected.lease(),
+            )
+            .await
+            .map(|adopted| assert!(adopted.is_some()))
+        },
+    )
+    .await;
+    assert_eq!(
+        read,
+        BTreeSet::from([
+            "AiApprovalRecord",
+            "AiBudgetReservationRecord",
+            "AiEgressEventRecord",
+            "AiNativeApprovalCandidateRecord",
+            "AiRunCheckpointRecord",
+            "AiRunStepRecord",
+            "AiSessionRecord",
+            "AiToolCallRecord",
+        ])
+    );
     let next = checkpoints
         .consume_supervised_before_provider(protected.lease(), &adopted)
         .await

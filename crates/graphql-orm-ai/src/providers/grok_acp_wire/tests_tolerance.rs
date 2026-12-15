@@ -155,6 +155,7 @@ fn without_a_known_session_an_unknown_notification_naming_one_is_refused() {
         );
     }
     // Without a session field, nothing binds the notification.
-    let unbound = json!({"jsonrpc": "2.0", "method": "_x.ai/label/update", "params": {"label": "x"}});
+    let unbound =
+        json!({"jsonrpc": "2.0", "method": "_x.ai/label/update", "params": {"label": "x"}});
     assert!(matches!(during_setup(&unbound, None), Ok(None)));
 }

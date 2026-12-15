@@ -34,6 +34,7 @@ pub(super) async fn cleanup_session_attachments(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     session_id: Uuid,
     limits: &PruneLimits,
+    filtering_excluded: bool,
 ) -> Result<AttachmentCleanupOutcome, OrmPublicError> {
     let mut outcome = AttachmentCleanupOutcome::default();
     let maximum_attachments = usize::try_from(limits.attachment_limit)
@@ -53,6 +54,16 @@ pub(super) async fn cleanup_session_attachments(
     );
     if attachments.overflowed {
         outcome.attachment_cleanup_blocked = true;
+        return Ok(outcome);
+    }
+    // Never request cleanup or delete an attachment row while row filtering
+    // cannot be excluded: `AiAttachmentArtifactRecord` links only by
+    // `attachment_id`, so deleting the parent while an artifact is hidden
+    // would orphan protected artifact content (#1568).
+    if !filtering_excluded {
+        if !attachments.rows.is_empty() {
+            outcome.attachment_cleanup_blocked = true;
+        }
         return Ok(outcome);
     }
     let mut remaining_artifact_capacity = usize::try_from(limits.attachment_artifact_limit)

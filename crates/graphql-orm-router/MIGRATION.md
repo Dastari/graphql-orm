@@ -3,12 +3,264 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.38.0 to 0.38.1: count listed object types once for each selected field (#1598)
+
+**No action.** No API, configuration or message-format change. Refresh the
+consumer lockfile with `graphql-orm-router` `0.38.1`.
+
+The limit on planning cost that 0.38.0 added counted the object types below a
+field for every copy that the plan makes of the field for one object type. Hive
+lists them once for each field as it was selected, and again where it merges two
+selections, so the router now counts them that way. Operations on interfaces
+with hundreds of object types that select a field both for the interface and for
+some of its object types use fewer steps. Some of them that 0.38.0 refused with
+`OPERATION_LIMIT_EXCEEDED` at the default `requestLimits.maxFields` are
+accepted.
+
+Hive stores the nested `@skip` and `@include` condition of each field in each
+place of the plan by comparing each part with every part stored before it. The
+router now counts that with the square of the conditions around the field, so
+fields under many nested conditional fragments take more steps than in 0.38.0.
+Each object type that a field returns counts three steps in each place where
+the field is planned instead of two, for the lookups Hive repeats there.
+Operations whose fields return interfaces with hundreds of object types in many
+places can take more steps than in 0.38.0.
+
+The steps no longer depend on the order in which the router reads the fields of
+a selection set, or on the order in which it holds the types of the supergraph,
+so the same operation takes the same number of steps in every process and after
+every supergraph reload. The limits themselves, and the refusal of operations beyond them, are
+unchanged.
+
+## 0.37.9 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
+
+Coming from 0.37.8 or earlier, apply
+[0.37.8 to 0.37.9](#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597)
+first. Everything 0.37.9 added carries over unchanged to 0.38.0:
+`subscriptions.maxResultBytes` (`SubscriptionConfig::with_max_result_bytes`,
+default 1 MiB, 64 KiB to 16 MiB), the per-connection WebSocket result budget,
+`RESPONSE_TOO_LARGE` for a single oversized result, `RESPONSE_BUFFER_EXCEEDED`
+and `SUBSCRIPTION_CONTINUITY_LOST` when the budget is spent, close code `1008`
+for a stalled socket, and the `400 GRAPHQL_VALIDATION_FAILED` refusal of
+untyped inline fragments inside introspection selections.
+
+**Action needed** if your program awaits `RouterConfig::prepare` or
+`PreparedRouter::run*` on its own ntex runtime, if your clients send very large
+operations on interfaces or unions or mutations with many root fields, if a
+subgraph uses `@requires` on an entity type with more than one key, or if you run
+clients, proxies or alerts described below; otherwise **No action**. Refresh the
+consumer lockfile with `graphql-orm-router` `0.38.0`. No configuration or Rust signature changed.
+
+1. **Move your own `ntex` dependency to 4.** A prepared router runs on the ntex
+   runtime around it, and that must be the ntex the router is built with. Change
+   `ntex = "3"` to `ntex = "=4.11.1"`. With ntex 3 still in place, the program
+   either fails to compile (`ntex-io` 3.13), or compiles and gets a
+   `RouterErrorKind::Runtime` error from `prepare()` or the `run` methods that
+   names the fix. A plain Tokio program can await `prepare()`, for example to
+   check a graph, but not the `run` methods. `graphql_orm_router::run` and
+   `run_with_listener`, and the `graphql-orm-router` binary, start the right
+   runtime themselves and need no change.
+2. **Check hand-written HTTP clients, probes and proxies.** The listeners now
+   refuse HTTP/1 requests that break the specification:
+   - a missing, empty or repeated `Host` header: `400`
+   - unencoded non-ASCII characters in the request target: `400`
+   - `Transfer-Encoding: identity`: `400`; `gzip, chunked` and similar: `501`
+   - a WebSocket upgrade that is not a `GET` with version 13 and both
+     `Upgrade: websocket` and `Connection: upgrade`
+
+   A request target over the limit now gets `414`; it was `431`. Repeated header
+   fields now each count towards the limit of 96 headers (`431`).
+
+   Two kinds of request that were refused before are now accepted. Valid trailers
+   after a chunked body are read and dropped: they never become headers, so an
+   `Authorization` trailer has no effect. A request line with a higher HTTP/1
+   minor version, such as `HTTP/1.2`, is served as HTTP/1.1. If a proxy in front
+   of the router relies on the router to refuse either, refuse it in the proxy.
+3. **Check `Accept` headers.** A request whose `Accept` header rules out every
+   response type the router can send gets `406` with the code `NOT_ACCEPTABLE`
+   instead of `415` with `UNSUPPORTED_CONTENT_TYPE`.
+   Quality values and wildcards follow RFC 9110. A query or mutation sent with
+   `Accept: text/event-stream` or `multipart/mixed` now returns data.
+4. **Check alerts that match error text.** The router now refuses a missing or
+   null required input field, a `@oneOf` input with the wrong number of fields,
+   and a nested scalar of the wrong type, with the code `BAD_USER_INPUT`. The
+   subgraph refused these before, with its own wording. The wording for a
+   missing or invalid variable changed too; its code did not. An `ID` variable
+   sent as a JSON integer is now accepted, as the GraphQL specification allows.
+   An error from an entity fetch no longer has a `path` beginning `_entities`,
+   because the client never asked for that field; read `extensions.affectedPath`
+   and `extensions.service` instead.
+5. **Check tight subgraph timeouts.** `subgraphRequestTimeoutMs` now also covers
+   the wait for a free connection and reading the response body. Raise it if a
+   slow, large subgraph response used to finish after the limit.
+6. **Check subgraph stubs and probes.** An operation that asks only for
+   `__typename` is answered by the router without calling a subgraph. Use a real
+   field to check that a subgraph is reachable. An operation whose fields are all
+   removed by `@skip` or `@include` returns `{"data":{}}`; it used to fail with
+   `QUERY_PLAN_BUILD_FAILED`. Every subgraph request now carries
+   `accept: application/graphql-response+json, application/json;q=0.9`, so a
+   subgraph that negotiates may answer with the first type.
+7. **Expect two maintenance notices in audits.** ntex 4 depends on `backoff`
+   0.4.0 (RUSTSEC-2025-0012) and, through it, `instant` 0.1.13
+   (RUSTSEC-2024-0384). Both are unmaintained notices, not vulnerabilities.
+   Findings for `jsonwebtoken` 11, `rsa` 0.9.10, `crypto-bigint` 0.5.5,
+   `curve25519-dalek` 4.1.3 and `quick-xml` 0.39.4 leave the router's graph.
+   This workspace records both as accepted, with a review date, because neither
+   Hive nor the router uses the reconnect helper that needs them. A consumer that
+   audits its own lockfile needs its own decision.
+8. **Run your largest operations against 0.38.0, also with default limits.**
+   The router has a new limit on planning cost. Hive copies a fragment on an
+   interface or union for each object type, and Hive 0.3 also compares the
+   copies of each field. An operation that nests selections on interfaces or
+   unions several levels deep therefore takes much longer to plan than its size
+   suggests. The router now counts that cost before planning. An
+   operation beyond the limit is refused with 400 `OPERATION_LIMIT_EXCEEDED` and
+   the message "GraphQL operation exceeds the size limit for expanded
+   fragments".
+   - **What counts for fragments:** what is in a fragment on an interface or
+     union, for each of its object types, also where the copy is dropped again
+     because it contains a fragment for another object type. A conditional
+     fragment inside another one is copied once more for each level. Each
+     selection set on an interface also counts for its number of object types.
+   - **What counts for fields:** the number of copies of the same field, squared,
+     times the object types and the variable `@skip` and `@include` conditions
+     around them. A condition counts about ten times as much as an object type.
+     A field inside a fragment on an interface or union also counts for the
+     object types of that fragment, and a field that returns an enum for each of
+     the enum's values.
+   - **Default:** 50 million steps, for a `requestLimits.maxFields` up to 500.
+   - **To raise it:** raise `maxFields`. Each field above 500 allows 100,000
+     steps more, up to 150 million at 1,500. The limit has no setting of its
+     own, and a lower `maxFields` does not lower it. At 150 million steps the
+     slowest operation the router accepts can take up to about three times as
+     long to plan as at the default; size the router's CPU for that before you
+     raise `maxFields`.
+   - **Memory:** the router also estimates the memory Hive takes to expand the
+     fragments and to plan the response, and refuses an operation that would
+     need more than 250 MB for either. This bound is fixed: `maxFields` does not
+     raise it. The estimate errs high, so the memory an accepted operation
+     takes stays below it.
+   - **To stay below it:** nest fewer levels on interfaces, name the object types
+     you need, put one condition on a field instead of on each level, or split
+     the operation.
+
+   **Mutations** have a limit of their own. Hive 0.3 plans every way through the
+   subgraph requests of the root fields, which run one after another. A mutation
+   can have about 17 root fields that each need two further requests at the same
+   time, or 11 that need three. Root fields that need at most one hardly count.
+   Split a larger mutation; `maxFields` does not raise this limit. The message is
+   "GraphQL mutation has too many root fields that need several subgraph
+   requests".
+
+   See [request and WebSocket limits](docs/configuration.md#request-and-websocket-limits).
+   Selecting `__typename` at the top of a query or mutation no longer counts
+   towards `maxFields`.
+9. **Look for `@requires` on entity types with more than one key.** An operation
+   that selects a `@requires` field of such a type is now refused with 400
+   `OPERATION_LIMIT_EXCEEDED` and the message "GraphQL operation selects a field
+   with @requires on a type with more than one key". Hive 0.3.27 cannot plan
+   these reliably. Collect the `@key` directives of the type from all subgraphs;
+   it has more than one key if they do not all have the same `fields` text:
+   - different keys: `@key(fields: "id")` in one subgraph and
+     `@key(fields: "sku")` in another
+   - several keys, also if every subgraph declares the same ones
+   - one key in another order: `"id sku"` in one subgraph and `"sku id"` in
+     another
+   - a second key with `resolvable: false`
+
+   Declare the same single key, written the same way, in every subgraph, or
+   resolve the field without `@requires`. If you can do neither, stay on the
+   0.37 releases. Types with one key and the other fields of the type are not
+   affected.
+10. **Expect a new fingerprint if your graph has unions.** The composed graph now
+   names the subgraphs of each union, which Hive 0.3 needs to plan fields that
+   return one.
+
+Hosts that also depend on `hive-router` directly must move to `=0.3.27`.
+
+## 0.37.8 to 0.37.9: refuse untyped inline fragments in introspection and raise the internal WebSocket result limit (#1596, #1597)
+
+**Action needed if** WebSocket clients pipeline more than about 1 MiB of query
+or mutation results per connection over slow links, or need single WebSocket
+results above 1 MiB: raise `subscriptions.maxResultBytes` (or
+`SubscriptionConfig::with_max_result_bytes`, up to 16 MiB), and make clients
+retry on `RESPONSE_BUFFER_EXCEEDED` and reconnect on close code `1008`. **No
+action** otherwise. Refresh consumer lockfiles with `graphql-orm-router`
+`0.37.9`. HTTP GraphQL responses are unchanged and have no byte bound of their
+own. No dependency change.
+
+Client-visible behavior changes:
+
+- **Untyped inline fragments inside introspection selections (#1596):**
+  Previously, an introspection query containing an untyped inline fragment
+  (`... { ... }`) anywhere inside a `__schema` or `__type` selection (directly,
+  through aliases, inside nested introspection fields, or via named fragments
+  spread into the selection) panicked during engine normalization and returned
+  HTTP 500 `INTERNAL_SERVER_ERROR` or a WebSocket error. The router now refuses
+  these operations before normalization with HTTP 400
+  `GRAPHQL_VALIDATION_FAILED` (`"GraphQL introspection inline fragments must
+  include a type condition"`) or a `graphql-transport-ws` `error` frame carrying
+  the same message and code, without panicking. Clients that write inline
+  fragments inside introspection selections must include a type condition (for
+  example `... on __Schema` or `... on __Type`) or use named fragments; valid
+  introspection queries, including typed inline fragments, named fragments, and
+  untyped inline fragments outside introspection, are unchanged.
+- **Configurable WebSocket gateway result bound (`subscriptions.maxResultBytes`)
+  and per-connection result buffering (#1597):** Previously, the internal
+  engine-to-gateway WebSocket connection reused
+  `subscriptions.maxClientMessageBytes` (at most 64 KiB), causing any WebSocket
+  result of 64 KiB or more (such as full introspection of a large schema) to
+  fail with `INTERNAL_SERVER_ERROR` and terminate sibling subscriptions on the
+  same connection with `SUBSCRIPTION_CONTINUITY_LOST`. The WebSocket gateway
+  now enforces an independent configurable `subscriptions.maxResultBytes` bound
+  (default **1 MiB**, valid range **64 KiB** to **16 MiB**, reported by
+  `--check`; HTTP GraphQL responses are unchanged and have no byte bound of
+  their own). An approximate pre-projection check (`maxResultBytes +
+  clamp(maxResultBytes / 16, 64 KiB, 1 MiB)`, allowing 64 KiB slack at the
+  1 MiB default) refuses oversized one-shot responses early—counting
+  planning-only fields such as entity `__typename`, unselected keys, and
+  `@requires` inputs, so results with many joined entities can be refused
+  somewhat below `maxResultBytes`—the gateway enforces the exact
+  `maxResultBytes` bound on every received frame for both one-shot results and
+  subscription events, and engine frames above the `maxResultBytes + 64 KiB`
+  internal frame buffer ceiling are drained on the fly without buffering or
+  resetting the internal connection. Results up to `maxResultBytes` are
+  delivered without disrupting other subscriptions; any one-shot result or
+  subscription event over `maxResultBytes` fails for that operation only with
+  `RESPONSE_TOO_LARGE` (one-shot `next` + `complete`, or terminal subscription
+  `error`, with earlier queued valid events for that subscription delivered
+  first unless the queue is full) while sibling subscriptions keep running.
+  Per-connection gateway result buffering (queued raw-byte subscription frames
+  plus unsent public-socket bytes) is capped by a `maxResultBytes + 64 KiB`
+  byte budget alone rather than the ~16 KiB socket write-backpressure watermark
+  used in 0.37.8: a client that pauses briefly while a large result drains now
+  keeps its subscriptions instead of losing them at ~16 KiB unsent, while
+  exceeding the budget refuses over-budget one-shots with
+  `RESPONSE_BUFFER_EXCEEDED`, retires subscriptions with
+  `SUBSCRIPTION_CONTINUITY_LOST`, and closes a stalled socket at the hard
+  budget with WebSocket close code `1008` (`"Response buffer exceeded"`).
+  Counting the gateway's result buffers (the result buffer budget plus the
+  separate `maxResultBytes + 64 KiB` private read buffer ceiling) gives an
+  approximate steady-state result-buffer bound of **2 MiB + 128 KiB** per
+  connection (**2.125 GiB** at default `maxConnections = 1,024`) at the 1 MiB
+  default, or **32 MiB + 128 KiB** per connection (**32.125 GiB** at 1,024
+  connections) at the 16 MiB maximum; this excludes the public read buffer and
+  read-buffer growth slack, small unbudgeted control frames, pending pre-init
+  sockets, transient peak copies (frame rewrite and queued frames sharing a
+  prior read buffer), and engine-side execution memory inside Hive (as for
+  HTTP).
+  `subscriptions.maxClientMessageBytes` continues to limit incoming client
+  messages unchanged.
+
+See [request limits](docs/configuration.md#request-and-websocket-limits) and
+[WebSocket and subscription limits](docs/configuration.md#websocket-and-subscription-limits).
 
 ## 0.37.7 to 0.37.8: count fragments on interfaces and unions before planning
 

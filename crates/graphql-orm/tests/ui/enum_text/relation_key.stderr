@@ -1,0 +1,7 @@
+error: enum_text field `stage` cannot be a relation key or source condition: relation values must be String, UUID, integer, float or boolean
+  --> tests/ui/enum_text/relation_key.rs:34:5
+   |
+34 | /     #[graphql(skip)]
+35 | |     #[relation(target = "StageRecord", from = "stage", to = "id")]
+36 | |     record: Option<StageRecord>,
+   | |_______________________________^

@@ -171,7 +171,7 @@ impl OrmAiSessionTitleWorkService {
             reference,
         )
         .await
-        .map_err(|_| AiError::ReauthorizationFailed)?;
+        .map_err(|error| crate::principal_projection::durable_resolution_failure(&error))?;
         let now = self.clock.now();
         if resolved.reference() != reference
             || resolved.resolved_at() > now
@@ -1480,5 +1480,50 @@ mod delegated_reference_tests {
             );
         }
         assert_eq!(calls.resolutions.load(Ordering::SeqCst), 0);
+    }
+
+    /// No answer from the identity service tells the host to try again later.
+    #[tokio::test]
+    async fn an_identity_outage_is_no_refusal_of_title_work() {
+        struct Failing(fn() -> agql_auth::AuthError);
+
+        #[async_trait]
+        impl CurrentPrincipalResolver for Failing {
+            async fn resolve(
+                &self,
+                _: &PrincipalReference,
+            ) -> agql_auth::AuthResult<ResolvedPrincipal> {
+                Err((self.0)())
+            }
+        }
+
+        let owner = AuthPrincipal::from(
+            AuthUser::new("title-owner".to_owned(), Uuid::new_v4())
+                .with_session(SessionContext::default()),
+        );
+        let resolve = async |error: fn() -> agql_auth::AuthError| {
+            let calls = Arc::new(Calls::default());
+            OrmAiSessionTitleWorkService::new(
+                Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+                    .await
+                    .unwrap(),
+                Arc::new(Allow),
+                Arc::new(Policy(calls)),
+                Arc::new(crate::DatabaseManagedContentProtector),
+                Arc::new(Failing(error)),
+                Arc::new(agql_auth::SystemClock),
+                AiSessionTitleWorkLimits::default(),
+            )
+            .resolve_current(&owner.reference())
+            .await
+        };
+        assert!(matches!(
+            resolve(|| agql_auth::AuthError::AuthServiceUnavailable).await,
+            Err(AiError::PersistenceFailed)
+        ));
+        assert!(matches!(
+            resolve(|| agql_auth::AuthError::Forbidden).await,
+            Err(AiError::ReauthorizationFailed)
+        ));
     }
 }

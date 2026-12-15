@@ -100,7 +100,7 @@ use super::{
     ChangeAction, DatabaseEntity, DatabaseRls, DbAuthContext, DependentDeleteGuard, Entity,
     EntityAccessKind, EntityAccessSurface, EntityMetadata, EntityQuery, FromSqlRow,
     GraphqlOperationKind, MutationContext, MutationPhase, OrmBackend, RepositoryFieldPolicyDef,
-    SqlDialect, SqlValue, TransactionMode, WriteBackend, WriteInputContext, core::WriteEnd,
+    SqlValue, TransactionMode, WriteBackend, WriteInputContext, core::WriteEnd,
     entity_state_for_entity, mutation_changes,
 };
 use crate::db::Database;
@@ -1964,18 +1964,16 @@ pub(crate) mod graphql_upsert {
                     .filter(|(column, _)| !denied_columns.contains(column))
                     .map(|(_, rendered)| *rendered)
                     .collect();
-                std::borrow::Cow::Owned(B::DIALECT.normalize_sql(
-                    &crate::graphql::orm::render_upsert_sql_with_clock(
-                        B::DIALECT,
-                        T::Row::TABLE_NAME,
-                        T::Row::__GOM_UPSERT_INSERT_COLUMNS,
-                        T::Row::__GOM_UPSERT_INSERT_VALUES,
-                        T::Row::__GOM_UPSERT_CONFLICT_COLUMNS,
-                        &update_columns,
-                        T::Row::__gom_upsert_clock(),
-                        T::Row::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
-                    ),
-                    1,
+                std::borrow::Cow::Owned(crate::graphql::orm::query::render_numbered_upsert_sql(
+                    B::DIALECT,
+                    T::Row::TABLE_NAME,
+                    T::Row::__GOM_UPSERT_INSERT_COLUMNS,
+                    T::Row::__GOM_UPSERT_INSERT_VALUES,
+                    T::Row::__GOM_UPSERT_CONFLICT_COLUMNS,
+                    T::Row::__GOM_UPSERT_BOUND_COLUMNS,
+                    &update_columns,
+                    T::Row::__gom_upsert_clock(),
+                    T::Row::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
                 ))
             };
             let (created_pk_id, bind_values) =

@@ -3,7 +3,7 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -14,6 +14,18 @@ Version 0.334.0 runs SQLite writes and migrations under the write lock from thei
 first statement, so they wait for `busy_timeout` behind another writer instead of
 failing at once with `database is locked` (#1564; **Action needed** for some hooks).
 [Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564).
+
+Version 0.333.6 adds `MutationQuery::after_primary_key` for constant-size
+primary-key paging inside a `MutationContext` transaction with keyset-aligned
+value binding and collation handling across SQLite, PostgreSQL, and SQL Server,
+preserving entity, row, and field read policies (#1577; **No action**).
+[Migration](../../MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577).
+
+Version 0.333.5 adds the field option `#[graphql_orm(enum_text)]`, which stores
+an async-graphql enum as its GraphQL value names in a text column and shows the
+enum type in generated inputs, outputs and the new `EnumFilter` (#1588;
+**No action**).
+[Migration](../../MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588).
 
 Version 0.333.3 consolidates 7 SQL Server owned-lane integration test binaries
 into two themed harnesses (`read_predicate_closure_contracts` and

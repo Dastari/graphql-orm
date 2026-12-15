@@ -149,6 +149,12 @@ through the new fence before transport. Neither operation executes or retries
 the mutation. Uncheckpointed, partial, multi-call, stateless, or mismatched
 evidence remains `RecoveryRequired`.
 
+`automatic_mutation_batch_persisted` follows the same path for the one mutation of
+a turn that needs no approval. Its append requires exactly one completed tool row
+with a write risk and no approval ID; recovery, adoption and consumption require
+the same. `adopt_automatic_mutation_batch` and
+`consume_automatic_mutation_before_provider` are its adoption/consumption pair.
+
 `AiSupervisedAgentCoordinator` uses the same adoption/consumption pair for
 ordinary same-attempt and cross-generation continuation. It obtains and
 validates the fresh host continuation plan before consuming the checkpoint,
@@ -189,8 +195,9 @@ a checkpoint purge eligible.
 The ordinary `raw_payload_retention_seconds` cutoff can independently
 tombstone an age-expired terminal tool/approval row. A later database-enforced
 append-only maintenance transaction may physically delete a protected
-`provider_turn_persisted`, `tool_batch_persisted`, or
-`supervised_tool_batch_persisted` checkpoint only when it is also expired,
+`provider_turn_persisted`, `tool_batch_persisted`,
+`supervised_tool_batch_persisted`, or `automatic_mutation_batch_persisted`
+checkpoint only when it is also expired,
 belongs to a terminal run, and is absent from every current run pointer. The
 transaction uses the projection that excludes `protected_state` and re-proves
 the current scope policy, exact closed attempt outcome, committed/reconciled

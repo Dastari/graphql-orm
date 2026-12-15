@@ -1519,7 +1519,7 @@ fn validate_subscription_metadata(
         .hive
         .snapshot()
         .planner
-        .supergraph
+        .supergraph()
         .subscription_type
         .is_none()
     {

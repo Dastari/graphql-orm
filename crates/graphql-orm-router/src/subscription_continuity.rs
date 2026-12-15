@@ -9,7 +9,7 @@
 //! tripped.
 //!
 //! When a loss arrives outside any bound `REQUEST_IDENTIFIERS` scope (such as
-//! Hive 0.2.19's WebSocket-subgraph executor drainer, which omits
+//! Hive 0.3.27's WebSocket-subgraph executor drainer, which omits
 //! `RequestTaskScope`), fail closed by invalidating active subscriptions on the
 //! runtime and coalescing sustained unattributed losses until one second of
 //! quiet. Never invalidate one-shot queries or mutations.

@@ -12,10 +12,10 @@ supersedes: []
 
 ## Unreleased - 0.10.0
 
-- **No action (#1036):** Follows the breaking `graphql-orm-ai` `0.420.0`. No API or
+- **No action (#1036):** Follows the breaking `graphql-orm-ai` `0.422.0`. No API or
   runtime change in this package. Its documentation now says how the driver
   registry of installed CLIs differs from the provider adapters that run turns.
-  [Migration](MIGRATION.md#092-to-0100-follow-graphql-orm-ai-04200-1036)
+  [Migration](MIGRATION.md#092-to-0100-follow-graphql-orm-ai-04220-1036)
 
 ## Unreleased - 0.9.2
 

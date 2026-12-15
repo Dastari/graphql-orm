@@ -3,14 +3,14 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
 
-## 0.415.0 to 0.420.0: provider adapters by identity and neutral provider errors (#1036)
+## 0.419.0 to 0.422.0: provider adapters by identity and neutral provider errors (#1036)
 
 **Action needed** if your code does one of these:
 
@@ -23,7 +23,7 @@ supersedes: []
 
 Nothing changes in the database. `AI_SCHEMA_MODULE_VERSION` stays `"0.94.0"`,
 existing rows and protected payloads keep their meaning, and backups restore as
-before. The GraphQL schema is the same. You can go back to 0.415.0 at any time, as
+before. The GraphQL schema is the same. You can go back to 0.419.0 at any time, as
 long as the runtime holds at most one local harness again.
 
 ### 1. Adapter identity
@@ -99,8 +99,23 @@ When you add a second harness, also check the following:
 - **Routing names.** If the `profile_id` of your `AiSessionExecutionSelection` values
   is not itself the provider profile, add
   `.execution_route("fast", ProviderAdapterId::for_profile(ProviderKind::LocalHarness, "grok-local")?)?`.
-  Without a route, tool calls of such a session are refused with `AiError::Conflict`
-  once two harnesses are registered.
+  Without a route, turns and tool calls of such a session are refused once two
+  harnesses are registered.
+- **Run selection reader.** With two adapters of one kind, every turn of that kind
+  is checked against the adapter that the run's selection routes to, before a
+  budget is reserved. Install the reader on the executor; without it those turns
+  are refused with `AiError::SessionExecutionUnavailable`:
+
+  ```rust
+  let executor = AiProviderCallExecutor::new(/* as before */)
+      .with_context_compaction_selection_reader(Arc::new(
+          OrmAiRunExecutionSelectionReader::new(/* as for compaction */),
+      ));
+  ```
+
+  A run without a selection is not compared. Context compaction does not use
+  execution routes: a routed selection whose name is not a provider profile cannot
+  compact and fails closed.
 - **Session cleanup.** Give the cleanup worker one router in place of one deletion
   service. With a single harness, the single service still works:
 
@@ -157,7 +172,9 @@ and shown to clients, are unchanged.
 
 The Codex, Grok and JSON Lines adapters now drop unknown fields and notifications
 that are informational by name, where they ended the turn before. Everything that
-could report an effect is still refused. Read
+could report an effect, model output, an outcome, accounting or a reference to
+another object is still refused, and so is a JSON Lines event whose type is a known
+type in another spelling. Read
 [the rule](docs/local-harness.md#unknown-protocol-content).
 
 If you drive `AiCodexAppServerProtocolActor` yourself, it can now return
@@ -166,6 +183,240 @@ If you drive `AiCodexAppServerProtocolActor` yourself, it can now return
 event, do not reset a liveness timer, do not extend a deadline, and read the next
 frame. The usage notification that the actor returns now contains only the known
 counters.
+
+## 0.418.0 to 0.419.0: active-session message retention under row filtering (#1593)
+
+**Action needed if** the retention worker's database handle has an ORM row
+policy, or its PostgreSQL role is subject to row-level security on an AI table,
+and `message_retention_seconds` is enabled. Otherwise **No action**. There is
+no schema migration, GraphQL SDL change, or breaking Rust API change, and
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`. Workers on `0.418.0` and
+`0.419.0` can run side by side, though a `0.418.0` retention worker running on
+a filtered handle can still purge active-session messages around hidden context
+checkpoints or provider-session bindings; switch the retention worker to a
+dedicated unfiltered handle and upgrade retention workers together.
+
+### What changed
+
+- **Active, archived, and pre-cutoff deleting message purging waits under row
+  filtering:** whenever `OrmAiSessionRetentionService` cannot exclude row
+  filtering (`recovery_filtering_excluded` is false)—even if the active ORM row
+  policy or PostgreSQL RLS policy hides nothing—age-based message retention
+  leaves every message, block, context checkpoint, and provider-session binding
+  intact, increments `AiSessionRetentionReport::messages_blocked` only for
+  eligible expired or unfinalized messages (zero for sessions with no messages
+  or only fresh messages), and emits the pass-level `WARN` naming
+  `orm_row_policy` or `database_row_security`. Give the retention worker a
+  dedicated database handle with no ORM row policy registered and a PostgreSQL
+  role for which row-level security is inactive on every AI table (see
+  [bounded session retention](docs/session-retention.md#scheduling)).
+- **Automatic repair of leftover context checkpoints on an unfiltered handle:**
+  once retention runs on an unfiltered handle, active, archived, and pre-cutoff
+  deleting sessions automatically find the earliest already-purged message
+  (`content_purged_at IS NOT NULL`) and inspect context checkpoints in
+  descending `through_sequence` order (`through_sequence DESC`, unique per session),
+  stopping after one bounded read when every checkpoint sits strictly below
+  `earliest_purged.sequence`. When covering checkpoints exist, each pass
+  physically deletes up to `maximum_context_checkpoints_per_session` rows with
+  `through_sequence >= earliest_purged.sequence` in constant-size pages
+  (children before parents, draining across repeated passes if more covering
+  checkpoints remain), counting the removed rows in
+  `context_checkpoints_invalidated` without incrementing `messages_blocked`.
+  This runs even if `message_retention_seconds` was later disabled, and keeps
+  checkpoints strictly before the earliest purged message intact. Historical
+  provider-session bindings left `active` by an earlier filtered pass are not
+  retired retrospectively because a newly bound or rebound thread created after
+  an earlier purge also advances `through_message_sequence` past that message.
+  Because every turn renews `idle_expires_at`, an in-use session keeps reusing
+  that leftover provider thread until `absolute_expires_at` (or
+  `provider_expires_at`, when set, if earlier), unless
+  `message_retention_seconds` is enabled and a later unfiltered purge of an
+  unpurged message at or below `through_message_sequence` retires the binding.
+  To clear a leftover thread sooner, archive the session (stopping further
+  turns so `idle_expires_at` lapses) or delete the session (which moves the
+  binding to `cleanup_required` directly); otherwise wait for
+  `absolute_expires_at`.
+
+## 0.417.0 to 0.418.0: automatic changes and claimed approvals are continued (#1591, #1592)
+
+**Action needed if** you match on the closing codes of runs, if you implement
+`AiAgentSupervisedCheckpointControl` yourself, or if workers of several versions
+run side by side. There is no schema, GraphQL or breaking Rust change, and
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
+
+**Automatic mutations.** A run that makes an automatic mutation with the ORM
+checkpoint service now goes on to the next provider turn. Before, it always ended
+as `recovery_required` with `automatic_mutation_checkpoint_uncertain`. Expect more
+provider turns, and their cost, for such runs. The code is still written when the
+checkpoint really cannot be saved. Runs that an earlier version closed stay
+closed.
+
+**Claimed approvals.** `recover_expired_leases` returns a run to
+`waiting_approval`, and its approval to `approved`, when the worker that claimed
+it stopped, or failed, before it used the approval.
+
+- `AiRunRecoveryReport::requeued` counts these runs too.
+- `claim_next_approved` offers the same approval again. The returned lease has a
+  higher generation when the provider session of the wait was parked.
+- `execute_approved_claim` may return an error before the approval is used, as
+  before. Do not close the run then: let the lease run out. Keep calling
+  `recover_expired_leases`.
+- Each return uses one of the run's retries. After the last one the run closes as
+  `failed` with the new code `approval_claim_retry_exhausted`, and its approval
+  expires. `retryAiRun` allows a retry if the run had changed nothing before.
+- To stop the action in the meantime, cancel the run, as before. An approval
+  that a worker holds cannot be revoked; it can be once the claim is returned.
+
+**Own checkpoint implementations.** The coordinator now reads `PersistenceFailed`
+and `RuntimeNotReady` from `adopt_automatic` after the save, and from
+`consume_automatic`, as temporary, like those of the other methods.
+
+**Several versions side by side.** Nothing runs twice. But a worker of an earlier
+version closes the work that this version keeps: its `recover_expired_leases`
+closes a run with a stored automatic result or an unused claim as
+`recovery_required`, and its `claim_next_approved` expires a parked approval that
+was returned once (`approval_handoff_invalid`). Upgrade all workers together, or
+accept that.
+
+## 0.416.0 to 0.417.0: temporary failures do not close waiting work (#1527)
+
+**Action needed if** your worker closes a run or wait itself after an error, if
+you match on the closing codes of runs and waits, or if you implement a
+coordinator checkpoint trait yourself. A change to your
+`CurrentPrincipalResolver` is optional: it is needed only to let work survive an
+outage of the identity service. There is no schema, GraphQL or breaking Rust
+change, and `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
+
+Versions 0.416.0 and 0.417.0 can run side by side, and no call runs twice. But a
+0.416.0 worker that runs `recover_expired_leases` still closes a run that lost
+its lease while it resumed from a subscription wait, as
+`lease_recovery_state_invalid`. It also closes waits on an outage, as before.
+Upgrade all workers to get the new behavior for all work.
+
+**Principal resolver.** An outage must be told from a refusal. These values of
+`agql_auth::AuthError` say that the identity service cannot answer now:
+`AuthServiceUnavailable`, `Store`, `AuthThrottled` and `AuthLocked` (the login
+rate limit). Every other value refuses the principal and closes the work at
+once, as before. So a resolver that returns, for example, `Forbidden` when its
+own store is down compiles and is as safe as before, but still closes waiting
+work. Return `AuthServiceUnavailable` there to keep the work. Never return one of the four
+for a revoked or disabled account: the work would not run, but it would stay
+open until the limits below.
+
+**What stays open now, and for how long.**
+
+| Work | Failure | Next try | End |
+|---|---|---|---|
+| Run with a completed tool batch, approved action or subscription outcome to adopt | Database, identity service or runtime gate cannot answer; a linked row cannot be read | After the lease and the recovery grace | After `maximum_run_retries`: `recovery_required`, `checkpoint_adoption_retry_exhausted` |
+| The same run, while lease recovery cannot read a linked row | That row may be hidden | The next recovery pass. A pass counts as a retry at most once in 15 minutes | The same limit and code |
+| Claimed subscription wait | The same, or the event source cannot answer | After the claim lapses | One hour after the wait's own timeout: `recovery_required`, `subscription_wait_overdue` |
+
+In that time nothing is sent to the provider, no tool runs and no event is
+delivered. Each try checks the principal, the policies and the rules again. A
+completed change is not repeated: only its stored result is read.
+
+**What a worker sees.**
+
+- `execute_claimed` of both coordinators, and `execute_approved_claim`, return
+  `PersistenceFailed` or `RuntimeNotReady` without closing the run. If your worker
+  closes a run after an error, leave it open after these two. Run
+  `recover_expired_leases` regularly, as before; it queues the run again.
+- `OrmAiSubscriptionWaitService::process_next` returns the same two errors and
+  leaves the wait open. Wait before the next call, as after any error.
+- `subscription_claim_deadline_exceeded` is not written any more: a worker whose
+  checks after an event take too long releases the wait, and the event is
+  replayed. `subscription_event_validation_failed` is written only for an event
+  that is really invalid.
+- Stored content that is malformed or fails its protection check, and a
+  protection policy for another scope, are refusals. The wait closes at once as
+  `subscription_wait_graph_invalid` (damaged content) or
+  `subscription_authority_revoked` (policy scope), a run with the codes of its
+  coordinator. A content protector must therefore return `ValidationFailed` only
+  for content that no later attempt can open, and `KeyUnavailable` for a key that
+  it cannot get now.
+- `retryAiRun` refuses a run that closed as `checkpoint_adoption_retry_exhausted`
+  (`retryRefusal: "uncertain"`).
+- The title-work and background-response services return `PersistenceFailed`
+  instead of `ReauthorizationFailed` during an identity outage. They close
+  nothing; schedule a retry.
+- New audit actions: `ai.subscription_wait.overdue_closed`,
+  `ai.subscription_wait.overdue_step_missing` and `ai.run.recovery_step_missing`,
+  the last two when a step could not be read.
+
+**Own checkpoint implementations.** If you implement `AiAgentCheckpointAdopter`
+or `AiAgentSupervisedCheckpointControl`, the coordinator now reads
+`PersistenceFailed` and `RuntimeNotReady` from the adopt and consume methods as
+temporary, except from `consume_automatic`. Return another error, for
+example `Conflict` or `ReauthorizationFailed`, when the checkpoint must not be
+tried again.
+
+**Work that an earlier version closed** stays closed.
+
+## 0.415.0 to 0.416.0: session retention under row filtering and constant-size paging (#1568, #1577)
+
+**Action needed if** the retention worker's database handle has an ORM row
+policy, or its PostgreSQL role is subject to row-level security on an AI table.
+Otherwise **No action** beyond updating `graphql-orm` to `0.333.6`.
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"` with no schema migration, GraphQL
+SDL change, or Rust API change. Once schema module `0.94.0` is applied, workers
+on `0.415.0` and `0.416.0` can run together (do not mix `0.414.0` with
+`0.415.0` or `0.416.0`; see the `0.414.0` to `0.415.0` section below).
+
+### What operators newly see
+
+- **Dedicated unfiltered handle required for `OrmAiSessionRetentionService`:**
+  give the retention worker a dedicated database handle with **no ORM row
+  policy registered** and a database role for which PostgreSQL row-level
+  security is **inactive on every AI table** (`recovery_filtering_excluded` is
+  true). Under earlier versions, a handle with PostgreSQL row-level security or
+  an ORM row policy could purge a proposal while its item was hidden, delete an
+  attachment while its artifact was hidden, delete a waiter while its adoption
+  was hidden, or finalize a deleting session around hidden rows.
+- **Blocked phases and pass-level warning on filtered handles:** while row
+  filtering cannot be excluded—even when the active policy hides nothing—a
+  deleting session skips proposal payload purges
+  (`proposal_payload_purges_blocked`), attachment and artifact cleanup
+  (`attachment_cleanups_blocked`), terminal subscription waiter deletion
+  (`tool_payload_purges_blocked`), checkpoint-pointer clearing, append-only
+  checkpoint deletion (`run_checkpoint_purges_blocked`), and finalization to
+  `deleted`. Active and archived sessions skip expired run-checkpoint purges
+  and increment `raw_checkpoint_purges_blocked` only when candidates actually
+  exist to purge. Note that hidden rows in other tables (such as
+  `AiMessageBlockRecord` or `AiRunRecord`) can still increment
+  `sessions_failed`, a hidden `AiRetentionPolicyRecord` increments
+  `sessions_not_ready`, and an ORM row policy hiding an `AiSessionRecord` fails
+  the pass with `Forbidden`. Every pass where filtering cannot be excluded
+  emits one pass-level `WARN` naming `orm_row_policy` or
+  `database_row_security` so operators know which handle or database role to
+  change.
+- **Automatic repair on an unfiltered handle (still-`deleting` sessions only):**
+  once retention moves to an unfiltered handle, sessions that are still in
+  `deleting` automatically repair proposals marked `payload_purged_at` that
+  still have unpurged `AiProposalItemRecord` rows and settle/remove orphaned
+  `AiSubscriptionWaitAdoptionRecord` rows whose waiter was already deleted.
+  Sessions that were already finalized to `deleted` by an earlier version are
+  **not** visited or repaired automatically by the retention scan.
+- **Auditing already-`deleted` sessions and orphaned attachment artifacts from
+  earlier versions:** if retention previously ran on a filtered handle, run all
+  18 read-only SQL queries in
+  [bounded session retention](docs/session-retention.md#auditing-leftovers-of-sessions-already-finalized-to-deleted)
+  on an unfiltered handle to detect leftovers on already-`deleted` sessions
+  (proposals and items with content, unpurged tool calls, approvals, native
+  approval candidates, subscription wait adoptions, attachments and artifacts,
+  run and context checkpoints, messages with unpurged content, message blocks,
+  session events, inbox events with unpurged payloads, subscription waiters,
+  provider-session bindings, and unreleased stored provider responses) as well
+  as orphaned `graphql_orm_ai_attachment_artifacts` rows whose parent
+  `AiAttachmentRecord` was already deleted. Follow the documented guidance on
+  treating Queries 7–9 as sensitive, keeping provider-session binding and
+  stored-response rows until external deletion is confirmed, and avoiding
+  ad-hoc manual SQL writes on rows that cannot safely be edited by hand (such
+  as append-only `graphql_orm_ai_run_checkpoints` or re-entering `'deleting'`).
+- **Higher retention limits without SQLite parameter-limit errors (#1577):**
+  bounded whole-session retention scans now page by primary key inside the
+  transaction and chunk parent-ID lookups in fixed batches of 200, so limits
+  above 1,000 up to their documented maxima load or block cleanly on SQLite and
+  PostgreSQL instead of failing with `sessions_failed`.
 
 ## 0.414.0 to 0.415.0: retries of failed runs that changed something (#1576)
 

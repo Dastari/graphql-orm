@@ -241,6 +241,37 @@ pub(crate) async fn resolve_current_reference(
     resolver.resolve_current_reference(reference).await
 }
 
+/// Whether a failed principal resolution says only that the identity service
+/// cannot answer now.
+///
+/// The default is a refusal: only an authentication dependency that reports
+/// itself as unavailable is worth waiting for. Every other class, including one
+/// this crate does not recognize, refuses the principal.
+pub(crate) fn is_transient_authorization_failure(error: &agql_auth::AuthError) -> bool {
+    use agql_auth::AuthError;
+    matches!(
+        error,
+        AuthError::AuthServiceUnavailable
+            | AuthError::Store(_)
+            | AuthError::AuthThrottled { .. }
+            | AuthError::AuthLocked { .. }
+    )
+}
+
+/// Maps a failed principal resolution for durable work that another attempt can
+/// continue.
+///
+/// An unavailable identity service is [`AiError::PersistenceFailed`], which
+/// never authorizes anything: the caller stops, and may try again later. Every
+/// other failure is the refusal [`AiError::ReauthorizationFailed`].
+pub(crate) fn durable_resolution_failure(error: &agql_auth::AuthError) -> AiError {
+    if is_transient_authorization_failure(error) {
+        AiError::PersistenceFailed
+    } else {
+        AiError::ReauthorizationFailed
+    }
+}
+
 /// Refuses a request credential that must not act as the user behind it.
 ///
 /// Current-principal resolution maps a session-bound delegation to the parent

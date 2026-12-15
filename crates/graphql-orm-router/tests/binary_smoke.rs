@@ -129,7 +129,15 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
         "check failed: {}",
         String::from_utf8_lossy(&checked.stderr)
     );
-    assert!(String::from_utf8_lossy(&checked.stdout).contains("configuration ready"));
+    let check_stdout = String::from_utf8_lossy(&checked.stdout);
+    assert!(
+        check_stdout.contains("configuration ready"),
+        "{check_stdout}"
+    );
+    assert!(
+        check_stdout.contains("websocket_max_result_bytes=1048576"),
+        "--check must report the configured WebSocket result bound: {check_stdout}"
+    );
     assert!(
         TcpListener::bind(router_address).is_err(),
         "the test must retain its listener throughout --check"
@@ -241,12 +249,7 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
     // Browser-like HTML GET requests against /graphql and / must serve neither
     // Hive Laboratory nor GraphiQL while laboratory is disabled.
     for (path, accept, expected_status, expected_code) in [
-        (
-            "/graphql",
-            "text/html",
-            415,
-            Some("UNSUPPORTED_CONTENT_TYPE"),
-        ),
+        ("/graphql", "text/html", 406, Some("NOT_ACCEPTABLE")),
         (
             "/graphql",
             "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -451,12 +454,7 @@ fn executable_serves_neither_laboratory_nor_graphiql_to_browser_get() {
 
     wait_until_ready(router_address, &mut child);
     for (path, accept, expected_status, expected_code) in [
-        (
-            "/graphql",
-            "text/html",
-            415,
-            Some("UNSUPPORTED_CONTENT_TYPE"),
-        ),
+        ("/graphql", "text/html", 406, Some("NOT_ACCEPTABLE")),
         (
             "/graphql",
             "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
