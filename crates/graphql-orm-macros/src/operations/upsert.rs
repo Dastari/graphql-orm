@@ -4,7 +4,7 @@ use crate::backend::{
     BackendKind, StaticRowLockMode, backend_render_key_where_clause, backend_render_upsert_sql,
     backend_row_lock_clauses,
 };
-use crate::entity::{FieldMetadata, is_option_type, parse_field_metadata};
+use crate::entity::{FieldMetadata, is_option_type, is_text_column, parse_field_metadata};
 use quote::quote;
 use std::collections::HashMap;
 use syn::{DeriveInput, Field};
@@ -17,6 +17,9 @@ pub(super) struct ResolvedUpsertField {
     pub(super) rust_name: String,
     pub(super) db_column: String,
     pub(super) graphql_create_visible: bool,
+    /// The SQL Server upsert compares the stored key with the bind, because the
+    /// column may have another collation than the database.
+    pub(super) compares_bind: bool,
 }
 
 pub(super) struct ResolvedUpsertConfig {
@@ -56,6 +59,9 @@ pub(super) fn resolve_upsert_config(
             let db_column = meta.db_column.clone().unwrap_or_else(|| rust_name.clone());
             field_columns.insert(rust_name.clone(), db_column.clone());
             field_columns.insert(db_column.clone(), db_column.clone());
+            let compares_bind = backend == BackendKind::Mssql
+                && (meta.enum_text
+                    || (entity_meta.exact_string_filters && is_text_column(&field.ty, &meta)));
             resolved_fields.push(ResolvedUpsertField {
                 field_name,
                 field_type: field.ty.clone(),
@@ -63,6 +69,7 @@ pub(super) fn resolve_upsert_config(
                 rust_name,
                 db_column,
                 graphql_create_visible: false,
+                compares_bind,
             });
         }
 
@@ -301,6 +308,11 @@ pub(super) fn resolve_upsert_bound_keys(
         {
             return Err(refuse(
                 "must be stored and read as bound: no read transform, json or spatial mapping",
+            ));
+        }
+        if field.meta.enum_text {
+            return Err(refuse(
+                "cannot be an enum_text field: a principal binds an identifier, not an enum value",
             ));
         }
         // No other generated writer may share the physical column: the
@@ -617,6 +629,19 @@ pub(super) fn emit_upsert_repository_and_trait(
             .iter()
             .map(|field| field.db_column.clone())
             .collect();
+        let upsert_bound_columns: Vec<String> = config
+            .fields
+            .iter()
+            .filter(|field| field.compares_bind)
+            .map(|field| field.db_column.clone())
+            .collect();
+        let upsert_bound_columns_const = if upsert_bound_columns.is_empty() {
+            quote! {}
+        } else {
+            quote! {
+                const __GOM_UPSERT_BOUND_COLUMNS: &'static [&'static str] = &[#(#upsert_bound_columns),*];
+            }
+        };
         let upsert_key_col_refs: Vec<&str> =
             upsert_conflict_columns.iter().map(String::as_str).collect();
         let upsert_where_clause = backend_render_key_where_clause(backend, &upsert_key_col_refs);
@@ -631,6 +656,7 @@ pub(super) fn emit_upsert_repository_and_trait(
             upsert_insert_columns,
             upsert_insert_values_numbered,
             &upsert_conflict_columns,
+            &upsert_bound_columns,
             upsert_update_columns,
             upsert_clock_expr,
             managed_version_column,
@@ -647,6 +673,7 @@ pub(super) fn emit_upsert_repository_and_trait(
                 const __GOM_UPSERT_INSERT_COLUMNS: &'static [&'static str] = &[#(#upsert_insert_column_literals),*];
                 const __GOM_UPSERT_INSERT_VALUES: &'static [&'static str] = &[#(#upsert_insert_value_literals),*];
                 const __GOM_UPSERT_CONFLICT_COLUMNS: &'static [&'static str] = &[#(#upsert_conflict_column_literals),*];
+                #upsert_bound_columns_const
                 const __GOM_UPSERT_UPDATE_COLUMNS: &'static [&'static str] = &[#(#upsert_update_column_literals),*];
                 const __GOM_UPSERT_MANAGED_VERSION_COLUMN: ::std::option::Option<&'static str> = #managed_version_column_option;
                 const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;

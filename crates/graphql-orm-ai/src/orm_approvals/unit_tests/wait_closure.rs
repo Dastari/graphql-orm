@@ -341,7 +341,7 @@ async fn a_decision_that_loses_to_a_real_closure_gets_the_stable_refusal() {
 }
 
 #[tokio::test]
-async fn lease_recovery_closes_a_claimed_but_unconsumed_approval() {
+async fn lease_recovery_returns_a_claimed_but_unconsumed_approval() {
     let fixture = fixture().await;
     let (requested, _) = request_wait(&fixture, fixture.now + Duration::hours(3)).await;
     let view = fixture
@@ -380,10 +380,23 @@ async fn lease_recovery_closes_a_claimed_but_unconsumed_approval() {
         .recover_expired_leases()
         .await
         .expect("recovery should succeed");
-    assert_eq!(report.recovery_required, 1, "{report:?}");
+    // #1592: nothing was used, so the approval is offered again.
+    assert_eq!(report.requeued, 1, "{report:?}");
+    assert_eq!(report.recovery_required, 0, "{report:?}");
     assert_eq!(
         approval_state(&fixture, requested.approval_id()).await,
-        "expired"
+        "approved"
+    );
+    let again = fixture
+        .run_service
+        .claim_next_approved("next-worker")
+        .await
+        .expect("approved claim should succeed")
+        .expect("the returned approval should be handed off again");
+    assert_eq!(again.approval_id(), requested.approval_id());
+    assert_eq!(
+        again.lease().lease_generation(),
+        claim.lease().lease_generation()
     );
 }
 

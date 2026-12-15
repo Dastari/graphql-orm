@@ -123,6 +123,23 @@ pub struct AiProtectedSupervisedToolBatch {
 }
 
 impl AiProtectedSupervisedToolBatch {
+    #[cfg(test)]
+    pub(crate) fn test_protected(
+        lease: AiRunLease,
+        adopted: &AiAdoptedSupervisedToolBatch,
+    ) -> Self {
+        Self {
+            checkpoint_id: adopted.checkpoint_id,
+            tool_call_id: adopted.tool_call_id,
+            lease,
+            provider_turns: adopted.provider_turns,
+            total_tool_calls: adopted.total_tool_calls,
+            scope: adopted.scope.clone(),
+            rule_fingerprint: adopted.rule_fingerprint.clone(),
+            rule_usage: adopted.rule_usage,
+        }
+    }
+
     /// Newly appended supervised tool-batch checkpoint.
     pub const fn checkpoint_id(&self) -> Uuid {
         self.checkpoint_id

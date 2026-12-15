@@ -4,6 +4,7 @@ mod codegen_fields;
 mod codegen_relations;
 mod codegen_traits;
 mod entity_attrs;
+mod enum_text;
 mod field_attrs;
 mod filters;
 mod helpers;
@@ -48,7 +49,8 @@ pub(crate) use projections::build_derived_column_infos;
 pub(crate) use sql_types::{
     chrono_temporal_type, decimal_definition_tokens, is_bool_type, is_byte_vec_type,
     is_mssql_temporal_type, is_option_type, is_serde_json_value_or_option, is_string_type,
-    is_uuid_type, is_vec_type, option_inner_type, scalar_text_bind_tokens, type_path_last_ident,
+    is_text_column, is_uuid_type, is_vec_type, option_inner_type, scalar_text_bind_tokens,
+    type_path_last_ident,
 };
 pub(crate) use visibility::{
     RelationKeyDisclosure, graphql_relation_target_checks, has_graphql_complex,

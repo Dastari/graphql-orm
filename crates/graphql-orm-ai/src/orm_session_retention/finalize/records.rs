@@ -3,7 +3,7 @@ use graphql_orm::graphql::filters::UuidFilter;
 use graphql_orm::graphql::orm::MutationContext;
 use uuid::Uuid;
 
-use super::super::support::bounded_retention_rows;
+use super::super::support::{RETENTION_BATCH_SIZE, bounded_retention_rows};
 use super::super::validation::{run_owner_matches_session, run_state_is_retention_closed};
 use super::context::FinalizeLimits;
 use crate::orm_read_bounds::InternalReadBound as _;
@@ -23,7 +23,7 @@ pub(super) async fn verify_messages_purged(
 ) -> Result<bool, OrmPublicError> {
     let maximum_messages = usize::try_from(limits.message_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let messages = bounded_retention_rows!(
+    let mut messages = bounded_retention_rows!(
         tx,
         AiMessageRecord,
         AiMessageRecordWhereInput {
@@ -40,6 +40,9 @@ pub(super) async fn verify_messages_purged(
     {
         return Ok(false);
     }
+    messages
+        .rows
+        .sort_by_key(|message| (message.sequence, message.id));
     for (index, message) in messages.rows.iter().enumerate() {
         let expected_sequence = i64::try_from(index)
             .ok()
@@ -116,12 +119,12 @@ pub(super) async fn verify_runs_closed(
         return Ok(false);
     }
     let run_ids = runs.rows.iter().map(|run| run.id).collect::<Vec<_>>();
-    if !run_ids.is_empty() {
+    for chunk in run_ids.chunks(RETENTION_BATCH_SIZE) {
         let remaining_checkpoints = tx
             .project::<AiRunCheckpointRetentionProjection>()
             .filter(AiRunCheckpointRecordWhereInput {
                 run_id: Some(UuidFilter {
-                    in_list: Some(run_ids.clone()),
+                    in_list: Some(chunk.to_vec()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -137,7 +140,7 @@ pub(super) async fn verify_runs_closed(
             .query::<AiSubscriptionWaitAdoptionRecord>()
             .filter(AiSubscriptionWaitAdoptionRecordWhereInput {
                 run_id: Some(UuidFilter {
-                    in_list: Some(run_ids),
+                    in_list: Some(chunk.to_vec()),
                     ..Default::default()
                 }),
                 ..Default::default()

@@ -142,6 +142,14 @@ pub trait TypedAggregateField<T: Entity>: Copy + Eq + Send + Sync + 'static {
     fn entity_type_id() -> Option<std::any::TypeId> {
         None
     }
+    /// Refuse returned text that the field cannot hold, named by its Rust
+    /// field. Derive output overrides it for `enum_text` fields, whose stored
+    /// text otherwise reaches a result without the entity's decoder (#1588).
+    /// The error must not contain the text.
+    #[doc(hidden)]
+    fn __check_text(_rust_name: &str, _text: &str) -> crate::Result<()> {
+        Ok(())
+    }
 }
 
 /// An aggregate operator this version renders.
@@ -1138,7 +1146,9 @@ where
         let rows: Vec<AggregateResultRow> = fetched
             .iter()
             .take(self.group_limit as usize)
-            .map(|row| decode_aggregate_row::<B>(row, &query.groups, &query.metrics))
+            .map(|row| {
+                decode_aggregate_row::<B>(row, &query.groups, &query.metrics, A::__check_text)
+            })
             .collect::<crate::Result<_>>()?;
         let end_cursor = rows
             .last()
@@ -1252,7 +1262,9 @@ where
         .await?;
         self.db.observe_read(&rendered.sql, rows.len());
         rows.iter()
-            .map(|row| decode_aggregate_row::<B>(row, &query.groups, &query.metrics))
+            .map(|row| {
+                decode_aggregate_row::<B>(row, &query.groups, &query.metrics, A::__check_text)
+            })
             .collect()
     }
 }
@@ -1271,10 +1283,14 @@ pub(crate) fn residual_visibility_refused(message: &'static str) -> sqlx::Error 
     )
 }
 
+/// [`TypedAggregateField::__check_text`] of the queried field type.
+type TextCheck = fn(&str, &str) -> crate::Result<()>;
+
 fn decode_group_value<B: OrmBackend>(
     row: &B::Row,
     alias: &str,
     field: AggregateFieldRef,
+    check_text: TextCheck,
 ) -> crate::Result<AggregateValue> {
     let Some(value) = B::try_get_optional_string(row, alias)? else {
         return Ok(AggregateValue::Null);
@@ -1306,7 +1322,10 @@ fn decode_group_value<B: OrmBackend>(
             "0" | "false" | "FALSE" => Ok(AggregateValue::Boolean(false)),
             _ => Err(invalid_aggregate("invalid boolean aggregate group value")),
         },
-        AggregateFieldKind::Text => Ok(AggregateValue::Text(value)),
+        AggregateFieldKind::Text => {
+            check_text(field.rust_name, &value)?;
+            Ok(AggregateValue::Text(value))
+        }
     }
 }
 
@@ -1314,6 +1333,7 @@ fn decode_metric_value<B: OrmBackend>(
     row: &B::Row,
     alias: &str,
     metric: AggregateExpression,
+    check_text: TextCheck,
 ) -> crate::Result<AggregateValue> {
     use SupportedAggregateOperator as Operator;
     if metric.operator == Operator::Count {
@@ -1371,11 +1391,13 @@ fn decode_metric_value<B: OrmBackend>(
                 .map(AggregateValue::Floating)
                 .unwrap_or(AggregateValue::Null)
         }),
-        AggregateFieldKind::Text => B::try_get_optional_string(row, alias).map(|value| {
-            value
-                .map(AggregateValue::Text)
-                .unwrap_or(AggregateValue::Null)
-        }),
+        AggregateFieldKind::Text => {
+            let Some(value) = B::try_get_optional_string(row, alias)? else {
+                return Ok(AggregateValue::Null);
+            };
+            check_text(field.rust_name, &value)?;
+            Ok(AggregateValue::Text(value))
+        }
         AggregateFieldKind::Boolean => Err(invalid_aggregate("boolean min/max is not portable")),
     }
 }
@@ -1384,6 +1406,7 @@ fn decode_aggregate_row<B: OrmBackend>(
     row: &B::Row,
     groups: &[AggregateFieldRef],
     metrics: &[AggregateExpression],
+    check_text: TextCheck,
 ) -> crate::Result<AggregateResultRow> {
     let groups = groups
         .iter()
@@ -1392,7 +1415,12 @@ fn decode_aggregate_row<B: OrmBackend>(
             Ok(AggregateResultValue {
                 field: Some(field.api_name),
                 operator: None,
-                value: decode_group_value::<B>(row, &format!("__gom_group_{index:03}"), *field)?,
+                value: decode_group_value::<B>(
+                    row,
+                    &format!("__gom_group_{index:03}"),
+                    *field,
+                    check_text,
+                )?,
             })
         })
         .collect::<crate::Result<Vec<_>>>()?;
@@ -1403,7 +1431,12 @@ fn decode_aggregate_row<B: OrmBackend>(
             Ok(AggregateResultValue {
                 field: metric.field.map(|field| field.api_name),
                 operator: Some(metric.operator.public()),
-                value: decode_metric_value::<B>(row, &format!("__gom_metric_{index:03}"), *metric)?,
+                value: decode_metric_value::<B>(
+                    row,
+                    &format!("__gom_metric_{index:03}"),
+                    *metric,
+                    check_text,
+                )?,
             })
         })
         .collect::<crate::Result<Vec<_>>>()?;

@@ -12,6 +12,7 @@ mod planners;
 mod providers;
 mod retained_sessions;
 mod services;
+mod temporary_failures;
 mod tool_loop;
 
 mod heartbeat_writer_tests {

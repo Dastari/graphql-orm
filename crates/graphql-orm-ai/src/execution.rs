@@ -1087,28 +1087,74 @@ impl AuthenticatedToolBridge {
         descriptor: &AiToolDescriptor,
         request: &ToolGraphqlRequest,
     ) -> Result<(ResolvedPrincipal, AiToolAuthorizationDecision), ToolExecutionError> {
-        if request.operation_name != request.contract.operation_name {
-            return Err(ToolExecutionError::StaleContract);
+        self.preauthorize_resolving(principal_reference, descriptor, request)
+            .await
+            .unwrap_or(Err(ToolExecutionError::Reauthorization))
+    }
+
+    /// Like [`Self::preauthorize`], for a durable wait that can try again later.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::PersistenceFailed`] only when the identity service
+    /// reports itself as unavailable, so nothing was decided. Every other
+    /// failure is the refusal [`AiError::Forbidden`].
+    pub(crate) async fn preauthorize_durable(
+        &self,
+        principal_reference: &PrincipalReference,
+        descriptor: &AiToolDescriptor,
+        request: &ToolGraphqlRequest,
+    ) -> Result<(ResolvedPrincipal, AiToolAuthorizationDecision), AiError> {
+        match self
+            .preauthorize_resolving(principal_reference, descriptor, request)
+            .await
+        {
+            Ok(decided) => decided.map_err(|_| AiError::Forbidden),
+            Err(error)
+                if crate::principal_projection::is_transient_authorization_failure(&error) =>
+            {
+                Err(AiError::PersistenceFailed)
+            }
+            Err(_) => Err(AiError::Forbidden),
         }
-        self.targets
-            .validate_contract(&request.contract, &request.document)?;
+    }
+
+    /// The decision, or why the principal could not be resolved for one.
+    async fn preauthorize_resolving(
+        &self,
+        principal_reference: &PrincipalReference,
+        descriptor: &AiToolDescriptor,
+        request: &ToolGraphqlRequest,
+    ) -> Result<
+        Result<(ResolvedPrincipal, AiToolAuthorizationDecision), ToolExecutionError>,
+        agql_auth::AuthError,
+    > {
+        if request.operation_name != request.contract.operation_name {
+            return Ok(Err(ToolExecutionError::StaleContract));
+        }
+        if let Err(error) = self
+            .targets
+            .validate_contract(&request.contract, &request.document)
+        {
+            return Ok(Err(error));
+        }
         let principal = crate::principal_projection::resolve_current_reference(
             self.principal_resolver.as_ref(),
             principal_reference,
         )
-        .await
-        .map_err(|_| ToolExecutionError::Reauthorization)?;
+        .await?;
         let authorization = self
             .authorization_policy
             .authorize_request(&principal, descriptor, request)
             .await;
         if !authorization.is_complete_allow() {
-            if authorization.authentication_required() {
-                return Err(ToolExecutionError::Reauthorization);
-            }
-            return Err(ToolExecutionError::Authorization);
+            return Ok(Err(if authorization.authentication_required() {
+                ToolExecutionError::Reauthorization
+            } else {
+                ToolExecutionError::Authorization
+            }));
         }
-        Ok((principal, authorization))
+        Ok(Ok((principal, authorization)))
     }
 
     /// Executes only when a newly recomputed host policy decision still

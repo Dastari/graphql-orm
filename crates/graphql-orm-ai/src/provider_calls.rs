@@ -18,7 +18,8 @@ mod withheld_replay;
 #[path = "provider_maintenance.rs"]
 pub(crate) mod maintenance;
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code, unused_imports))]
 mod tests;
 
 pub use dynamic_tools::{AiProviderDynamicToolExecution, AiProviderDynamicToolOutcome};

@@ -13,6 +13,8 @@ mod validation;
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_cleanup_and_binding;
+#[cfg(test)]
+mod tests_lapsed_approval_claims;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_parked_wait;
 #[cfg(all(test, not(feature = "_mssql")))]

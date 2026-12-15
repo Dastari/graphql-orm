@@ -23,11 +23,12 @@ graphql-orm-router --config /etc/graphql-orm/router.json --check
 ```
 
 `GRAPHQL_ORM_ROUTER_CONFIG` may replace `--config`.
-`GRAPHQL_ORM_ROUTER_LISTENER` and
-`GRAPHQL_ORM_ROUTER_ADMIN_LISTENER` override the corresponding socket
-addresses. `--check` loads environment secrets, initializes JWKS, fetches every
-SDL and descriptor, composes the graph, and constructs the executable runtime;
-it does not bind a listener.
+`GRAPHQL_ORM_ROUTER_LISTENER` and `GRAPHQL_ORM_ROUTER_ADMIN_LISTENER` override
+the corresponding socket addresses. `--check` loads environment secrets,
+initializes JWKS, fetches every SDL and descriptor, composes the graph,
+constructs the executable runtime, and reports the graph identity (plus
+`websocket_max_result_bytes` when `subscriptions` is enabled); it does not bind
+a listener.
 
 On Unix, `--listen-stdin` consumes an already-bound TCP listener inherited as file
 descriptor 0, without releasing or rebinding its port. The actual socket address
@@ -631,11 +632,14 @@ way, in every subgraph, or resolve the field without `@requires`. Fields with
 affected.
 
 An operation beyond a limit is refused with 400 `OPERATION_LIMIT_EXCEEDED`. A
-fragment that spreads itself, directly or through other fragments, is refused
-with 400 `GRAPHQL_VALIDATION_FAILED`. Over the WebSocket gateway the client
-receives an `error` message with the same code, and the connection stays open.
-An operation that only exceeds `maxFields` after normalization receives the same
-`error` message.
+fragment that spreads itself, directly or through other fragments, or an
+untyped inline fragment (`... { ... }`) inside a `__schema` or `__type`
+introspection selection (including through aliases, nested introspection
+fields, and fragment spreads), is refused with 400 `GRAPHQL_VALIDATION_FAILED`.
+Typed inline fragments and named fragments inside introspection remain allowed.
+Over the WebSocket gateway the client receives an `error` message with the same
+code, and the connection stays open. An operation that only exceeds `maxFields`
+after normalization receives the same `error` message.
 
 A document that fails validation is answered with at most 100 validation errors,
 each with a message of at most 1 KiB and 64 KiB together. They come in the same
@@ -696,7 +700,9 @@ The default `subscriptions` limits are 1024 process-wide authenticated
 connections, 384 process-wide connections waiting for `connection_init`, 128
 connection attempts per second with one second of burst capacity, 32
 operations per connection, downstream broadcast capacity 32, upstream buffer
-capacity 1024, 64 KiB client messages (enforced in the WebSocket frame codec),
+capacity 1024, 64 KiB client messages (`maxClientMessageBytes`, enforced in the
+WebSocket frame codec), 1 MiB server-to-client WebSocket gateway results
+(`maxResultBytes`, configurable from 64 KiB to 16 MiB),
 a 3000 ms `connection_init` deadline, a 60000 ms idle timeout (`idleTimeoutMs`,
 which with a 60-second lower limit also sets the failure-free period that
 restores one private-transport replacement),
@@ -742,10 +748,82 @@ authenticated connections and `router_pending_websocket_connections` for
 sockets still waiting for `connection_init`. A socket is counted in exactly one
 of them.
 
-The message limit applies to the complete serialized
-`graphql-transport-ws` message, including variables and base64 expansion. Bulk
-uploads belong on a bounded HTTP endpoint or an application chunk protocol,
-not in one WebSocket operation.
+The client message limit (`maxClientMessageBytes`, default and ceiling 64 KiB)
+applies only to incoming client `graphql-transport-ws` messages, including
+variables and base64 expansion. Bulk uploads belong on a bounded HTTP endpoint
+or an application chunk protocol, not in one WebSocket operation.
+
+Server-to-client GraphQL results over the WebSocket gateway are bounded
+independently by `subscriptions.maxResultBytes` (default **1 MiB**, valid range
+**64 KiB** to **16 MiB**; `SubscriptionConfig::with_max_result_bytes`; reported
+by `--check` as `websocket_max_result_bytes`). Values below 64 KiB or above
+16 MiB fail configuration load with `InvalidConfiguration`. HTTP GraphQL
+responses have no byte bound of their own.
+
+All gateway result bounds derive from `maxResultBytes`:
+
+- **Exact per-operation bound (`maxResultBytes`):** enforced by the WebSocket
+  gateway on every received frame for both one-shot results and subscription
+  events.
+- **Approximate pre-projection early refusal
+  (`maxResultBytes + clamp(maxResultBytes / 16, 64 KiB, 1 MiB)`):** refuses
+  oversized one-shot responses early before projection (`1 MiB + 64 KiB` at
+  the 1 MiB default; `17 MiB` at the 16 MiB maximum). Because this check runs
+  before projection and allows only 64 KiB of slack at the 1 MiB default, it
+  counts fields fetched only for federation planning (such as entity
+  `__typename`, unselected key fields, and `@requires` inputs), so results with
+  many joined entities can be refused somewhat below `maxResultBytes`.
+- **Private engine-to-gateway frame buffer ceiling
+  (`maxResultBytes + 64 KiB`):** engine frames above this ceiling are drained
+  on the fly without buffering or resetting the internal transport.
+- **Per-connection result buffer budget (`maxResultBytes + 64 KiB`):** shared
+  across queued subscription frames (stored as raw UTF-8 `next` payloads) and
+  unsent public-socket write-buffer bytes, regardless of `broadcastCapacity` or
+  `maxOperationsPerConnection`.
+
+Any one-shot result or subscription event above `maxResultBytes` fails for that
+operation only with `RESPONSE_TOO_LARGE` (one-shot `next` + `complete`, or
+terminal subscription `error`, with earlier queued valid events for that
+subscription delivered in order first unless the queue is already full), while
+sibling subscriptions and the connection keep running.
+
+Gating uses the `maxResultBytes + 64 KiB` byte budget alone rather than the
+socket's ~16 KiB write watermark, so a client that reads normally or pauses
+briefly while a large result drains keeps its subscriptions and receives
+follow-up one-shots as long as the budget is not exceeded. When buffering a
+result would exceed the budget, one-shot results fail for that operation with
+`RESPONSE_BUFFER_EXCEEDED`, subscriptions fail with
+`SUBSCRIPTION_CONTINUITY_LOST` (only the named subscription on queue overflow,
+or all active subscriptions on that connection on dequeue/socket-budget
+overflow), and a stalled client that reaches the hard budget is closed with
+WebSocket close code `1008` (`"Response buffer exceeded"`) and forcibly torn
+down after 1 second if it does not read.
+
+Counting the gateway's result buffers per connection—the
+`maxResultBytes + 64 KiB` result buffer budget plus the separate
+`maxResultBytes + 64 KiB` private engine-to-gateway read buffer ceiling—gives
+an approximate steady-state gateway result-buffer bound of
+`2 × (maxResultBytes + 64 KiB)` per connection:
+
+| `subscriptions.maxResultBytes` | Approximate steady-state result buffers per connection | Approximate steady-state result buffers per router (`maxConnections = 1,024`) |
+| --- | ---: | ---: |
+| **1 MiB** (default) | **2 MiB + 128 KiB** (~2.13 MiB) | **2.125 GiB** (~2.13 GiB) |
+| **16 MiB** (maximum) | **32 MiB + 128 KiB** (~32.13 MiB) | **32.125 GiB** (~32.13 GiB) |
+
+These figures are approximate and exclude:
+
+- the public read buffer (bounded by `maxClientMessageBytes` plus ntex
+  read-buffer growth slack, and the same per pending pre-init socket),
+- small unbudgeted control frames (`Ping`/`Pong`, `connection_ack`, and
+  protocol errors),
+- transient peak copies: up to `maxResultBytes + 64 KiB` while rewriting one
+  `next` frame's public ID, plus an extra read-buffer allocation temporarily
+  retained when queued subscription frames hold slices from a prior read
+  buffer before draining, and
+- engine-side execution memory inside Hive (separate, as it is for HTTP).
+
+Raise `maxResultBytes` only when clients require larger WebSocket results, and
+size `maxConnections` accordingly in tighter memory environments.
 
 ## Byte routes
 

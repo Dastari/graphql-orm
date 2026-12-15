@@ -1043,6 +1043,8 @@ it, for review or for a host's own tooling.
     character to both Unicode operands, so trailing spaces remain significant
     without changing the SQL text or bind count for different operand values.
     Other exact comparisons check both BIN2 equality and Unicode byte length.
+  - An upsert compares a string conflict key with the parameter itself, so the
+    key column may have any collation.
   - SQL Server requires both sides of a string foreign key to share a
     collation, so opt in the referencing and referenced entities together.
   - On an existing table the planner emits `ALTER COLUMN … COLLATE`, which
