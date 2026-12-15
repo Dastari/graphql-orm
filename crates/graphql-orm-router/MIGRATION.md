@@ -25,6 +25,35 @@ No API, configuration, or dependency change.
 - Ordinary small `next` events now skip JSON parsing in the WebSocket
   document-refusal restore path via a cheap byte pre-filter.
 
+## 0.38.0 to 0.38.1: count listed object types once for each selected field (#1598)
+
+**No action.** No API, configuration or message-format change. Refresh the
+consumer lockfile with `graphql-orm-router` `0.38.1`.
+
+The limit on planning cost that 0.38.0 added counted the object types below a
+field for every copy that the plan makes of the field for one object type. Hive
+lists them once for each field as it was selected, and again where it merges two
+selections, so the router now counts them that way. Operations on interfaces
+with hundreds of object types that select a field both for the interface and for
+some of its object types use fewer steps. Some of them that 0.38.0 refused with
+`OPERATION_LIMIT_EXCEEDED` at the default `requestLimits.maxFields` are
+accepted.
+
+Hive stores the nested `@skip` and `@include` condition of each field in each
+place of the plan by comparing each part with every part stored before it. The
+router now counts that with the square of the conditions around the field, so
+fields under many nested conditional fragments take more steps than in 0.38.0.
+Each object type that a field returns counts three steps in each place where
+the field is planned instead of two, for the lookups Hive repeats there.
+Operations whose fields return interfaces with hundreds of object types in many
+places can take more steps than in 0.38.0.
+
+The steps no longer depend on the order in which the router reads the fields of
+a selection set, or on the order in which it holds the types of the supergraph,
+so the same operation takes the same number of steps in every process and after
+every supergraph reload. The limits themselves, and the refusal of operations beyond them, are
+unchanged.
+
 ## 0.37.9 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
 
 Coming from 0.37.8 or earlier, apply
