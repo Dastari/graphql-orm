@@ -21,6 +21,43 @@ struct ExactFilterRow {
     unindexed: Option<String>,
 }
 
+#[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[repository_entity(
+    backend = "mssql",
+    schema_policy = "external_writable",
+    table = "dbo.ExactUpserts",
+    exact_string_filters = true,
+    unique_composite = "code,region",
+    upsert = "code,region"
+)]
+struct ExactUpsert {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "number")]
+    id: i32,
+    code: String,
+    region: Option<String>,
+    label: String,
+}
+
+#[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[repository_entity(
+    backend = "mssql",
+    schema_policy = "external_writable",
+    table = "dbo.ExactComposites",
+    exact_string_filters = true,
+    repository_mutations = true
+)]
+struct ExactComposite {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    tenant: String,
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    code: String,
+    label: String,
+}
+
 fn eq(value: &str) -> StringFilter {
     StringFilter {
         eq: Some(value.into()),
@@ -551,4 +588,110 @@ async fn assert_code_seek(pool: &MssqlPool, marker: &str) {
         }),
         "no seek on code for {marker}: {plans:#?}"
     );
+}
+
+struct AllowEntities;
+
+impl EntityPolicy<MssqlBackend> for AllowEntities {
+    fn can_access_entity<'a>(
+        &'a self,
+        _ctx: Option<&'a graphql_orm::async_graphql::Context<'_>>,
+        _db: &'a Database<MssqlBackend>,
+        _entity_name: &'static str,
+        _policy_key: Option<&'static str>,
+        _kind: EntityAccessKind,
+        _surface: EntityAccessSurface,
+    ) -> graphql_orm::futures::future::BoxFuture<'a, graphql_orm::async_graphql::Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// The batch failed with error 468 for the declared BIN2 key (#1588). It must
+/// work for every collation, as the ORM does not own an external table.
+#[tokio::test]
+#[ignore = "requires test-owned SQL Server container"]
+async fn exact_string_keys_upsert_under_every_collation() {
+    let mut server = OwnedSqlServer::start().await.unwrap();
+    let pool = MssqlPool::connect_ado_external_writable(&server.connection_string)
+        .await
+        .unwrap();
+    let mut db = Database::<MssqlBackend>::builder(pool)
+        .schema_policy(SchemaPolicy::ExternalWritable)
+        .build();
+    db.set_entity_policy(AllowEntities);
+    let execute = async |sql: String| {
+        <MssqlBackend as WriteBackend>::execute_with_binds(db.pool(), &sql, &[])
+            .await
+            .unwrap();
+    };
+    let input = |id, code: &str, label: &str| CreateExactUpsertInput {
+        id,
+        code: code.into(),
+        region: Some("north".into()),
+        label: label.into(),
+    };
+    for (collation, case_sensitive) in [
+        ("Latin1_General_100_BIN2", true),
+        ("Latin1_General_100_CI_AI", false),
+        ("DATABASE_DEFAULT", false),
+    ] {
+        execute(format!(
+            "DROP TABLE IF EXISTS dbo.ExactUpserts;
+             CREATE TABLE dbo.ExactUpserts (
+                 id int NOT NULL PRIMARY KEY,
+                 code nvarchar(450) COLLATE {collation} NOT NULL,
+                 region nvarchar(450) COLLATE {collation} NULL,
+                 label nvarchar(max) NOT NULL,
+                 UNIQUE (code, region)
+             )"
+        ))
+        .await;
+        ExactUpsert::upsert(&db, input(1, "ready", "first"))
+            .await
+            .unwrap_or_else(|error| panic!("{collation}: {error:?}"));
+        ExactUpsert::upsert(&db, input(1, "ready", "second"))
+            .await
+            .unwrap();
+        ExactUpsert::upsert(&db, input(2, "READY", "third"))
+            .await
+            .unwrap();
+        let mut rows = ExactUpsert::find_many(&db, ExactUpsertWhereInput::default())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.id, row.label))
+            .collect::<Vec<_>>();
+        rows.sort();
+        let expected = if case_sensitive {
+            vec![(1, "second".to_owned()), (2, "third".to_owned())]
+        } else {
+            vec![(1, "third".to_owned())]
+        };
+        assert_eq!(rows, expected, "{collation}");
+
+        execute(format!(
+            "DROP TABLE IF EXISTS dbo.ExactComposites;
+             CREATE TABLE dbo.ExactComposites (
+                 tenant nvarchar(200) COLLATE {collation} NOT NULL,
+                 code nvarchar(200) COLLATE {collation} NOT NULL,
+                 label nvarchar(max) NOT NULL,
+                 PRIMARY KEY (tenant, code)
+             )"
+        ))
+        .await;
+        for label in ["first", "second"] {
+            ExactComposite::insert_if_absent(
+                &db,
+                CreateExactCompositeInput {
+                    tenant: "t".into(),
+                    code: "a".into(),
+                    label: label.into(),
+                },
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{collation}: {error:?}"));
+        }
+    }
+    drop(db);
+    server.cleanup().unwrap();
 }

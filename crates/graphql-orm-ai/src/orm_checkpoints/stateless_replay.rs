@@ -34,7 +34,7 @@ impl OrmAiCoordinatorCheckpointService {
             AiRunAttemptRecord::find_by_id(self.run_service.custody_database(), &attempt_id)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::Conflict)?;
+                .ok_or(AiError::NotFound)?;
         if claim.run_id != lease.run_id().0 || claim.lease_generation != generation {
             return Err(AiError::Conflict);
         }
@@ -68,8 +68,10 @@ impl OrmAiCoordinatorCheckpointService {
                 .fetch_all()
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?;
-        let [adoption] = adoptions.as_slice() else {
-            return Err(AiError::Conflict);
+        let adoption = match adoptions.as_slice() {
+            [adoption] => adoption,
+            [] => return Err(AiError::NotFound),
+            _ => return Err(AiError::Conflict),
         };
         let delivery_attempt = adoption.claimed_attempt_id.ok_or(AiError::Conflict)?;
         let delivery_generation = adoption.claimed_lease_generation.ok_or(AiError::Conflict)?;
@@ -103,7 +105,7 @@ impl OrmAiCoordinatorCheckpointService {
             return Err(AiError::Conflict);
         }
         let mut original: crate::orm_subscription_waits::ProtectedWaitOutcome =
-            serde_json::from_value(value).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(value).map_err(|_| AiError::Conflict)?;
         if original.waiter_id.0 != waiter.id
             || original.provider_call_id != call_id
             || original.tool_id != tool_id

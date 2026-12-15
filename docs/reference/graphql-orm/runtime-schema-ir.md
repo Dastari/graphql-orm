@@ -466,6 +466,10 @@ identifiers. In mixed-backend builds, pass the metadata's backend to
 `RuntimeSchema::from_static_entities_with_backend` or
 `RuntimeSchema::from_static_entities_for_repository_with_backend`.
 
+A static `#[graphql_orm(enum_text)]` column is reported as `UnsupportedCapability`
+instead of being converted. The IR has no closed enum type, so a converted column
+would accept and return any text.
+
 To make conversion faithful, static metadata records the following facts, emitted by the
 derives and available on `ColumnDef`/`FieldMetadata` and `RelationMetadata`:
 

@@ -224,6 +224,11 @@ pub trait AiAgentCheckpointAdopter: Send + Sync {
     /// Returns a safe error for stale fencing, current access/protection
     /// denial, malformed protected state, or any mismatch with durable budget,
     /// tool, step, disclosure, or egress records.
+    ///
+    /// [`AiError::PersistenceFailed`] and [`AiError::RuntimeNotReady`] mean that
+    /// nothing could be decided now: the coordinator stops without closing the
+    /// run, so that another attempt tries again, up to the run's retry limit.
+    /// Return any other error when the checkpoint must not be tried again.
     async fn adopt_tool_batch(
         &self,
         lease: &AiRunLease,
@@ -234,7 +239,8 @@ pub trait AiAgentCheckpointAdopter: Send + Sync {
     /// # Errors
     ///
     /// Returns a safe error unless the checkpoint remains linked to the exact
-    /// current lease and can be cleared through its row-version fence.
+    /// current lease and can be cleared through its row-version fence. The
+    /// temporary errors of [`Self::adopt_tool_batch`] apply here too.
     async fn consume_before_provider(
         &self,
         lease: &AiRunLease,

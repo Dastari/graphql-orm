@@ -300,7 +300,7 @@ impl OrmAiRunService {
                             let relevant = calls
                                 .iter()
                                 .filter(|candidate| {
-                                    candidate.lease_generation == current.lease_generation
+                                    candidate.lease_generation == checkpoint.lease_generation
                                         && candidate.provider_response_id.as_deref()
                                             == Some(provider_response_id)
                                         && candidate.budget_reservation_id
@@ -416,7 +416,11 @@ impl OrmAiRunService {
                             };
                             if !parked_graph_valid
                                 || checkpoint.run_id != current.id
-                                || checkpoint.lease_generation != current.lease_generation
+                                // Only a parked wait can be behind its run: its
+                                // claims were given back unused.
+                                || checkpoint.lease_generation > current.lease_generation
+                                || (active_wait
+                                    && checkpoint.lease_generation != current.lease_generation)
                                 || (!native_source
                                     && checkpoint.checkpoint_kind != "provider_turn_persisted")
                                 || checkpoint.assistant_message_id.is_some()
@@ -439,7 +443,7 @@ impl OrmAiRunService {
                                 || (!native_source
                                     && (relevant.len() != 1 || relevant[0].id != call.id))
                                 || call.run_id != current.id
-                                || call.lease_generation != current.lease_generation
+                                || call.lease_generation != checkpoint.lease_generation
                                 || call.provider_kind.as_deref()
                                     != Some(reservation.provider_kind.as_str())
                                 || call.provider_model.as_deref()
@@ -455,7 +459,7 @@ impl OrmAiRunService {
                                 || call.risk == "read_only"
                                 || step.id != call.id
                                 || step.run_id != current.id
-                                || step.lease_generation != current.lease_generation
+                                || step.lease_generation != checkpoint.lease_generation
                                 || step.step_kind != "application_tool"
                                 || step.state != "running"
                                 || step.finished_at.is_some()

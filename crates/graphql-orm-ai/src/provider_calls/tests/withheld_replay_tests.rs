@@ -894,6 +894,82 @@ async fn revoked_brokered_wait_replays_a_marker_across_checkpoint_recovery() {
         Some((ReplayToolSource::Subscription(_), Some(_)))
     ));
     assert_eq!(fixture.mock.request_count(), 3);
+    let read = adopt_with_each_row_hidden(&fixture, lease.run_id().0, async |run_service| {
+        OrmAiCoordinatorCheckpointService::new(
+            run_service,
+            Arc::new(Resolver(fixture.principal.clone())),
+            Arc::new(AllowAccess),
+            Arc::new(ProtectionPolicy),
+            Arc::new(DatabaseManagedContentProtector),
+            Arc::new(TestRuleResolver::default()),
+            Arc::new(SystemClock),
+            AiCoordinatorCheckpointLimits::new(256 * 1_024, Duration::seconds(30)).unwrap(),
+        )
+        .adopt_tool_batch(&lease)
+        .await
+        .map(|adopted| assert!(adopted.is_some()))
+    })
+    .await;
+    for entity in ["AiRunAttemptRecord", "AiSubscriptionWaiterRecord"] {
+        assert!(read.contains(entity), "{entity}: {read:?}");
+    }
+    // The outcome of the replayed wait is read without a row policy, but
+    // row-level security can hide it like any other row.
+    let outcome = AiSubscriptionWaitAdoptionRecord::query(fixture.database.pool())
+        .limit(2)
+        .fetch_all()
+        .await
+        .unwrap();
+    let [outcome] = outcome.as_slice() else {
+        panic!("one wait has one outcome")
+    };
+    let move_outcome = async |waiter_id: Uuid| {
+        AiSubscriptionWaitAdoptionRecord::update_by_id(
+            &fixture.database,
+            &outcome.id,
+            UpdateAiSubscriptionWaitAdoptionRecordInput {
+                waiter_id: Some(waiter_id),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    };
+    move_outcome(Uuid::new_v4()).await;
+    for (filtered, refused) in [(true, false), (false, true)] {
+        let rows = crate::hidden_rows_test_policy::HiddenRows::default();
+        let database = if filtered {
+            rows.guard(&fixture.database)
+        } else {
+            fixture.database.clone()
+        };
+        let adopted = OrmAiCoordinatorCheckpointService::new(
+            OrmAiRunService::new(
+                database,
+                Arc::new(SystemClock),
+                AiRunServiceLimits::new(Duration::minutes(5), Duration::hours(1), 16, 2, 8)
+                    .unwrap(),
+            ),
+            Arc::new(Resolver(fixture.principal.clone())),
+            Arc::new(AllowAccess),
+            Arc::new(ProtectionPolicy),
+            Arc::new(DatabaseManagedContentProtector),
+            Arc::new(TestRuleResolver::default()),
+            Arc::new(SystemClock),
+            AiCoordinatorCheckpointLimits::new(256 * 1_024, Duration::seconds(30)).unwrap(),
+        )
+        .adopt_tool_batch(&lease)
+        .await;
+        assert!(
+            match adopted {
+                Err(AiError::NotFound) => refused,
+                Err(AiError::PersistenceFailed) => !refused,
+                _ => false,
+            },
+            "filtered={filtered}"
+        );
+    }
+    move_outcome(outcome.waiter_id).await;
 
     // The retained budget still names the original generation. A
     // different attempt in the same run cannot vouch for that turn.

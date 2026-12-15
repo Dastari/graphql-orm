@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -28,6 +28,45 @@ for historical context.
   or suspended foreign keys. Reading the migration state takes no write lock.
   PostgreSQL and SQL Server are unchanged.
   [Migration](MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
+
+## Unreleased - 0.333.6
+
+- **No action (#1577):** Added `MutationQuery::after_primary_key(&[SqlValue])`
+  for constant-size primary-key keyset paging inside a `MutationContext`
+  transaction while preserving entity, row, and field read policies and
+  scan-budget enforcement. Value binding and collation handling match the
+  existing keyset cursor code (integer, UUID, and non-temporal, non-decimal text
+  primary keys, including PostgreSQL `CITEXT`/`CHAR`/ICU and SQL Server
+  `VARCHAR`/`NVARCHAR` collations); unsupported key types, mismatched `SqlValue`
+  variants, nulls, wrong arity, and explicit ordering fail closed with
+  `INVALID_INPUT`.
+
+  [Migration](MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577)
+
+## Unreleased - 0.333.5
+
+- **No action (#1588):** New field option `#[graphql_orm(enum_text)]` for an
+  async-graphql `Enum` or `Option` of one. The column holds the GraphQL value
+  name as text (`TEXT`; on SQL Server an indexable
+  `NVARCHAR(128) COLLATE Latin1_General_100_BIN2`), and outputs, create, update
+  and upsert inputs, events and the new `EnumFilter<T>` (`eq`, `ne`, `inList`,
+  `notIn`, `isNull`) use the enum type. Text that is not a value of the enum is a
+  decode error that names the entity and the field and not the text. Conflicting
+  options are refused at compile time. Aggregates can group by and count the
+  field; `MIN` and `MAX` are refused. `RuntimeSchema::from_static_entities`
+  refuses entities that use the option. Entities without it keep their SDL,
+  migrations and catalogues; fields that use `json` are not changed.
+
+  [Migration](MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588)
+
+### Fixed
+
+- **No action:** `graphql_semantic_metadata()` no longer panics for an entity with
+  a filterable `derived_scalar` that has an `enum_type`. The field and its filter
+  operands now have the kind `Enum`.
+- **No action:** A SQL Server upsert with a `String` conflict key on an entity with
+  `exact_string_filters = true` no longer fails with collation error 468. The SQL
+  of entities without that option is unchanged.
 
 ## Unreleased - 0.333.3
 

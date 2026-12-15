@@ -2,30 +2,15 @@
 
 use std::time::Duration;
 
-use agql_auth::{AuthError, AuthPrincipal, PrincipalReference};
+use agql_auth::{AuthPrincipal, PrincipalReference};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{
     AiError, AiSessionId, AiSessionService, AiSessionStreamClose, OrmAiSessionService,
-    principal_projection::AiCurrentPrincipalResolver,
+    principal_projection::{AiCurrentPrincipalResolver, is_transient_authorization_failure},
 };
-
-/// Classification of one reauthorization failure.
-///
-/// The default is deny: only a dependency that is explicitly unavailable is
-/// worth waiting for. Every other class, including one this crate does not
-/// recognize, ends the stream immediately.
-fn is_transient_authorization_failure(error: &AuthError) -> bool {
-    matches!(
-        error,
-        AuthError::AuthServiceUnavailable
-            | AuthError::Store(_)
-            | AuthError::AuthThrottled { .. }
-            | AuthError::AuthLocked { .. }
-    )
-}
 
 /// Returns a bounded per-session jittered backoff.
 ///

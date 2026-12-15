@@ -361,6 +361,46 @@ pub(super) fn generate_filter_field(
             };
             Ok((input, sql, entity_match, is_empty_check, no_spatial_check))
         }
+        "enum" => {
+            let filter = super::enum_text::filter_type(field_type);
+            let input = quote! {
+                #[graphql(name = #graphql_name)]
+                pub #filter_field_name: ::core::option::Option<#filter>,
+            };
+            let sql = quote! {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
+                    ::graphql_orm::graphql::orm::__gom_render_enum_text_filter(
+                        f, #backend_expr, #db_col, #mssql_bin2_unicode, &mut conditions, &mut values,
+                    );
+                }
+            };
+            let value_expr = if is_option_type(field_type) {
+                quote! { entity.#field_name }
+            } else {
+                quote! { ::core::option::Option::Some(entity.#field_name) }
+            };
+            let entity_match = if backend == BackendKind::Sqlite {
+                quote! {
+                    if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
+                        match f.__matches(#value_expr) {
+                            ::core::option::Option::Some(true) => {},
+                            ::core::option::Option::Some(false) => return ::core::result::Result::Ok(::core::option::Option::Some(false)),
+                            ::core::option::Option::None => _gom_unknown = true,
+                        }
+                    }
+                }
+            } else {
+                // Native backends do not use the SQLite residual matcher, but
+                // explicit empty inclusion is always a definite non-match.
+                quote! {
+                    if self.#filter_field_name.as_ref().is_some_and(|filter|
+                        filter.in_list.as_ref().is_some_and(::std::vec::Vec::is_empty)) {
+                        return ::core::result::Result::Ok(::core::option::Option::Some(false));
+                    }
+                }
+            };
+            Ok((input, sql, entity_match, is_empty_check, no_spatial_check))
+        }
         "number" => {
             let input = quote! {
                 #[graphql(name = #graphql_name)]

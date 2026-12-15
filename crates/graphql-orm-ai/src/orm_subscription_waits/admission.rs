@@ -120,7 +120,7 @@ impl OrmAiSubscriptionWaitService {
         let principal_reference = lease.principal_reference();
         let principal = self
             .runtime
-            .resolve_current_principal(principal_reference)
+            .resolve_durable_principal(principal_reference)
             .await?;
         self.ensure_fresh(&principal, principal_reference)?;
         let scope = record_scope(&session);
@@ -134,17 +134,14 @@ impl OrmAiSubscriptionWaitService {
                     "protected_request",
                     &scope,
                 ),
-                waiter
-                    .protected_request
-                    .as_ref()
-                    .ok_or(AiError::PersistenceFailed)?,
+                waiter.protected_request.as_ref().ok_or(AiError::Conflict)?,
             )
             .await?;
         let payload: ProtectedWaitRequest =
-            serde_json::from_value(request_value).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(request_value).map_err(|_| AiError::Conflict)?;
         let provider: ProtectedProviderResult =
             serde_json::from_value(payload.provider_result.clone())
-                .map_err(|_| AiError::PersistenceFailed)?;
+                .map_err(|_| AiError::Conflict)?;
         let provider_tool = provider.tool_calls.first().ok_or(AiError::Conflict)?;
         let (subscription_id, _) = Self::stored_subscription_call(&payload, provider_tool)?;
         if payload.resolved_call.is_some() != call.provider_tool_id.is_some()
@@ -304,7 +301,7 @@ impl OrmAiSubscriptionWaitService {
         let principal_reference = lease.principal_reference();
         let principal = self
             .runtime
-            .resolve_current_principal(principal_reference)
+            .resolve_durable_principal(principal_reference)
             .await?;
         self.ensure_fresh(&principal, principal_reference)?;
         let scope = record_scope(&session);
@@ -323,14 +320,11 @@ impl OrmAiSubscriptionWaitService {
                         "protected_request",
                         &scope,
                     ),
-                    waiter
-                        .protected_request
-                        .as_ref()
-                        .ok_or(AiError::PersistenceFailed)?,
+                    waiter.protected_request.as_ref().ok_or(AiError::Conflict)?,
                 )
                 .await?;
             let payload: ProtectedWaitRequest =
-                serde_json::from_value(request_value).map_err(|_| AiError::PersistenceFailed)?;
+                serde_json::from_value(request_value).map_err(|_| AiError::Conflict)?;
             let resolved = payload.resolved_call.as_ref().ok_or(AiError::Conflict)?;
             if resolved.tool_id != call.tool_id
                 || resolved.tool_fingerprint != call.tool_fingerprint

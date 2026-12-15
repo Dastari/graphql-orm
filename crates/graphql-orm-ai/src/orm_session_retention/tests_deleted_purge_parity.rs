@@ -48,9 +48,17 @@ use crate::{
 #[cfg(not(feature = "_mssql"))]
 mod active_leftovers;
 #[cfg(not(feature = "_mssql"))]
+mod active_message_filtering;
+#[cfg(not(feature = "_mssql"))]
 mod earlier_attempts;
 #[cfg(not(feature = "_mssql"))]
 mod leftovers;
+#[cfg(not(feature = "_mssql"))]
+mod paging_limits;
+#[cfg(not(feature = "_mssql"))]
+mod row_policy_and_rls;
+#[cfg(not(feature = "_mssql"))]
+mod row_policy_phases_and_repair;
 #[cfg(feature = "_mssql")]
 mod sql_server;
 
@@ -161,7 +169,7 @@ pub(super) struct PurgeFixture {
     pub(super) operation: GraphqlOperationContract,
     pub(super) tool_fingerprint: String,
     #[cfg(not(feature = "sqlite"))]
-    _server: crate::durable_database::OwnedServer,
+    pub(super) _server: crate::durable_database::OwnedServer,
 }
 
 impl PurgeFixture {
@@ -1327,13 +1335,54 @@ async fn database_parity_unreadable_principal_reference_wait_closes_and_purges_o
 }
 
 #[cfg(not(feature = "_mssql"))]
+tokio::task_local! {
+    static TASK_WARNING_BUFFER: Arc<Mutex<Vec<String>>>;
+}
+
+/// Process-global test subscriber shared by retention warning capture and the
+/// SQLite set-delete SQL recorder so no callsite can be cached as
+/// `Interest::never()` by another test thread and only one subscriber calls
+/// `set_global_default` in the `graphql-orm-ai` unit-test binary.
+#[cfg(not(feature = "_mssql"))]
 #[derive(Clone, Default)]
-struct WarningCapture(Arc<Mutex<Vec<String>>>);
+struct RetentionTestSubscriber {
+    #[cfg(feature = "sqlite")]
+    delete_sql: Arc<Mutex<Vec<String>>>,
+    #[cfg(feature = "sqlite")]
+    delete_sql_readers: Arc<std::sync::atomic::AtomicUsize>,
+}
 
 #[cfg(not(feature = "_mssql"))]
-impl tracing::Subscriber for WarningCapture {
+impl tracing::Subscriber for RetentionTestSubscriber {
+    fn register_callsite(
+        &self,
+        metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        if *metadata.level() <= tracing::Level::WARN {
+            return tracing::subscriber::Interest::sometimes();
+        }
+        #[cfg(feature = "sqlite")]
+        if metadata.target().split_once("::") == Some(("sqlx", "query")) {
+            return tracing::subscriber::Interest::sometimes();
+        }
+        tracing::subscriber::Interest::never()
+    }
+
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        *metadata.level() <= tracing::Level::WARN
+        if *metadata.level() <= tracing::Level::WARN && TASK_WARNING_BUFFER.try_with(|_| ()).is_ok()
+        {
+            return true;
+        }
+        #[cfg(feature = "sqlite")]
+        if metadata.target().split_once("::") == Some(("sqlx", "query"))
+            && self
+                .delete_sql_readers
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0
+        {
+            return true;
+        }
+        false
     }
 
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
@@ -1344,22 +1393,150 @@ impl tracing::Subscriber for WarningCapture {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        struct Visitor(String);
-        impl tracing::field::Visit for Visitor {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!(" {}={value:?}", field.name()));
+        let metadata = event.metadata();
+        #[cfg(feature = "sqlite")]
+        if metadata.target().split_once("::") == Some(("sqlx", "query"))
+            && self
+                .delete_sql_readers
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0
+        {
+            struct SqlVisitor<'a>(&'a Mutex<Vec<String>>);
+            impl tracing::field::Visit for SqlVisitor<'_> {
+                fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "db.statement" && value.trim_start().starts_with("DELETE ") {
+                        self.0.lock().unwrap().push(value.to_owned());
+                    }
+                }
             }
-            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                self.0.push_str(&format!(" {}={value}", field.name()));
-            }
+            event.record(&mut SqlVisitor(&self.delete_sql));
         }
-        let mut visitor = Visitor(String::new());
-        event.record(&mut visitor);
-        self.0.lock().unwrap().push(visitor.0);
+        if *metadata.level() <= tracing::Level::WARN {
+            let _ = TASK_WARNING_BUFFER.try_with(|buffer| {
+                struct Visitor(String);
+                impl tracing::field::Visit for Visitor {
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        self.0.push_str(&format!(" {}={value:?}", field.name()));
+                    }
+                    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                        self.0.push_str(&format!(" {}={value}", field.name()));
+                    }
+                }
+                let mut visitor = Visitor(String::new());
+                event.record(&mut visitor);
+                buffer.lock().unwrap().push(visitor.0);
+            });
+        }
     }
 
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[cfg(not(feature = "_mssql"))]
+fn global_retention_test_subscriber() -> &'static RetentionTestSubscriber {
+    static SUBSCRIBER: std::sync::OnceLock<RetentionTestSubscriber> = std::sync::OnceLock::new();
+    SUBSCRIBER.get_or_init(|| {
+        let subscriber = RetentionTestSubscriber::default();
+        tracing::subscriber::set_global_default(subscriber.clone())
+            .expect("retention test global tracing subscriber must install cleanly");
+        subscriber
+    })
+}
+
+/// Captures the SQLite driver's query-log `DELETE ` statements emitted while the guard is live
+/// via the shared global retention test subscriber.
+#[cfg(feature = "sqlite")]
+pub(super) struct DeleteSqlCaptureGuard {
+    subscriber: &'static RetentionTestSubscriber,
+    start: usize,
+}
+
+#[cfg(feature = "sqlite")]
+impl DeleteSqlCaptureGuard {
+    pub(super) fn start() -> Self {
+        let subscriber = global_retention_test_subscriber();
+        subscriber
+            .delete_sql_readers
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let start = subscriber.delete_sql.lock().unwrap().len();
+        Self { subscriber, start }
+    }
+
+    pub(super) fn statements(&self) -> Vec<String> {
+        self.subscriber.delete_sql.lock().unwrap()[self.start..].to_vec()
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl Drop for DeleteSqlCaptureGuard {
+    fn drop(&mut self) {
+        self.subscriber
+            .delete_sql_readers
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Runs `future` while collecting `WARN` and `ERROR` events emitted on the
+/// current async task through the process-global `RetentionTestSubscriber`.
+/// Because the global subscriber always returns `Interest::sometimes()` for
+/// warnings and records only while `TASK_WARNING_BUFFER` is set on the task,
+/// another thread reaching a callsite first cannot disable capture for this
+/// task and concurrent tests do not leak warnings into one another.
+#[cfg(not(feature = "_mssql"))]
+pub(super) async fn capture_warnings_during<F, T>(future: F) -> (T, Vec<String>)
+where
+    F: std::future::Future<Output = T>,
+{
+    let _ = global_retention_test_subscriber();
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let output = TASK_WARNING_BUFFER.scope(buffer.clone(), future).await;
+    let logs = buffer.lock().unwrap().clone();
+    (output, logs)
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn capture_warnings_during_captures_callsite_first_hit_on_another_thread() {
+    fn emit_first_elsewhere() {
+        tracing::warn!(probe = "g2_elsewhere", "g2 callsite first hit elsewhere");
+    }
+    fn emit_control() {
+        tracing::warn!(probe = "g2_control", "g2 callsite control");
+    }
+
+    let ((), logs) = capture_warnings_during(async {
+        std::thread::spawn(emit_first_elsewhere).join().unwrap();
+        emit_first_elsewhere();
+    })
+    .await;
+    assert_eq!(
+        logs.iter()
+            .filter(|line| line.contains("g2 callsite first hit elsewhere"))
+            .count(),
+        1,
+        "global subscriber must still capture warning after another thread hits the callsite first: {logs:?}"
+    );
+
+    let ((), control_logs) = capture_warnings_during(async {
+        emit_control();
+        std::thread::spawn(emit_control).join().unwrap();
+        emit_control();
+    })
+    .await;
+    assert_eq!(
+        control_logs
+            .iter()
+            .filter(|line| line.contains("g2 callsite control"))
+            .count(),
+        2,
+        "task-local buffer must isolate spawned threads from the capturing task: {control_logs:?}"
+    );
 }
 
 /// #1532: When a session's owner differs from its run's owner, reconciliation
@@ -1409,7 +1586,7 @@ async fn database_parity_owner_mismatch_refuses_automatically_logs_session_id_an
     assert_eq!(rec.skipped, 3, "{rec:?}");
     assert_eq!(rec.cancelled_expired, 1, "{rec:?}");
 
-    let capture = WarningCapture::default();
+    let mut captured_logs = Vec::new();
     let limits = AiSessionRetentionLimits::new(2, 200, 100, 1_000).unwrap();
     let retention = OrmAiSessionRetentionService::new(
         fixture.database.clone(),
@@ -1421,9 +1598,10 @@ async fn database_parity_owner_mismatch_refuses_automatically_logs_session_id_an
     for _ in 0..6 {
         let mut cursor = None;
         loop {
-            let guard = tracing::subscriber::set_default(capture.clone());
-            let report = retention.prune_session_content(cursor).await.unwrap();
-            drop(guard);
+            let (report, page_logs) =
+                capture_warnings_during(retention.prune_session_content(cursor)).await;
+            let report = report.unwrap();
+            captured_logs.extend(page_logs);
             total_failed += report.sessions_failed;
             cursor = report.next_session_cursor;
             if cursor.is_none() {
@@ -1449,7 +1627,7 @@ async fn database_parity_owner_mismatch_refuses_automatically_logs_session_id_an
         "healthy session behind mismatched sessions must still purge"
     );
 
-    let logs = capture.0.lock().unwrap().clone();
+    let logs = captured_logs;
     for (session_id, run_id) in &mismatched {
         let session = AiSessionRecord::find_by_id(&fixture.database, session_id)
             .await

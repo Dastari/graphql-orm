@@ -368,6 +368,8 @@ pub(crate) struct FieldMetadata {
     pub(crate) time_offset_datetime: bool,
     pub(crate) is_boolean_field: bool,
     pub(crate) is_json_field: bool,
+    /// `#[graphql_orm(enum_text)]`: a GraphQL enum stored as its value names.
+    pub(crate) enum_text: bool,
     pub(crate) spatial: Option<SpatialFieldMetadata>,
     pub(crate) search: Option<SearchFieldMetadata>,
     pub(crate) search_json: Vec<SearchJsonPathMetadata>,
@@ -583,6 +585,7 @@ impl Default for FieldMetadata {
             time_offset_datetime: false,
             is_boolean_field: false,
             is_json_field: false,
+            enum_text: false,
             spatial: None,
             search: None,
             search_json: Vec::new(),

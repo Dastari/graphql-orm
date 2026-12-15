@@ -6,7 +6,7 @@ use super::admission::{adoption_failure_code, apply_subscription_admission};
 use super::dynamic_tools::ReadOnlyDynamicToolExecution;
 use super::heartbeat::ProviderTurnFailure;
 use super::plan::AiReadOnlyAgentTurnMode;
-use crate::run_state::planner_failure_code;
+use crate::run_state::{is_operational_failure, planner_failure_code};
 use crate::{
     AiAgentLoopGuard, AiAgentLoopTurn, AiAgentRecoveryPhase, AiApplicationToolCallContext, AiError,
     AiProviderDynamicToolExecution, AiProviderSessionDeferralReason, AiReadOnlyAgentCoordinator,
@@ -51,6 +51,12 @@ impl AiReadOnlyAgentCoordinator {
                         provider_turns: 0,
                         total_tool_calls: 0,
                     });
+                }
+                Err(error) if is_operational_failure(&error) => {
+                    let guard = AiAgentLoopGuard::new(&lease, self.limits.loop_limits);
+                    return self
+                        .leave_to_next_attempt(&lease, &guard, "checkpoint_adoption_failed", error)
+                        .await;
                 }
                 Ok(None) | Err(_) => {
                     let guard = AiAgentLoopGuard::new(&lease, self.limits.loop_limits);
@@ -137,6 +143,16 @@ impl AiReadOnlyAgentCoordinator {
                 .await;
             lease = match consumed {
                 Ok(renewed) => renewed,
+                Err(error) if is_operational_failure(&error) => {
+                    return self
+                        .leave_to_next_attempt(
+                            &lease,
+                            &guard,
+                            "checkpoint_consumption_failed",
+                            error,
+                        )
+                        .await;
+                }
                 Err(_) => {
                     return self
                         .finish_recovery(
@@ -839,6 +855,16 @@ impl AiReadOnlyAgentCoordinator {
                         .await
                     {
                         Ok(renewed) => renewed,
+                        Err(error) if is_operational_failure(&error) => {
+                            return self
+                                .leave_to_next_attempt(
+                                    &lease,
+                                    &guard,
+                                    "application_tool_checkpoint_consumption_failed",
+                                    error,
+                                )
+                                .await;
+                        }
                         Err(_) => {
                             return self
                                 .finish_recovery(

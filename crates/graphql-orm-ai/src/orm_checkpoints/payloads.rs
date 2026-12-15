@@ -20,10 +20,12 @@ impl CompletedToolCheckpointClass {
         }
     }
 
-    pub(super) const fn durable_risk(self) -> &'static str {
+    /// Whether a stored call with `risk` can belong to a batch of this class.
+    /// The risks of an automatic mutation are the ones its executor runs.
+    pub(super) fn accepts_risk(self, risk: &str) -> bool {
         match self {
-            Self::ReadOnly => "read_only",
-            Self::AutomaticMutation => "non_idempotent_write",
+            Self::ReadOnly => risk == "read_only",
+            Self::AutomaticMutation => matches!(risk, "low_risk_write" | "non_idempotent_write"),
         }
     }
 

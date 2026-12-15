@@ -23,8 +23,10 @@ use hive_router::ntex::{
 
 /// Read and write high watermark of every accepted connection: one 16 KiB
 /// Ntex page. Ntex 4 raised the defaults to 32 KiB (read) and 64 KiB (write).
-/// The WebSocket bridge reports subscription loss from the write watermark, so
-/// raising it would also buffer more for a slow client before signalling.
+/// Keeping one page keeps how much a connection buffers before a writer that
+/// waits for the socket, such as the engine's WebSocket handler, pauses. The
+/// WebSocket gateway bounds unsent results with its own per-connection result
+/// budget, not with this watermark.
 const IO_BACKPRESSURE_BYTES: usize = 16 * 1024 - 24;
 
 /// The request line shares the parse buffer of the whole request head.

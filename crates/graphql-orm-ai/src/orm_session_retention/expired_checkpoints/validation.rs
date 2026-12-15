@@ -8,6 +8,7 @@ use uuid::Uuid;
 use super::super::native_checkpoints;
 use super::super::support::{
     BoundedRetentionRows, PROTECTED_RUN_CHECKPOINT_KINDS, bounded_retention_rows,
+    bounded_retention_rows_for_ids,
 };
 use super::super::validation::{stamped_by_end_of_attempt, validate_tool_call};
 use super::context::{ExpiredCheckpointLimits, ExpiredCheckpointTarget};
@@ -51,15 +52,18 @@ pub(super) async fn validate_expired_checkpoints(
         .eligible
         .iter()
         .map(|checkpoint| checkpoint.run_id)
-        .collect::<HashSet<_>>();
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
     let maximum_calls = usize::try_from(limits.tool_call_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let calls = bounded_retention_rows!(
+    let calls = bounded_retention_rows_for_ids!(
         maintenance,
         AiToolCallRecord,
-        AiToolCallRecordWhereInput {
+        &eligible_run_ids,
+        |chunk| AiToolCallRecordWhereInput {
             run_id: Some(UuidFilter {
-                in_list: Some(eligible_run_ids.iter().copied().collect()),
+                in_list: Some(chunk),
                 ..Default::default()
             }),
             ..Default::default()
@@ -110,7 +114,6 @@ pub(super) async fn validate_expired_checkpoints(
             .collect::<HashMap<_, _>>(),
         filtering_excluded,
     };
-    let eligible_run_ids = eligible_run_ids.into_iter().collect::<Vec<_>>();
     for call in graph.calls {
         validate_tool_call(call, &eligible_run_ids)?;
     }
@@ -208,9 +211,9 @@ async fn validate_standard_checkpoint(
 
 /// Whether the call carries the provider response and the generation of the turn
 /// that requested it. An approved call that another worker resumed moves on to
-/// the next generation. The adopted outcome of a subscription is no provider
-/// response, so its checkpoint names none. It exists only for an attempt that
-/// ended in that wait.
+/// a later generation: the next one, unless earlier claims were given back. The
+/// adopted outcome of a subscription is no provider response, so its checkpoint
+/// names none. It exists only for an attempt that ended in that wait.
 fn call_belongs_to_turn(
     call: &AiToolCallRecord,
     checkpoint: &AiRunCheckpointRetentionProjection,
@@ -225,7 +228,7 @@ fn call_belongs_to_turn(
         && (call.lease_generation == checkpoint.lease_generation
             || (call.approval_id.is_some()
                 && outcome.final_state == AiRunState::WaitingApproval.as_str()
-                && checkpoint.lease_generation.checked_add(1) == Some(call.lease_generation)
+                && checkpoint.lease_generation < call.lease_generation
                 && call.lease_generation <= run.lease_generation))
 }
 

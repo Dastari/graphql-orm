@@ -17,6 +17,7 @@ mod default_sort_ui;
 mod dependent_delete_ui;
 mod derived_scalar_ui;
 mod empty_order_ui;
+mod enum_text_ui;
 mod federation_entity_keys_ui;
 mod final386_ui;
 mod generated_mutation_exposure_postgres_ui;

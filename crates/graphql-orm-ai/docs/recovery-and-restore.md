@@ -3,7 +3,7 @@ title: "Recovery, Retention, Backup, and Restore"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -27,7 +27,8 @@ uncertain budget, or reopen a restored runtime.
 | Pre-provider expired lease | Requeue under a new attempt/generation |
 | Exact final-output checkpoint | Finalize the already durable output |
 | Exact complete read-only batch | Requeue only for current-authority adoption |
-| Exact complete single supervised retained-result batch | Requeue only for current-authority adoption |
+| Exact complete single supervised or automatic retained-result batch | Requeue only for current-authority adoption |
+| Claimed approval that was not used | Wait for a claim again, within the retry limit; never used twice |
 | Accepted OpenAI background response | Bounded exact terminal reconciliation |
 | Ambiguous provider/resolver/mutation transport | `RecoveryRequired`; never replay |
 | Uncertain budget without authoritative usage | Full reservation remains held |
@@ -65,9 +66,10 @@ contradict each other are a defect everywhere.
 
 | Worker | Row is certainly gone | Row may be hidden |
 |---|---|---|
-| Expired-lease recovery | Run closes as `recovery_required` | Run is skipped |
+| Expired-lease recovery | Run closes as `recovery_required` | Run is skipped, and closes after [its last retry](#temporary-failures-and-refusals) |
 | Subscription-wait claim | Waiter, run, call and step close as `recovery_required` | Waiter stays open, moves behind the others and is audited once as `ai.subscription_wait.claim_candidate_failed` |
-| Processing a claimed subscription wait | Wait closes | `PersistenceFailed`; the claim lapses and the wait stays open |
+| Processing a claimed subscription wait | Wait closes | `PersistenceFailed`; the claim lapses and the wait stays open until it is [overdue](#temporary-failures-and-refusals) |
+| Adopting or consuming a checkpoint before the provider call | Run closes as `recovery_required` | `PersistenceFailed`; the lease lapses and [another attempt](#temporary-failures-and-refusals) tries |
 | Approved-run claim | Approval expires as `approval_handoff_invalid` | Approval stays approved until it expires; the claim goes on with the ones behind it |
 | Approval-wait reconciliation | Run closes as `recovery_required` | Wait is skipped |
 | Provider-session cleanup | Parked session is deleted at the provider | Parked session is kept until its wait or binding expires; cleanup goes on with the ones behind it |
@@ -75,12 +77,14 @@ contradict each other are a defect everywhere.
 | Restore closure (`reconcile_restore`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.runtime_recovery.restore_tool_step_missing`) | Same for a missing step on an open tool call; other damaged runs still fail `reconcile_restore` as a whole (missing step or call on a prepared native approval, unreadable `principal_reference` on an active/archived session, session/run owner or tenant disagreement, or a missing session row) |
 | Active worker completion (`finish`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.finish.tool_step_missing`) | Same: the active lease holder closes the run and call and audits the skipped step |
 | Retry of an active worker (`schedule_retry`) | Open tool call closes as `recovery_required`; missing step is skipped and audited (`ai.run.retry.tool_step_missing`) | Same: the active lease holder gives up its lease, closes the call and audits the skipped step |
-| Session retention (`prune_session_content`) | Skips proven-absent steps, approvals, or checkpoints of closed runs; closes leftover open calls, steps, prepared native approval candidates, and orphaned unconsumed approvals of closed runs so deleting-session and raw-payload retention can finish | Blocks the tool-payload phase, in active and deleted sessions, without mutating open rows or failing (`sessions_failed` stays 0 during the tool phase; with a row policy or active row security, a session whose linked row is really gone stays blocked in that phase, and under an ORM row policy later checkpoint reads can still fail on subsequent passes) |
+| Session retention (`prune_session_content`) | Skips proven-absent steps, approvals, or checkpoints of closed runs; closes leftover open calls, steps, prepared native approval candidates, and orphaned unconsumed approvals of closed runs; for active, archived, or pre-cutoff deleting sessions, deletes leftover context checkpoints whose `through_sequence` covers an already-purged message; for sessions still in `deleting`, repairs proposals already marked purged that still have unpurged items and orphaned subscription wait adoptions whose waiter was already removed; purges append-only checkpoints and finalizes deleting sessions | Never purges messages on active, archived, or pre-cutoff deleting sessions, and never purges proposals, cleans/deletes attachments, deletes subscription waiters, clears checkpoint pointers, deletes append-only checkpoints, or finalizes a deleting session while an ORM row policy is registered or database row-level security is active or unknown—even if the policy hides nothing. Affected deleting phases report `proposal_payload_purges_blocked`, `attachment_cleanups_blocked`, `tool_payload_purges_blocked`, or (when reached) `run_checkpoint_purges_blocked`; active, archived, and pre-cutoff deleting sessions report `messages_blocked` only for expired or unfinalized messages and `raw_checkpoint_purges_blocked` only when they actually have expired checkpoint candidates to purge. Hidden rows in other tables on deleting sessions (such as `AiMessageBlockRecord` or `AiRunRecord`) can still fail the session (`sessions_failed`), a hidden `AiRetentionPolicyRecord` reports `sessions_not_ready`, and a hidden `AiSessionRecord` under an ORM row policy fails the pass with `Forbidden`; every pass where filtering cannot be excluded emits a pass-level `WARN` naming `orm_row_policy` or `database_row_security`. In the tool-payload phase, hidden steps, approvals, or candidates block without mutating rows or failing; in active sessions, a missing candidate on a `native_approval_candidate_missing` or `native_approval_abandoned` call skips only that call (still reporting `raw_payload_purges_blocked`) so other expired tool payloads still purge. Automatic repair covers sessions still in `deleting` plus leftover context checkpoints over already-purged messages on active, archived, or pre-cutoff deleting sessions; see [bounded session retention](session-retention.md#auditing-leftovers-of-sessions-already-finalized-to-deleted) for the 18 read-only SQL queries that audit leftovers on already-`deleted` sessions and orphaned `graphql_orm_ai_attachment_artifacts` rows left by earlier versions. |
 
 `claim_next` and `claim_next_approved` return `PersistenceFailed` only when they
 claimed nothing and a candidate failed this way. Work continues with the next
-pass after the row is readable again. Give the AI worker role access to all AI
-tables, and do not put a row policy that hides AI rows on its handle.
+pass after the row is readable again. Give the AI worker role—and in particular
+`OrmAiSessionRetentionService`—a dedicated database handle with **no ORM row
+policy** registered and a database role with access to all AI tables and
+PostgreSQL row-level security **inactive** on every AI table.
 
 Candidates that cannot be read stay open, so each worker also looks behind them.
 A subscription waiter moves to the back of its queue. The approved-run claim
@@ -96,7 +100,8 @@ front again.
 
 Where a worker cannot prove that a row is gone (always on SQL Server, elsewhere
 with a row policy or active row security), the wait stays open and the worker
-keeps reporting it. Reconciliation skips it before it looks at the expiry, so an
+keeps reporting it. A subscription wait ends one hour after its own timeout, see
+[below](#temporary-failures-and-refusals). An approval wait has no such end. Reconciliation skips it before it looks at the expiry, so an
 expired approval does not close the run either. What is left depends on the row:
 
 | Missing row | Way out |
@@ -106,7 +111,67 @@ expired approval does not close the run either. What is left depends on the row:
 
 On SQLite and PostgreSQL, one pass by a worker that reads every row, without a
 row policy or active row security, closes such a wait as `recovery_required`. On
-SQL Server it stays open until the owner cancels the run.
+SQL Server it stays open until the owner cancels the run, or a subscription wait
+is overdue.
+
+### Temporary failures and refusals
+
+Work that waits for another attempt closes at once when something refuses it, and
+stays open when nothing could be decided (#1527). `PersistenceFailed` and
+`RuntimeNotReady` mean the second:
+
+- a database read or write failed;
+- a linked row was not found and may be hidden;
+- the principal resolver returned `AuthServiceUnavailable`, `Store`,
+  `AuthThrottled` or `AuthLocked`;
+- the event source of a subscription wait is unavailable;
+- the runtime gate or the content-protection policy is not ready.
+
+Everything else is a refusal: a policy denial, a principal that does not resolve
+for any other reason, a stale capability, a protection policy for another scope,
+or stored content that is malformed, fails its protection check or contradicts
+itself. A protection key that is not available now (`KeyUnavailable`) is a
+temporary failure, like a protection mode that this worker does not support. An
+error that the runtime does not know counts as a refusal, so it never keeps work
+open by mistake. Neither kind permits anything. Each attempt
+resolves the principal and checks the policies and rules again before it reaches
+the provider, and a completed change is adopted from its stored result, never
+run again.
+
+| Work | Between two tries | Limit | Code at the limit |
+|---|---|---|---|
+| Run with a checkpoint to adopt (coordinators) | The lease lapses; `recover_expired_leases` queues the run | `maximum_run_retries` of the run service, shared with other retries of the run | `checkpoint_adoption_retry_exhausted` |
+| The same run, while `recover_expired_leases` cannot read a linked row | The run stays as it is. A recovery pass counts as a retry at most once in 15 minutes | The same limit | The same code |
+| Approved run that a worker claimed and did not continue | The lease lapses; `recover_expired_leases` returns the run to `waiting_approval` and the approval to `approved` | `maximum_run_retries`, shared with other retries of the run | `approval_claim_retry_exhausted`; the run ends as `failed`, because the approved action never started |
+| Subscription wait | The claim lapses (`claim_ttl`) | One hour after the wait's own timeout. The first failure after that closes the wait, its run, call and step | `subscription_wait_overdue`, audited as `ai.subscription_wait.overdue_closed` |
+
+The worker does no other work for the run or wait in between, and other runs and
+waits go on. The codes, errors and log lines do not say which failure it was: a
+hidden row looks like any other. A step that could not be read is named in an
+extra `ai.subscription_wait.overdue_step_missing` or
+`ai.run.recovery_step_missing` audit event.
+
+Lease recovery needs the checkpoint, the budget reservation, the tool calls with
+their steps, and the approval or the wait, to decide how a run goes on. While one
+of them is hidden, it counts the pass in `retry_count` of the run row and logs
+that it could not read a linked row, with the run ID. Nothing runs in that time.
+After the last retry the run closes, and `retryAiRun` refuses it, because what it
+did is unknown.
+
+Between the claim of an approval and its use, a refusal counts like a temporary
+failure: the resume service reports both as an error and closes nothing. The next
+claim checks the principal, the policies and the rules again. The owner can
+cancel the run at any time, and revoke the approval while no worker holds it. The use of the approval and the start of the
+action are one transaction, so a lapsed lease shows reliably which side of it the
+worker had reached. After it, only a stored result continues the run.
+
+Three limits remain. A subscription wait whose run or session is the hidden row
+cannot close, because neither could be told; it stays open and moves behind the
+others. A run whose session is hidden does not close for the same reason, however
+many retries it used: each counted pass logs a warning, and the run ends normally
+once the session can be read. And a run whose checkpoint was consumed already
+closes as before when a later step before the provider call fails: there is
+nothing left to adopt.
 
 ### Retry of a failed run
 
@@ -136,14 +201,6 @@ changed and send a new message.
 A host that runs tools directly through `AiRuntime::execute_tool` or the other
 `AiRuntime` execution methods, instead of through the tool-call services, writes
 no tool call. Neither the run nor the retry knows about such an effect.
-
-### Known gaps
-
-These keep work open, or a deleted session from being purged, for other reasons:
-
-- [#1527](https://github.com/Dastari/graphql-orm/issues/1527): an identity outage
-  or a failed adoption closes a subscription wait or a run, and a claimed
-  subscription wait with a permanently hidden row never reaches its timeout.
 
 ## Sessions whose owner differs from a run
 

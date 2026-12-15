@@ -3,12 +3,57 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.419.0 (**Action needed if** the retention worker's database handle has an
+ORM row policy or active PostgreSQL row-level security and
+`message_retention_seconds` is enabled; `AI_SCHEMA_MODULE_VERSION` remains
+`"0.94.0"`) makes age-based message retention on active, archived, and
+pre-cutoff deleting sessions wait (`messages_blocked`, pass-level `WARN` naming
+`orm_row_policy` or `database_row_security`) while row filtering cannot be
+excluded so covering context-checkpoint summaries and provider-session bindings
+are never left behind, and automatically invalidates leftover context
+checkpoints covering already-purged messages on a later unfiltered pass (#1593).
+See the
+[migration guide](MIGRATION.md#04180-to-04190-active-session-message-retention-under-row-filtering-1593).
+
+AI 0.418.0 (**Action needed** if you match on closing codes, implement a
+checkpoint control yourself, or run workers of several versions;
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`) continues a run after an automatic
+mutation (#1591), and offers a claimed approval to another worker when the first
+one stopped before it used it (#1592). Neither change nor approval is used twice.
+See the
+[migration guide](MIGRATION.md#04170-to-04180-automatic-changes-and-claimed-approvals-are-continued-1591-1592).
+
+AI 0.417.0 (**Action needed** if your worker closes a run itself after an error,
+or you match on closing codes; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`) keeps runs and
+subscription waits open when the database or the identity service cannot answer,
+or a linked row cannot be read, instead of closing them like a refusal. The next
+attempts are limited, and a wait that cannot end by itself closes one hour after
+its timeout (#1527). See the
+[migration guide](MIGRATION.md#04160-to-04170-temporary-failures-do-not-close-waiting-work-1527).
+
+AI 0.416.0 (**Action needed if** the retention worker's database handle has an
+ORM row policy, or its PostgreSQL role is subject to row-level security on an
+AI table; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`, requires `graphql-orm`
+`0.333.6`) keeps deleting sessions from purging proposals, cleaning/deleting
+attachments, deleting subscription waiters, clearing checkpoint pointers,
+purging append-only checkpoints, or finalizing while row filtering cannot be
+excluded, emits a pass-level `WARN` naming `orm_row_policy` or
+`database_row_security` on every filtered pass (including failed or `Forbidden`
+passes), counts active sessions in `raw_checkpoint_purges_blocked` only when
+expired checkpoint candidates exist, repairs damaged proposals and orphaned
+subscription wait adoptions automatically on an unfiltered handle only for
+sessions still in `deleting`, and replaces
+growing `not_in` retention loops with constant-size primary-key paging so every
+configured limit up to its documented maximum works cleanly on SQLite and
+PostgreSQL (#1568, #1577). See the
+[migration guide](MIGRATION.md#04150-to-04160-session-retention-under-row-filtering-and-constant-size-paging-1568-1577).
 
 AI 0.415.0 (**Action needed**; schema module `0.93.0` to `0.94.0`, one nullable
 column) refuses the owner's retry of a failed run when one of its tool calls may
