@@ -63,6 +63,17 @@ resume such a claim, as before, and its `recover_expired_leases` quarantines a
 run with such a saved batch instead of continuing it. Nothing runs twice. Upgrade
 all workers together.
 
+**Waits parked before the upgrade.** Parking writes the same rows as before:
+the parked checkpoint, its source turn and the parking attempt's outcome all
+carry the turn's provider response, which every parked turn has (a retained turn
+with tool calls cannot complete without one, and a provider session is parked
+only for such a turn). A wait that `0.419.0` or earlier parked and that is still
+open at the upgrade is therefore resumed by a `0.420.0` worker once approved.
+Each claim that an earlier worker refused used one of the run's
+`maximum_run_retries`; a run that already used them all closed as `failed` with
+`approval_claim_retry_exhausted` and stays closed, and its owner can send the
+message again.
+
 ## 0.418.0 to 0.419.0: active-session message retention under row filtering (#1593)
 
 **Action needed if** the retention worker's database handle has an ORM row
