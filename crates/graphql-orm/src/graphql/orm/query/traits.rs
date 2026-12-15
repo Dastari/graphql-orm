@@ -124,6 +124,13 @@ pub trait DatabaseSchema {
     fn __gom_has_sort_keys() -> bool {
         false
     }
+    /// Whether the entity declares one or more `enum_text` columns (#1588).
+    /// Derive output overrides it; metadata built through a typed constructor
+    /// then records the table so static-to-runtime IR conversion fails closed.
+    #[doc(hidden)]
+    fn __gom_has_enum_text() -> bool {
+        false
+    }
 }
 
 /// Relation metadata of an entity.

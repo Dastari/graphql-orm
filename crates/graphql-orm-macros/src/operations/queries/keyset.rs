@@ -8,7 +8,9 @@ use crate::entity::{
     option_inner_type, parse_field_metadata,
 };
 use crate::naming::graphql_field_name;
-use crate::operations::{PrimaryKeyField, keyset_order_fingerprint, runtime_keyset_value};
+use crate::operations::{
+    PrimaryKeyField, enum_text_keyset_value, keyset_order_fingerprint, runtime_keyset_value,
+};
 
 fn is_temporal_keyset_field(meta: &FieldMetadata, ty: &syn::Type) -> bool {
     let ty = option_inner_type(ty).unwrap_or(ty);
@@ -314,6 +316,8 @@ pub(in crate::operations) fn keyset(
                         ::graphql_orm::graphql::orm::__compute_sort_key::<#normalizer>(value.as_str())
                     )
                 }
+            } else if meta.enum_text {
+                enum_text_keyset_value()
             } else if is_string_type(inner) {
                 quote! { ::graphql_orm::graphql::pagination::KeysetValue::String(value.clone()) }
             } else if is_byte_vec_type(inner) {
