@@ -406,7 +406,7 @@ LANE_COMMANDS = {
         "cargo test -p graphql-orm --locked --no-default-features --features postgres --test zero_public_write_inputs_backends --test root_object_contracts",
         "cargo test -p graphql-orm --locked --no-default-features --features postgres --test mutation_hook_public_errors"
         " --test write_scope_contracts --test ordered_sort --test internal_relation_keys --test principal_bound_upserts"
-        " --test server_only_relation_keys -- --include-ignored --test-threads=1",
+        " --test server_only_relation_keys --test enum_text_fields -- --include-ignored --test-threads=1",
         "scripts/run-owned-database-lanes.sh postgres-client-tls",
         "cargo test -p graphql-orm --locked --no-default-features --features mssql --lib"
         " --test complete_group_pages_unsupported",

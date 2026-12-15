@@ -704,9 +704,11 @@ impl tracing::Subscriber for OrmLog {
     ) -> tracing::subscriber::Interest {
         tracing::subscriber::Interest::sometimes()
     }
-    // The SQL Server driver traces each network packet and row of any query.
+    // The SQL Server driver traces each network packet and row of any query at
+    // TRACE level, below what a host logs by default. Its other levels stay
+    // captured, so they are checked for the stored text too.
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        !metadata.target().starts_with("tiberius")
+        !(metadata.target().starts_with("tiberius") && *metadata.level() == tracing::Level::TRACE)
     }
     fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         attributes.record(&mut LogFields(&self.0));
