@@ -1495,6 +1495,87 @@ async fn native_search_counts_visible_hits(database: &Database) {
     assert_eq!(seqs(hits), vec![0, 3, 6, 9]);
 }
 
+async fn transaction_query_after_primary_key_pages_visible_rows_and_validates_cursor(
+    database: &Database,
+) {
+    let (filtered, _) = with_policy(database, Decision::Residual);
+    let collected = filtered
+        .transaction(TransactionMode::StateMachine, |tx| {
+            Box::pin(async move {
+                let mut rows = Vec::new();
+                let mut last_id: Option<String> = None;
+                loop {
+                    let query = tx.query::<PageRow>();
+                    let query = if let Some(after) = last_id.as_ref() {
+                        query
+                            .after_primary_key(&[SqlValue::String(after.clone())])
+                            .map_err(OrmPublicError::from)?
+                    } else {
+                        query
+                    };
+                    let page = query
+                        .with_max_limit(2)
+                        .limit(2)
+                        .fetch_all()
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    if let Some(last) = page.last() {
+                        last_id = Some(last.id.clone());
+                    }
+                    let done = page.len() < 2;
+                    rows.extend(page);
+                    if done {
+                        break;
+                    }
+                }
+                Ok::<_, OrmPublicError>(rows)
+            })
+        })
+        .await
+        .expect("primary-key paging under residual row policy should succeed");
+    assert_eq!(ranks(&collected), vec![0, 3, 6, 9, 12, 15, 18, 21, 24, 27]);
+
+    // Invalid cursor shapes (empty, wrong arity, null) and combining with
+    // explicit ordering must all fail closed with InvalidInput.
+    let invalid = database
+        .transaction(TransactionMode::StateMachine, |tx| {
+            Box::pin(async move {
+                assert!(tx.query::<PageRow>().after_primary_key(&[]).is_err());
+                assert!(
+                    tx.query::<PageRow>()
+                        .after_primary_key(&[
+                            SqlValue::String("a".to_owned()),
+                            SqlValue::String("b".to_owned()),
+                        ])
+                        .is_err()
+                );
+                assert!(
+                    tx.query::<PageRow>()
+                        .after_primary_key(&[SqlValue::StringNull])
+                        .is_err()
+                );
+                assert!(
+                    tx.query::<PageRow>()
+                        .after_primary_key(&[SqlValue::Null])
+                        .is_err()
+                );
+                tx.query::<PageRow>()
+                    .default_order()
+                    .after_primary_key(&[SqlValue::String("row-00".to_owned())])
+                    .map_err(OrmPublicError::from)?
+                    .limit(2)
+                    .fetch_all()
+                    .await
+                    .map_err(OrmPublicError::from)
+            })
+        })
+        .await;
+    assert!(
+        matches!(invalid, Err(ref error) if error.public_error().code == OrmErrorCode::InvalidInput),
+        "combining after_primary_key with explicit ordering must fail with InvalidInput, got {invalid:?}"
+    );
+}
+
 #[cfg(any(feature = "postgres", feature = "_mssql"))]
 async fn run_all(database: &Database) {
     residual_limit_counts_visible_rows(database).await;
@@ -1502,6 +1583,7 @@ async fn run_all(database: &Database) {
     residual_single_row_reads_use_visible_rows(database).await;
     residual_scan_budget_refuses_short_pages(database).await;
     transaction_query_counts_visible_rows(database).await;
+    transaction_query_after_primary_key_pages_visible_rows_and_validates_cursor(database).await;
     sql_authoritative_reads_keep_one_query(database).await;
     refusing_callback_still_fills_the_page(database).await;
     in_memory_filters_keep_candidate_reads_bounded(database).await;
@@ -1580,6 +1662,7 @@ mod sqlite_cases {
     case!(residual_single_row_reads_use_visible_rows);
     case!(residual_scan_budget_refuses_short_pages);
     case!(transaction_query_counts_visible_rows);
+    case!(transaction_query_after_primary_key_pages_visible_rows_and_validates_cursor);
     case!(sql_authoritative_reads_keep_one_query);
     case!(refusing_callback_still_fills_the_page);
     case!(in_memory_filters_keep_candidate_reads_bounded);

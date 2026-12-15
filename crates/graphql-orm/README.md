@@ -3,12 +3,18 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.333.6 adds `MutationQuery::after_primary_key` for constant-size
+primary-key paging inside a `MutationContext` transaction with keyset-aligned
+value binding and collation handling across SQLite, PostgreSQL, and SQL Server,
+preserving entity, row, and field read policies (#1577; **No action**).
+[Migration](../../MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577).
 
 Version 0.333.5 adds the field option `#[graphql_orm(enum_text)]`, which stores
 an async-graphql enum as its GraphQL value names in a text column and shows the

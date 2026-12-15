@@ -398,6 +398,13 @@ pub(in crate::graphql::orm) fn mssql_collation_lookup<T: super::traits::Database
     let wanted = (0..terms.len())
         .filter(|index| declared(&terms[*index]))
         .collect::<Vec<_>>();
+    Some(mssql_describe_columns::<T>(terms, wanted))
+}
+
+fn mssql_describe_columns<T: super::traits::DatabaseEntity>(
+    terms: &[ResolvedKeysetTerm],
+    wanted: Vec<usize>,
+) -> (String, Vec<SqlValue>, Vec<usize>) {
     let columns = wanted
         .iter()
         .map(|index| terms[*index].expr.as_str())
@@ -408,7 +415,7 @@ pub(in crate::graphql::orm) fn mssql_collation_lookup<T: super::traits::Database
         DatabaseBackend::Mssql.render_identifier_path(T::TABLE_NAME)
     );
     // 167 is VARCHAR and 175 is CHAR. A failure gives rows with an error number.
-    Some((
+    (
         "SELECT CAST(COALESCE(column_ordinal, 0) AS BIGINT) AS ordinal, \
          CAST(collation_name AS NVARCHAR(128)) AS collation \
          FROM sys.dm_exec_describe_first_result_set(@P1, NULL, 0) \
@@ -416,7 +423,141 @@ pub(in crate::graphql::orm) fn mssql_collation_lookup<T: super::traits::Database
             .to_string(),
         vec![SqlValue::String(described)],
         wanted,
-    ))
+    )
+}
+
+/// Validated primary-key cursor bound for `MutationQuery::after_primary_key`,
+/// reusing keyset value binding, PostgreSQL `PgKeysetString`, and SQL Server
+/// `VARCHAR`/`CHAR` collation lookup so comparison and `ORDER BY` agree.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(in crate::graphql::orm) struct PrimaryKeyCursor {
+    pub(in crate::graphql::orm) terms: Vec<ResolvedKeysetTerm>,
+    binds: Vec<Option<SqlValue>>,
+    mssql_lookup_indices: Vec<usize>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+impl PrimaryKeyCursor {
+    pub(in crate::graphql::orm) fn build<T, B>(values: &[SqlValue]) -> Result<Self, OrmPublicError>
+    where
+        B: OrmBackend,
+        T: super::traits::Entity,
+    {
+        let invalid = |message: &'static str| {
+            OrmPublicError::with_message(OrmErrorCode::InvalidInput, message)
+        };
+        if values.len() != T::PRIMARY_KEYS.len() || T::PRIMARY_KEYS.is_empty() {
+            return Err(invalid(
+                "primary-key paging requires a non-null value for every primary-key column in key order",
+            ));
+        }
+        let dialect = B::DIALECT;
+        let mut terms = Vec::with_capacity(T::PRIMARY_KEYS.len());
+        let mut binds = Vec::with_capacity(T::PRIMARY_KEYS.len());
+        let mut mssql_lookup_indices = Vec::new();
+        for (index, (pk_col, raw_value)) in T::PRIMARY_KEYS.iter().zip(values).enumerate() {
+            let field = column_def::<T>(dialect, pk_col).ok_or_else(|| {
+                invalid("primary-key paging requires column metadata for every primary-key column")
+            })?;
+            let (bound, mssql_text, needs_mssql_lookup) = match (field.logical_type, raw_value) {
+                (BackupValueKind::Integer, SqlValue::Int(value)) if field.decimal.is_none() => {
+                    let bound = if dialect == DatabaseBackend::Mssql {
+                        SqlValue::Int(*value).with_mssql_type(
+                            super::traits::mssql_parameter_type::<T>(pk_col).unwrap_or(""),
+                        )
+                    } else {
+                        SqlValue::Int(*value)
+                    };
+                    (bound, MssqlCursorText::Unicode, false)
+                }
+                (BackupValueKind::Integer, SqlValue::MssqlTyped(typed))
+                    if field.decimal.is_none() && matches!(typed.value(), SqlValue::Int(_)) =>
+                {
+                    let bound = if dialect == DatabaseBackend::Mssql {
+                        typed.value().clone().with_mssql_type(
+                            super::traits::mssql_parameter_type::<T>(pk_col).unwrap_or(""),
+                        )
+                    } else {
+                        typed.value().clone()
+                    };
+                    (bound, MssqlCursorText::Unicode, false)
+                }
+                (BackupValueKind::Uuid, SqlValue::Uuid(value)) => {
+                    (SqlValue::Uuid(*value), MssqlCursorText::Unicode, false)
+                }
+                (
+                    BackupValueKind::String,
+                    SqlValue::String(text) | SqlValue::PgKeysetString(text),
+                ) if !field.is_date_time && field.decimal.is_none() => match dialect {
+                    DatabaseBackend::Postgres => (
+                        SqlValue::PgKeysetString(text.clone()),
+                        MssqlCursorText::Unicode,
+                        false,
+                    ),
+                    DatabaseBackend::Mssql => {
+                        let declared = MssqlCursorText::declared::<T>(pk_col);
+                        let needs_lookup =
+                            declared != MssqlCursorText::NonUnicode || !text.is_ascii();
+                        (SqlValue::String(text.clone()), declared, needs_lookup)
+                    }
+                    _ => (
+                        SqlValue::String(text.clone()),
+                        MssqlCursorText::Unicode,
+                        false,
+                    ),
+                },
+                _ => {
+                    return Err(invalid(
+                        "primary-key paging supports only non-null integer, UUID, and non-temporal text primary-key columns with matching value types",
+                    ));
+                }
+            };
+            if needs_mssql_lookup {
+                mssql_lookup_indices.push(index);
+            }
+            terms.push(ResolvedKeysetTerm {
+                expr: dialect.render_identifier_path(pk_col).into_owned(),
+                binds: Vec::new(),
+                nulls_kind: KeysetTermNulls::DeclaredNotNull,
+                direction: KeysetDirection::Asc,
+                nulls: KeysetNulls::Last,
+                is_derived: false,
+                mssql_text,
+            });
+            binds.push(Some(bound));
+        }
+        Ok(Self {
+            terms,
+            binds,
+            mssql_lookup_indices,
+        })
+    }
+
+    pub(in crate::graphql::orm) fn mssql_collation_lookup<T: super::traits::DatabaseEntity>(
+        &self,
+    ) -> Option<(String, Vec<SqlValue>, Vec<usize>)> {
+        if self.mssql_lookup_indices.is_empty() {
+            return None;
+        }
+        Some(mssql_describe_columns::<T>(
+            &self.terms,
+            self.mssql_lookup_indices.clone(),
+        ))
+    }
+
+    pub(in crate::graphql::orm) fn render<B: OrmBackend>(
+        &self,
+        start_index: usize,
+    ) -> Result<(String, Vec<SqlValue>), OrmPublicError> {
+        render_keyset_bound_terms(
+            B::DIALECT,
+            &self.terms,
+            &self.binds,
+            start_index,
+            false,
+            false,
+        )
+    }
 }
 
 /// Record the result of [`mssql_collation_lookup`]. A column without a row in it is

@@ -138,7 +138,7 @@ pub(super) async fn purge_session_messages(
             outcome.messages_blocked += 1;
             continue;
         }
-        let blocks = bounded_retention_rows!(
+        let mut blocks = bounded_retention_rows!(
             tx,
             AiMessageBlockRecord,
             AiMessageBlockRecordWhereInput {
@@ -151,6 +151,9 @@ pub(super) async fn purge_session_messages(
             expected_blocks,
             limits.retention_query_page_size
         );
+        blocks
+            .rows
+            .sort_by_key(|block| (block.block_index, block.id));
         if blocks.overflowed
             || blocks.rows.len() != expected_blocks
             || blocks.rows.iter().enumerate().any(|(index, block)| {

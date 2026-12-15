@@ -1168,42 +1168,7 @@ async fn purge_session_uses_single_statement_set_deletes_per_batch() {
     use graphql_orm::graphql::orm::{
         ChangeAction, MutationContext, MutationEvent, MutationHook, MutationPhase,
     };
-    use std::sync::{Mutex, OnceLock};
-
-    #[derive(Clone, Default)]
-    struct GlobalDeleteSqlRecorder(Arc<Mutex<Vec<String>>>);
-
-    impl tracing::Subscriber for GlobalDeleteSqlRecorder {
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            metadata.target().split_once("::") == Some(("sqlx", "query"))
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            struct Visitor<'a>(&'a Mutex<Vec<String>>);
-            impl tracing::field::Visit for Visitor<'_> {
-                fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
-                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                    if field.name() == "db.statement" && value.trim_start().starts_with("DELETE ") {
-                        self.0.lock().unwrap().push(value.to_owned());
-                    }
-                }
-            }
-            event.record(&mut Visitor(&self.0));
-        }
-    }
-
-    static GLOBAL_DELETE_RECORDER: OnceLock<GlobalDeleteSqlRecorder> = OnceLock::new();
-    let sql_recorder = GLOBAL_DELETE_RECORDER.get_or_init(|| {
-        let recorder = GlobalDeleteSqlRecorder::default();
-        let _ = tracing::subscriber::set_global_default(recorder.clone());
-        recorder
-    });
+    use std::sync::Mutex;
 
     type RecordedDeleteHook = (MutationPhase, &'static str, String);
 
@@ -1442,7 +1407,7 @@ async fn purge_session_uses_single_statement_set_deletes_per_batch() {
         AiSessionRetentionLimits::default(),
     );
 
-    let sql_start = sql_recorder.0.lock().unwrap().len();
+    let sql_capture = super::tests_deleted_purge_parity::DeleteSqlCaptureGuard::start();
     let mut finalized = 0_u32;
     let mut attachments_deleted = 0_u32;
     let mut artifacts_deleted = 0_u32;
@@ -1462,7 +1427,7 @@ async fn purge_session_uses_single_statement_set_deletes_per_batch() {
     assert_eq!(attachments_deleted, 3);
     assert_eq!(artifacts_deleted, 6);
 
-    let statements = sql_recorder.0.lock().unwrap()[sql_start..].to_vec();
+    let statements = sql_capture.statements();
     let has_set_delete = |table: &str, count: usize| {
         let placeholders = vec!["?"; count].join(", ");
         let expected_in = format!("IN ({placeholders})");
