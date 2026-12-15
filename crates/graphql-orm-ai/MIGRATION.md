@@ -40,7 +40,7 @@ dedicated unfiltered handle and upgrade retention workers together.
   once retention runs on an unfiltered handle, active, archived, and pre-cutoff
   deleting sessions automatically find the earliest already-purged message
   (`content_purged_at IS NOT NULL`) and inspect context checkpoints in
-  descending `through_sequence` order (`through_sequence DESC, id DESC`),
+  descending `through_sequence` order (`through_sequence DESC`, unique per session),
   stopping after one bounded read when every checkpoint sits strictly below
   `earliest_purged.sequence`. When covering checkpoints exist, each pass
   physically deletes up to `maximum_context_checkpoints_per_session` rows with
@@ -54,7 +54,8 @@ dedicated unfiltered handle and upgrade retention workers together.
   retired retrospectively because a newly bound or rebound thread created after
   an earlier purge also advances `through_message_sequence` past that message.
   Because every turn renews `idle_expires_at`, an in-use session keeps reusing
-  that leftover provider thread until `absolute_expires_at`, unless
+  that leftover provider thread until `absolute_expires_at` (or
+  `provider_expires_at`, when set, if earlier), unless
   `message_retention_seconds` is enabled and a later unfiltered purge of an
   unpurged message at or below `through_message_sequence` retires the binding.
   To clear a leftover thread sooner, archive the session (stopping further

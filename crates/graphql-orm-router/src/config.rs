@@ -29,6 +29,17 @@ const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PUBLIC_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_SUBGRAPH_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_WEBSOCKET_MESSAGE_BYTES: usize = 64 * 1024;
+/// Minimum configurable WebSocket gateway GraphQL result size (64 KiB).
+pub(crate) const MIN_WEBSOCKET_RESULT_BYTES: usize = 64 * 1024;
+/// Default WebSocket gateway GraphQL result size (1 MiB).
+pub(crate) const DEFAULT_WEBSOCKET_RESULT_BYTES: usize = 1024 * 1024;
+/// Maximum configurable WebSocket gateway GraphQL result size (16 MiB),
+/// matching the pinned engine's upstream WebSocket frame bound.
+pub(crate) const MAX_WEBSOCKET_RESULT_BYTES: usize = 16 * 1024 * 1024;
+/// Envelope / control headroom added on top of `max_result_bytes` for the
+/// private engine-to-gateway frame buffer ceiling and the per-connection
+/// result buffer budget.
+pub(crate) const WEBSOCKET_RESULT_HEADROOM_BYTES: usize = 64 * 1024;
 const DEFAULT_WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(3_600);
 /// Safety ceiling for every subscription count. Values above it are refused
@@ -320,6 +331,12 @@ impl RouterConfig {
     pub fn with_subscriptions(mut self, subscriptions: SubscriptionConfig) -> Self {
         self.subscriptions = Some(subscriptions);
         self
+    }
+
+    /// Returns the configured subscription and WebSocket gateway settings, if
+    /// subscriptions are enabled.
+    pub fn subscriptions(&self) -> Option<&SubscriptionConfig> {
+        self.subscriptions.as_ref()
     }
 
     /// Replaces bounded HTTP and GraphQL parser/operation limits.
@@ -813,6 +830,7 @@ pub struct SubscriptionConfig {
     pub(crate) broadcast_capacity: usize,
     pub(crate) subgraph_buffer_capacity: usize,
     pub(crate) max_client_message_bytes: usize,
+    pub(crate) max_result_bytes: usize,
     pub(crate) connection_init_timeout: Duration,
     pub(crate) idle_timeout: Duration,
     pub(crate) ping_interval: Option<Duration>,
@@ -832,6 +850,22 @@ impl SubscriptionConfig {
     /// sockets can never occupy it. A connection that authenticates while the
     /// limit is reached closes with code `1013`. When the limit is already
     /// reached, new upgrades are refused with `503` before any budget is used.
+    ///
+    /// Each authenticated connection has a `max_result_bytes + 64 KiB` budget
+    /// for queued subscription frames plus unsent public-socket response bytes
+    /// and a separate `max_result_bytes + 64 KiB` private engine-to-gateway
+    /// read buffer ceiling (`2 × (max_result_bytes + 64 KiB)` steady-state
+    /// gateway result buffering per connection, plus transient copies while
+    /// rewriting a `next` frame and while queued frames drain from a prior
+    /// read buffer). This figure is approximate and excludes the public read
+    /// buffer (bounded by `max_client_message_bytes` plus transport read-buffer
+    /// growth slack), small unbudgeted control frames, pending pre-init
+    /// sockets, and engine-side execution memory inside Hive (as for HTTP).
+    /// Worst-case steady-state gateway result buffering scales linearly with
+    /// both `max_connections` and `max_result_bytes`: about **2.13 GiB** at
+    /// the defaults (`1024` connections, `1 MiB` result bound), or about
+    /// **32.13 GiB** at the `16 MiB` maximum. Lower `max_connections` or
+    /// `max_result_bytes` in tighter memory environments.
     #[must_use]
     pub fn with_max_connections(mut self, value: usize) -> Self {
         self.max_connections = value;
@@ -903,10 +937,12 @@ impl SubscriptionConfig {
     /// `32`).
     ///
     /// Also scales the bounded per-connection loopback subscription bridge
-    /// queue clamped to `32..=4096` frames. Under the default setting (`32`),
-    /// each connection's bridge queue stays bounded to 32 frames (~2 MiB at
-    /// the 64 KiB internal frame ceiling); raising `broadcast_capacity` raises
-    /// that per-connection memory bound proportionally up to 4096 frames.
+    /// queue frame cap clamped to `32..=4096` frames. Regardless of
+    /// `broadcast_capacity`, total queued subscription frames plus unsent
+    /// public-socket response bytes for one connection stay bounded to
+    /// `max_result_bytes + 64 KiB` (with a separate `max_result_bytes + 64 KiB`
+    /// private read buffer ceiling, for `2 × (max_result_bytes + 64 KiB)`
+    /// steady-state per connection).
     #[must_use]
     pub fn with_broadcast_capacity(mut self, value: usize) -> Self {
         self.broadcast_capacity = value;
@@ -931,6 +967,59 @@ impl SubscriptionConfig {
     pub fn with_max_client_message_bytes(mut self, value: usize) -> Self {
         self.max_client_message_bytes = value;
         self
+    }
+
+    /// Sets the maximum GraphQL result payload size delivered over the
+    /// WebSocket gateway for both one-shot operations and subscription events.
+    ///
+    /// Defaults to 1 MiB (`1_048_576` bytes) and must be between 64 KiB
+    /// (`65_536` bytes) and 16 MiB (`16_777_216` bytes). HTTP GraphQL responses
+    /// have no byte bound of their own.
+    ///
+    /// Both the per-connection result buffer budget and the private
+    /// engine-to-gateway frame buffer ceiling are derived as
+    /// `max_result_bytes + 64 KiB`, giving an approximate
+    /// `2 × (max_result_bytes + 64 KiB)` steady-state gateway result-buffer
+    /// bound per connection (2 MiB + 128 KiB at the 1 MiB default, or
+    /// 32 MiB + 128 KiB at the 16 MiB maximum), excluding the public read
+    /// buffer, read-buffer growth slack, small unbudgeted control frames,
+    /// transient peak copies, and engine-side execution memory.
+    #[must_use]
+    pub fn with_max_result_bytes(mut self, value: usize) -> Self {
+        self.max_result_bytes = value;
+        self
+    }
+
+    /// Returns the configured WebSocket gateway GraphQL result byte bound.
+    pub fn max_result_bytes(&self) -> usize {
+        self.max_result_bytes
+    }
+
+    /// Approximate pre-projection early refusal cut-off in `on_execute` for
+    /// one-shot WebSocket operations.
+    ///
+    /// Adds `clamp(max_result_bytes / 16, 64 KiB, 1 MiB)` above
+    /// `max_result_bytes` (`64 KiB` slack at the 1 MiB default; `1 MiB` at the
+    /// 16 MiB maximum). Because pre-projection data still contains fields
+    /// fetched only for federation planning (such as entity `__typename`,
+    /// unselected keys, and `@requires` inputs), results with many joined
+    /// entities can be refused somewhat below `max_result_bytes`.
+    pub(crate) fn websocket_early_refusal_bytes(&self) -> usize {
+        let headroom = (self.max_result_bytes / 16).clamp(64 * 1024, 1024 * 1024);
+        self.max_result_bytes.saturating_add(headroom)
+    }
+
+    /// Private engine-to-gateway frame buffer ceiling: `max_result_bytes + 64 KiB`.
+    pub(crate) fn internal_frame_max_bytes(&self) -> usize {
+        self.max_result_bytes
+            .saturating_add(WEBSOCKET_RESULT_HEADROOM_BYTES)
+    }
+
+    /// Per-connection byte budget for queued subscription frames plus unsent
+    /// public-socket write-buffer bytes: `max_result_bytes + 64 KiB`.
+    pub(crate) fn connection_result_buffer_bytes(&self) -> usize {
+        self.max_result_bytes
+            .saturating_add(WEBSOCKET_RESULT_HEADROOM_BYTES)
     }
 
     /// Sets how long a client may wait before sending `connection_init`.
@@ -980,7 +1069,7 @@ impl SubscriptionConfig {
         })
     }
 
-    fn validate(&self) -> Result<(), RouterError> {
+    pub(crate) fn validate(&self) -> Result<(), RouterError> {
         let bounded = [
             ("maximum WebSocket connections", self.max_connections),
             (
@@ -1024,6 +1113,16 @@ impl SubscriptionConfig {
                 "maximum WebSocket message size must be between 1 and 65536 bytes",
             ));
         }
+        if self.max_result_bytes < MIN_WEBSOCKET_RESULT_BYTES
+            || self.max_result_bytes > MAX_WEBSOCKET_RESULT_BYTES
+        {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                format!(
+                    "maximum WebSocket result size must be between {MIN_WEBSOCKET_RESULT_BYTES} and {MAX_WEBSOCKET_RESULT_BYTES} bytes"
+                ),
+            ));
+        }
         if self.connection_init_timeout.is_zero()
             || self.connection_init_timeout > Duration::from_secs(60)
         {
@@ -1060,6 +1159,7 @@ impl Default for SubscriptionConfig {
             broadcast_capacity: 32,
             subgraph_buffer_capacity: 1_024,
             max_client_message_bytes: MAX_WEBSOCKET_MESSAGE_BYTES,
+            max_result_bytes: DEFAULT_WEBSOCKET_RESULT_BYTES,
             connection_init_timeout: Duration::from_secs(3),
             idle_timeout: DEFAULT_WEBSOCKET_IDLE_TIMEOUT,
             ping_interval: None,
@@ -2459,6 +2559,34 @@ mod tests {
                 .validate()
                 .is_err()
         );
+        assert_eq!(SubscriptionConfig::new().max_result_bytes(), 1024 * 1024);
+        assert!(
+            SubscriptionConfig::new()
+                .with_max_result_bytes(MIN_WEBSOCKET_RESULT_BYTES)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            SubscriptionConfig::new()
+                .with_max_result_bytes(MAX_WEBSOCKET_RESULT_BYTES)
+                .validate()
+                .is_ok()
+        );
+        for invalid in [
+            0,
+            MIN_WEBSOCKET_RESULT_BYTES - 1,
+            MAX_WEBSOCKET_RESULT_BYTES + 1,
+        ] {
+            let err = SubscriptionConfig::new()
+                .with_max_result_bytes(invalid)
+                .validate()
+                .expect_err("out-of-range max_result_bytes must be rejected");
+            assert_eq!(err.kind(), RouterErrorKind::InvalidConfiguration);
+            assert!(
+                err.to_string().contains("maximum WebSocket result size"),
+                "unexpected error message for {invalid}: {err}"
+            );
+        }
 
         let ephemeral = RouterConfig::new("127.0.0.1:0".parse().unwrap())
             .with_authentication_provider(Arc::new(RejectingProvider))

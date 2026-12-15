@@ -128,7 +128,7 @@ When retention moves to a dedicated unfiltered handle:
   message while a covering `AiContextCheckpointRecord` was hidden. On an
   unfiltered handle, retention finds the earliest already-purged message in the
   session (`content_purged_at IS NOT NULL`) and inspects context checkpoints in
-  descending `through_sequence` order (`through_sequence DESC, id DESC`),
+  descending `through_sequence` order (`through_sequence DESC`, unique per session),
   stopping after a single bounded read when the highest checkpoint is already
   strictly below `earliest_purged.sequence`. When covering checkpoints exist,
   it deletes up to `maximum_context_checkpoints_per_session` rows with
@@ -142,7 +142,8 @@ When retention moves to a dedicated unfiltered handle:
   retired retrospectively because a binding created or rebound after an earlier
   message was purged also carries `through_message_sequence` past that message.
   Because every turn renews `idle_expires_at`, an in-use session keeps reusing
-  the leftover provider thread until `absolute_expires_at`, unless
+  the leftover provider thread until `absolute_expires_at` (or `provider_expires_at`,
+  when set, if earlier), unless
   `message_retention_seconds` is enabled and a later unfiltered purge of an
   unpurged message at or below `through_message_sequence` retires the binding.
   Operators can wait for `absolute_expires_at`, archive the session (stopping

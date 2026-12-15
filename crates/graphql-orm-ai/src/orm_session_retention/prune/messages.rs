@@ -371,7 +371,7 @@ async fn collect_leftover_context_checkpoints_for_purged_messages(
     }
 
     // Inspect only checkpoints at or above `earliest_purged.sequence` by
-    // reading in `default_order()` (`through_sequence DESC, id DESC`). When the
+    // reading in `default_order()` (`through_sequence DESC`, unique per session). When the
     // highest checkpoint is strictly below `earliest_purged.sequence`, nothing
     // covers a purged message and we return after a single bounded read without
     // touching `messages_blocked` or loading non-covering checkpoints.
