@@ -10,6 +10,26 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.38.2
+
+- **No action (#1603).** No API, configuration, or dependency change.
+  - Queued subscription `error` and `complete` frames now charge the
+    per-connection WebSocket result budget using the JSON-escaped
+    client-visible operation ID length (including any `outcome: "refused"`
+    markers when `refusalOutcome` is enabled, plus the 16-byte WebSocket
+    frame-header margin) rather than the short internal operation ID length,
+    with charge and release using the same length.
+  - Their final pre-send budget check and the continuity watch's
+    `SUBSCRIPTION_CONTINUITY_LOST` sends now both enforce the per-connection
+    result budget and account for held one-shot `complete` reserves
+    (`reserved_complete_bytes`), so neither can be written into a held
+    one-shot `complete` reserve or push buffered bytes past the per-connection
+    budget (#1603).
+  - Adds a cheap byte pre-filter before JSON parsing in
+    `restored_document_refusal` so ordinary small `next` events keep the
+    zero-parse raw path.
+  [Migration](MIGRATION.md#0381-to-0382-account-for-public-ids-and-held-reserves-on-queued-subscription-terminal-frames-1603)
+
 ## Unreleased - 0.38.1
 
 - **No action (#1598).** The limit on planning cost counted the object types
@@ -77,6 +97,13 @@ supersedes: []
     minor version, such as `HTTP/1.2`, is served as HTTP/1.1.
   - **Error paths:** an error from an entity fetch no longer has a `path`
     beginning `_entities`. `extensions.affectedPath` still names the field.
+  - **Non-conforming clients (WebSocket parse-hook refusals):** a one-shot
+    operation refused by the router's parse hook (for example, exceeding
+    `maxFields` only after normalization) now receives a single terminal
+    `error` frame and no `complete`, instead of `next` with the error followed
+    by `complete` as in 0.37.9. `graphql-transport-ws` treats `error` as
+    terminal, so only non-conforming clients that wait for a trailing
+    `complete` are affected.
   - **Dependencies:** the router no longer uses `jsonwebtoken` 11, `rsa` 0.9,
     `crypto-bigint` 0.5, `curve25519-dalek` 4 or `quick-xml` 0.39. ntex 4 adds
     `backoff` 0.4.0 and `instant` 0.1.13, both reported as unmaintained. The
@@ -156,13 +183,14 @@ supersedes: []
     a large result drains keeps its subscriptions and follow-up one-shots as
     long as the budget is not exceeded. Admitted one-shot operations hold a
     budget reservation for their trailing `complete` frame (released on
-    completion, error, cancellation, or close), and queued subscription frames
-    account for the JSON-escaped client-visible operation ID length. Exceeding
-    the budget refuses
-    over-budget one-shots with `RESPONSE_BUFFER_EXCEEDED`, retires
-    subscriptions with `SUBSCRIPTION_CONTINUITY_LOST`, and closes a stalled
-    socket at the hard budget with WebSocket close code `1008` (`"Response
-    buffer exceeded"`). Counting the gateway's result buffers (the result
+    completion, error, cancellation, or close), and queued subscription `next`
+    frames account for the JSON-escaped client-visible operation ID length
+    (queued subscription `error` and `complete` frames were fixed in 0.38.2).
+    Exceeding the budget refuses over-budget one-shots with
+    `RESPONSE_BUFFER_EXCEEDED`, retires subscriptions with
+    `SUBSCRIPTION_CONTINUITY_LOST`, and closes a stalled socket at the hard
+    budget with WebSocket close code `1008` (`"Response buffer exceeded"`).
+    Counting the gateway's result buffers (the result
     buffer budget plus the separate private read buffer ceiling, an approximate
     `2 × (maxResultBytes + 64 KiB)` steady-state per connection, excluding the
     public read buffer and growth slack, small unbudgeted control frames,
