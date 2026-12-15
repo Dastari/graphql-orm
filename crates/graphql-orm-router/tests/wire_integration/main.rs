@@ -37,13 +37,14 @@ use url::Url;
 
 use graphql_orm_router::{
     AdminConfig, AuthenticatedPrincipal, AuthenticationError, AuthenticationProvider,
-    NetworkPolicy, RequestLimits, RouterConfig, RouterErrorKind, RouterFileConfig,
+    NetworkPolicy, RequestLimits, RouterConfig, RouterError, RouterErrorKind, RouterFileConfig,
     RouterTelemetryConfig, ScopeMatcher, StaticSubgraph, SubgraphErrorLogConfig,
     SubgraphErrorMasking, SubscriptionConfig, TrustedSubgraph,
 };
 
 mod byte_routes;
 mod early_answers;
+mod engine_contract;
 
 /// Wire-level protocol boundary for internal persisted subscription frames (64 KiB).
 const INTERNAL_FRAME_BYTES: usize = 64 * 1024;
@@ -220,6 +221,7 @@ fn router_child_entrypoint() {
                         | "auth-subscriptions-clock-past"
                         | "auth-subscriptions-clock-ahead"
                         | "auth-subscriptions-clock-error"
+                        | "auth-subscriptions-graceful"
                 )
             ) {
                 let authenticated =
@@ -232,6 +234,7 @@ fn router_child_entrypoint() {
                             | "auth-subscriptions-clock-past"
                             | "auth-subscriptions-clock-ahead"
                             | "auth-subscriptions-clock-error"
+                            | "auth-subscriptions-graceful"
                     )
                 );
                 let polling = matches!(
@@ -460,7 +463,7 @@ fn router_child_entrypoint() {
                     return;
                 }
 
-                if mode == "graceful" {
+                if mode == "graceful" || mode == "auth-subscriptions-graceful" {
                     // Shut down once the parent closes stdin, after its request.
                     let (closed, stdin_closed) = futures::channel::oneshot::channel::<()>();
                     std::thread::spawn(move || {
@@ -720,6 +723,11 @@ impl AuthenticationProvider for TestAuthenticationProvider {
             "panicking-scope" => ("test-subject", vec!["products.p1.events", "products.panic"]),
             "product-p1" => ("test-subject", vec!["products.p1.read"]),
             "product-admin" => ("test-subject", vec!["products.admin"]),
+            // Accepted here to show that the router refuses it first.
+            "op\u{e9}rator" => (
+                "operator",
+                vec!["products.admin", "products.p1.read", "router.status"],
+            ),
             "product-writer" => ("test-subject", vec!["products.write"]),
             "product-prefix" => ("test-subject", vec!["products.*"]),
             "product-nested" => ("test-subject", vec!["products.p1.x.read"]),
@@ -2539,7 +2547,9 @@ fn authenticated_admin_registration_binds_identity_destinations_and_restart_stat
     .unwrap();
     assert_eq!(public_oversized.status, 413);
 
-    let oversized = vec![b' '; 257];
+    // Valid JSON that would register, so that only its size can refuse it.
+    let mut oversized = registration.clone();
+    oversized.resize(257, b' ');
     let bounded = raw_http(
         admin_address,
         "POST",
@@ -2548,7 +2558,12 @@ fn authenticated_admin_registration_binds_identity_destinations_and_restart_stat
         Some(&oversized),
     )
     .unwrap();
-    assert!(matches!(bounded.status, 400 | 413));
+    assert_eq!(
+        bounded.status,
+        413,
+        "{}",
+        String::from_utf8_lossy(&bounded.body)
+    );
 
     router.stop();
 
@@ -4653,7 +4668,7 @@ fn public_http_subscription_streams_are_refused_before_upstream_work() {
         .unwrap_or_else(|error| panic!("{case}: expected a finite refusal: {error}"));
         assert_http_subscription_refused(case, &response);
     }
-    // Hive 0.2 does not accept batched bodies; a batched subscription is
+    // The pinned Hive does not accept batched bodies; a batched subscription is
     // rejected without opening a stream.
     let batched = serde_json::to_vec(&json!([public.clone()])).unwrap();
     let response = raw_http_within(
@@ -5488,6 +5503,21 @@ fn operation_scoped_upstream_loss_leaves_other_subscribers_and_siblings_open() {
     assert_eq!(
         over_limit_other["payload"][0]["extensions"]["code"], "SUBSCRIPTION_LIMIT_EXCEEDED",
         "{over_limit_other}"
+    );
+    // The gateway measures an operation against the graph before it looks for a
+    // free slot, so this one never reaches Hive.
+    let fields = (0..600)
+        .map(|index| format!("a{index}: id "))
+        .collect::<String>();
+    unaffected.subscribe(
+        "too-many-fields",
+        &format!("subscription {{ productChanged(id: \"p1\") {{ {fields} }} }}"),
+    );
+    let refused = unaffected.next_message();
+    assert_eq!(refused["id"], "too-many-fields", "{refused}");
+    assert_eq!(
+        refused["payload"][0]["extensions"]["code"], "OPERATION_LIMIT_EXCEEDED",
+        "{refused}"
     );
 
     // The affected subscriber's WebSocket stays open, admits a replacement
@@ -6779,6 +6809,12 @@ impl TestRouter {
             .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol_endpoint)
             .env("RUST_TEST_THREADS", "1")
             .env("RUST_LOG", "error")
+            // The graceful child shuts down when the parent closes this pipe.
+            .stdin(if mode == "auth-subscriptions-graceful" {
+                Stdio::piped()
+            } else {
+                Stdio::inherit()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()

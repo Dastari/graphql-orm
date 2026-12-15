@@ -10,6 +10,33 @@ supersedes: []
 
 # Migration Guide
 
+## Breaking release (router 0.38.0, unreleased)
+
+### 1. Move hosts that run the router themselves to ntex 4 (#1496)
+
+**Action needed** in `graphql-orm-router` `0.38.0` for a program that awaits
+`RouterConfig::prepare` or `PreparedRouter::run*` on its own ntex runtime. The
+router now uses `hive-router` 0.3.27 and ntex 4, so change that program's own
+dependency from `ntex = "3"` to `ntex = "=4.11.1"`. Otherwise it fails to compile
+or gets a `RouterErrorKind::Runtime` error that names the fix. A program that
+also depends on `hive-router` directly must move it to `=0.3.27`.
+
+`graphql_orm_router::run`, `run_with_listener` and the `graphql-orm-router`
+binary start the right runtime themselves. No configuration, Rust signature,
+database or AI schema module changes.
+
+Every router deployment should also check its HTTP clients, proxies, alerts and
+subgraph timeouts: the router refuses some malformed requests and invalid input
+that it accepted before, and some error codes and paths changed. Test your
+largest operations as well: a new limit on planning cost can refuse operations
+that nest selections on interfaces or unions several levels deep, and mutations
+with many root fields that each need several subgraph requests. A field with
+`@requires` on an entity type with more than one key, counted over all subgraphs,
+can no longer be selected; if you need one, change the keys first or stay on the
+0.37 releases. The
+[router migration guide](crates/graphql-orm-router/MIGRATION.md#0378-to-0380-hive-router-0327-and-ntex-4-1496)
+lists each change.
+
 ## Breaking release (ORM 0.334.0, unreleased)
 
 ### Run SQLite writes under the write lock from their first statement (#1564)

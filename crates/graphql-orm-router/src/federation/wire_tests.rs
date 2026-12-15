@@ -19,7 +19,7 @@ use std::{
 };
 
 use hive_router::{
-    PluginRegistry, ntex,
+    PlanExecutionOutput, PluginRegistry, ntex,
     plugins::{
         hooks::{
             on_graphql_analysis::{
@@ -31,7 +31,9 @@ use hive_router::{
             on_plugin_init::{OnPluginInitPayload, OnPluginInitResult},
             on_query_plan::{OnQueryPlanStartHookPayload, OnQueryPlanStartHookResult},
         },
-        plugin_trait::{CacheHint, EndHookPayload, RouterPlugin, StartHookPayload},
+        plugin_trait::{
+            CacheHint, EndHookPayload, FromGraphQLErrorsToResponse, RouterPlugin, StartHookPayload,
+        },
     },
 };
 use serde_json::{Value, json};
@@ -54,6 +56,12 @@ const REVIEWS_ENDPOINT_ENV: &str = "GRAPHQL_ORM_ROUTER_PRIVATE_WIRE_REVIEWS_ENDP
 const CACHE_BUDGET_ENV: &str = "GRAPHQL_ORM_ROUTER_PRIVATE_WIRE_CACHE_BUDGET";
 /// An operation of this name panics while Hive plans it.
 const PANICKING_OPERATION: &str = "Panicking";
+/// The parse hook refuses an operation of this name, as the router's own hook
+/// does when the graph changed after the gateway accepted the document.
+const REFUSED_OPERATION: &str = "Refused";
+/// The analysis hook refuses an operation of this name, as the router's own hook
+/// does when the normalized operation exceeds the field limit.
+const REFUSED_LATER_OPERATION: &str = "RefusedLater";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 const PRODUCTS_V1: &str = r#"
@@ -142,69 +150,73 @@ async fn run_wire_app() {
         None,
     );
     let public_path = config.websocket_path().unwrap().to_owned();
-    web::HttpServer::new(async move || {
-        let app = web::App::new()
-            .middleware(hive_router::plugins::plugins_service::PluginService::new(
-                paths.clone(),
-                None,
-            ))
-            .middleware(hive_router::pipeline::request_identifiers::RequestIdentifiersService)
-            .state(schema.clone())
-            .state(state.clone())
-            .state(state.telemetry_context.clone())
-            .state(schema.callback_subscriptions.clone())
-            .configure(|routes| {
-                let gateway = gateway.clone();
-                routes.service(
-                    web::resource(public_path.as_str())
-                        .guard(web::guard::fn_guard(|head| {
-                            head.headers()
-                                .get(hive_router::ntex::http::header::UPGRADE)
-                                .and_then(|value| value.to_str().ok())
-                                .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-                        }))
-                        .route(web::get().to(move |request| {
-                            crate::subscriptions::websocket_index(request, gateway.clone())
-                        })),
-                );
-                hive_router::configure_ntex_app(routes, &paths, None);
-                let (state, schema) = (state.clone(), schema.clone());
-                let cache_memory = cache_memory.clone();
-                let cache_memory_for_panic = cache_memory.clone();
-                routes.route(
-                    "/caches/panic-next-round",
-                    web::post().to(move || {
-                        cache_memory_for_panic.panic_next_round();
-                        async move { web::HttpResponse::Ok().finish() }
-                    }),
-                );
-                routes.route(
-                    "/caches",
-                    web::get().to(move || {
-                        let mut entries = [state.parse_cache.iter().count(), 0, 0, 0];
-                        schema.for_each_runtime(|runtime| {
-                            entries[1] += runtime.validate_cache.iter().count();
-                            entries[2] += runtime.normalize_cache.iter().count();
-                            entries[3] += runtime.plan_cache.iter().count();
-                        });
-                        let latest = cache_memory.latest();
-                        let report = json!({
-                            "entries": entries,
-                            "retained": latest.retained_bytes,
-                            "removed": latest.removed_entries,
-                            "rounds": latest.rounds,
-                            "panics": latest.panics,
-                            "parse_hits": PARSE_HITS.load(Ordering::Acquire),
-                            "parse_misses": PARSE_MISSES.load(Ordering::Acquire),
-                        });
-                        async move { web::HttpResponse::Ok().json(&report) }
-                    }),
-                );
-            });
-        ntex::service::apply(crate::containment::OutermostLayer, app.finish())
-    })
+    let app_state = hive_router::RouterAppState {
+        shared: state,
+        schema,
+    };
+    let cached_state = app_state.clone();
+    web::HttpServer::with_config(
+        async move || Ok::<_, io::Error>(app_state.clone()),
+        async move |_: &hive_router::RouterAppState| {
+            let app = web::App::<hive_router::RouterAppState>::new()
+                .middleware(hive_router::pipeline::request_identifiers::RequestIdentifiersService)
+                .middleware(hive_router::plugins::plugins_service::PluginService::new(
+                    paths.clone(),
+                    None,
+                ))
+                .configure(|routes| {
+                    let gateway = gateway.clone();
+                    routes.service(
+                        web::resource(public_path.as_str())
+                            .guard(web::guard::fn_guard(|head| {
+                                head.headers()
+                                    .get(hive_router::ntex::http::header::UPGRADE)
+                                    .and_then(|value| value.to_str().ok())
+                                    .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+                            }))
+                            .route(web::get().to(move |request| {
+                                crate::subscriptions::websocket_index(request, gateway.clone())
+                            })),
+                    );
+                    hive_router::configure_ntex_app(routes, &paths, None);
+                    let state = cached_state.clone();
+                    let cache_memory = cache_memory.clone();
+                    let cache_memory_for_panic = cache_memory.clone();
+                    routes.route(
+                        "/caches/panic-next-round",
+                        web::post().to(move || {
+                            cache_memory_for_panic.panic_next_round();
+                            async move { web::HttpResponse::Ok().build() }
+                        }),
+                    );
+                    routes.route(
+                        "/caches",
+                        web::get().to(move || {
+                            let mut entries = [state.shared.parse_cache.iter().count(), 0, 0, 0];
+                            state.schema.for_each_runtime(|runtime| {
+                                entries[1] += runtime.validate_cache.iter().count();
+                                entries[2] += runtime.normalize_cache.iter().count();
+                                entries[3] += runtime.plan_cache.iter().count();
+                            });
+                            let latest = cache_memory.latest();
+                            let report = json!({
+                                "entries": entries,
+                                "retained": latest.retained_bytes,
+                                "removed": latest.removed_entries,
+                                "rounds": latest.rounds,
+                                "panics": latest.panics,
+                                "parse_hits": PARSE_HITS.load(Ordering::Acquire),
+                                "parse_misses": PARSE_MISSES.load(Ordering::Acquire),
+                            });
+                            async move { web::HttpResponse::Ok().json(&report) }
+                        }),
+                    );
+                });
+            ntex::service::apply(crate::containment::OutermostLayer, app)
+        },
+    )
     .workers(1)
-    .listen(listener)
+    .listen(listener, crate::transport::listener_config("wire-proof"))
     .unwrap()
     .run()
     .await
@@ -330,7 +342,7 @@ impl RouterPlugin for WireProofPlugin {
             let life = hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
                 .try_with(Arc::downgrade)
                 .ok();
-            let _ = binding.bound.send(life);
+            binding.bind(life).await;
         }
         payload.proceed()
     }
@@ -340,6 +352,7 @@ impl RouterPlugin for WireProofPlugin {
         payload: OnGraphQLParseStartHookPayload<'execution>,
     ) -> OnGraphQLParseHookResult<'execution> {
         let query = &payload.graphql_params.query;
+        let operation_name = payload.graphql_params.operation_name.clone();
         payload.on_end(move |payload| {
             if matches!(payload.cache_hint, CacheHint::Miss) {
                 PARSE_MISSES.fetch_add(1, Ordering::AcqRel);
@@ -347,6 +360,16 @@ impl RouterPlugin for WireProofPlugin {
                 cache_memory.document_parsed(query, &payload.document);
             } else {
                 PARSE_HITS.fetch_add(1, Ordering::AcqRel);
+            }
+            if operation_name.as_deref() == Some(REFUSED_OPERATION) {
+                let refused = crate::document_limits::DocumentRefusal::Fields;
+                return payload.end_with_graphql_error(
+                    hive_router::GraphQLError::from_message_and_code(
+                        refused.message(),
+                        refused.code(),
+                    ),
+                    hive_router::http::StatusCode::BAD_REQUEST,
+                );
             }
             payload.proceed()
         })
@@ -365,6 +388,19 @@ impl RouterPlugin for WireProofPlugin {
         &'execution self,
         payload: &mut OnGraphqlAnalysisHookPayload<'execution>,
     ) -> OnGraphqlAnalysisHookResult {
+        let name = payload.client_request_details.operation.name;
+        if name == Some(REFUSED_LATER_OPERATION) {
+            let refused = crate::document_limits::DocumentRefusal::Fields;
+            return OnGraphqlAnalysisHookResult::EndWithResponse(
+                PlanExecutionOutput::from_graphql_errors_to_response(
+                    vec![hive_router::GraphQLError::from_message_and_code(
+                        refused.message(),
+                        refused.code(),
+                    )],
+                    hive_router::http::StatusCode::BAD_REQUEST,
+                ),
+            );
+        }
         let deny_roots = payload
             .router_http_request
             .headers
@@ -653,6 +689,45 @@ fn a_panicked_websocket_operation_keeps_its_connection() {
     router.stop();
 }
 
+/// Hive answers a refusal of the parse or analysis hook with `next` and `complete`, which
+/// the gateway sends as one `error` message.
+#[test]
+fn a_document_refused_after_the_gateway_ends_with_an_error_message() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let temp = TemporaryConfig::new();
+    let mut router = TestRouter::spawn(&temp, products.endpoint(), reviews.endpoint());
+    router.wait_until_ready();
+
+    let mut socket = TestWebSocket::connect(router.address);
+    socket.connection_init();
+    for name in [REFUSED_OPERATION, REFUSED_LATER_OPERATION] {
+        let query = format!("query {name} {{ product(id: \"p1\") {{ name }} }}");
+        socket.send_json(&json!({
+            "id": "1",
+            "type": "subscribe",
+            "payload": {"query": query, "operationName": name}
+        }));
+        assert_eq!(
+            socket.next_message(),
+            json!({"id": "1", "type": "error", "payload": [{
+                "message": "GraphQL operation exceeds the configured field limit",
+                "extensions": {"code": "OPERATION_LIMIT_EXCEEDED"}
+            }]}),
+            "{name}"
+        );
+    }
+    // The ID is free again, and no late `complete` ends its next operation.
+    socket.subscribe("1", "query { product(id: \"p1\") { name } }");
+    let result = socket.next_message();
+    assert_eq!(result["payload"]["data"]["product"]["name"], "desk");
+    assert_eq!(
+        socket.next_message(),
+        json!({"id": "1", "type": "complete"})
+    );
+    router.stop();
+}
+
 #[test]
 fn a_panicked_websocket_operation_spares_operations_in_progress() {
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
@@ -823,6 +898,11 @@ fn operation_caches_stay_within_their_memory_budget() {
             "{large}"
         );
     }
+    // Some plans had to go as well: 60 large ones do not fit by themselves.
+    assert!(
+        entries(&large)[3] < entries(&small)[3] + OPERATIONS as u64,
+        "{large}"
+    );
     // The small operations were worth keeping.
     assert!(entries(&large)[0] >= OPERATIONS as u64, "{large}");
     router.stop();

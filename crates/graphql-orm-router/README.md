@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.38.0 moves to Hive Router 0.3.27 and ntex 4 (#1496; **Action needed**
+for hosts that run the router on their own ntex runtime, very large operations,
+`@requires` on types with more than one key, and non-conforming clients). See
+[MIGRATION.md](MIGRATION.md#0378-to-0380-hive-router-0327-and-ntex-4-1496).
+
 Version 0.37.8 counts the cost of fragments on interfaces and unions before
 planning, and refuses an operation beyond the limit like one that expands too
 far. It needs no configuration (**No action** with the default `requestLimits`).
@@ -441,7 +446,7 @@ then validate the full graph with `--check` before deploying the new pin.
 ## Build prerequisites
 
 `graphql-orm-router` enables `hive-router`'s `graphiql` feature on pinned Hive
-Router 0.2.19. With that feature enabled, `hive-router`'s build script returns
+Router 0.3.27. With that feature enabled, `hive-router`'s build script returns
 early without running `npm` or generating the Laboratory HTML bundle, so
 building from source requires no Node.js or npm and produces a smaller binary
 (a C toolchain is still required by native dependencies such as `aws-lc-sys`,

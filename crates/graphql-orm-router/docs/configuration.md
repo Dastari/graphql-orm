@@ -539,8 +539,11 @@ a maximum:
 | Selection sets around a selection once fragments are expanded | 256 | Follows a `maxDepth` above 256, up to 512 | Every operation and fragment |
 | Growth once fragments and object types are expanded: selections, directives and argument values, with long names and strings counted by length | 80,000 above the size written | 160 for each field of a `maxFields` above 500, up to 200,000 | The selected operation, and all fragments together without object types |
 | Comparisons between overlapping selections | 250,000 above the size written | 500 for each field of a `maxFields` above 500, up to 500,000 | Every operation and fragment |
-| Steps to copy fragments on interfaces and unions for their object types and to plan the response | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 150,000,000 | The selected operation |
+| Steps to copy fragments on interfaces and unions for their object types, and to compare and merge the copies of each field while planning | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 150,000,000 | The selected operation |
 | Estimated memory to copy fragments on interfaces and unions, and estimated memory to plan the response | 250 MB for each of the two | Fixed | The selected operation |
+| Times one field can be merged in one place of the response | 1,000 | Fixed | The selected operation, as it is after identical selections were merged |
+| Ways through the subgraph requests of a mutation | 500,000 | Fixed | The selected operation, just before planning |
+| Object types of the interface and union fragments around each field, added up | 500,000 | Fixed | The selected operation, just before planning |
 | Text needed to report conflicting selections | 1 MiB | Fixed | Every operation and fragment |
 | Text needed to check variable uses in shared fragments | 8 MiB | Fixed | Every operation |
 | Bytes in one name | 1,024 | Fixed | Every operation and fragment |
@@ -559,11 +562,34 @@ not measure it exactly.
 - **Copies.** A fragment on an interface or union is copied for each object type,
   with what is in it. Copies that are dropped again, because they contain a
   fragment for another object type, count as well. So do the object types of an
-  interface, for each selection on it. Conditional fragments inside each other
-  are copied once more for each level. A field that is selected for every object
-  type and again for one of them is planned for each object type, with everything
-  below it. Steps and memory have separate limits. The refusal is the same as for
-  growth.
+  interface, for each selection on it. The copies multiply with each level of
+  nesting. Planning compares each copy
+  with the earlier ones in the same place of the response, so this work grows
+  with the square of their number. Each object type around a copy counts as one
+  step, and each `@skip` or `@include` with a variable as ten, or more if the
+  variable's name is long. Fragments with such conditions inside each other count
+  for everything in them, once more for each level. So do the copies of a
+  mutation's root fields, and every field that is merged into the plan for the
+  response, for each object type it can return. A field inside a fragment on an
+  interface or union also counts for the object types of that fragment, and a
+  field that returns an enum for each of the enum's values. The refusal is the
+  same as for growth.
+- **Memory.** The router estimates the memory Hive takes to expand the fragments
+  of the selected operation and to plan its response, from the same counts, and
+  refuses an operation that would need more than 250 MB for either. The
+  estimate errs high. The bound is fixed, so a raised `maxFields` admits more
+  steps but not more memory.
+- **Raising `maxFields`.** At the highest limit on steps, the slowest operation
+  the router accepts can take up to about three times as long to plan as at the
+  default. Plan the router's CPU for that before raising `maxFields` above 500.
+- **Mutations.** Hive runs the root fields of a mutation one after another, and
+  each waits for the last subgraph requests of the field before. A field that
+  needs two requests at the same time doubles the ways through all of them, one
+  that needs three triples them. A mutation can have about 17 root fields that
+  each need two such requests, or 11 that need three. Root fields that need one
+  request after another, or none but their own, hardly count. Split a larger
+  mutation into several operations. The message is "GraphQL mutation has too many
+  root fields that need several subgraph requests".
 - **Comparisons.** Validation compares selections that give the same response
   name in one place, and remembers which fragments it has compared. The limit
   does so as well, so spreading one fragment many times costs little. A
@@ -577,12 +603,32 @@ not measure it exactly.
 router can also find that an operation is at or beyond `maxFields` before it
 validates the document; the refusal is the same as after validation.
 
+The router also refuses an operation that selects a field with `@requires` on an
+entity type with more than one key. The pinned Hive version cannot plan these
+reliably. The message is "GraphQL operation selects a field with @requires on a
+type with more than one key", with the code `OPERATION_LIMIT_EXCEEDED`. The keys
+of a type are the different `fields` texts of its `@key` directives in all
+subgraphs, so the refusal covers a type with:
+
+- different keys, such as `@key(fields: "id")` in one subgraph and
+  `@key(fields: "sku")` in another;
+- several keys, also if every subgraph declares the same ones;
+- one key written in another order, such as `"id sku"` in one subgraph and
+  `"sku id"` in another;
+- a second key with `resolvable: false`.
+
+It applies as well when the field is selected through an interface, and to a
+field that requires such a field. Declare the same single key, written the same
+way, in every subgraph, or resolve the field without `@requires`. Fields with
+`@requires` on a type with one key, and the other fields of the type, are not
+affected.
+
 An operation beyond a limit is refused with 400 `OPERATION_LIMIT_EXCEEDED`. A
 fragment that spreads itself, directly or through other fragments, is refused
 with 400 `GRAPHQL_VALIDATION_FAILED`. Over the WebSocket gateway the client
 receives an `error` message with the same code, and the connection stays open.
 An operation that only exceeds `maxFields` after normalization receives the same
-code in a `next` message, followed by `complete`.
+`error` message.
 
 A document that fails validation is answered with at most 100 validation errors,
 each with a message of at most 1 KiB and 64 KiB together. They come in the same
@@ -624,7 +670,8 @@ Neither reaches the budget. Plan the memory of a deployment with these points in
 mind:
 
 - The sizes are estimates. They include the enum values and type names that a
-  cached operation keeps from the schema. The process can still hold more than
+  cached operation keeps from the schema, and the field lists that a query plan
+  prepares to read its responses. The process can still hold more than
   the estimate, usually less than twice as much, because the allocator cannot
   return all the memory between values that stay.
 - The router measures new entries every 100 milliseconds, so the caches can

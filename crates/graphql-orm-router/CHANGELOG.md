@@ -10,6 +10,85 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.38.0
+
+- **Action needed for hosts that run the router on their own ntex runtime, for
+  very large operations, for graphs with `@requires` on types with more than
+  one key, and for non-conforming clients (#1496).** Moves the pinned federation
+  engine from `hive-router` 0.2.19 to 0.3.27, which moves the
+  listeners from ntex 3 to ntex 4. Rust signatures, configuration and existing
+  defaults are unchanged.
+  - **Embedding hosts:** a program that awaits `RouterConfig::prepare` or
+    `PreparedRouter::run*` on its own ntex runtime must move its `ntex`
+    dependency to 4. Otherwise the program fails to compile, or gets a
+    `RouterErrorKind::Runtime` error that says so. `prepare` also works on a
+    plain Tokio runtime. `run`, `run_with_listener` and the binary are
+    unaffected.
+  - **Kept as before:** Hive 0.3 and ntex 4 changed several defaults. The router
+    sets the earlier value for each one: literals in a client's operation are
+    not turned into subgraph variables, unknown input fields and large integers
+    are left to the subgraph, the listeners keep their buffer watermarks, long
+    `GET` targets, worker placement, time to send a request head and lack of a
+    response write timeout, and a client that disconnects still cancels its
+    subgraph requests.
+  - **Security:** ntex 4 reads any UTF-8 header value as text. The router checks
+    for visible ASCII itself, so a bearer token, internal secret or connection
+    token outside that range is still refused before it reaches an
+    authentication provider. This covers HTTP requests, byte routes and the
+    administrative API. The `connection_init` message of a WebSocket now follows
+    the same rule: such a token closes the connection with `4401`, not `1011`.
+  - **Stricter requests:** a missing, empty or repeated `Host`, an unencoded
+    non-ASCII request target, and unsupported transfer codings are refused. An
+    `Accept` header that rules out every response type gets `406`
+    `NOT_ACCEPTABLE`. A request target over the limit gets `414`, not `431`. A
+    missing required input field, a `@oneOf` input with the wrong number of
+    fields, and a nested scalar of the wrong type are refused by the router
+    instead of the subgraph.
+  - **Subgraph requests:** an operation that asks only for `__typename` is
+    answered without calling a subgraph, and one whose fields are all skipped
+    returns empty data instead of an error. Every subgraph request carries
+    `accept: application/graphql-response+json, application/json;q=0.9`.
+  - **Newly accepted requests:** a query or mutation sent with
+    `Accept: text/event-stream` or `multipart/mixed` now returns data. Valid
+    chunked trailers are accepted but never become headers, so an
+    `Authorization` trailer has no effect. A request line with a higher HTTP/1
+    minor version, such as `HTTP/1.2`, is served as HTTP/1.1.
+  - **Error paths:** an error from an entity fetch no longer has a `path`
+    beginning `_entities`. `extensions.affectedPath` still names the field.
+  - **Dependencies:** the router no longer uses `jsonwebtoken` 11, `rsa` 0.9,
+    `crypto-bigint` 0.5, `curve25519-dalek` 4 or `quick-xml` 0.39. ntex 4 adds
+    `backoff` 0.4.0 and `instant` 0.1.13, both reported as unmaintained. The
+    workspace records both as accepted, with a review date.
+  - **Operation limits:** selecting `__typename` at the top of a query or
+    mutation no longer counts towards `maxFields`, because no subgraph answers
+    it. A new limit on planning cost counts the cost of fragments on interfaces
+    and unions before planning: the copies that are made for each object type,
+    including those that are dropped again, and comparing and merging the copies
+    that stay. An operation beyond it is refused with
+    `OPERATION_LIMIT_EXCEEDED`, before authorization and planning. It is 50
+    million steps by default and follows a `maxFields` above 500, by 100,000 for
+    each field, up to 150 million. The slowest operation that a raised
+    `maxFields` admits can therefore take up to about three times as long to plan
+    as at the default. A field that returns an enum also counts for each of the
+    enum's values. The router also estimates the memory that Hive 0.3 takes to
+    expand the fragments and to plan the response, and refuses an operation above
+    a fixed bound on either, whatever `maxFields` is. These limits apply to
+    default settings too, so test your largest operations. Three fixed limits are
+    new as well: one field can be
+    merged 1,000 times in one place, a mutation can have about 17 root fields
+    that each need two subgraph requests at the same time, and the object types
+    of nested interface and union fragments are limited.
+  - **`@requires` with more than one key:** an operation that selects a field
+    with `@requires` on an entity type with more than one key is refused with
+    `OPERATION_LIMIT_EXCEEDED`, because Hive 0.3.27 cannot plan these reliably.
+    Keys are counted over all subgraphs and compared as written.
+  - **Cached operations:** the estimate behind the 512 MiB budget includes what
+    Hive 0.3 prepares for each subgraph request.
+  - **Composition:** the composed graph now names the subgraphs of each union,
+    as Hive 0.3 requires to plan fields that return one. The fingerprint of a
+    graph with unions changes.
+  [Migration](MIGRATION.md#0378-to-0380-hive-router-0327-and-ntex-4-1496)
+
 ## Unreleased - 0.37.8
 
 - **No action** for default deployments. Check your largest operations if your

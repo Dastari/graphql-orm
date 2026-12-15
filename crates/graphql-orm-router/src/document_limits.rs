@@ -30,7 +30,7 @@ use hive_router::{
 
 use crate::{
     config::RequestLimits,
-    type_expansion::TypeExpansion,
+    type_expansion::{Expanded, TypeExpansion},
     validation_work::{COMPARISON, ValidationSchema, ValidationWork},
 };
 
@@ -53,13 +53,12 @@ const COMPARISONS: RangeInclusive<u64> = 250_000..=500_000;
 /// Comparisons allowed for each field of `max_fields`.
 const COMPARISONS_PER_FIELD: u64 = 500;
 
-/// Steps that flattening the fragments of an operation and planning its
-/// response may take, see [`crate::flattening`]. A step is about 4 nanoseconds.
-/// The memory for either has a limit of its own.
-const PLANNING_STEPS: RangeInclusive<u64> = 50_000_000..=150_000_000;
+/// Most steps that comparing the copies of fields takes, and how far a raised
+/// `max_fields` can raise it. A million steps take up to four milliseconds.
+const COPY_STEPS: RangeInclusive<u64> = 50_000_000..=150_000_000;
 
-/// Steps that each field of a `max_fields` beyond the default makes room for.
-const PLANNING_STEPS_PER_FIELD: u64 = 100_000;
+/// Steps allowed for each field of `max_fields`.
+const COPY_STEPS_PER_FIELD: u64 = 100_000;
 
 /// Longest GraphQL name in bytes.
 const MAX_NAME_BYTES: usize = 1_024;
@@ -88,9 +87,27 @@ pub(crate) enum DocumentRefusal {
     IntrospectionNesting,
     /// The configured `max_fields`.
     Fields,
+    /// [`crate::plan_limits::MAX_PLAN_PATHS`], checked just before planning.
+    MutationPlan,
+    /// [`crate::plan_limits::requires_with_several_keys`], checked just before planning.
+    RequiresPlan,
 }
 
 impl DocumentRefusal {
+    pub(crate) const ALL: [Self; 11] = [
+        Self::Nesting,
+        Self::FragmentCycle,
+        Self::ExpandedSize,
+        Self::Overlap,
+        Self::Conflicts,
+        Self::VariableUses,
+        Self::NameLength,
+        Self::IntrospectionNesting,
+        Self::Fields,
+        Self::MutationPlan,
+        Self::RequiresPlan,
+    ];
+
     pub(crate) const fn message(self) -> &'static str {
         match self {
             Self::Nesting => "GraphQL operation exceeds the nesting limit",
@@ -102,6 +119,12 @@ impl DocumentRefusal {
             Self::NameLength => "GraphQL document contains a name that is too long",
             Self::IntrospectionNesting => "GraphQL introspection exceeds the nesting limit",
             Self::Fields => "GraphQL operation exceeds the configured field limit",
+            Self::MutationPlan => {
+                "GraphQL mutation has too many root fields that need several subgraph requests"
+            }
+            Self::RequiresPlan => {
+                "GraphQL operation selects a field with @requires on a type with more than one key"
+            }
         }
     }
 
@@ -115,7 +138,7 @@ impl DocumentRefusal {
 
 /// The parts of one supergraph that the limits need.
 pub(crate) struct DocumentSchema {
-    expansion: TypeExpansion,
+    pub(crate) expansion: TypeExpansion,
     validation: ValidationSchema,
     /// Belongs to the supergraph, so a new one checks every document again.
     checked: Mutex<CheckedDocuments>,
@@ -124,7 +147,7 @@ pub(crate) struct DocumentSchema {
 impl DocumentSchema {
     pub(crate) fn new(planner: &Planner) -> Self {
         Self {
-            expansion: TypeExpansion::new(&planner.supergraph),
+            expansion: TypeExpansion::new(planner.supergraph()),
             validation: ValidationSchema::new(&planner.consumer_schema.document),
             checked: Mutex::default(),
         }
@@ -176,7 +199,7 @@ pub(crate) struct DocumentLimits {
     nesting: usize,
     expansion: u64,
     comparisons: u64,
-    planning_steps: u64,
+    copy_steps: u64,
     max_fields: usize,
 }
 
@@ -184,9 +207,9 @@ pub(crate) struct DocumentLimits {
 pub(crate) struct Expansion {
     /// Units of the whole document as written.
     written: u64,
-    /// Units and fields of the selected operation, if there is a schema.
+    /// What the selected operation expands to, if there is a schema.
     #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) selected: Option<(u64, usize)>,
+    pub(crate) selected: Option<Expanded>,
 }
 
 impl DocumentLimits {
@@ -200,7 +223,7 @@ impl DocumentLimits {
             nesting: limits.max_depth.clamp(*NESTING.start(), *NESTING.end()),
             expansion: scaled(EXPANSION, EXPANSION_PER_FIELD),
             comparisons: scaled(COMPARISONS, COMPARISONS_PER_FIELD),
-            planning_steps: scaled(PLANNING_STEPS, PLANNING_STEPS_PER_FIELD),
+            copy_steps: scaled(COPY_STEPS, COPY_STEPS_PER_FIELD),
             max_fields: limits.max_fields,
         }
     }
@@ -303,7 +326,7 @@ impl DocumentLimits {
                 operations[index],
                 &fragments,
                 allowed,
-                self.planning_steps,
+                self.copy_steps,
                 self.max_fields,
             )?),
             _ => None,
@@ -1225,7 +1248,7 @@ mod tests {
 
     #[test]
     fn size_and_overlap_limits_follow_the_configured_fields_up_to_their_maximum() {
-        for (configured, size, comparisons, steps) in [
+        for (configured, size, comparisons, copy_steps) in [
             (1, 80_000, 250_000, 50_000_000),
             (500, 80_000, 250_000, 50_000_000),
             (600, 96_000, 300_000, 60_000_000),
@@ -1235,7 +1258,7 @@ mod tests {
             let limits = DocumentLimits::new(&RequestLimits::new().with_max_fields(configured));
             assert_eq!(limits.expansion, size, "{configured}");
             assert_eq!(limits.comparisons, comparisons, "{configured}");
-            assert_eq!(limits.planning_steps, steps, "{configured}");
+            assert_eq!(limits.copy_steps, copy_steps, "{configured}");
         }
     }
 

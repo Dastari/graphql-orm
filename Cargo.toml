@@ -60,7 +60,7 @@ graphql-orm-operation-catalog = { path = "crates/graphql-orm-operation-catalog",
 graphql-orm-router-protocol = { path = "crates/graphql-orm-router-protocol", version = "0.7.0" }
 graphql-orm-storage = { path = "crates/graphql-orm-storage", version = "0.35.2", default-features = false }
 hex = "0.4"
-hive-router = "=0.2.19"
+hive-router = "=0.3.27"
 hmac = "0.12"
 jsonschema = { version = "0.47", default-features = false }
 jsonwebtoken = { version = "=12.0.0", features = ["rust_crypto"] }

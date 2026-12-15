@@ -63,7 +63,7 @@ enum Slot {
     Parsed(u64),
     Validated { runtime: usize, key: u64 },
     Normalized { runtime: usize, key: u64 },
-    Planned { runtime: usize, key: u64 },
+    Planned { runtime: usize, key: u128 },
 }
 
 /// The estimated size of each cached value. `None` marks a parsed document that
@@ -309,7 +309,7 @@ impl CacheMemory {
             for (key, operation) in planned.iter() {
                 let slot = Slot::Planned { runtime, key: *key };
                 measure_slot(known, &mut live, &mut unreported, slot, || {
-                    structure_bytes(&*operation.plan)
+                    plan_bytes(&*operation.plan)
                 });
             }
         }
@@ -470,6 +470,31 @@ fn structure_bytes(value: &impl Serialize) -> usize {
     // for the part that was written.
     let _ = serde_json::to_writer(&mut counter, value);
     counter.0
+}
+
+/// Estimates a query plan.
+///
+/// Its serialized form leaves out what Hive works out once for each fetch, above
+/// all the shape of its response. That lists every field again for each object
+/// type that selects others, so it can be far larger than the fetch itself. Hive
+/// shows the shape only as debug text, which is three to five times as long as
+/// the arrays of numbers and names that it describes.
+fn plan_bytes(plan: &(impl Serialize + std::fmt::Debug)) -> usize {
+    const TEXT_PER_BYTE: usize = 3;
+
+    struct Counter(usize);
+
+    impl std::fmt::Write for Counter {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0 += text.len();
+            Ok(())
+        }
+    }
+
+    let mut counter = Counter(0);
+    // Counting cannot fail.
+    let _ = std::fmt::write(&mut counter, format_args!("{plan:?}"));
+    structure_bytes(plan) + counter.0 / TEXT_PER_BYTE
 }
 
 /// Estimates the response projection of an operation. It can list far more
@@ -644,7 +669,10 @@ mod tests {
             ast::normalization::normalize_operation,
             consumer_schema::ConsumerSchema,
             state::supergraph_state::SupergraphState,
-            utils::parsing::{parse_operation, parse_schema},
+            utils::{
+                cancellation::CancellationToken,
+                parsing::{parse_operation, parse_schema},
+            },
         },
     };
 
@@ -654,7 +682,7 @@ mod tests {
 
     fn projection(sdl: &str, query: &str) -> usize {
         let schema = parse_schema(sdl);
-        let metadata = ConsumerSchema::new_from_supergraph(&schema).schema_metadata();
+        let metadata = ConsumerSchema::new_from_supergraph(&schema, false).schema_metadata();
         let operation = parse_operation(query);
         let operation =
             normalize_operation(&SupergraphState::new(&schema), &operation, None).unwrap();
@@ -692,6 +720,49 @@ mod tests {
         let few = projection(&sdl, "{ few { id } }");
         let many = projection(&sdl, "{ many { id } }");
         assert!(many > few + NAMES * "Member000".len(), "{few} {many}");
+    }
+
+    /// Hive prepares a list of 16 bytes for each field of each object type that
+    /// selects other fields than its siblings.
+    #[test]
+    fn a_plan_counts_the_prepared_shape_of_its_responses() {
+        let types = (0..NAMES)
+            .map(|index| format!("type Member{index:03} implements Many {{ id: ID own: ID }} "))
+            .collect::<String>();
+        let schema = format!("type Query {{ many: Many }} interface Many {{ id: ID }} {types}");
+        let graph = crate::federation::build_active_graph(
+            &[crate::federation::CandidateSubgraph::new(
+                "members",
+                "http://127.0.0.1:4201/graphql",
+                &schema,
+            )],
+            1,
+        )
+        .unwrap();
+        let shared = (0..NAMES)
+            .map(|index| format!("shared{index}: id "))
+            .collect::<String>();
+        let own = (0..NAMES)
+            .map(|index| format!("... on Member{index:03} {{ own{index}: own }} "))
+            .collect::<String>();
+        let planner = &graph.hive.planner;
+        let operation = normalize_operation(
+            planner.supergraph(),
+            &parse_operation(&format!("{{ many {{ {shared} {own} }} }}")),
+            None,
+        )
+        .unwrap();
+        let plan = planner
+            .plan_from_normalized_operation(
+                operation.executable_operation(),
+                Default::default(),
+                &CancellationToken::new(),
+            )
+            .unwrap()
+            .into_executable(planner.supergraph());
+        let (shown, shape) = (structure_bytes(&plan), NAMES * NAMES * 16);
+        assert!(shown < shape, "{shown} {shape}");
+        assert!(plan_bytes(&plan) > shape, "{} {shape}", plan_bytes(&plan));
     }
 
     #[test]

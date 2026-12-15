@@ -70,8 +70,42 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.415.0; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.8.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.415.0; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.0**.
 
+- **Action needed** for hosts that run the router on their own ntex runtime, for
+  very large operations, for graphs with `@requires` on types with more than
+  one key, and for non-conforming clients (router 0.38.0, #1496).
+  Moves the pinned engine to `hive-router` 0.3.27 and ntex 4. A host that awaits
+  `prepare()` or `PreparedRouter::run*` itself must move its own `ntex`
+  dependency to 4; otherwise it fails to compile or gets a
+  `RouterErrorKind::Runtime` error. Configuration and Rust signatures are
+  unchanged. Errors from entity fetches no longer carry a `path` beginning
+  `_entities`. The listeners refuse malformed HTTP/1 requests, an unsatisfiable
+  `Accept` header gets `406`, and the router refuses some invalid input values
+  that a subgraph refused before. `subgraphRequestTimeoutMs` also covers the
+  wait for a connection and reading the response body. An operation that asks
+  only for `__typename` no longer calls a subgraph, one whose fields are all
+  skipped returns empty data instead of an error, and every subgraph request
+  carries an explicit `accept` header. Queries and mutations with
+  `Accept: text/event-stream` or `multipart/mixed` now return data.
+  Chunked trailers are accepted and dropped, and `HTTP/1.2` request lines are
+  served as HTTP/1.1. An
+  over-long request target gets `414` instead of `431`. A new limit on planning
+  cost, which includes the copies of fragments on interfaces and unions for each
+  object type, applies to default settings too: test operations that nest selections on
+  interfaces or unions several levels deep, and raise `requestLimits.maxFields`
+  if a needed one is refused with `OPERATION_LIMIT_EXCEEDED`. A raised
+  `maxFields` can let the slowest accepted operation take up to about three
+  times as long to plan; the bound on planning memory stays fixed. A mutation can
+  have about 17 root fields that each need two subgraph requests at the same
+  time. An operation that selects a field with `@requires` on an entity type with
+  more than one key, counted over all subgraphs, is refused; give the type one
+  key, or stay on the 0.37 releases. `__typename` at the top of a query or
+  mutation no longer counts towards `maxFields`, and a graph with unions gets a
+  new fingerprint. Audits lose the `jsonwebtoken` 11
+  and `quick-xml` 0.39 findings and gain two unmaintained notices (`backoff`,
+  `instant`).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0378-to-0380-hive-router-0327-and-ntex-4-1496)
 - **Action needed** (ORM/macros 0.334.0, #1564) on SQLite, only if a mutation hook
   or write transform uses its `MutationContext` and then writes through another
   connection or does slow work: use the same context for the extra write, or move
