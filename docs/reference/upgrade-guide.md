@@ -92,8 +92,8 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   GraphQL schema are unchanged from AI 0.421.0, and there is no schema migration
   beyond its module `0.95.0` (see the AI 0.421.0 entry below).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036)
-- **No action** (AI harnesses 0.10.0, #1036): follows `graphql-orm-ai` 0.423.0.
-  [Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#092-to-0100-follow-graphql-orm-ai-04220-1036)
+- **No action** (AI harnesses 0.11.0, #1036): follows `graphql-orm-ai` 0.423.0.
+  [Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#092-to-0110-follow-graphql-orm-ai-04230-1036)
 - **No action** (router 0.38.3, #1610). Queued subscription `next` frames
   carrying a router document refusal are now restored to `error` (and marked
   with `outcome: "refused"` when `refusalOutcome` is enabled) before charging

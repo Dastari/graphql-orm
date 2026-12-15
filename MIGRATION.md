@@ -23,7 +23,7 @@ and the errors have provider-neutral names and codes. A runtime with several
 adapters of one kind needs the run selection reader on its executor. Unknown
 informational fields and notifications of a harness no longer end the turn; the
 rule is a heuristic on names and discriminator values, and reviewed harness
-versions remain the primary guard. `graphql-orm-ai-harnesses` `0.10.0` follows with
+versions remain the primary guard. `graphql-orm-ai-harnesses` `0.11.0` follows with
 no action. No database, GraphQL schema or `AI_SCHEMA_MODULE_VERSION` change beyond
 the AI schema module `0.95.0` of AI 0.421.0. The
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036)
