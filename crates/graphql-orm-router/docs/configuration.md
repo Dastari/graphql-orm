@@ -577,7 +577,8 @@ not measure it exactly.
   response, for each object type it can return. A field inside a fragment on an
   interface or union also counts for the object types of that fragment, and a
   field that returns an enum for each of the enum's values. The same operation
-  always takes the same number of steps. The refusal is the same as for growth.
+  always takes the same number of steps, in every process and after every
+  supergraph reload. The refusal is the same as for growth.
 - **Memory.** The router estimates the memory Hive takes to expand the fragments
   of the selected operation and to plan its response, from the same counts, and
   refuses an operation that would need more than 250 MB for either. The
@@ -586,6 +587,8 @@ not measure it exactly.
 - **Raising `maxFields`.** At the highest limit on steps, the slowest operation
   the router accepts can take up to about three times as long to plan as at the
   default. Plan the router's CPU for that before raising `maxFields` above 500.
+  A million steps take up to about four milliseconds on a core that has nothing
+  else to do; other load on the host can make each step take longer.
 - **Mutations.** Hive runs the root fields of a mutation one after another, and
   each waits for the last subgraph requests of the field before. A field that
   needs two requests at the same time doubles the ways through all of them, one

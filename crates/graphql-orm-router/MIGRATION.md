@@ -34,8 +34,9 @@ Operations whose fields return interfaces with hundreds of object types in many
 places can take more steps than in 0.38.0.
 
 The steps no longer depend on the order in which the router reads the fields of
-a selection set, so the same operation takes the same number of steps in every
-process. The limits themselves, and the refusal of operations beyond them, are
+a selection set, or on the order in which it holds the types of the supergraph,
+so the same operation takes the same number of steps in every process and after
+every supergraph reload. The limits themselves, and the refusal of operations beyond them, are
 unchanged.
 
 ## 0.37.8 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)

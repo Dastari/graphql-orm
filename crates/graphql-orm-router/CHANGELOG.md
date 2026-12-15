@@ -24,7 +24,8 @@ supersedes: []
   around it there; fields under many nested conditional fragments take more
   steps. Each object type that a field returns counts three steps in each place
   instead of two, for the lookups that Hive repeats there. The same operation
-  now takes the same number of steps in every process. The limits on steps and
+  now takes the same number of steps in every process and after every supergraph
+  reload. The limits on steps and
   memory, and the refusal of operations beyond them, are unchanged.
 
 ## Unreleased - 0.38.0

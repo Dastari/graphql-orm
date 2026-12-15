@@ -61,9 +61,13 @@ pub(crate) struct ExpandedField {
 
 impl TypeExpansion {
     pub(crate) fn new(supergraph: &SupergraphState) -> Self {
-        let indexes = supergraph
-            .definitions
-            .iter()
+        // Hive keeps the definitions in a hash map. Numbered in the order of their names, the
+        // object types are in the same order in every process and after every reload, so the same
+        // operation takes the same steps.
+        let mut definitions = supergraph.definitions.iter().collect::<Vec<_>>();
+        definitions.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        let indexes = definitions
+            .into_iter()
             .filter(|(_, definition)| {
                 matches!(
                     definition,
@@ -2572,6 +2576,39 @@ mod tests {
         );
         let growth = steps(1, &mutation) - steps(0, &mutation);
         assert_eq!(growth, 60_800);
+    }
+
+    #[test]
+    fn steps_do_not_depend_on_the_order_of_the_graph() {
+        let fields = "id: ID! title: String related: Item other: Item";
+        let objects = |order: &[usize]| {
+            order
+                .iter()
+                .map(|index| format!("type O{index} implements Item & Node {{ {fields} }} "))
+                .collect::<String>()
+        };
+        let sdl = |order: &[usize]| {
+            format!(
+                "type Query {{ item: Item }} interface Node {{ id: ID! }} \
+                 interface Item {{ {fields} }} {}",
+                objects(order)
+            )
+        };
+        // A field of one object type, and the same field of the interface under a condition.
+        let queries = [
+            "query Q($a: Boolean!) { item { ... on O0 { related { id } } related @include(if: $a) { title } } }",
+            "query Q($a: Boolean!) { item { ... on O1 { related { id } } related @include(if: $a) { title } } }",
+        ];
+        for query in queries {
+            // Hive keeps the types of a graph in a hash map, so each graph lists them in another
+            // order, and so does the same graph written in another order.
+            let steps = [[0, 1], [1, 0]]
+                .iter()
+                .flat_map(|order| std::iter::repeat_n(sdl(order), 8))
+                .map(|sdl| planning_work(&graph(&[&sdl]), query)[0])
+                .collect::<BTreeSet<_>>();
+            assert_eq!(steps.len(), 1, "{steps:?}");
+        }
     }
 
     #[test]
