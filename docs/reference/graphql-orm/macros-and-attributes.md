@@ -124,7 +124,7 @@ still subject to entity policy and backend/schema-policy restrictions.
 | Attribute | Accepted values and effect |
 | --- | --- |
 | `#[primary_key]` | marks a key field; generated single-record operations require a complete key |
-| `#[filterable]` / `#[filterable(type = "…")]` | enables a filter; bare form selects `"string"` metadata; only `type` is accepted |
+| `#[filterable]` / `#[filterable(type = "…")]` | enables a filter; bare form selects `"string"` metadata, or `"enum"` on an `enum_text` field; only `type` is accepted |
 | `#[sortable]`, `#[unique]` | enables ordering / declares a unique field |
 | `#[graphql_orm(sort_normalizer = Path, sort_column = "…")]` | pairs with `#[sortable]` on `String` / `Option<String>` to store a canonical binary sort key in a hidden indexed shadow column (`<db_column>__sort` by default; `sort_column` required on external policies). See [canonical sort keys](canonical-sort-keys.md) |
 | `#[db_column = "…"]` or `#[graphql_orm(db_column = "…")]` | chooses one physical column name |
@@ -148,6 +148,7 @@ still subject to entity policy and backend/schema-policy restrictions.
 | `#[graphql_orm(mssql_money)]` | SQL Server only: exact native `MONEY` field as `rust_decimal::Decimal` or `Option<Decimal>`; scale 4 and signed 64-bit scaled range; cannot be combined with `decimal(...)` |
 | `#[graphql_orm(auto_generated = bool)]` | declares whether the value is database-generated |
 | `#[date_field]`, `#[boolean_field]`, `#[json_field]`, `#[graphql_orm(json)]` | type metadata; JSON disables filter/order generation |
+| `#[graphql_orm(enum_text)]` | stores an async-graphql `Enum`, or `Option` of one, as its GraphQL value names in a text column; inputs, outputs and the filter use the enum type. See [enum text fields](#enum-text-fields) |
 | `#[transform(read = "…")]` | synchronous read transform; see [write transforms](#write-transforms) for rejected `write` declarations |
 | `#[backup(include \| exclude \| redact)]` | per-field backup treatment; exactly one policy |
 
@@ -232,6 +233,94 @@ Validation metadata accepted inside `graphql_orm` is `min`, `max`,
 `min_exclusive`, `max_exclusive` (numeric), `non_negative`, `min_length`,
 `max_length`, `one_of = ["…"]`, and `gte_field`, `gt_field`, `lte_field`,
 `lt_field` (field-name strings).
+
+### Enum text fields
+
+`#[graphql_orm(enum_text)]` declares a column that holds one value of a closed
+enum. The host enum needs `#[derive(async_graphql::Enum)]` and no database trait:
+
+```rust,ignore
+#[derive(async_graphql::Enum, serde::Serialize, serde::Deserialize, Copy, Clone, Debug, Eq, PartialEq)]
+pub enum JobState {
+    Queued,
+    InProgress,
+    #[graphql(name = "FINISHED")]
+    Done,
+}
+
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(table = "jobs", plural = "Jobs")]
+pub struct Job {
+    #[primary_key]
+    pub id: String,
+    #[graphql_orm(enum_text, default = "'QUEUED'")]
+    #[filterable]
+    #[sortable]
+    pub state: JobState,
+    #[graphql_orm(enum_text)]
+    pub previous: Option<JobState>,
+}
+```
+
+The column holds the GraphQL value name (`QUEUED`, `IN_PROGRESS`, `FINISHED`),
+so `#[graphql(name = "…")]` and `rename_items` decide the stored text. serde
+names do not. Renaming a GraphQL value therefore needs an update of the stored
+rows. A `default`, a `conditional_index` predicate value and a relation
+`target_condition` are database text and must use the GraphQL name; the macro
+does not check them.
+
+Outputs, create, update and upsert inputs, and `Changed` events use the enum
+type. `#[filterable]` generates `<EnumName>EnumFilter` with `eq`, `ne`,
+`inList`, `notIn` and `isNull`, shared by every field with that enum
+(`EnumFilter<T>` in Rust). Comparisons never match a null column, also not
+under `not`; list limits are those of [static filters](#static-filter-operand-limits).
+Sorting, keyset pages and group order use the stored text, so the order is
+alphabetical by name and not the order of the declaration. With
+`aggregate = true` the field can be grouped and counted. `MIN` and `MAX` are
+refused, because they would be the alphabetically first and last name.
+
+`derived_scalar` expressions can test an `enum_text` column only with `IS NULL`
+and `IS NOT NULL`; a comparison with a value is refused at compile time.
+
+| Backend | Column type |
+| --- | --- |
+| SQLite, PostgreSQL | `TEXT` |
+| SQL Server | `NVARCHAR(128) COLLATE Latin1_General_100_BIN2`, which can be indexed and compares exactly |
+
+On SQL Server, `mssql_type` may select another `VARCHAR` or `NVARCHAR` length
+for an existing column or for longer names. Filters stay exact on such a column
+whatever its collation is, and the column can be an upsert conflict key under
+any collation.
+
+A read matches the stored text exactly, including its case. Text that is not a
+value of the enum fails the read with a `ColumnDecode` error such as
+``entity `Job` field `state`: the stored text is not a value of the GraphQL enum `JobState` ``.
+Aggregate group keys are checked in the same way. The message never contains the
+stored text, and a GraphQL client receives only the generic internal error. Find such rows with
+`SELECT DISTINCT state FROM jobs`.
+
+Mutation hooks see a change as `SqlValue::String` with the GraphQL name, and an
+input transform sees the Rust enum. Backups and restores carry the stored text.
+Restored text is checked when the row is read. State captured for hooks uses the
+entity's `Serialize`, so there the enum has its serde name.
+
+`RuntimeSchema::from_static_entities` refuses an entity with an `enum_text`
+column with `UnsupportedCapability`: the runtime schema has no closed enum and
+would show and write the column as any text.
+
+These are refused at compile time: `json`, `spatial`, `date_field`,
+`boolean_field`, `decimal`, `mssql_money`, `time_offset_datetime`, `relation`,
+`skip_db`, `transform(read)`, `sort_normalizer`, `version`, `timestamp`,
+`searchable`, `search_json`, `search_relation`, `subscription_filterable`,
+numeric, length, `one_of` and field-comparison constraints, `backup(redact)`,
+another filter type, a primary key, a relation key or source condition, a
+federation or node key, an `upsert_bound_key`, a `created_at` or `updated_at`
+column, and a field type that is not an async-graphql enum.
+
+A field that stores an enum with `json` keeps its schema and its stored form. To
+move it to `enum_text`, rewrite the rows as the
+[migration notes](../../../MIGRATION.md#moving-an-enum-from-json-to-enum_text)
+describe.
 
 ### Write transforms
 

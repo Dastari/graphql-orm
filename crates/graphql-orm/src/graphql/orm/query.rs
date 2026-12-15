@@ -121,6 +121,8 @@ pub(crate) use filter_sql::{
     filter_chain_levels, filter_expression_from_raw_parts,
 };
 
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(super) use render::render_numbered_upsert_sql;
 pub(super) use render::{SelectLock, render_select_query_parts};
 pub use render::{
     backend_placeholder, build_insert_if_absent_sql, build_insert_sql, build_upsert_sql,

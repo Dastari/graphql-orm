@@ -14,6 +14,31 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.333.5
+
+- **No action (#1588):** New field option `#[graphql_orm(enum_text)]` for an
+  async-graphql `Enum` or `Option` of one. The column holds the GraphQL value
+  name as text (`TEXT`; on SQL Server an indexable
+  `NVARCHAR(128) COLLATE Latin1_General_100_BIN2`), and outputs, create, update
+  and upsert inputs, events and the new `EnumFilter<T>` (`eq`, `ne`, `inList`,
+  `notIn`, `isNull`) use the enum type. Text that is not a value of the enum is a
+  decode error that names the entity and the field and not the text. Conflicting
+  options are refused at compile time. Aggregates can group by and count the
+  field; `MIN` and `MAX` are refused. `RuntimeSchema::from_static_entities`
+  refuses entities that use the option. Entities without it keep their SDL,
+  migrations and catalogues; fields that use `json` are not changed.
+
+  [Migration](MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588)
+
+### Fixed
+
+- **No action:** `graphql_semantic_metadata()` no longer panics for an entity with
+  a filterable `derived_scalar` that has an `enum_type`. The field and its filter
+  operands now have the kind `Enum`.
+- **No action:** A SQL Server upsert with a `String` conflict key on an entity with
+  `exact_string_filters = true` no longer fails with collation error 468. The SQL
+  of entities without that option is unchanged.
+
 ## Unreleased - 0.333.3
 
 - **No action (#771):** Test-harness consolidation only: groups 7 SQL Server

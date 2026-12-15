@@ -45,6 +45,13 @@ pub(crate) fn scalar_text_bind_tokens(
     value: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     let inner = option_inner_type(ty).unwrap_or(ty);
+    if meta.enum_text {
+        return quote! {
+            ::graphql_orm::graphql::orm::SqlValue::String(::std::borrow::ToOwned::to_owned(
+                ::graphql_orm::graphql::orm::__enum_text_name(*#value),
+            ))
+        };
+    }
     if meta.time_offset_datetime
         || (chrono_temporal_type(inner).is_some()
             && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type))
@@ -226,6 +233,11 @@ pub(super) fn is_plain_string_type(ty: &syn::Type) -> bool {
         if path.path.segments.last().is_some_and(|segment| segment.ident == "String"))
 }
 
+/// Whether the field is a `String` or `Option<String>` stored as text.
+pub(crate) fn is_text_column(ty: &syn::Type, meta: &FieldMetadata) -> bool {
+    is_plain_string_type(ty) && !meta.is_json_field && !is_temporal_annotation(meta)
+}
+
 pub(super) fn is_temporal_annotation(meta: &FieldMetadata) -> bool {
     meta.is_date_field || meta.filterable.as_deref() == Some("date")
 }
@@ -314,6 +326,9 @@ pub(crate) fn rust_type_to_sql_type(
         && let Some(sql_type) = &meta.mssql_type
     {
         return sql_type.clone();
+    }
+    if meta.enum_text {
+        return super::enum_text::sql_type(backend).to_owned();
     }
     if meta.time_offset_datetime {
         return match backend {

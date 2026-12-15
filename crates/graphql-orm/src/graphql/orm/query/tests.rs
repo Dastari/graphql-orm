@@ -171,6 +171,54 @@ mod grouped_aggregate_tests {
         }
     }
 
+    /// The statement rendered at run time, for denied columns, matches the
+    /// generated one.
+    #[test]
+    fn sql_server_upsert_compares_bound_keys_with_their_placeholders() {
+        let render = |dialect, bound: &[&str]| {
+            super::super::render::render_numbered_upsert_sql(
+                dialect,
+                "items",
+                &["[id]", "[state]", "[region]", "[code]"],
+                &["?", "N'OPEN'", "?", "?"],
+                &["region", "code", "state"],
+                bound,
+                &["[id]"],
+                None,
+                None,
+            )
+        };
+        let sql = render(DatabaseBackend::Mssql, &["code", "state"]);
+        assert!(
+            sql.starts_with(
+                "SELECT @P1 AS [id], N'OPEN' AS [state], @P2 AS [region], @P3 AS [code],"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "WHERE target.[region] = source.[region] AND target.[code] = @P3 AND target.[state] = N'OPEN';"
+            ),
+            "{sql}"
+        );
+        assert!(!sql.contains('?') && !sql.contains("@P4"), "{sql}");
+        for dialect in [DatabaseBackend::Sqlite, DatabaseBackend::Postgres] {
+            let unbound = render(dialect, &[]);
+            assert_eq!(render(dialect, &["code"]), unbound);
+            // As before: rendered with `?`, then normalized.
+            let sql = render_upsert_sql(
+                dialect,
+                "items",
+                &["[id]", "[state]", "[region]", "[code]"],
+                &["?", "N'OPEN'", "?", "?"],
+                &["region", "code", "state"],
+                &["[id]"],
+                false,
+            );
+            assert_eq!(unbound, dialect.normalize_sql(&sql, 1));
+        }
+    }
+
     #[test]
     fn sql_server_upsert_is_one_atomic_batch() {
         let sql = render_upsert_sql(
