@@ -218,6 +218,7 @@ async fn seed_purged_waiter_and_adoption(
         &fixture.database,
         CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: run_id,
@@ -1001,6 +1002,7 @@ async fn database_parity_eligible_call_ids_check_blocks_when_terminal_leased_run
         &fixture.database,
         CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: leased_run_id,

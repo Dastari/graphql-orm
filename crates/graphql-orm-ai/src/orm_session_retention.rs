@@ -13,6 +13,8 @@ mod support;
 mod tool_cleanup;
 mod validation;
 
+#[cfg(test)]
+mod tests_answered_retry;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_attachments;
 #[cfg(test)]

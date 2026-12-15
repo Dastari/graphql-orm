@@ -99,7 +99,7 @@ impl PurgeFixture {
     }
 
     /// What the terminal event told the owner about a retry.
-    async fn announced_admission(&self, lease: &AiRunLease) -> String {
+    pub(super) async fn announced_admission(&self, lease: &AiRunLease) -> String {
         let run_id = lease.run_id().0;
         let events = self
             .database

@@ -10,6 +10,74 @@ supersedes: []
 
 # Migration Guide
 
+## 0.420.0 to 0.421.0: answers recorded on the run row (#1606)
+
+**Action needed.** Apply AI schema module `0.95.0` (from `0.94.0`) before you
+start the new version. It adds one nullable column,
+`assistant_output_generation`, to `graphql_orm_ai_runs`. There is no data
+migration, index, Rust API change or GraphQL change.
+
+1. **Take a full backup** with the version you run now.
+2. **Stop the AI workers and every host that uses the AI tables.** The new
+   version reads the column, so it fails on a `0.94.0` table.
+3. **Plan and apply the managed migration** with the 0.421.0 entities:
+
+   ```rust
+   use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
+
+   let module = graphql_orm_ai::AiSchemaModule;
+   let schema = database.schema();
+   let plan = schema
+       .plan_migration_to_entities("ai-0.95.0", "AI schema 0.95.0", module.entities())
+       .await?;
+   // SQLite and PostgreSQL. On SQL Server, run `plan.statements` with your
+   // own DDL process, as before.
+   schema.apply_migration(&plan, ApplyOptions::default()).await?;
+   ```
+
+   From `0.94.0` the plan has exactly one additive step, `AddColumn`: a nullable
+   64-bit integer without a default. Stop and review it if it contains anything
+   else. No row is rewritten, and existing rows read `NULL`; PostgreSQL and SQL
+   Server take a short exclusive lock on the table.
+4. **Start 0.421.0** and take a new full backup.
+
+**What changes.** The transaction that stores the assistant answer of a run now
+also writes the lease generation of that attempt to
+`assistant_output_generation` on the run row. A run can store its answer and
+then stop before it completes (a crash or a lost lease), and end as failed or be
+cancelled. `retryAiRun` used to find the answer only through the message and
+checkpoint rows. A handle that hides those rows (an ORM row policy, active
+PostgreSQL row-level security) admitted the retry, and the new run asked the
+provider again and stored a second answer. With the column set:
+
+- `retryAiRun` refuses such a run as already answered
+  (`retryRefusal: "already_answered"`) through every handle. The terminal event
+  says `"admission": "refused_already_answered"`: `run_failed` or
+  `run_cancelled`, and also `run_recovery_required` when expired-lease recovery
+  or the closure after a restore closes an answered run that way.
+- Owner cancellation of such a run is refused with `Conflict`, through every
+  handle, as it already was when the answer could be read. The run completes.
+
+No tool call was repeated before this change either; only the answer and its
+provider cost were.
+
+**Existing rows.** There is no backfill: an answer cannot be told from a hidden
+message. A run whose answer was stored before the upgrade, or by an earlier
+worker, has `NULL` and keeps the earlier rule: it is refused when the reader can
+see the answer. Every run that stores its answer after the upgrade is covered.
+
+**Backups.** The module version and fingerprint change. A 0.421.0 backup is
+refused by `AiBackupRestorePreflight` on older builds. A backup from an older
+module is reported as `OlderModule`, and its run rows do not have the new column,
+so the ORM refuses to import them into `0.95.0` tables. Restore such a backup
+with the release that made it, into that release's schema, and then follow the
+steps above. The column is part of the ORM backup, and a restore keeps it.
+
+**Going back to 0.420.0.** It ignores the column, so leave the column in place
+and do not apply a plan that removes it. A value it left stays correct: it is
+written only with an answer. Answers that 0.420.0 stores leave `NULL`, which
+keeps the earlier rule after you upgrade again.
+
 ## 0.419.0 to 0.420.0: retry evidence and parked ordinary approvals (#1586, #1600, #1601)
 
 **Action needed if** a host serves `retryAiRun` or runs AI workers through a

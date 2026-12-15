@@ -47,25 +47,32 @@ pub(crate) const OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE: &str = "owner_cancelled_
 
 /// Returns whether one run already produced a durable assistant message.
 ///
-/// This is the only evidence allowed to decide "already answered". It reads
-/// committed rows in the caller's transaction and never consults worker state,
-/// elapsed time, or a provider report.
+/// This is the only evidence allowed to decide "already answered". The run
+/// row answers first: the transaction that stores an answer records it in
+/// `AiRunRecord::assistant_output_generation`, so a handle that hides the
+/// message rows still sees it. A run without that record, because no answer
+/// was stored or a version that does not keep it stored one, is decided by the
+/// assistant messages the caller's handle can read. Both are committed rows
+/// read in the caller's transaction; worker state, elapsed time, and provider
+/// reports are never consulted.
 pub(crate) async fn run_produced_assistant_output(
     tx: &mut MutationContext<'_, AiOrmBackend>,
-    session_id: Uuid,
-    run_id: Uuid,
+    run: &AiRunRecord,
 ) -> Result<bool, OrmPublicError> {
+    if run.assistant_output_generation.is_some() {
+        return Ok(true);
+    }
     let rows = tx
         .query::<AiMessageRecord>()
         .filter(AiMessageRecordWhereInput {
             // Scoped by session first so the read stays inside one
             // conversation's indexed keyset rather than scanning globally.
             session_id: Some(UuidFilter {
-                eq: Some(session_id),
+                eq: Some(run.session_id),
                 ..Default::default()
             }),
             run_id: Some(UuidFilter {
-                eq: Some(run_id),
+                eq: Some(run.id),
                 ..Default::default()
             }),
             message_role: Some(StringFilter {

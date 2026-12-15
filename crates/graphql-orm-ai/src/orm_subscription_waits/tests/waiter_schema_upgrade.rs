@@ -33,8 +33,11 @@ const NEW_COLUMNS: [(&str, &str); 3] = [
     (SUBMISSIONS, "reconciliation_examine_after"),
     (SUBMISSIONS, "reconciliation_failure_kinds"),
 ];
-/// The column 0.94.0 adds. It is null for existing rows.
-const LATER_COLUMN: (&str, &str) = ("graphql_orm_ai_runs", "effect_free_generation");
+/// The columns 0.94.0 and 0.95.0 add. They are null for existing rows.
+const LATER_COLUMNS: [(&str, &str); 2] = [
+    ("graphql_orm_ai_runs", "effect_free_generation"),
+    ("graphql_orm_ai_runs", "assistant_output_generation"),
+];
 /// Every index 0.93.0 adds, as the migration guide lists them.
 #[cfg(not(feature = "_mssql"))]
 const NEW_INDEXES: &[(&str, &str, &str)] = &[
@@ -120,7 +123,7 @@ fn schema_0_92_0() -> SchemaModel {
         let table = entity.table_name.trim_matches(['[', ']']).to_owned();
         entity.columns.retain(|column| {
             let column = (table.as_str(), column.column_name.as_str());
-            !NEW_COLUMNS.contains(&column) && column != LATER_COLUMN
+            !NEW_COLUMNS.contains(&column) && !LATER_COLUMNS.contains(&column)
         });
     }
     assert_eq!(
@@ -137,7 +140,7 @@ fn schema_0_92_0() -> SchemaModel {
         "removing the new columns must leave exactly the released 0.92.0 module"
     );
     let mut model = SchemaModel::from_entities(module.entities());
-    for (table, new) in NEW_COLUMNS.into_iter().chain([LATER_COLUMN]) {
+    for (table, new) in NEW_COLUMNS.into_iter().chain(LATER_COLUMNS) {
         table_mut(&mut model, table)
             .columns
             .retain(|column| column.name != new);
@@ -377,7 +380,7 @@ async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_ti
                 table_name, column, ..
             } => {
                 let added = (table_name.trim_matches(['[', ']']), column.name.as_str());
-                let later = added == LATER_COLUMN;
+                let later = LATER_COLUMNS.contains(&added);
                 assert_eq!(column.nullable, later, "{added:?}");
                 assert_eq!(
                     column.default.as_deref(),
@@ -395,7 +398,7 @@ async fn database_parity_populated_0_92_0_store_upgrades_additively_and_seeks_ti
     steps.sort_unstable();
     let mut expected = NEW_COLUMNS
         .into_iter()
-        .chain([LATER_COLUMN])
+        .chain(LATER_COLUMNS)
         .chain(NEW_INDEXES.iter().map(|(table, index, _)| (*table, *index)))
         .collect::<Vec<_>>();
     expected.sort_unstable();
@@ -596,6 +599,7 @@ async fn database_parity_schema_prepared_ahead_of_0_93_0_is_accepted() {
     assert_eq!(
         columns,
         [
+            "assistant_output_generation",
             "claim_failure_kinds",
             "effect_free_generation",
             "reconciliation_failure_kinds"
