@@ -1548,6 +1548,18 @@
       ]
     },
     {
+      "name": "relative-path",
+      "version": "2.0.1",
+      "sourceHeaders": [
+        {
+          "path": "src/lib.rs",
+          "startLine": 287,
+          "endLine": 289,
+          "sha256": "55fa9c107efa42d4221c77c81823bbabd42a778a5a6cbded9773b7d4ba82fcde"
+        }
+      ]
+    },
+    {
       "name": "ring",
       "version": "0.17.14",
       "sourceHeaders": [
