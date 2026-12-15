@@ -744,8 +744,10 @@ impl OrmAiRunService {
     /// execute the call with the parking attempt's committed reservation.
     ///
     /// The parked checkpoint, its source turn, the parking attempt's outcome
-    /// and the parked provider session must all name the same wait. A native
-    /// candidate for the call, or any missing linked row, refuses.
+    /// and the parked provider session must all name the same wait, and the
+    /// reservation must be committed and settled for exactly one provider
+    /// run. A native candidate for the call, or any missing linked row,
+    /// refuses.
     pub(crate) async fn validate_parked_approved_budget(
         &self,
         lease: &AiRunLease,
@@ -834,6 +836,9 @@ impl OrmAiRunService {
                                 != parked.checkpoint_hash
                             || budget.run_id != run.id
                             || budget.session_id != run.session_id
+                            || budget.state != "committed"
+                            || budget.actual_runs != Some(1)
+                            || budget.reconciled_at.is_none()
                             || approval.tool_call_id != call.id
                             || approval.session_id != run.session_id
                             || approval.state != "resume_claimed"
@@ -851,8 +856,13 @@ impl OrmAiRunService {
                         {
                             return Err(conflict());
                         }
-                        if !super::reservation_parked_for_approval(tx, run.id, &budget)
-                            .await?
+                        if !super::reservation_parked_for_approval(
+                            tx,
+                            run.id,
+                            &budget,
+                            parked.provider_response_id.as_deref(),
+                        )
+                        .await?
                             .ok_or_else(missing)?
                         {
                             return Err(conflict());
@@ -907,6 +917,7 @@ impl OrmAiRunService {
                                 .is_none_or(|expiry| expiry <= now.unix_timestamp())
                             || source.run_id != run.id
                             || source.checkpoint_kind != "provider_turn_persisted"
+                            || source.assistant_message_id.is_some()
                             || source.attempt_id != parked.attempt_id
                             || source.lease_generation != parked.lease_generation
                             || source.budget_reservation_id != Some(budget_id)

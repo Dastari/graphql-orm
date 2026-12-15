@@ -52,8 +52,9 @@ settled as before.
 `execute_approved_claim`) now accepts a claim of an ordinary turn whose provider
 session was parked for the approval, and `execute_approved` runs the approved
 call with the committed budget reservation of the attempt that parked the turn
-after checking the parked checkpoint, its source turn, that attempt's outcome and
-the parked provider session. The batch saved after the action keeps the
+after checking the parked checkpoint, its source turn, that attempt's outcome for
+the same provider response, the parked provider session, and that the
+reservation is committed and settled; anything else is refused with `Conflict`. The batch saved after the action keeps the
 budget reservation of the attempt that parked the turn, and
 `adopt_supervised_tool_batch` and `recover_expired_leases` accept that.
 

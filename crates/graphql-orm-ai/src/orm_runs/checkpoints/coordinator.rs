@@ -241,6 +241,7 @@ impl OrmAiRunService {
                             tx,
                             lease.run_id.0,
                             &reservation,
+                            checkpoint.provider_response_id.as_deref(),
                         )
                         .await?
                             == Some(true);

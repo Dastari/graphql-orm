@@ -215,6 +215,7 @@ pub(super) async fn classify_expired_lease(
                         tx,
                         current.id,
                         &reservation,
+                        checkpoint.provider_response_id.as_deref(),
                     )
                     .await?
                     .ok_or_else(|| missing_linked_row(filtering_excluded))?;

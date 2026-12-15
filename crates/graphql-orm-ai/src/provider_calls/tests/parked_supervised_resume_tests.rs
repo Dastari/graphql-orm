@@ -83,7 +83,7 @@ async fn insert_input_message(fixture: &Fixture) {
 /// a second time.
 #[tokio::test]
 async fn an_ordinary_turn_parked_for_approval_resumes_on_another_worker() {
-    resume_parked_turn(false).await;
+    resume_parked_turn(Ending::Resumes).await;
 }
 
 /// The lease of the resuming worker expires after the result of the approved
@@ -91,10 +91,27 @@ async fn an_ordinary_turn_parked_for_approval_resumes_on_another_worker() {
 /// the saved result to a third worker instead of setting the run aside.
 #[tokio::test]
 async fn a_resumed_parked_turn_survives_lease_recovery() {
-    resume_parked_turn(true).await;
+    resume_parked_turn(Ending::RecoversBeforeAdoption).await;
 }
 
-async fn resume_parked_turn(recover_before_adoption: bool) {
+/// The approved call of a parked ordinary turn runs only with the committed,
+/// settled reservation of the provider turn that parked. The parking outcome
+/// proves that reservation only for that turn's response, and an unsettled
+/// reservation is refused with `Conflict` before the approval is used.
+#[tokio::test]
+async fn a_parked_turn_refuses_a_reservation_it_cannot_prove() {
+    resume_parked_turn(Ending::RefusesUncommittedReservation).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Resumes,
+    RecoversBeforeAdoption,
+    RefusesUncommittedReservation,
+}
+
+async fn resume_parked_turn(ending: Ending) {
+    let recover_before_adoption = ending == Ending::RecoversBeforeAdoption;
     let cursor = AiProviderSessionCursor::new("mock.thread", "parked-ordinary-thread")
         .expect("test cursor should validate");
     let fixture = fixture_with_provider(
@@ -308,6 +325,77 @@ async fn resume_parked_turn(recover_before_adoption: bool) {
             .is_none(),
         "the approval is claimed once"
     );
+
+    if ending == Ending::RefusesUncommittedReservation {
+        let reservation = crate::persistence::AiBudgetReservationRecord::find_by_id(
+            &fixture.database,
+            &provider_result.budget_reservation_id().0,
+        )
+        .await
+        .expect("reservation lookup should succeed")
+        .expect("reservation should exist");
+        for (response, parked) in [
+            (provider_result.provider_response_id(), true),
+            (Some("an-earlier-response"), false),
+            (None, false),
+        ] {
+            let reservation = reservation.clone();
+            let response = response.map(str::to_owned);
+            let label = response.clone();
+            let run_id = first_lease.run_id().0;
+            let proven = fixture
+                .database
+                .transaction(TransactionMode::Default, move |tx| {
+                    Box::pin(async move {
+                        crate::orm_runs::reservation_parked_for_approval(
+                            tx,
+                            run_id,
+                            &reservation,
+                            response.as_deref(),
+                        )
+                        .await
+                    })
+                })
+                .await
+                .expect("the parking outcome should be readable");
+            assert_eq!(proven, Some(parked), "response {label:?}");
+        }
+        crate::seeded_rows::execute(
+            &fixture.database,
+            &format!(
+                "UPDATE graphql_orm_ai_budget_reservations SET state = 'reserved', \
+                 actual_runs = NULL, reconciled_at = NULL WHERE id = '{}'",
+                provider_result.budget_reservation_id().0
+            ),
+        )
+        .await;
+        let refused = consequential
+            .execute_approved(
+                claimed.lease(),
+                requested.approval_id(),
+                requested.tool_call_id(),
+                route.clone(),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(AiError::Conflict)),
+            "an unproven reservation is refused: {:?}",
+            refused.map(|_| ())
+        );
+        let approval = AiApprovalRecord::find_by_id(&fixture.database, &requested.approval_id().0)
+            .await
+            .expect("approval lookup should succeed")
+            .expect("approval should exist");
+        assert_eq!(approval.state, "resume_claimed");
+        assert_eq!(approval.consumed_uses, 0);
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &requested.tool_call_id().0)
+            .await
+            .expect("call lookup should succeed")
+            .expect("call should exist");
+        assert_eq!(call.state, "waiting_approval");
+        assert_eq!(fixture.mock.request_count(), 1);
+        return;
+    }
 
     let resume = OrmAiSupervisedResumeService::new(
         fixture.run_service.clone(),

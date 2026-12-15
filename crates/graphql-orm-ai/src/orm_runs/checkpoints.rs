@@ -16,16 +16,20 @@ use crate::persistence::{
 };
 use crate::{AiOrmBackend, AiRunState};
 
-/// Whether `reservation` paid for the provider turn of an earlier attempt of
-/// run `run_id` that parked its provider session for an approval wait.
+/// Whether `reservation` paid for provider turn `provider_response_id` of an
+/// earlier attempt of run `run_id` that parked its provider session for an
+/// approval wait after that turn.
 ///
 /// The approval claim of such a wait starts a later lease generation, so the
 /// supervised batch that the claiming attempt writes keeps the parking
-/// attempt's reservation. `None` means the attempt outcome is not visible.
+/// attempt's reservation. The response pins the turn that parked, so the
+/// reservation of an earlier turn of the same attempt is not accepted. `None`
+/// means the attempt outcome is not visible.
 pub(crate) async fn reservation_parked_for_approval(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     run_id: Uuid,
     reservation: &AiBudgetReservationRecord,
+    provider_response_id: Option<&str>,
 ) -> Result<Option<bool>, OrmPublicError> {
     let outcome = tx
         .query::<AiRunAttemptOutcomeRecord>()
@@ -47,5 +51,7 @@ pub(crate) async fn reservation_parked_for_approval(
             && outcome.lease_generation == reservation.lease_generation
             && outcome.final_state == AiRunState::WaitingApproval.as_str()
             && outcome.outcome_code == "approval_wait_parked"
+            && provider_response_id.is_some()
+            && outcome.provider_response_id.as_deref() == provider_response_id
     }))
 }

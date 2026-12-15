@@ -134,7 +134,11 @@ impl OrmAiCoordinatorCheckpointService {
         // keeps the reservation of the earlier attempt that parked it.
         let parked_source = reservation.lease_generation < checkpoint.lease_generation
             && self
-                .reservation_parked_for_approval(lease.run_id().0, reservation.clone())
+                .reservation_parked_for_approval(
+                    lease.run_id().0,
+                    reservation.clone(),
+                    checkpoint.provider_response_id.clone(),
+                )
                 .await?;
         let (source_attempt_id, source_generation) = if parked_source {
             (reservation.attempt_id, reservation.lease_generation)
@@ -485,8 +489,9 @@ impl OrmAiCoordinatorCheckpointService {
 }
 
 impl OrmAiCoordinatorCheckpointService {
-    /// Whether `reservation` belongs to an earlier attempt of the run that
-    /// parked its provider session for an approval wait.
+    /// Whether `reservation` paid for provider turn `provider_response_id` of
+    /// an earlier attempt of the run that parked its provider session for an
+    /// approval wait.
     ///
     /// # Errors
     ///
@@ -495,6 +500,7 @@ impl OrmAiCoordinatorCheckpointService {
         &self,
         run_id: Uuid,
         reservation: AiBudgetReservationRecord,
+        provider_response_id: Option<String>,
     ) -> Result<bool, AiError> {
         self.run_service
             .custody_database()
@@ -502,8 +508,13 @@ impl OrmAiCoordinatorCheckpointService {
                 graphql_orm::graphql::orm::TransactionMode::Default,
                 move |tx| {
                     Box::pin(async move {
-                        crate::orm_runs::reservation_parked_for_approval(tx, run_id, &reservation)
-                            .await
+                        crate::orm_runs::reservation_parked_for_approval(
+                            tx,
+                            run_id,
+                            &reservation,
+                            provider_response_id.as_deref(),
+                        )
+                        .await
                     })
                 },
             )
