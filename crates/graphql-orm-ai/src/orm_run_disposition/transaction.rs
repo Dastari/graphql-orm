@@ -115,7 +115,6 @@ pub(super) async fn commit_disposition(
                 run: &run,
                 terminal,
                 session_id,
-                run_id,
                 retry_run_id,
                 input_message_id,
                 principal_reference,

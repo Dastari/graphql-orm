@@ -454,6 +454,27 @@ fn recovery_required_with_possible_provider_dispatch_remains_non_retryable() {
     );
 }
 
+/// A run that may have applied a consequential call is never retried, even when
+/// no provider dispatch can be shown (#1600).
+#[test]
+fn recovery_required_with_a_possible_consequential_effect_remains_non_retryable() {
+    for code in [Some("lease_expired_after_start"), None] {
+        assert_eq!(
+            classify_run_retry(
+                AiRunRetryEvidence {
+                    terminal: AiRunTerminalEvent::RecoveryRequired,
+                    produced_assistant_output: false,
+                    provider_dispatch_possible: false,
+                    consequential_tool_dispatch_possible: true,
+                },
+                code,
+            ),
+            AiRunRetryAdmission::RefusedUncertain,
+            "{code:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn recovery_required_still_admits_acknowledgement() {
     let fixture = fixture().await;

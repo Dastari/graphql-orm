@@ -103,6 +103,9 @@ impl PurgeFixture {
             .unwrap();
     }
 
+    /// What the tool calls of the run say. These tests change call rows
+    /// directly, so they ask for the answer a `recovery_required` run gets,
+    /// which never takes the run row's own evidence.
     async fn consequential_effect_possible(&self, run_id: AiRunId) -> bool {
         let run = self.run(run_id.0).await;
         self.database
@@ -112,7 +115,7 @@ impl PurgeFixture {
                     crate::orm_runs::run_consequential_tool_dispatch_possible(
                         tx,
                         &run,
-                        crate::AiRunTerminalEvent::Cancelled,
+                        crate::AiRunTerminalEvent::RecoveryRequired,
                         true,
                     )
                     .await

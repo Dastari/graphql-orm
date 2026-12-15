@@ -18,7 +18,6 @@ pub(super) struct RetryRunInsert<'a> {
     pub(super) run: &'a AiRunRecord,
     pub(super) terminal: AiRunTerminalEvent,
     pub(super) session_id: Uuid,
-    pub(super) run_id: Uuid,
     pub(super) retry_run_id: Uuid,
     pub(super) input_message_id: Uuid,
     pub(super) principal_reference: serde_json::Value,
@@ -34,7 +33,6 @@ pub(super) async fn admit_and_insert_retry_run(
         run,
         terminal,
         session_id,
-        run_id,
         retry_run_id,
         input_message_id,
         principal_reference,
@@ -46,8 +44,9 @@ pub(super) async fn admit_and_insert_retry_run(
     // same transaction that authors the new run.
     let evidence = AiRunRetryEvidence {
         terminal,
-        produced_assistant_output: run_produced_assistant_output(tx, session_id, run_id).await?,
-        provider_dispatch_possible: run_provider_dispatch_possible(tx, run_id).await?,
+        produced_assistant_output: run_produced_assistant_output(tx, run).await?,
+        provider_dispatch_possible: run_provider_dispatch_possible(tx, run, filtering_excluded)
+            .await?,
         consequential_tool_dispatch_possible: run_consequential_tool_dispatch_possible(
             tx,
             run,
@@ -77,6 +76,7 @@ pub(super) async fn admit_and_insert_retry_run(
     }
     tx.insert::<AiRunRecord>(CreateAiRunRecordInput {
         effect_free_generation: None,
+        assistant_output_generation: None,
         recovery_epoch_id: None,
         execution_selection: run.execution_selection.clone(),
         id: retry_run_id,

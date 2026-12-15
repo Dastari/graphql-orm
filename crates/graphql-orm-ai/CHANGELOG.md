@@ -10,12 +10,14 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.422.0 (breaking release)
+## Unreleased - 0.423.0 (breaking release)
 
 **Action needed** for hosts with their own `AiProvider`, with direct calls to the
 provider methods of `AiRuntime`, or with a `match` on the Codex-named variants of
-`ProviderError`. There is no schema, stored-data or GraphQL change. See the
-[migration guide](MIGRATION.md#04190-to-04220-provider-adapters-by-identity-and-neutral-provider-errors-1036).
+`ProviderError`. This release adds no schema, stored-data or GraphQL change to
+0.421.0; a host coming from 0.419.0 also follows 0.420.0 and 0.421.0 below, which
+include AI schema module `0.95.0`. See the
+[migration guide](MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036).
 
 - **Breaking (Rust, #1036): provider adapters have an identity.** A runtime kept
   one adapter per `ProviderKind`, so it could hold only one local harness. It now
@@ -56,6 +58,55 @@ provider methods of `AiRuntime`, or with a `match` on the Codex-named variants o
   events now follow the rule. Grok refuses an unknown notification that names a
   session during a call that has no session to compare it with. Dropped content is in no event, error, log or row. See
   [the rule](docs/local-harness.md#unknown-protocol-content).
+
+## Unreleased - 0.421.0
+
+**Action needed:** apply AI schema module `0.95.0`, which adds one nullable
+column to `graphql_orm_ai_runs`. No GraphQL or Rust API change. See the
+[migration guide](MIGRATION.md#04200-to-04210-answers-recorded-on-the-run-row-1606).
+
+- **Fixed (#1606): `retryAiRun` no longer repeats an answer that a handle
+  cannot see.** A run that stored its assistant answer and then stopped before
+  it completed could be retried through a handle that hides message and
+  checkpoint rows (an ORM row policy, active PostgreSQL row-level security), and
+  the new run asked the provider again and stored a second answer. The
+  transaction that stores the answer now records it on the run row
+  (`assistant_output_generation`), and the retry decision, the `admission` of
+  terminal events (`run_failed`, `run_cancelled` and `run_recovery_required`),
+  and owner cancellation read it there: such a run is refused
+  as already answered, and cannot be cancelled, through every handle. Runs
+  without the record (answered before the upgrade) keep the earlier rule.
+
+## Unreleased - 0.420.0
+
+No schema, GraphQL or breaking Rust API change. See the
+[migration guide](MIGRATION.md#04190-to-04200-retry-evidence-and-parked-ordinary-approvals-1586-1600-1601).
+
+- **Fixed (#1600): `retryAiRun` refuses a `recovery_required` run that may have
+  changed something.** Such a run was retried when its budget reservations
+  showed no provider call, even after a consequential tool call had run, and
+  also when the handle's row policy hid the reservations. A `recovery_required`
+  run is now retried only when its tool calls also prove that no consequential
+  call ran. Budget reservations prove that no provider was asked only to a
+  reader that no row can be hidden from; with a row policy, active PostgreSQL
+  row-level security, or on SQL Server, a started run counts as having asked a
+  provider. This also applies to the failure codes `provider_budget_denied`,
+  `provider_pre_transport_failed` and the initial-plan codes, which need that
+  proof.
+- **Fixed (#1601): an approval of an ordinary provider turn that parked its
+  provider session is used.** The worker that claimed the approved wait refused
+  to reopen the turn, so the run used up its retries, closed as `failed` with
+  `approval_claim_retry_exhausted`, and the approval expired unused. The claiming
+  worker now reopens the turn through the parked checkpoint, uses the approval
+  once, and continues on the same provider session. Lease recovery hands the
+  saved result of the action to the next attempt as for other approved actions.
+- **Changed (#1586): owners can retry a cancelled run that provably changed
+  nothing, on every database and with filtered handles.** A cancelled run whose
+  `effect_free_generation` covers its current lease generation is decided from
+  that evidence, as failed runs are: retried without a consequential call,
+  refused after one. The cancellation no longer records
+  `owner_cancelled_effect_uncertain` for such a run. A run without current
+  evidence keeps the previous rule.
 
 ## Unreleased - 0.419.0
 

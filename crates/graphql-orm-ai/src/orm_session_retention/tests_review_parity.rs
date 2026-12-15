@@ -682,6 +682,7 @@ async fn database_parity_retry_evidence_treats_hidden_or_missing_call_as_possibl
         &fixture.database,
         CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: other_tenant_run_id,
@@ -761,6 +762,7 @@ async fn database_parity_retry_evidence_treats_hidden_or_missing_call_as_possibl
         &fixture.database,
         CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: clean_run_id,
@@ -875,7 +877,15 @@ async fn database_parity_retry_evidence_treats_hidden_or_missing_call_as_possibl
             .await
             .unwrap();
         // Now delete the call row directly so only the `application_tool` step
-        // remains on an `owner_cancelled` run.
+        // remains on an `owner_cancelled` run, and drop the run's own evidence,
+        // as a run of an earlier version has none, so the rows decide.
+        crate::seeded_rows::execute(
+            &fixture.database,
+            &format!(
+                "UPDATE graphql_orm_ai_runs SET effect_free_generation = NULL WHERE id = '{so_run_id}'"
+            ),
+        )
+        .await;
         crate::seeded_rows::execute(
             &fixture.database,
             &format!(
@@ -1144,6 +1154,7 @@ async fn database_parity_run_owner_mismatch_alone_and_unreadable_ref_approval_su
             &fixture.database,
             CreateAiRunRecordInput {
                 effect_free_generation: None,
+                assistant_output_generation: None,
                 recovery_epoch_id: None,
                 execution_selection: None,
                 id: run_id,
@@ -1344,6 +1355,7 @@ async fn database_parity_orphaned_approval_purges_even_with_earlier_completed_ru
         &fixture.database,
         CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: Uuid::new_v4(),

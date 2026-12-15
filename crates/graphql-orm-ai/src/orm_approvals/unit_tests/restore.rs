@@ -242,6 +242,36 @@ async fn a_restored_run_keeps_the_record_of_its_consequential_calls() {
     }
 }
 
+/// A backup carries whether a run stored its answer, so a restored run is
+/// refused a retry as the original is (#1606).
+#[tokio::test]
+async fn a_restored_run_keeps_the_record_of_its_answer() {
+    let fixture = fixture().await;
+    let (answered, _) = seed_running_tool(&fixture).await;
+    let (unanswered, _) = seed_running_tool(&fixture).await;
+    crate::seeded_rows::execute(
+        &fixture.database,
+        &format!(
+            "UPDATE graphql_orm_ai_runs SET assistant_output_generation = {} WHERE id = '{}'",
+            answered.lease_generation(),
+            answered.run_id().0
+        ),
+    )
+    .await;
+    let (schema, rows) = export_snapshot(&fixture.database).await;
+    let restored = restore_snapshot(&schema, &rows).await;
+    for (run_id, expected) in [
+        (answered.run_id(), Some(answered.lease_generation())),
+        (unanswered.run_id(), None),
+    ] {
+        let run = AiRunRecord::find_by_id(&restored, &run_id.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.assistant_output_generation, expected);
+    }
+}
+
 #[tokio::test]
 async fn consumption_refuses_when_the_store_epoch_is_no_longer_live() {
     let fixture = fixture().await;

@@ -75,6 +75,7 @@ async fn seed_closed_run(fixture: &PurgeFixture, session_id: Uuid, input_message
             cancellation_requested_at: None,
             recovery_examined_at: 0,
             effect_free_generation: None,
+            assistant_output_generation: None,
         },
     )
     .await

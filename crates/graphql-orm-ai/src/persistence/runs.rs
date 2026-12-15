@@ -107,6 +107,13 @@ pub(crate) struct AiRunRecord {
     /// `lease_generation`. NULL, or any other value, is no evidence: the run
     /// was never claimed, or a version that does not keep this column held it.
     pub effect_free_generation: Option<i64>,
+    /// Lease generation of the attempt that stored an assistant answer of this
+    /// run, written in the transaction that stores the answer. Retry and
+    /// cancellation decisions read it from this row, so a handle that hides
+    /// the message or checkpoint rows still sees that the run answered. NULL
+    /// is no evidence either way: the run stored no answer, or a version that
+    /// does not keep this column stored it.
+    pub assistant_output_generation: Option<i64>,
     /// Created timestamp.
     #[sortable]
     pub created_at: i64,

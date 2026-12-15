@@ -98,6 +98,7 @@ async fn seed(
                     .map_err(OrmPublicError::from)?;
                     tx.insert::<AiRunRecord>(CreateAiRunRecordInput {
                         effect_free_generation: None,
+                        assistant_output_generation: None,
                         recovery_epoch_id: None,
                         execution_selection: None,
                         id: run_id,

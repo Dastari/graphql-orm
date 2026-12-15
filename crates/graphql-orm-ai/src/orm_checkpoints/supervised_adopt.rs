@@ -130,11 +130,26 @@ impl OrmAiCoordinatorCheckpointService {
         .await
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
         .ok_or(AiError::NotFound)?;
+        // A batch written after an approval claim of a parked ordinary turn
+        // keeps the reservation of the earlier attempt that parked it.
+        let parked_source = reservation.lease_generation < checkpoint.lease_generation
+            && self
+                .reservation_parked_for_approval(
+                    lease.run_id().0,
+                    reservation.clone(),
+                    checkpoint.provider_response_id.clone(),
+                )
+                .await?;
+        let (source_attempt_id, source_generation) = if parked_source {
+            (reservation.attempt_id, reservation.lease_generation)
+        } else {
+            (checkpoint.attempt_id, checkpoint.lease_generation)
+        };
         if !checkpoint_budget_matches(
             &reservation,
             lease,
-            checkpoint.attempt_id,
-            checkpoint.lease_generation,
+            source_attempt_id,
+            source_generation,
             &scope,
             &principal_kind,
             &reservation.provider_kind,
@@ -199,8 +214,8 @@ impl OrmAiCoordinatorCheckpointService {
         if !(1..=2).contains(&provider.format_version)
             || provider.session_id != lease.session_id().0
             || provider.run_id != lease.run_id().0
-            || provider.attempt_id != checkpoint.attempt_id
-            || provider.lease_generation != checkpoint.lease_generation
+            || provider.attempt_id != source_attempt_id
+            || provider.lease_generation != source_generation
             || provider.provider_kind.as_str() != reservation.provider_kind
             || provider.provider_model != reservation.provider_model
             || provider.reasoning_effort.as_str() != reservation.reasoning_effort
@@ -470,5 +485,41 @@ impl OrmAiCoordinatorCheckpointService {
             rule_usage: payload.rule_usage,
             native: false,
         })
+    }
+}
+
+impl OrmAiCoordinatorCheckpointService {
+    /// Whether `reservation` paid for provider turn `provider_response_id` of
+    /// an earlier attempt of the run that parked its provider session for an
+    /// approval wait.
+    ///
+    /// # Errors
+    ///
+    /// Returns a safe error when the attempt outcome cannot be read.
+    async fn reservation_parked_for_approval(
+        &self,
+        run_id: Uuid,
+        reservation: AiBudgetReservationRecord,
+        provider_response_id: Option<String>,
+    ) -> Result<bool, AiError> {
+        self.run_service
+            .custody_database()
+            .transaction(
+                graphql_orm::graphql::orm::TransactionMode::Default,
+                move |tx| {
+                    Box::pin(async move {
+                        crate::orm_runs::reservation_parked_for_approval(
+                            tx,
+                            run_id,
+                            &reservation,
+                            provider_response_id.as_deref(),
+                        )
+                        .await
+                    })
+                },
+            )
+            .await
+            .map_err(crate::orm_support::map_transaction)?
+            .ok_or(AiError::NotFound)
     }
 }

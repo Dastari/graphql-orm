@@ -243,6 +243,7 @@ async fn insert_run(fixture: &ParkFixture, state: &str) -> Uuid {
         &fixture.database,
         crate::persistence::CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id,

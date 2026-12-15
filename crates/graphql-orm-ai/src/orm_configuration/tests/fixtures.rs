@@ -264,6 +264,7 @@ pub(super) async fn stranded_reservation_fixture()
         &database,
         CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: Some(epoch),
             execution_selection: None,
             id: run_id.0,

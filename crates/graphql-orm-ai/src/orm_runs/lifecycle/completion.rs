@@ -32,10 +32,10 @@ impl OrmAiRunService {
     ) -> Result<(), AiError> {
         let now = canonical_second(self.clock.now());
         // Decides whether the terminal event may offer a retry from what the
-        // tool calls of the run show.
+        // tool calls and budget reservations of the run show.
         let filtering_excluded = if matches!(
             completion.final_state,
-            AiRunState::Cancelled | AiRunState::Failed
+            AiRunState::Cancelled | AiRunState::Failed | AiRunState::RecoveryRequired
         ) {
             crate::orm_runs::recovery_filtering_excluded(&self.database).await
         } else {

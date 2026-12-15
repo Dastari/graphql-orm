@@ -112,6 +112,7 @@ pub(super) async fn seed_run(database: &Database<SqliteBackend>, state: &str) ->
         database,
         CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id,

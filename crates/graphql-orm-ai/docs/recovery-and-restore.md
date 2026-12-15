@@ -198,6 +198,17 @@ closes as `recovery_required` follow the rule for that state.
 Do not edit the column to make a run retryable. The owner can check what was
 changed and send a new message.
 
+A run that already stored its assistant answer is never retried
+(`retryRefusal: "already_answered"`), whatever state it ended in: a new run would
+answer the same message again. The transaction that stores the answer also
+writes the lease generation of its attempt to
+`graphql_orm_ai_runs.assistant_output_generation`, so the decision does not
+depend on message or checkpoint rows that a handle may hide (#1606). Owner
+cancellation of such a run is refused for the same reason; the run completes. A
+run without that value (`NULL`), answered before schema module `0.95.0` or by an
+earlier worker, is decided by the assistant messages the reader can see. The
+column is part of the ORM backup, and a restore keeps it.
+
 A host that runs tools directly through `AiRuntime::execute_tool` or the other
 `AiRuntime` execution methods, instead of through the tool-call services, writes
 no tool call. Neither the run nor the retry knows about such an effect.

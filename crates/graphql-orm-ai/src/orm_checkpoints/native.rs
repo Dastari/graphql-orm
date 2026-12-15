@@ -1625,6 +1625,84 @@ fn validate_native_order<'a>(
     Ok(())
 }
 
+impl OrmAiCoordinatorCheckpointService {
+    /// Opens the provider turn behind the confirmed parked approval wait that
+    /// `claim` resumes, for an ordinary (non-native) turn.
+    ///
+    /// The parked checkpoint names its source `provider_turn_persisted`
+    /// checkpoint, which an earlier attempt of the run wrote with that
+    /// attempt's committed budget reservation. Both checkpoints, the parked
+    /// provider session and the claimed approval must still describe the same
+    /// wait. The returned source row is validated further by the caller
+    /// against its own attempt and generation.
+    pub(super) async fn open_parked_approval_source(
+        &self,
+        claim: &crate::AiApprovedRunClaim,
+        scope: &AiScope,
+        policy: &AiContentProtectionPolicy,
+    ) -> Result<AiRunCheckpointRecord, AiError> {
+        let lease = claim.lease();
+        let parked_id = lease.latest_checkpoint_id().ok_or(AiError::Conflict)?;
+        let (parked_row, parked_value) = self
+            .open_native_checkpoint(lease, parked_id, "approval_wait_parked", scope, policy)
+            .await?;
+        let parked: NativeParkedWait =
+            serde_json::from_value(parked_value).map_err(|_| AiError::Conflict)?;
+        let source = AiRunCheckpointRecord::find_by_id(
+            self.run_service.custody_database(),
+            &parked.source_checkpoint_id,
+        )
+        .await
+        .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        .ok_or(AiError::NotFound)?;
+        if parked.format_version != 1
+            || parked.kind != "approval_wait_parked"
+            || parked.approval_id != claim.approval_id().0
+            || parked.tool_call_id != claim.tool_call_id().0
+            || parked.source_checkpoint_fingerprint != source.checkpoint_hash
+            || source.run_id != lease.run_id().0
+            || source.checkpoint_kind != "provider_turn_persisted"
+            || parked_row.attempt_id != source.attempt_id
+            || parked_row.lease_generation != source.lease_generation
+            || parked_row.provider_response_id != source.provider_response_id
+            || parked_row.budget_reservation_id != source.budget_reservation_id
+            || source.lease_generation >= lease.lease_generation()
+            || source.attempt_id == lease.attempt_id()
+        {
+            return Err(AiError::Conflict);
+        }
+        let binding = crate::orm_provider_session::AiProviderSessionBindingRecord::find_by_id(
+            self.run_service.custody_database(),
+            &parked.provider_session_binding_id,
+        )
+        .await
+        .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        .ok_or(AiError::NotFound)?;
+        if binding.session_id != lease.session_id().0
+            || binding.claimed_run_id != Some(lease.run_id().0)
+            || binding.state != "parked_wait"
+            || binding.parked_wait_kind.as_deref() != Some("approval")
+            || binding.parked_wait_id != Some(claim.approval_id().0)
+            || binding.park_generation != parked.provider_session_park_generation
+            || binding.parked_source_checkpoint_id != Some(source.id)
+            || binding.parked_source_checkpoint_fingerprint.as_deref()
+                != Some(source.checkpoint_hash.as_str())
+            || binding.parked_checkpoint_id != Some(parked_id)
+            || binding.parked_checkpoint_fingerprint.as_deref()
+                != Some(parked_row.checkpoint_hash.as_str())
+            || binding.parked_continuation_fingerprint.as_deref()
+                != Some(parked.provider_session_continuation_fingerprint.as_str())
+            || binding.parked_confirmed_at.is_none()
+            || binding
+                .parked_expires_at
+                .is_none_or(|expiry| expiry <= self.clock.now().unix_timestamp())
+        {
+            return Err(AiError::Conflict);
+        }
+        Ok(source)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

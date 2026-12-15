@@ -206,9 +206,23 @@ pub(super) async fn classify_expired_lease(
                     .await
                     .map_err(OrmPublicError::from)?
                     .ok_or_else(|| missing_linked_row(filtering_excluded))?;
+                // The approved mutation of an ordinary turn that parked its
+                // provider session ran under the later generation that claimed
+                // the approval, with the reservation of the parking attempt.
+                let parked_source = checkpoint.checkpoint_kind == "supervised_tool_batch_persisted"
+                    && reservation.lease_generation < source_generation
+                    && crate::orm_runs::reservation_parked_for_approval(
+                        tx,
+                        current.id,
+                        &reservation,
+                        checkpoint.provider_response_id.as_deref(),
+                    )
+                    .await?
+                    .ok_or_else(|| missing_linked_row(filtering_excluded))?;
                 if reservation.session_id != current.session_id
                     || reservation.run_id != current.id
                     || (!native_outcome
+                        && !parked_source
                         && (reservation.attempt_id != source_attempt_id
                             || reservation.lease_generation != source_generation))
                     || reservation.state != "committed"

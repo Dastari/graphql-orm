@@ -29,7 +29,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
 
     assert_eq!(catalog.modules().len(), 1);
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
-    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.94.0");
+    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.95.0");
     assert_eq!(catalog.entities().len(), 53);
     // The stored-response ledger keeps its identifiers in backups so a
     // restored deletion debt is not lost.
@@ -1236,7 +1236,7 @@ fn schema_module_0_89_0_advertises_new_version_and_refuses_downgrade_by_fingerpr
     let current = &current_catalog.modules()[0];
     let legacy = &legacy_catalog.modules()[0];
 
-    assert_eq!(current.version, "0.94.0");
+    assert_eq!(current.version, "0.95.0");
     assert_eq!(legacy.version, "0.86.0");
     assert_ne!(
         current.fingerprint, legacy.fingerprint,

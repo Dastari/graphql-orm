@@ -47,25 +47,32 @@ pub(crate) const OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE: &str = "owner_cancelled_
 
 /// Returns whether one run already produced a durable assistant message.
 ///
-/// This is the only evidence allowed to decide "already answered". It reads
-/// committed rows in the caller's transaction and never consults worker state,
-/// elapsed time, or a provider report.
+/// This is the only evidence allowed to decide "already answered". The run
+/// row answers first: the transaction that stores an answer records it in
+/// `AiRunRecord::assistant_output_generation`, so a handle that hides the
+/// message rows still sees it. A run without that record, because no answer
+/// was stored or a version that does not keep it stored one, is decided by the
+/// assistant messages the caller's handle can read. Both are committed rows
+/// read in the caller's transaction; worker state, elapsed time, and provider
+/// reports are never consulted.
 pub(crate) async fn run_produced_assistant_output(
     tx: &mut MutationContext<'_, AiOrmBackend>,
-    session_id: Uuid,
-    run_id: Uuid,
+    run: &AiRunRecord,
 ) -> Result<bool, OrmPublicError> {
+    if run.assistant_output_generation.is_some() {
+        return Ok(true);
+    }
     let rows = tx
         .query::<AiMessageRecord>()
         .filter(AiMessageRecordWhereInput {
             // Scoped by session first so the read stays inside one
             // conversation's indexed keyset rather than scanning globally.
             session_id: Some(UuidFilter {
-                eq: Some(session_id),
+                eq: Some(run.session_id),
                 ..Default::default()
             }),
             run_id: Some(UuidFilter {
-                eq: Some(run_id),
+                eq: Some(run.id),
                 ..Default::default()
             }),
             message_role: Some(StringFilter {
@@ -81,12 +88,35 @@ pub(crate) async fn run_produced_assistant_output(
     Ok(!rows.is_empty())
 }
 
-/// Returns whether committed budget rows leave any provider dispatch possible.
+/// Returns whether committed budget rows leave any provider dispatch possible
+/// for `run`.
 ///
-/// Absence is proof-bearing only when no reservation exists or every exact-run
-/// reservation is durably `released`/`expired`. Any other value, including a
-/// malformed future state, remains fail-closed as possible dispatch.
+/// Absence is always proven for unstarted runs (`lease_generation == 0`): a
+/// reservation is made only under a lease. For a started run, absence is
+/// proof-bearing only when row filtering is excluded (`filtering_excluded`)
+/// and no reservation exists or every exact-run reservation is durably
+/// `released`/`expired`. A row policy, active PostgreSQL row-level security,
+/// or SQL Server can hide a reservation, and no read tells hidden from absent,
+/// so a started run then counts as possibly dispatched. Any other reservation
+/// state, including a malformed future one, remains fail-closed as possible
+/// dispatch.
 pub(crate) async fn run_provider_dispatch_possible(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    run: &AiRunRecord,
+    filtering_excluded: bool,
+) -> Result<bool, OrmPublicError> {
+    if run.lease_generation > 0 && !filtering_excluded {
+        return Ok(true);
+    }
+    visible_provider_reservation_open(tx, run.id).await
+}
+
+/// Returns whether a visible budget row of `run_id` is not durably
+/// `released`/`expired`.
+///
+/// This reads only what the caller's handle can see. A hidden reservation
+/// reads as absent, so retry decisions use [`run_provider_dispatch_possible`].
+pub(crate) async fn visible_provider_reservation_open(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     run_id: Uuid,
 ) -> Result<bool, OrmPublicError> {
@@ -121,12 +151,16 @@ pub(crate) async fn run_provider_dispatch_possible(
 ///
 /// Absence is always proven for unstarted runs (`lease_generation == 0`).
 ///
-/// A failed run answers from its own row when it can: a consequential call is
-/// recorded in `effect_free_generation` by the transaction that starts it, so
-/// neither a hidden call row nor a database that cannot rule one out changes
-/// the answer. A failed run without that evidence, because an attempt of it ran
-/// under a version that did not keep it, is decided by its tool calls like
-/// every other run.
+/// A failed or cancelled run answers from its own row when it can: a
+/// consequential call is recorded in `effect_free_generation` by the
+/// transaction that starts it, so neither a hidden call row nor a database that
+/// cannot rule one out changes the answer. That transaction and the
+/// cancellation both update the run row under its row version, so a
+/// cancellation either sees the record of a call that started before it or
+/// prevents the call from starting. A failed or cancelled run without that
+/// evidence, because an attempt of it ran under a version that did not keep
+/// it, is decided by its tool calls like every other run. A
+/// `recovery_required` run is always decided by its tool calls.
 ///
 /// The tool calls prove absence only when row filtering is excluded
 /// (`filtering_excluded`), the run was not recorded as
@@ -148,7 +182,10 @@ pub(crate) async fn run_consequential_tool_dispatch_possible(
     if run.lease_generation == 0 {
         return Ok(false);
     }
-    if terminal == AiRunTerminalEvent::Failed {
+    if matches!(
+        terminal,
+        AiRunTerminalEvent::Failed | AiRunTerminalEvent::Cancelled
+    ) {
         match run.effect_free_generation {
             Some(CONSEQUENTIAL_CALL_STARTED) => return Ok(true),
             Some(generation) if generation == run.lease_generation => return Ok(false),

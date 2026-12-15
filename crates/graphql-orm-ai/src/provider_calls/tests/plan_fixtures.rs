@@ -356,6 +356,14 @@ pub(super) fn attachment_plan(fixture: &Fixture, bytes: &[u8]) -> AiProviderCall
 }
 
 pub(super) fn supervised_tool_plan(fixture: &Fixture) -> AiProviderCallPlan {
+    supervised_tool_plan_with(fixture, |_| {})
+}
+
+/// Builds the supervised tool plan after `adjust` changes its request.
+pub(super) fn supervised_tool_plan_with(
+    fixture: &Fixture,
+    adjust: impl FnOnce(&mut crate::ModelRequest),
+) -> AiProviderCallPlan {
     let descriptor = fixture
         .runtime
         .tool_catalog()
@@ -377,6 +385,7 @@ pub(super) fn supervised_tool_plan(fixture: &Fixture) -> AiProviderCallPlan {
         strict: true,
         defer_loading: false,
     }];
+    adjust(&mut base.request);
     base.transfers[0].estimated_bytes = base.request.conservative_egress_bytes();
     AiProviderCallPlan::new_with_supervised_tools(
         base.provider_kind,
