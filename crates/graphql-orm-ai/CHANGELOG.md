@@ -33,12 +33,14 @@ Rust API change (`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`). See the
 - **Fixed (#1593): unfiltered passes repair leftover context checkpoints over
   already-purged messages.** On a dedicated unfiltered handle, active,
   archived, and pre-cutoff deleting sessions find the earliest already-purged
-  message (`content_purged_at IS NOT NULL`) and delete any
-  `AiContextCheckpointRecord` with `through_sequence >= earliest_purged.sequence`
-  using constant-size primary-key paging, reporting the deleted rows in
-  `context_checkpoints_invalidated` (even when `message_retention_seconds` is
-  later disabled) while keeping checkpoints strictly before the earliest purged
-  message intact.
+  message (`content_purged_at IS NOT NULL`), inspect checkpoints in descending
+  `through_sequence` order (stopping after one bounded read when none cover
+  the purged message), and delete up to `maximum_context_checkpoints_per_session`
+  covering `AiContextCheckpointRecord` rows per pass in constant-size pages,
+  reporting the deleted rows in `context_checkpoints_invalidated` (even when
+  `message_retention_seconds` is later disabled) without incrementing
+  `messages_blocked`, while keeping checkpoints strictly before the earliest
+  purged message intact.
 
 ## Unreleased - 0.418.0
 

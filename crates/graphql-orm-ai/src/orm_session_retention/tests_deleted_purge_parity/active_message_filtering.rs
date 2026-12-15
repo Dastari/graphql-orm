@@ -38,6 +38,34 @@ async fn set_message_retention_seconds(fixture: &PurgeFixture, seconds: Option<i
     .unwrap();
 }
 
+async fn set_deleted_content_purge_seconds(fixture: &PurgeFixture, seconds: i64) {
+    fixture.ensure_retention_policy().await;
+    let scope_key = crate::ai_scope_key(&fixture.scope);
+    let policy = AiRetentionPolicyRecord::query(fixture.database.pool())
+        .filter(AiRetentionPolicyRecordWhereInput {
+            scope_key: Some(StringFilter {
+                eq: Some(scope_key),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .limit(1)
+        .fetch_one()
+        .await
+        .unwrap()
+        .expect("retention policy should exist");
+    AiRetentionPolicyRecord::update_by_id(
+        &fixture.database,
+        &policy.id,
+        UpdateAiRetentionPolicyRecordInput {
+            deleted_content_purge_seconds: Some(seconds),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
 async fn seed_closed_run(fixture: &PurgeFixture, session_id: Uuid, input_message_id: Uuid) -> Uuid {
     let run_id = Uuid::new_v4();
     AiRunRecord::insert(
@@ -542,8 +570,10 @@ async fn database_parity_active_message_retention_waits_under_row_policy() {
 /// #1593 repair path: an unfiltered pass finds and deletes context-checkpoint
 /// summaries left behind over already-purged messages by an earlier filtered
 /// pass (both when `message_retention_seconds` is enabled and when it is
-/// disabled), keeps checkpoints strictly before the earliest purged message,
-/// and blocks cleanly without partial deletion on context-checkpoint overflow.
+/// disabled), drains at most `maximum_context_checkpoints_per_session` covering
+/// checkpoints per pass in descending `through_sequence` order without
+/// incrementing `messages_blocked`, and keeps checkpoints strictly before the
+/// earliest purged message intact.
 #[tokio::test]
 #[cfg_attr(
     not(feature = "sqlite"),
@@ -595,55 +625,59 @@ async fn database_parity_unfiltered_pass_repairs_leftover_context_checkpoints_on
         );
     }
 
-    // 2. On an unfiltered handle with maximum_context_checkpoints = 1 (overflow),
-    //    both sessions have 2 checkpoints -> block cleanly without deleting any checkpoint.
+    // 2. Even if `message_retention_seconds` is disabled (`None`), an unfiltered
+    //    pass with maximum_context_checkpoints = 1 drains at most 1 covering
+    //    checkpoint per session per pass in descending `through_sequence` order
+    //    (children before parents) without falsely reporting `messages_blocked`.
+    //    Pass 1 removes `cp_a2` (session A) and `cp_b2` (session B), leaving
+    //    `cp_a1` for pass 2 and keeping non-covering `cp_b1` intact.
+    set_message_retention_seconds(&fixture, None).await;
     let tight_limits =
         AiSessionRetentionLimits::new_with_context_checkpoints(10, 100, 1, 100, 100).unwrap();
-    let (overflowed, _) = prune_with_limits(&fixture, &fixture.database, tight_limits, LATER).await;
-    assert_eq!(overflowed.sessions_failed, 0, "{overflowed:?}");
+    let (pass1, _) = prune_with_limits(&fixture, &fixture.database, tight_limits, LATER).await;
+    assert_eq!(pass1.sessions_failed, 0, "{pass1:?}");
+    assert_eq!(pass1.sessions_changed, 2, "{pass1:?}");
+    assert_eq!(pass1.messages_blocked, 0, "{pass1:?}");
     assert_eq!(
-        overflowed.context_checkpoints_invalidated, 0,
-        "{overflowed:?}"
+        pass1.context_checkpoints_invalidated, 2,
+        "pass 1 must delete cp_a2 and cp_b2 under limit=1: {pass1:?}"
     );
-    assert_eq!(
-        overflowed.messages_blocked, 2,
-        "over-bound leftover checkpoint sets must block cleanly: {overflowed:?}"
-    );
-    for cp in [cp_a1, cp_a2, cp_b1, cp_b2] {
+    for gone in [cp_a2, cp_b2] {
         assert!(
-            AiContextCheckpointRecord::find_by_id(&fixture.database, &cp)
-                .await
-                .unwrap()
-                .is_some()
-        );
-    }
-
-    // 3. Even if `message_retention_seconds` is disabled (`None`), an unfiltered pass
-    //    still repairs leftover checkpoints covering already-purged messages.
-    set_message_retention_seconds(&fixture, None).await;
-    let (repaired, _) = prune_with_limits(
-        &fixture,
-        &fixture.database,
-        AiSessionRetentionLimits::default(),
-        LATER,
-    )
-    .await;
-    assert_eq!(repaired.sessions_failed, 0, "{repaired:?}");
-    assert_eq!(repaired.sessions_changed, 2, "{repaired:?}");
-    assert_eq!(repaired.messages_blocked, 0, "{repaired:?}");
-    assert_eq!(
-        repaired.context_checkpoints_invalidated, 3,
-        "cp_a1, cp_a2, and cp_b2 must be invalidated: {repaired:?}"
-    );
-    for deleted_cp in [cp_a1, cp_a2, cp_b2] {
-        assert!(
-            AiContextCheckpointRecord::find_by_id(&fixture.database, &deleted_cp)
+            AiContextCheckpointRecord::find_by_id(&fixture.database, &gone)
                 .await
                 .unwrap()
                 .is_none(),
-            "leftover checkpoint {deleted_cp} covering a purged message must be deleted"
+            "highest covering checkpoint {gone} must be deleted first"
         );
     }
+    for remaining in [cp_a1, cp_b1] {
+        assert!(
+            AiContextCheckpointRecord::find_by_id(&fixture.database, &remaining)
+                .await
+                .unwrap()
+                .is_some(),
+            "checkpoint {remaining} must remain after pass 1"
+        );
+    }
+
+    // 3. Pass 2 finishes draining the remaining covering checkpoint `cp_a1`
+    //    while keeping non-covering `cp_b1` intact.
+    let (pass2, _) = prune_with_limits(&fixture, &fixture.database, tight_limits, LATER).await;
+    assert_eq!(pass2.sessions_failed, 0, "{pass2:?}");
+    assert_eq!(pass2.sessions_changed, 1, "{pass2:?}");
+    assert_eq!(pass2.messages_blocked, 0, "{pass2:?}");
+    assert_eq!(
+        pass2.context_checkpoints_invalidated, 1,
+        "pass 2 must delete remaining covering cp_a1: {pass2:?}"
+    );
+    assert!(
+        AiContextCheckpointRecord::find_by_id(&fixture.database, &cp_a1)
+            .await
+            .unwrap()
+            .is_none(),
+        "leftover checkpoint cp_a1 covering a purged message must be deleted"
+    );
     assert!(
         AiContextCheckpointRecord::find_by_id(&fixture.database, &cp_b1)
             .await
@@ -664,6 +698,243 @@ async fn database_parity_unfiltered_pass_repairs_leftover_context_checkpoints_on
     assert_eq!(replay.sessions_changed, 0, "{replay:?}");
     assert_eq!(replay.context_checkpoints_invalidated, 0, "{replay:?}");
     assert_eq!(replay.messages_blocked, 0, "{replay:?}");
+}
+
+/// #1593 (pre-cutoff deleting session): a `deleting` session whose
+/// `deleted_content_purge_seconds` cutoff has not elapsed yet uses the
+/// age-based `message_retention_seconds` path, so while row filtering cannot be
+/// excluded it must also wait without purging messages around hidden context
+/// checkpoints or provider-session bindings.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_pre_cutoff_deleting_message_retention_waits_under_row_policy() {
+    let fixture = PurgeFixture::new().await;
+    set_message_retention_seconds(&fixture, Some(MESSAGE_RETENTION_SECONDS)).await;
+    set_deleted_content_purge_seconds(&fixture, 86_400 * 30).await;
+    let expired_at = fixture.clock.now().unix_timestamp();
+
+    let session = fixture.open_session().await;
+    let run = seed_closed_run(&fixture, session, Uuid::new_v4()).await;
+    let (msg, block) = seed_message_with_block(&fixture, session, run, 1, expired_at, None).await;
+    let cp = seed_context_checkpoint(&fixture, session, 1).await;
+    let binding = seed_provider_binding(&fixture, session, "active", 1, None).await;
+    fixture.delete_session(session).await;
+
+    // Under a row policy hiding the covering checkpoint and provider binding,
+    // the pre-cutoff deleting session waits and mutates nothing.
+    let hidden = HiddenRows::default();
+    hidden.hide("AiContextCheckpointRecord", cp);
+    hidden.hide("AiProviderSessionBindingRecord", binding);
+    let (filtered, logs) = prune_with_limits(
+        &fixture,
+        &hidden.guard(&fixture.database),
+        AiSessionRetentionLimits::default(),
+        LATER,
+    )
+    .await;
+    assert_eq!(filtered.sessions_failed, 0, "{filtered:?}");
+    assert_eq!(filtered.message_contents_purged, 0, "{filtered:?}");
+    assert_eq!(filtered.context_checkpoints_invalidated, 0, "{filtered:?}");
+    assert_eq!(filtered.messages_blocked, 1, "{filtered:?}");
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("orm_row_policy")
+                && line.contains("cannot exclude row filtering")),
+        "expected orm_row_policy warning: {logs:?}"
+    );
+    assert_eq!(fixture.session_state(session).await, "deleting");
+    let msg_during = AiMessageRecord::find_by_id(&fixture.database, &msg)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(msg_during.content_purged_at.is_none());
+    assert!(
+        AiMessageBlockRecord::find_by_id(&fixture.database, &block.unwrap())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        AiContextCheckpointRecord::find_by_id(&fixture.database, &cp)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        AiProviderSessionBindingRecord::find_by_id(&fixture.database, &binding)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "active"
+    );
+
+    // On an unfiltered handle before the deletion cutoff, age-based retention
+    // purges the message, deletes the covering checkpoint, and retires the
+    // binding (for deletion), while keeping the session in `deleting`.
+    let (unfiltered, _) = prune_with_limits(
+        &fixture,
+        &fixture.database,
+        AiSessionRetentionLimits::default(),
+        LATER,
+    )
+    .await;
+    assert_eq!(unfiltered.sessions_failed, 0, "{unfiltered:?}");
+    assert_eq!(unfiltered.message_contents_purged, 1, "{unfiltered:?}");
+    assert_eq!(
+        unfiltered.context_checkpoints_invalidated, 1,
+        "{unfiltered:?}"
+    );
+    assert_eq!(unfiltered.messages_blocked, 0, "{unfiltered:?}");
+    assert_eq!(fixture.session_state(session).await, "deleting");
+    assert!(
+        AiMessageRecord::find_by_id(&fixture.database, &msg)
+            .await
+            .unwrap()
+            .unwrap()
+            .content_purged_at
+            .is_some()
+    );
+    assert!(
+        AiContextCheckpointRecord::find_by_id(&fixture.database, &cp)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        AiProviderSessionBindingRecord::find_by_id(&fixture.database, &binding)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "cleanup_required"
+    );
+}
+
+/// #1593 finding 1: a session with more non-covering checkpoints (below the
+/// earliest purged message) than `maximum_context_checkpoints_per_session`
+/// must NOT report `messages_blocked` or reload all checkpoints—neither with
+/// `message_retention_seconds = None` nor with it enabled—and adding a single
+/// covering checkpoint above them must still repair cleanly under the limit.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_non_covering_checkpoints_over_limit_never_block_repair() {
+    use graphql_orm::graphql::orm::PaginationConfig;
+
+    let fixture = PurgeFixture::new().await;
+    set_message_retention_seconds(&fixture, None).await;
+    let now = fixture.clock.now().unix_timestamp();
+    let fresh_at = (fixture.clock.now() + LATER).unix_timestamp() - 10;
+
+    let session = fixture.open_session().await;
+    let run = seed_closed_run(&fixture, session, Uuid::new_v4()).await;
+    let _ = seed_message_with_block(&fixture, session, run, 1, fresh_at, None).await;
+    let _ = seed_message_with_block(&fixture, session, run, 2, fresh_at, None).await;
+    let _ = seed_message_with_block(&fixture, session, run, 3, now, Some(now)).await;
+    let cp1 = seed_context_checkpoint(&fixture, session, 1).await;
+    let cp2 = seed_context_checkpoint(&fixture, session, 2).await;
+
+    let tight =
+        AiSessionRetentionLimits::new_with_context_checkpoints(10, 100, 1, 100, 100).unwrap();
+
+    // 1. With message retention disabled and 2 non-covering checkpoints > limit 1,
+    //    consecutive unfiltered passes must report 0 blocked and 0 changes.
+    for pass in 0..3 {
+        let (report, _) = prune_with_limits(&fixture, &fixture.database, tight, LATER).await;
+        assert_eq!(report.sessions_failed, 0, "pass={pass}: {report:?}");
+        assert_eq!(
+            report.messages_blocked, 0,
+            "non-covering checkpoints over limit must never report messages_blocked (pass={pass}): {report:?}"
+        );
+        assert_eq!(
+            report.context_checkpoints_invalidated, 0,
+            "pass={pass}: {report:?}"
+        );
+        assert_eq!(report.sessions_changed, 0, "pass={pass}: {report:?}");
+    }
+
+    // 2. With message retention enabled (messages 1 & 2 fresh), still 0 blocked.
+    set_message_retention_seconds(&fixture, Some(MESSAGE_RETENTION_SECONDS)).await;
+    let (enabled_report, _) = prune_with_limits(&fixture, &fixture.database, tight, LATER).await;
+    assert_eq!(enabled_report.sessions_failed, 0, "{enabled_report:?}");
+    assert_eq!(enabled_report.messages_blocked, 0, "{enabled_report:?}");
+    assert_eq!(
+        enabled_report.context_checkpoints_invalidated, 0,
+        "{enabled_report:?}"
+    );
+
+    // 3. Adding one covering checkpoint at sequence 3 alongside the 2 non-covering
+    //    checkpoints still repairs checkpoint 3 cleanly even with limit = 1.
+    set_message_retention_seconds(&fixture, None).await;
+    let cp3 = seed_context_checkpoint(&fixture, session, 3).await;
+    let (repaired_one, _) = prune_with_limits(&fixture, &fixture.database, tight, LATER).await;
+    assert_eq!(repaired_one.sessions_failed, 0, "{repaired_one:?}");
+    assert_eq!(repaired_one.messages_blocked, 0, "{repaired_one:?}");
+    assert_eq!(
+        repaired_one.context_checkpoints_invalidated, 1,
+        "{repaired_one:?}"
+    );
+    assert!(
+        AiContextCheckpointRecord::find_by_id(&fixture.database, &cp3)
+            .await
+            .unwrap()
+            .is_none(),
+        "covering checkpoint 3 must be deleted"
+    );
+    for kept in [cp1, cp2] {
+        assert!(
+            AiContextCheckpointRecord::find_by_id(&fixture.database, &kept)
+                .await
+                .unwrap()
+                .is_some(),
+            "non-covering checkpoint {kept} must remain intact"
+        );
+    }
+
+    // 4. Multi-page constant-size paging: 4 covering checkpoints with page size 2
+    //    and limit 5 all delete cleanly in one pass while keeping cp1 and cp2.
+    let _ = seed_message_with_block(&fixture, session, run, 4, fresh_at, None).await;
+    let _ = seed_message_with_block(&fixture, session, run, 5, fresh_at, None).await;
+    let _ = seed_message_with_block(&fixture, session, run, 6, fresh_at, None).await;
+    let cp3b = seed_context_checkpoint(&fixture, session, 3).await;
+    let cp4 = seed_context_checkpoint(&fixture, session, 4).await;
+    let cp5 = seed_context_checkpoint(&fixture, session, 5).await;
+    let cp6 = seed_context_checkpoint(&fixture, session, 6).await;
+    let paged_db = fixture
+        .database
+        .clone()
+        .with_pagination_config(PaginationConfig::explicit_only(2));
+    let multi_limits =
+        AiSessionRetentionLimits::new_with_context_checkpoints(10, 100, 5, 100, 100).unwrap();
+    let (paged_report, _) = prune_with_limits(&fixture, &paged_db, multi_limits, LATER).await;
+    assert_eq!(paged_report.sessions_failed, 0, "{paged_report:?}");
+    assert_eq!(paged_report.messages_blocked, 0, "{paged_report:?}");
+    assert_eq!(
+        paged_report.context_checkpoints_invalidated, 4,
+        "{paged_report:?}"
+    );
+    for gone in [cp3b, cp4, cp5, cp6] {
+        assert!(
+            AiContextCheckpointRecord::find_by_id(&fixture.database, &gone)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    for kept in [cp1, cp2] {
+        assert!(
+            AiContextCheckpointRecord::find_by_id(&fixture.database, &kept)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
 }
 
 /// #1593 (real PostgreSQL RLS): when real PostgreSQL row-level security hides

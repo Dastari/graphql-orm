@@ -30,10 +30,10 @@ impl OrmAiSessionRetentionService {
             raw_checkpoint_purges_blocked = report.raw_checkpoint_purges_blocked,
             pass_error = pass_error.map(AiError::classification),
             "AI session retention cannot exclude row filtering on its database handle; \
-             deleting-session purges and finalization and age-based message/checkpoint purges \
-             cannot complete, and hidden rows may block or fail sessions (or fail the pass with \
-             Forbidden), until retention runs on a dedicated handle without an ORM row policy and \
-             with database row-level security inactive on all AI tables"
+             deleting-session purges and finalization cannot complete, and hidden rows may \
+             block or fail sessions (or fail the pass with Forbidden), until retention runs \
+             on a dedicated handle without an ORM row policy and with database row-level \
+             security inactive on all AI tables"
         );
     }
 }

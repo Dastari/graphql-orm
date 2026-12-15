@@ -127,18 +127,27 @@ When retention moves to a dedicated unfiltered handle:
   pre-cutoff deleting sessions):** an earlier filtered pass could purge a
   message while a covering `AiContextCheckpointRecord` was hidden. On an
   unfiltered handle, retention finds the earliest already-purged message in the
-  session (`content_purged_at IS NOT NULL`) and deletes every context checkpoint
-  with `through_sequence >= earliest_purged.sequence` (using constant-size
-  primary-key paging under `maximum_context_checkpoints_per_session`), reporting
-  the removed rows in `context_checkpoints_invalidated` (or blocking cleanly in
-  `messages_blocked` without partial deletion if the checkpoint set exceeds the
-  limit). Checkpoints strictly before the earliest purged message remain intact.
-  This repair runs even if `message_retention_seconds` was later disabled.
+  session (`content_purged_at IS NOT NULL`) and inspects context checkpoints in
+  descending `through_sequence` order (`through_sequence DESC, id DESC`),
+  stopping after a single bounded read when the highest checkpoint is already
+  strictly below `earliest_purged.sequence`. When covering checkpoints exist,
+  it deletes up to `maximum_context_checkpoints_per_session` rows with
+  `through_sequence >= earliest_purged.sequence` per pass in constant-size
+  pages (children before parents, draining across repeated passes if more
+  covering checkpoints exist), reporting the removed rows in
+  `context_checkpoints_invalidated` without touching `messages_blocked`.
+  Checkpoints strictly before the earliest purged message remain intact, and
+  this repair runs even if `message_retention_seconds` was later disabled.
   Provider-session bindings left `active` by an earlier filtered pass are not
   retired retrospectively because a binding created or rebound after an earlier
-  message was purged also carries `through_message_sequence` past that message;
-  historical bindings expire under their ordinary `idle_expires_at` /
-  `absolute_expires_at` bounds (and deleting the session retires them directly).
+  message was purged also carries `through_message_sequence` past that message.
+  Because every turn renews `idle_expires_at`, an in-use session keeps reusing
+  the leftover provider thread until `absolute_expires_at`, unless
+  `message_retention_seconds` is enabled and a later unfiltered purge of an
+  unpurged message at or below `through_message_sequence` retires the binding.
+  Operators can wait for `absolute_expires_at`, archive the session (stopping
+  further turns so `idle_expires_at` lapses), or delete the session (which
+  moves the binding to `cleanup_required` directly).
 - **Proposals marked purged with unpurged items (`deleting` sessions):** the
   unfiltered pass detects `AiProposalItemRecord` rows that still hold
   `protected_suggested_value`, `protected_rationale`, `source_references`, or

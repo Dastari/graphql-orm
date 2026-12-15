@@ -356,28 +356,114 @@ async fn collect_leftover_context_checkpoints_for_purged_messages(
     {
         return Err(OrmPublicError::new(OrmErrorCode::InternalError));
     }
-    if cached_context_checkpoints.is_none() {
-        *cached_context_checkpoints = Some(load_context_checkpoints(tx, session, limits).await?);
-    }
-    match cached_context_checkpoints.as_mut() {
-        Some(Err(())) => {
-            if outcome.messages_blocked == 0 {
-                outcome.messages_blocked += 1;
+    if let Some(Ok(remaining_checkpoints)) = cached_context_checkpoints.as_mut() {
+        let mut kept = Vec::with_capacity(remaining_checkpoints.len());
+        for checkpoint in remaining_checkpoints.drain(..) {
+            if checkpoint.through_sequence >= earliest_purged.sequence {
+                invalidated_checkpoint_ids.push(checkpoint.id);
+                outcome.context_checkpoints_invalidated += 1;
+            } else {
+                kept.push(checkpoint);
             }
         }
-        Some(Ok(remaining_checkpoints)) => {
-            let mut kept = Vec::with_capacity(remaining_checkpoints.len());
-            for checkpoint in remaining_checkpoints.drain(..) {
-                if checkpoint.through_sequence >= earliest_purged.sequence {
-                    invalidated_checkpoint_ids.push(checkpoint.id);
-                    outcome.context_checkpoints_invalidated += 1;
-                } else {
-                    kept.push(checkpoint);
+        *remaining_checkpoints = kept;
+        return Ok(());
+    }
+
+    // Inspect only checkpoints at or above `earliest_purged.sequence` by
+    // reading in `default_order()` (`through_sequence DESC, id DESC`). When the
+    // highest checkpoint is strictly below `earliest_purged.sequence`, nothing
+    // covers a purged message and we return after a single bounded read without
+    // touching `messages_blocked` or loading non-covering checkpoints.
+    let remaining_budget = limits
+        .maximum_context_checkpoints
+        .saturating_sub(invalidated_checkpoint_ids.len());
+    if remaining_budget == 0 {
+        return Ok(());
+    }
+    let Some(latest_checkpoint) = tx
+        .query::<AiContextCheckpointRecord>()
+        .filter(AiContextCheckpointRecordWhereInput {
+            session_id: Some(UuidFilter {
+                eq: Some(session.id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .default_order()
+        .internal_limit(1)
+        .fetch_one()
+        .await
+        .map_err(OrmPublicError::from)?
+    else {
+        return Ok(());
+    };
+    validate_context_checkpoint_row(&latest_checkpoint, session)?;
+    if latest_checkpoint.through_sequence < earliest_purged.sequence {
+        return Ok(());
+    }
+
+    let mut already_invalidated = invalidated_checkpoint_ids
+        .iter()
+        .copied()
+        .collect::<HashSet<_>>();
+    let mut collected = 0usize;
+    if already_invalidated.insert(latest_checkpoint.id) {
+        invalidated_checkpoint_ids.push(latest_checkpoint.id);
+        outcome.context_checkpoints_invalidated += 1;
+        collected += 1;
+    }
+    let page_size = usize::try_from(limits.retention_query_page_size)
+        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    if page_size == 0 {
+        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
+    let mut offset = 1i64;
+    while collected < remaining_budget {
+        let requested = (remaining_budget - collected).min(page_size);
+        let requested_i64 = i64::try_from(requested)
+            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        let page = tx
+            .query::<AiContextCheckpointRecord>()
+            .filter(AiContextCheckpointRecordWhereInput {
+                session_id: Some(UuidFilter {
+                    eq: Some(session.id),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .default_order()
+            .offset(offset)
+            .internal_limit(requested_i64)
+            .fetch_all()
+            .await
+            .map_err(OrmPublicError::from)?;
+        let page_len = page.len();
+        let mut reached_below_threshold = false;
+        for checkpoint in page {
+            validate_context_checkpoint_row(&checkpoint, session)?;
+            if checkpoint.through_sequence < earliest_purged.sequence {
+                reached_below_threshold = true;
+                break;
+            }
+            if already_invalidated.insert(checkpoint.id) {
+                invalidated_checkpoint_ids.push(checkpoint.id);
+                outcome.context_checkpoints_invalidated += 1;
+                collected += 1;
+                if collected >= remaining_budget {
+                    break;
                 }
             }
-            *remaining_checkpoints = kept;
         }
-        None => unreachable!(),
+        if reached_below_threshold || page_len < requested {
+            break;
+        }
+        offset = offset
+            .checked_add(
+                i64::try_from(page_len)
+                    .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
+            )
+            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
     }
     Ok(())
 }
