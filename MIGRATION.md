@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-13
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -11,15 +11,6 @@ supersedes: []
 # Migration Guide
 
 ## Breaking release (ORM 0.334.0, unreleased)
-
-### Provider adapters by identity and neutral provider errors (AI 0.420.0, #1036)
-
-**Action needed** for hosts that implement `AiProvider`, call the provider methods
-of `AiRuntime` directly, or match on the Codex-named variants of `ProviderError`.
-Adapters are identified by `ProviderAdapterId` in place of `ProviderKind`, so one
-runtime can hold several local harnesses. There is no database, backup or GraphQL
-change. Follow the
-[AI migration guide](crates/graphql-orm-ai/MIGRATION.md#04150-to-04200-provider-adapters-by-identity-and-neutral-provider-errors-1036).
 
 ### Run SQLite writes under the write lock from their first statement (#1564)
 
@@ -84,6 +75,18 @@ Move slow work to `defer` as well, or do it before the mutation.
 - `Database::transaction(TransactionMode::Default, ...)` is unchanged: it stays
   deferred, so use `TransactionMode::StateMachine` when the callback reads before
   it writes.
+
+## 0.333.3: consolidate SQL Server owned-lane integration test binaries (#771)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- `graphql-orm` (`0.333.3`) and `graphql-orm-macros` (`0.333.3`) keep the same
+  public Rust APIs, macro code generation, GraphQL SDL, catalogues, and runtime
+  behavior.
+- Seven `crates/graphql-orm/tests/` integration test binaries that run in the
+  owned SQL Server lanes are consolidated into two themed harnesses
+  (`read_predicate_closure_contracts` and `portable_quoting_and_row_scopes`)
+  with identical test coverage and updated CI and lane-runner references.
 
 ## 0.333.1: consolidate PostgreSQL owned-lane integration test binaries (#771)
 

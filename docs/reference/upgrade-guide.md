@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.415.0; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.8.
 
 - **Action needed** (AI 0.420.0, #1036) for hosts that write their own
   `AiProvider`, call the provider methods of `AiRuntime` directly, or match on the
@@ -91,6 +91,18 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   from their first statement, so they wait for `busy_timeout` instead of failing
   at once with `database is locked`. PostgreSQL and SQL Server are unchanged.
   [Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
+- **No action** (ORM/macros 0.333.3, #771): Test-harness consolidation only;
+  groups 7 SQL Server owned-lane integration test binaries of `graphql-orm`
+  into two themed harnesses with identical test coverage and no API, SDL, or
+  runtime changes.
+  [Migration](../../MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771)
+
+### workspace-2026.12.14.3
+
+Commit `dd91f9163786` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.14.3)
+
+Packages (changed in bold): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
+
 - **Action needed** (AI 0.415.0, #1576). Apply AI schema module `0.94.0`, which
   adds one nullable column to `graphql_orm_ai_runs`, with the AI workers and hosts
   stopped. The owner's retry of a failed run is now refused (`uncertain`) when one
