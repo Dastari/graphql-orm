@@ -54,40 +54,11 @@ const MAX_AUTHORIZATION_VARIABLE_BYTES: usize = 4 * 1024;
 const MIN_BRIDGE_QUEUE_CAPACITY: usize = 32;
 /// Upper bound on the per-connection loopback subscription bridge queue.
 const MAX_BRIDGE_QUEUE_CAPACITY: usize = 4_096;
-/// Maximum GraphQL result `payload` size delivered over the WebSocket gateway
-/// (both one-shot operations and subscription events). Derived from the pinned
-/// engine's 16 MiB upstream WebSocket response frame bound (`hive-router`
-/// `websocket_client`) rather than `max_client_message_bytes`, which bounds
-/// client-to-router frames only. HTTP responses have no byte bound of their
-/// own.
-pub(crate) const WEBSOCKET_RESULT_MAX_BYTES: usize = 16 * 1024 * 1024;
-/// Approximate pre-projection early refusal cut-off in `on_execute` for
-/// one-shot WebSocket operations. Sits 1 MiB above [`WEBSOCKET_RESULT_MAX_BYTES`]
-/// so responses under 16 MiB carrying unprojected federation keys or
-/// `@requires` fields are not falsely refused before projection, while huge
-/// responses are rejected before projection allocates. The gateway enforces the
-/// exact 16 MiB bound on the projected payload.
-pub(crate) const WEBSOCKET_EARLY_REFUSAL_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 1024 * 1024;
-/// Normal buffering ceiling for the private engine-to-gateway WebSocket client
-/// codec: the 16 MiB WebSocket gateway result bound plus 64 KiB envelope
-/// headroom. Any text frame from the engine larger than this ceiling is drained
-/// on the fly without buffering its payload and without resetting the private
-/// connection.
-const INTERNAL_FRAME_MAX_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 64 * 1024;
-/// Per-connection byte budget covering queued subscription frames in the bridge
-/// queue plus unsent bytes in the public socket write buffer. Sized to deliver
-/// one full-size 16 MiB WebSocket gateway result plus 64 KiB of framing and
-/// control headroom, regardless of `broadcast_capacity` or
-/// `max_operations_per_connection`.
-pub(crate) const CONNECTION_RESULT_BUFFER_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 64 * 1024;
-/// Headroom reserved inside [`CONNECTION_RESULT_BUFFER_BYTES`] so cutting off a
-/// stalled client can always encode a WebSocket `Close` frame (code `1008`)
-/// without exceeding the hard budget.
+/// Headroom reserved inside each connection's result buffer budget
+/// (`max_result_bytes + 64 KiB`) so cutting off a stalled client can always
+/// encode a WebSocket `Close` frame (code `1008`) without exceeding the hard
+/// budget.
 const CLOSE_FRAME_HEADROOM: usize = 64;
-/// Maximum combined buffered bytes allowed for text/data frames before
-/// reserving [`CLOSE_FRAME_HEADROOM`] for a stalled-client `Close` frame.
-const CONNECTION_RESULT_TEXT_LIMIT_BYTES: usize =
-    CONNECTION_RESULT_BUFFER_BYTES - CLOSE_FRAME_HEADROOM;
 const RESPONSE_TOO_LARGE_MESSAGE: &str =
     "GraphQL WebSocket response exceeds the maximum frame size";
 const RESPONSE_TOO_LARGE_CODE: &str = "RESPONSE_TOO_LARGE";
@@ -454,6 +425,20 @@ impl SubscriptionGateway {
         self.config
             .broadcast_capacity
             .clamp(MIN_BRIDGE_QUEUE_CAPACITY, MAX_BRIDGE_QUEUE_CAPACITY)
+    }
+
+    fn max_result_bytes(&self) -> usize {
+        self.config.max_result_bytes()
+    }
+
+    fn internal_frame_max_bytes(&self) -> usize {
+        self.config.internal_frame_max_bytes()
+    }
+
+    fn connection_result_text_limit_bytes(&self) -> usize {
+        self.config
+            .connection_result_buffer_bytes()
+            .saturating_sub(CLOSE_FRAME_HEADROOM)
     }
 
     fn try_reserve_connection_attempt(&self) -> bool {
@@ -1587,17 +1572,17 @@ enum BridgeFrame {
 
 impl BridgeFrame {
     /// Unparseable text is dropped here, exactly as the public translation
-    /// would drop it later. Any result whose payload exceeds
-    /// [`WEBSOCKET_RESULT_MAX_BYTES`] is turned into [`Self::OversizedResult`]
-    /// immediately so its buffer is released and only that operation fails.
-    fn parse(frame: InternalFrame) -> Option<Self> {
+    /// would drop it later. Any result whose payload exceeds `max_result_bytes`
+    /// is turned into [`Self::OversizedResult`] immediately so its buffer is
+    /// released and only that operation fails.
+    fn parse(frame: InternalFrame, max_result_bytes: usize) -> Option<Self> {
         match frame {
             InternalFrame::OversizedText { prefix } => Some(Self::OversizedResult {
                 internal_id: extract_prefix_id(&prefix),
             }),
             InternalFrame::Frame(ws::Frame::Text(bytes)) => match scan_envelope(&bytes) {
                 Some(ParsedEnvelope::Next(envelope)) => {
-                    if envelope.payload_range.len() > WEBSOCKET_RESULT_MAX_BYTES {
+                    if envelope.payload_range.len() > max_result_bytes {
                         return Some(Self::OversizedResult {
                             internal_id: Some(envelope.internal_id),
                         });
@@ -1610,7 +1595,7 @@ impl BridgeFrame {
                     })
                 }
                 Some(ParsedEnvelope::Other { internal_id }) => {
-                    if bytes.len() > WEBSOCKET_RESULT_MAX_BYTES {
+                    if bytes.len() > max_result_bytes {
                         return Some(Self::OversizedResult { internal_id });
                     }
                     let raw_bytes = bytes.len();
@@ -1674,7 +1659,14 @@ fn enqueue_subscription_frame(
     external_sink: Option<&PublicWsSink>,
     state: &SharedConnectionState,
 ) -> Option<BridgeFrame> {
-    let mut frame = BridgeFrame::parse(frame)?;
+    let (max_result_bytes, text_limit_bytes) = {
+        let state = state.borrow();
+        (
+            state.gateway.max_result_bytes(),
+            state.gateway.connection_result_text_limit_bytes(),
+        )
+    };
+    let mut frame = BridgeFrame::parse(frame, max_result_bytes)?;
     let id = frame.internal_id().map(str::to_owned);
     let mut state = state.borrow_mut();
     if let Some(id) = id.as_deref()
@@ -1710,9 +1702,7 @@ fn enqueue_subscription_frame(
         };
     }
     let unsent = external_sink.map_or(0, PublicWsSink::unsent_bytes);
-    let Some(guard) =
-        queue_bytes.try_reserve(frame.byte_len(), unsent, CONNECTION_RESULT_TEXT_LIMIT_BYTES)
-    else {
+    let Some(guard) = queue_bytes.try_reserve(frame.byte_len(), unsent, text_limit_bytes) else {
         operation.lost = true;
         state
             .local_loss
@@ -1784,7 +1774,7 @@ async fn close_stalled_connection(sink: &PublicWsSink, state: &SharedConnectionS
 }
 
 /// Sends a small protocol/error/completion frame on `sink` while keeping the
-/// unsent write buffer within [`CONNECTION_RESULT_TEXT_LIMIT_BYTES`] (reserving
+/// unsent write buffer within the connection's text buffer limit (reserving
 /// [`CLOSE_FRAME_HEADROOM`] for a close frame). If a stalled peer has already
 /// filled the socket to the budget, closes the connection with code `1008`
 /// instead of growing the buffer further.
@@ -1793,11 +1783,12 @@ async fn send_bounded_control_or_terminate(
     state: &SharedConnectionState,
     text: String,
 ) -> bool {
+    let text_limit_bytes = state.borrow().gateway.connection_result_text_limit_bytes();
     if sink
         .unsent_bytes()
         .saturating_add(text.len())
         .saturating_add(16)
-        > CONNECTION_RESULT_TEXT_LIMIT_BYTES
+        > text_limit_bytes
     {
         close_stalled_connection(sink, state).await;
         return false;
@@ -1809,9 +1800,9 @@ async fn send_bounded_control_or_terminate(
     true
 }
 
-/// Refuses one operation whose engine result exceeded
-/// [`WEBSOCKET_RESULT_MAX_BYTES`] without resetting the private transport or
-/// affecting sibling operations.
+/// Refuses one operation whose engine result exceeded the configured
+/// `subscriptions.maxResultBytes` bound without resetting the private transport
+/// or affecting sibling operations.
 async fn handle_oversized_result(
     internal_id: Option<&str>,
     internal_sink: &ws::WsSink,
@@ -1873,9 +1864,8 @@ async fn handle_oversized_result(
     }
 }
 
-/// Refuses one one-shot result when the public socket is under write
-/// backpressure or buffering the result would exceed
-/// [`CONNECTION_RESULT_BUFFER_BYTES`].
+/// Refuses one one-shot result when buffering it would exceed the connection's
+/// result buffer budget (`max_result_bytes + 64 KiB`).
 async fn handle_one_shot_buffer_exceeded(
     internal_id: &str,
     external_sink: &PublicWsSink,
@@ -1910,11 +1900,13 @@ async fn connect_internal(
 ) -> Result<(), ()> {
     let (connection_token, connection_continuity, _pending_guard) =
         gateway.internal.register_connection()?;
+    let internal_frame_max_bytes = gateway.internal_frame_max_bytes();
+    let text_limit_bytes = gateway.connection_result_text_limit_bytes();
     let mut builder = hive_router::ntex::ws::WsClient::builder(&gateway.internal_url);
     builder
         .address(gateway.connect_address)
         .protocols([GRAPHQL_TRANSPORT_WS])
-        .max_frame_size(INTERNAL_FRAME_MAX_BYTES)
+        .max_frame_size(internal_frame_max_bytes)
         .timeout(gateway.config.connection_init_timeout)
         .set_header(
             INTERNAL_SUBSCRIPTION_HEADER,
@@ -1950,7 +1942,7 @@ async fn connect_internal(
     let bridge_external = external_sink.clone();
     let bridge_internal_sink = internal_sink.clone();
     rt::spawn(async move {
-        let internal_codec = InternalWsCodec::new(INTERNAL_FRAME_MAX_BYTES);
+        let internal_codec = InternalWsCodec::new(internal_frame_max_bytes);
         let ended = Dispatcher::new(
             internal_io.seal(),
             internal_codec,
@@ -2011,7 +2003,7 @@ async fn connect_internal(
                             let over_budget = unsent
                                 .saturating_add(queued_bytes)
                                 .saturating_add(frame_bytes)
-                                > CONNECTION_RESULT_TEXT_LIMIT_BYTES;
+                                > text_limit_bytes;
                             if over_budget {
                                 drop(payload);
                                 handle_one_shot_buffer_exceeded(&internal_id, &sink, &state).await;
@@ -2024,7 +2016,7 @@ async fn connect_internal(
                                     .saturating_add(state.borrow().queue_bytes.get())
                                     .saturating_add(text.len())
                                     .saturating_add(16)
-                                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES
+                                    > text_limit_bytes
                                 {
                                     handle_one_shot_buffer_exceeded(&internal_id, &sink, &state)
                                         .await;
@@ -2113,9 +2105,10 @@ async fn forward_internal_messages(
     }
 
     let mut end = ForwardEnd::InternalFailure;
+    let text_limit_bytes = state.borrow().gateway.connection_result_text_limit_bytes();
     // Only subscription messages enter this queue; connection controls and
-    // oversized refusals are answered inline by the bridge service. The
-    // control arms stay exhaustive.
+    // oversized one-shot refusals are answered inline by the bridge service.
+    // The control arms stay exhaustive.
     loop {
         let frame = hive_router::tokio::select! {
             biased;
@@ -2150,7 +2143,7 @@ async fn forward_internal_messages(
                     .unsent_bytes()
                     .saturating_add(queued_bytes)
                     .saturating_add(frame_bytes)
-                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES;
+                    > text_limit_bytes;
                 if over_budget {
                     state.borrow_mut().lose_connection_subscriptions();
                 }
@@ -2162,7 +2155,7 @@ async fn forward_internal_messages(
                     .unsent_bytes()
                     .saturating_add(text.len())
                     .saturating_add(16)
-                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES
+                    > text_limit_bytes
                 {
                     end = ForwardEnd::ExternalFailure;
                     close_stalled_connection(&external_sink, &state).await;
@@ -2189,7 +2182,7 @@ async fn forward_internal_messages(
                     .saturating_add(queued_bytes)
                     .saturating_add(raw_bytes)
                     .saturating_add(16)
-                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES;
+                    > text_limit_bytes;
                 if over_budget {
                     state.borrow_mut().lose_connection_subscriptions();
                 }
@@ -2200,7 +2193,7 @@ async fn forward_internal_messages(
                     .unsent_bytes()
                     .saturating_add(text.len())
                     .saturating_add(16)
-                    > CONNECTION_RESULT_TEXT_LIMIT_BYTES
+                    > text_limit_bytes
                 {
                     end = ForwardEnd::ExternalFailure;
                     close_stalled_connection(&external_sink, &state).await;
@@ -5879,44 +5872,49 @@ mod tests {
         }
 
         let (tx, mut rx) = hive_router::tokio::sync::mpsc::channel(32);
-        let one_mib_text = format!(
+        let budget = state
+            .borrow()
+            .gateway
+            .config
+            .connection_result_buffer_bytes();
+        let chunk_text = format!(
             r#"{{"type":"next","id":"1","payload":{{"data":{{"v":"{}"}}}}}}"#,
-            "a".repeat(1024 * 1024)
+            "a".repeat(64 * 1024)
         );
-        let one_mib_bytes = hive_router::ntex::util::Bytes::from(one_mib_text);
+        let chunk_bytes = hive_router::ntex::util::Bytes::from(chunk_text);
 
-        // 15 x 1 MiB frames fit comfortably inside the 16 MiB + 64 KiB budget.
+        // 15 x 64 KiB frames (~960 KiB) fit comfortably inside the default 1 MiB + 64 KiB budget.
         for _ in 0..15 {
             let leftover = enqueue_subscription_frame(
                 &tx,
-                InternalFrame::Frame(ws::Frame::Text(one_mib_bytes.clone())),
+                InternalFrame::Frame(ws::Frame::Text(chunk_bytes.clone())),
                 None,
                 &state,
             );
             assert!(leftover.is_none());
         }
         let queued = state.borrow().queue_bytes.get();
-        assert!(queued >= 15 * 1024 * 1024);
-        assert!(queued <= CONNECTION_RESULT_BUFFER_BYTES);
+        assert!(queued >= 15 * 64 * 1024);
+        assert!(queued <= budget);
         assert!(!state.borrow().operations["pub-a"].lost);
         assert!(!state.borrow().operations["pub-b"].lost);
 
-        // Two more 1 MiB frames push past 16 MiB + 64 KiB: only pub-a is marked lost,
+        // Two more 64 KiB frames push past 1 MiB + 64 KiB: only pub-a is marked lost,
         // pub-b stays intact, and queued bytes never exceed the budget.
         let _ = enqueue_subscription_frame(
             &tx,
-            InternalFrame::Frame(ws::Frame::Text(one_mib_bytes.clone())),
+            InternalFrame::Frame(ws::Frame::Text(chunk_bytes.clone())),
             None,
             &state,
         );
         let _ = enqueue_subscription_frame(
             &tx,
-            InternalFrame::Frame(ws::Frame::Text(one_mib_bytes.clone())),
+            InternalFrame::Frame(ws::Frame::Text(chunk_bytes.clone())),
             None,
             &state,
         );
         assert!(
-            state.borrow().queue_bytes.get() <= CONNECTION_RESULT_BUFFER_BYTES,
+            state.borrow().queue_bytes.get() <= budget,
             "queued bytes must stay within the per-connection budget"
         );
         assert!(state.borrow().operations["pub-a"].lost);
@@ -5951,6 +5949,12 @@ mod tests {
     #[ntex::test]
     async fn stalled_public_socket_bounds_buffered_bytes_for_one_shots_and_subscriptions() {
         let state = operation_test_state(test_gateway());
+        let budget = state
+            .borrow()
+            .gateway
+            .config
+            .connection_result_buffer_bytes();
+        let text_limit = state.borrow().gateway.connection_result_text_limit_bytes();
         let (_client, server) = hive_router::ntex::io::testing::IoTest::create();
         // Zero remote buffer capacity simulates a client that never reads.
         server.remote_buffer_cap(0);
@@ -5958,23 +5962,19 @@ mod tests {
         let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
         assert_eq!(sink.unsent_bytes(), 0);
 
-        // One large 1 MiB write fills the local write buffer and triggers write backpressure.
-        let one_mib_frame = format!(
+        // One 256 KiB write fills part of the default 1 MiB + 64 KiB budget.
+        let quarter_mib_frame = format!(
             r#"{{"id":"q0","type":"next","payload":{{"data":{{"v":"{}"}}}}}}"#,
-            "b".repeat(1024 * 1024)
+            "b".repeat(256 * 1024)
         );
-        sink.send(ws::Message::Text(one_mib_frame.into()))
+        sink.send(ws::Message::Text(quarter_mib_frame.into()))
             .await
             .expect("initial write within budget should buffer");
-        assert!(sink.unsent_bytes() >= 1024 * 1024);
-        assert!(sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES);
-        assert!(
-            sink.io().is_wr_backpressure(),
-            "a non-reading peer must trigger write backpressure"
-        );
+        assert!(sink.unsent_bytes() >= 256 * 1024);
+        assert!(sink.unsent_bytes() <= budget);
 
-        // Under write backpressure, a one-shot refusal emits only the tiny
-        // RESPONSE_BUFFER_EXCEEDED error + complete and never buffers the large payload.
+        // A one-shot refusal emits only the tiny RESPONSE_BUFFER_EXCEEDED error +
+        // complete and never buffers the large payload.
         let unsent_before = sink.unsent_bytes();
         state.borrow_mut().insert_operation(
             "q1".to_owned(),
@@ -6015,7 +6015,7 @@ mod tests {
         let (tx, _rx) = hive_router::tokio::sync::mpsc::channel(32);
         let huge_sub = hive_router::ntex::util::Bytes::from(format!(
             r#"{{"type":"next","id":"2","payload":{{"data":{{"v":"{}"}}}}}}"#,
-            "c".repeat(16 * 1024 * 1024 - 1024)
+            "c".repeat(1024 * 1024 - 1024)
         ));
         let _ = enqueue_subscription_frame(
             &tx,
@@ -6028,20 +6028,19 @@ mod tests {
             "combined unsent + queued bytes exceeding budget must mark the subscription lost"
         );
         assert_eq!(state.borrow().queue_bytes.get(), 0);
-        assert!(sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES);
+        assert!(sink.unsent_bytes() <= budget);
 
         // Filling the write buffer right up to the text budget causes
         // send_bounded_control_or_terminate to encode a Close(1008) frame in the
-        // reserved headroom and close the stalled socket without exceeding
-        // CONNECTION_RESULT_BUFFER_BYTES.
-        let remaining = CONNECTION_RESULT_TEXT_LIMIT_BYTES
+        // reserved headroom and close the stalled socket without exceeding the budget.
+        let remaining = text_limit
             .saturating_sub(sink.unsent_bytes())
             .saturating_sub(128);
         sink.send(ws::Message::Text("d".repeat(remaining).into()))
             .await
             .expect("buffer up to hard budget");
         let before_close = sink.unsent_bytes();
-        assert!(before_close <= CONNECTION_RESULT_TEXT_LIMIT_BYTES);
+        assert!(before_close <= text_limit);
         let sent = send_bounded_control_or_terminate(&sink, &state, "x".repeat(256)).await;
         assert!(
             !sent,
@@ -6052,8 +6051,8 @@ mod tests {
             "stalled socket cutoff must encode a Close(1008) frame in the reserved headroom"
         );
         assert!(
-            sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES,
-            "unsent bytes including Close(1008) frame must never exceed CONNECTION_RESULT_BUFFER_BYTES"
+            sink.unsent_bytes() <= budget,
+            "unsent bytes including Close(1008) frame must never exceed the connection budget"
         );
         assert_eq!(state.borrow().phase, ConnectionPhase::Closed);
     }

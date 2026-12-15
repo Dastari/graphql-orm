@@ -451,6 +451,10 @@ impl PreparedRouter {
             persisted_documents: self.config.persisted_documents.clone(),
             verified_runtimes: Arc::new(VerifiedRuntimeCache::default()),
             cache_memory: self.cache_memory.clone(),
+            websocket_early_refusal_bytes: self.config.subscriptions.as_ref().map_or_else(
+                || crate::SubscriptionConfig::default().websocket_early_refusal_bytes(),
+                crate::SubscriptionConfig::websocket_early_refusal_bytes,
+            ),
             strict_persisted_documents: self
                 .config
                 .persisted_documents
@@ -858,6 +862,7 @@ struct PluginRuntime {
     persisted_documents: Option<crate::persisted::PersistedDocuments>,
     verified_runtimes: Arc<VerifiedRuntimeCache>,
     cache_memory: Arc<CacheMemory>,
+    websocket_early_refusal_bytes: usize,
 }
 
 struct PendingPluginRuntime(u64);
@@ -1592,21 +1597,23 @@ impl RouterPlugin for StaticGraphPlugin {
             .get_ref::<TrustedInternalSubscription>()
             .is_some();
         let metrics = self.runtime.lifecycle.metrics();
+        let early_refusal_bytes = self.runtime.websocket_early_refusal_bytes;
         let proceed = move |payload: OnExecuteStartHookPayload<'execution>| {
             if !trusted_internal {
                 return payload.proceed();
             }
             payload.on_end(move |end_payload| {
                 // Approximate pre-projection early refusal for huge one-shot
-                // WebSocket responses (1 MiB above the 16 MiB gateway bound so
-                // responses under 16 MiB that carry unprojected federation keys
-                // or `@requires` fields are not refused early). The gateway
-                // enforces the exact 16 MiB bound on every projected result.
+                // WebSocket responses (sits above the configured
+                // `subscriptions.maxResultBytes` bound so valid responses
+                // carrying unprojected federation keys or `@requires` fields
+                // are not refused early). The gateway enforces the exact
+                // configured bound on every projected result.
                 if !graphql_response_within_bytes(
                     &end_payload.data,
                     &end_payload.errors,
                     &end_payload.extensions,
-                    crate::subscriptions::WEBSOCKET_EARLY_REFUSAL_BYTES,
+                    early_refusal_bytes,
                 ) {
                     metrics.graphql_error();
                     return end_payload.end_with_graphql_error(
@@ -2680,6 +2687,8 @@ mod tests {
                     crate::SubgraphErrorLogConfig::default(),
                 )),
                 cache_memory: Arc::default(),
+                websocket_early_refusal_bytes: crate::SubscriptionConfig::default()
+                    .websocket_early_refusal_bytes(),
                 strict_persisted_documents: false,
                 persisted_documents_enabled: false,
                 persisted_documents: None,

@@ -23,11 +23,12 @@ graphql-orm-router --config /etc/graphql-orm/router.json --check
 ```
 
 `GRAPHQL_ORM_ROUTER_CONFIG` may replace `--config`.
-`GRAPHQL_ORM_ROUTER_LISTENER` and
-`GRAPHQL_ORM_ROUTER_ADMIN_LISTENER` override the corresponding socket
-addresses. `--check` loads environment secrets, initializes JWKS, fetches every
-SDL and descriptor, composes the graph, and constructs the executable runtime;
-it does not bind a listener.
+`GRAPHQL_ORM_ROUTER_LISTENER` and `GRAPHQL_ORM_ROUTER_ADMIN_LISTENER` override
+the corresponding socket addresses. `--check` loads environment secrets,
+initializes JWKS, fetches every SDL and descriptor, composes the graph,
+constructs the executable runtime, and reports the graph identity (plus
+`websocket_max_result_bytes` when `subscriptions` is enabled); it does not bind
+a listener.
 
 On Unix, `--listen-stdin` consumes an already-bound TCP listener inherited as file
 descriptor 0, without releasing or rebinding its port. The actual socket address
@@ -646,7 +647,9 @@ The default `subscriptions` limits are 1024 process-wide authenticated
 connections, 384 process-wide connections waiting for `connection_init`, 128
 connection attempts per second with one second of burst capacity, 32
 operations per connection, downstream broadcast capacity 32, upstream buffer
-capacity 1024, 64 KiB client messages (enforced in the WebSocket frame codec),
+capacity 1024, 64 KiB client messages (`maxClientMessageBytes`, enforced in the
+WebSocket frame codec), 1 MiB server-to-client WebSocket gateway results
+(`maxResultBytes`, configurable from 64 KiB to 16 MiB),
 a 3000 ms `connection_init` deadline, a 60000 ms idle timeout (`idleTimeoutMs`,
 which with a 60-second lower limit also sets the failure-free period that
 restores one private-transport replacement),
@@ -698,43 +701,61 @@ variables and base64 expansion. Bulk uploads belong on a bounded HTTP endpoint
 or an application chunk protocol, not in one WebSocket operation.
 
 Server-to-client GraphQL results over the WebSocket gateway are bounded
-independently at 16 MiB (the WebSocket gateway result bound; HTTP GraphQL
-responses have no byte bound of their own). An approximate pre-projection check
-at 17 MiB refuses oversized one-shot responses early before projection, and the
-WebSocket gateway enforces the exact 16 MiB bound on every received frame for
-both one-shot results and subscription events. Engine frames above the
-16 MiB + 64 KiB internal frame buffer ceiling (the 16 MiB bound plus 64 KiB
-envelope headroom) are drained on the fly without buffering or resetting the
-internal transport. Any one-shot result or subscription event above 16 MiB fails
-for that operation only with `RESPONSE_TOO_LARGE` (one-shot `next` + `complete`,
-or terminal subscription `error`, with earlier queued valid events for that
+independently by `subscriptions.maxResultBytes` (default **1 MiB**, valid range
+**64 KiB** to **16 MiB**; `SubscriptionConfig::with_max_result_bytes`; reported
+by `--check` as `websocket_max_result_bytes`). Values below 64 KiB or above
+16 MiB fail configuration load with `InvalidConfiguration`. HTTP GraphQL
+responses have no byte bound of their own.
+
+All gateway result bounds derive from `maxResultBytes`:
+
+- **Exact per-operation bound (`maxResultBytes`):** enforced by the WebSocket
+  gateway on every received frame for both one-shot results and subscription
+  events.
+- **Approximate pre-projection early refusal
+  (`maxResultBytes + clamp(maxResultBytes / 16, 64 KiB, 1 MiB)`):** refuses
+  much larger one-shot responses early before projection (`1 MiB + 64 KiB` at
+  the 1 MiB default; `17 MiB` at the 16 MiB maximum).
+- **Private engine-to-gateway frame buffer ceiling
+  (`maxResultBytes + 64 KiB`):** engine frames above this ceiling are drained
+  on the fly without buffering or resetting the internal transport.
+- **Per-connection result buffer budget (`maxResultBytes + 64 KiB`):** shared
+  across queued subscription frames (stored as raw UTF-8 `next` payloads) and
+  unsent public-socket write-buffer bytes, regardless of `broadcastCapacity` or
+  `maxOperationsPerConnection`.
+
+Any one-shot result or subscription event above `maxResultBytes` fails for that
+operation only with `RESPONSE_TOO_LARGE` (one-shot `next` + `complete`, or
+terminal subscription `error`, with earlier queued valid events for that
 subscription delivered in order first unless the queue is already full), while
 sibling subscriptions and the connection keep running.
 
-Per-connection result buffering in the gateway is capped by a 16 MiB + 64 KiB
-byte budget shared across queued subscription frames (stored as raw UTF-8 `next`
-payloads) and unsent public-socket write-buffer bytes, regardless of
-`broadcastCapacity` or `maxOperationsPerConnection`. Gating uses this byte
-budget alone rather than the socket's ~16 KiB write watermark, so a client that
-reads normally or pauses briefly while a large result drains keeps its
-subscriptions and receives follow-up one-shots as long as the budget is not
-exceeded. When buffering a result would exceed the 16 MiB + 64 KiB budget,
-one-shot results fail for that operation with `RESPONSE_BUFFER_EXCEEDED`,
-subscriptions fail with `SUBSCRIPTION_CONTINUITY_LOST` (only the named
-subscription on queue overflow, or all active subscriptions on that connection
-on dequeue/socket-budget overflow), and a stalled client that reaches the hard
-budget is closed with WebSocket close code `1008` (`"Response buffer exceeded"`)
-and forcibly torn down after 1 second if it does not read.
+Gating uses the `maxResultBytes + 64 KiB` byte budget alone rather than the
+socket's ~16 KiB write watermark, so a client that reads normally or pauses
+briefly while a large result drains keeps its subscriptions and receives
+follow-up one-shots as long as the budget is not exceeded. When buffering a
+result would exceed the budget, one-shot results fail for that operation with
+`RESPONSE_BUFFER_EXCEEDED`, subscriptions fail with
+`SUBSCRIPTION_CONTINUITY_LOST` (only the named subscription on queue overflow,
+or all active subscriptions on that connection on dequeue/socket-budget
+overflow), and a stalled client that reaches the hard budget is closed with
+WebSocket close code `1008` (`"Response buffer exceeded"`) and forcibly torn
+down after 1 second if it does not read.
 
-Counting every gateway buffer per connection—the 16 MiB + 64 KiB result buffer
-budget plus the separate 16 MiB + 64 KiB private engine-to-gateway read buffer
-ceiling—steady-state worst-case gateway memory is **32 MiB + 128 KiB** per
-connection, plus a brief transient copy of up to 16 MiB + 64 KiB while rewriting
-one `next` frame's public ID. Across a router, steady-state worst-case gateway
-buffering is `maxConnections × (32 MiB + 128 KiB)` (about **32.13 GiB** at the
-default `maxConnections` of 1,024, or up to ~48.19 GiB instantaneous peak;
-engine-side execution memory inside Hive is separate, as it is for HTTP). Lower
-`maxConnections` in tighter memory environments.
+Counting every gateway buffer per connection—the `maxResultBytes + 64 KiB`
+result buffer budget plus the separate `maxResultBytes + 64 KiB` private
+engine-to-gateway read buffer ceiling—steady-state worst-case gateway memory is
+`2 × (maxResultBytes + 64 KiB)` per connection, plus a brief transient copy of
+up to `maxResultBytes + 64 KiB` while rewriting one `next` frame's public ID.
+Engine-side execution memory inside Hive is separate, as it is for HTTP:
+
+| `subscriptions.maxResultBytes` | Steady-state per connection | Instantaneous peak per connection | Steady-state per router (`maxConnections = 1,024`) |
+| --- | ---: | ---: | ---: |
+| **1 MiB** (default) | **2 MiB + 128 KiB** (~2.13 MiB) | ~3.19 MiB | **2.125 GiB** (~2.13 GiB) |
+| **16 MiB** (maximum) | **32 MiB + 128 KiB** (~32.13 MiB) | ~48.19 MiB | **32.125 GiB** (~32.13 GiB) |
+
+Raise `maxResultBytes` only when clients require larger WebSocket results, and
+size `maxConnections` accordingly in tighter memory environments.
 
 ## Byte routes
 

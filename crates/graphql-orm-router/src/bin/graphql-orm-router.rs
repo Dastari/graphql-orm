@@ -73,15 +73,29 @@ fn run() -> Result<(), String> {
             .name("graphql-orm-router-check")
             .build(hive_router::ntex::rt::DefaultRuntime)
             .block_on(async move {
+                let websocket_max_result_bytes = config
+                    .subscriptions()
+                    .map(graphql_orm_router::SubscriptionConfig::max_result_bytes);
                 let prepared = config.prepare().await.map_err(|error| error.to_string())?;
-                write_line(
-                    std::io::stdout(),
-                    format_args!(
-                        "configuration ready: graph_version={} graph_fingerprint={}",
-                        prepared.active_graph().version(),
-                        prepared.active_graph().fingerprint()
+                match websocket_max_result_bytes {
+                    Some(max_result_bytes) => write_line(
+                        std::io::stdout(),
+                        format_args!(
+                            "configuration ready: graph_version={} graph_fingerprint={} websocket_max_result_bytes={}",
+                            prepared.active_graph().version(),
+                            prepared.active_graph().fingerprint(),
+                            max_result_bytes,
+                        ),
                     ),
-                );
+                    None => write_line(
+                        std::io::stdout(),
+                        format_args!(
+                            "configuration ready: graph_version={} graph_fingerprint={}",
+                            prepared.active_graph().version(),
+                            prepared.active_graph().fingerprint(),
+                        ),
+                    ),
+                }
                 Ok(())
             })
     } else if arguments.listen_stdin {

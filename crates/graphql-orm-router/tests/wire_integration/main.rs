@@ -70,6 +70,7 @@ const AUTHORITY_CONTROL_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_AUTHORITY_CONTROL";
 const ROLE_AUTHORITY_LIFETIME: Duration = Duration::from_millis(300);
 const SUBGRAPH_ERROR_SETTINGS_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_SUBGRAPH_ERROR_SETTINGS";
 const WS_MAX_CLIENT_MESSAGE_BYTES_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_CLIENT_MESSAGE_BYTES";
+const WS_MAX_RESULT_BYTES_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_RESULT_BYTES";
 const WS_MAX_OPERATIONS_PER_CONNECTION_ENV: &str =
     "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_OPERATIONS_PER_CONNECTION";
 const WS_IDLE_TIMEOUT_MS_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_IDLE_TIMEOUT_MS";
@@ -319,6 +320,11 @@ fn router_child_entrypoint() {
                     if let Ok(limit) = env::var(WS_MAX_CLIENT_MESSAGE_BYTES_ENV) {
                         sub_config = sub_config.with_max_client_message_bytes(
                             limit.parse().expect("valid max_client_message_bytes"),
+                        );
+                    }
+                    if let Ok(limit) = env::var(WS_MAX_RESULT_BYTES_ENV) {
+                        sub_config = sub_config.with_max_result_bytes(
+                            limit.parse().expect("valid max_result_bytes"),
                         );
                     }
                     if let Ok(limit) = env::var(WS_MAX_OPERATIONS_PER_CONNECTION_ENV) {
@@ -8571,10 +8577,33 @@ fn introspection_untyped_inline_fragment_is_refused_without_panic_over_http_and_
 #[test]
 fn websocket_gateway_delivers_large_results_up_to_response_bound_without_disrupting_subscriptions()
 {
+    // Build a realistic 250-user-type schema (200 object types, 25 input types, 25 enums)
+    // on top of PRODUCTS_V1 so full standard GraphQL introspection exceeds 64 KiB and verifies
+    // #1597 at the default 1 MiB `subscriptions.maxResultBytes` setting.
+    let mut large_schema = String::from(PRODUCTS_V1);
+    for idx in 0..200 {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            large_schema,
+            "type CatalogRecord{idx:03} {{ id: ID! title: String! code: String! count: Int! active: Boolean! notes: String }}"
+        );
+    }
+    for idx in 0..25 {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            large_schema,
+            "input CatalogFilter{idx:02} {{ id: ID titleContains: String active: Boolean limit: Int }}"
+        );
+        let _ = writeln!(
+            large_schema,
+            "enum CatalogStatus{idx:02} {{ DRAFT ACTIVE ARCHIVED }}"
+        );
+    }
+
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
     products.quiet.enabled.store(true, Ordering::Release);
     let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
-    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let products_sdl = LoopbackSdl::start(&large_schema);
     let reviews_sdl = LoopbackSdl::start(REVIEWS);
     let products_protocol = LoopbackProtocol::start(protocol_descriptor(
         "products",
@@ -8589,9 +8618,10 @@ fn websocket_gateway_delivers_large_results_up_to_response_bound_without_disrupt
         Vec::new(),
     ));
 
-    // Configure maxClientMessageBytes below 64 KiB (16 KiB) to verify that the
-    // internal engine-to-gateway response bound does not depend on it, while
-    // client messages above 16 KiB are still rejected as before.
+    // Use the default `subscriptions.maxResultBytes` (1 MiB) while lowering
+    // `maxClientMessageBytes` to 16 KiB to verify that the gateway result bound
+    // is independent of client message limits while client messages > 16 KiB
+    // still close with 4400.
     let mut router = TestRouter::spawn_authenticated_mode_with_env(
         "auth-subscriptions",
         products.endpoint(),
@@ -8600,7 +8630,10 @@ fn websocket_gateway_delivers_large_results_up_to_response_bound_without_disrupt
         reviews_sdl.endpoint(),
         products_protocol.endpoint(),
         reviews_protocol.endpoint(),
-        &[(WS_MAX_CLIENT_MESSAGE_BYTES_ENV, "16384")],
+        &[
+            (WS_MAX_CLIENT_MESSAGE_BYTES_ENV, "16384"),
+            ("PERSISTED_INTROSPECTION", "1"),
+        ],
     );
     router.wait_until_ready();
 
@@ -8624,43 +8657,106 @@ fn websocket_gateway_delivers_large_results_up_to_response_bound_without_disrupt
         "before-large"
     );
 
-    // 1. A result just over 64 KiB is delivered, and the sibling subscription keeps receiving events.
-    let over_64k_len = 70_000_usize;
-    socket.subscribe(
-        "over-64k",
-        &format!("query {{ product(id: \"sized-{over_64k_len}\") {{ id name }} }}"),
+    // 1. Full standard GraphQL introspection of a 250-user-type schema exceeds 64 KiB and
+    //    succeeds at the default 1 MiB bound without disrupting the sibling subscription.
+    const FULL_INTROSPECTION_QUERY: &str = r#"
+        query IntrospectionQuery {
+            __schema {
+                queryType { name }
+                mutationType { name }
+                subscriptionType { name }
+                types { ...FullType }
+                directives {
+                    name
+                    description
+                    locations
+                    args { ...InputValue }
+                }
+            }
+        }
+        fragment FullType on __Type {
+            kind
+            name
+            description
+            fields(includeDeprecated: true) {
+                name
+                description
+                args { ...InputValue }
+                type { ...TypeRef }
+                isDeprecated
+                deprecationReason
+            }
+            inputFields { ...InputValue }
+            interfaces { ...TypeRef }
+            enumValues(includeDeprecated: true) {
+                name
+                description
+                isDeprecated
+                deprecationReason
+            }
+            possibleTypes { ...TypeRef }
+        }
+        fragment InputValue on __InputValue {
+            name
+            description
+            type { ...TypeRef }
+            defaultValue
+        }
+        fragment TypeRef on __Type {
+            kind
+            name
+            ofType {
+                kind
+                name
+                ofType {
+                    kind
+                    name
+                    ofType {
+                        kind
+                        name
+                    }
+                }
+            }
+        }
+    "#;
+    socket.subscribe("full-introspection", FULL_INTROSPECTION_QUERY);
+    let intro_next = socket.next_message();
+    assert_eq!(intro_next["id"], "full-introspection");
+    assert_eq!(intro_next["type"], "next");
+    assert!(intro_next["payload"].get("errors").is_none());
+    let intro_payload_bytes = serde_json::to_vec(&intro_next["payload"]).unwrap().len();
+    let intro_type_count = intro_next["payload"]["data"]["__schema"]["types"]
+        .as_array()
+        .map_or(0, Vec::len);
+    assert!(
+        intro_type_count >= 250,
+        "expected at least 250 types in full introspection response, got {intro_type_count}"
     );
-    let next = socket.next_message();
-    assert_eq!(next["id"], "over-64k", "expected next for over-64k: {next}");
-    assert_eq!(next["type"], "next", "expected next for over-64k: {next}");
-    assert!(next["payload"].get("errors").is_none(), "{next}");
-    assert_eq!(
-        next["payload"]["data"]["product"]["name"]
-            .as_str()
-            .map(str::len),
-        Some(over_64k_len)
+    assert!(
+        intro_payload_bytes > 64 * 1024 && intro_payload_bytes <= 1024 * 1024,
+        "250-user-type full introspection should sit between 64 KiB and 1 MiB, got {intro_payload_bytes} bytes ({intro_type_count} types)"
     );
-    let complete = socket.next_message();
-    assert_eq!(complete["id"], "over-64k", "{complete}");
-    assert_eq!(complete["type"], "complete", "{complete}");
+    let intro_complete = socket.next_message();
+    assert_eq!(intro_complete["id"], "full-introspection");
+    assert_eq!(intro_complete["type"], "complete");
 
-    products.quiet.push_live_event("after-64k");
+    products.quiet.push_live_event("after-introspection");
     let event = socket.next_message();
     assert_eq!(event["id"], "live", "{event}");
     assert_eq!(event["type"], "next", "{event}");
     assert_eq!(
         event["payload"]["data"]["productChanged"]["name"],
-        "after-64k"
+        "after-introspection"
     );
 
-    // 2. A result near the 16 MiB response bound is delivered, and the sibling subscription keeps receiving events.
-    let near_bound_len = 16 * 1024 * 1024 - 8 * 1024;
+    // 2. A result near the default 1 MiB bound is delivered, and the sibling subscription keeps receiving events.
+    let near_bound_len = 1024 * 1024 - 8 * 1024;
     socket.subscribe(
-        "near-bound",
+        "near-default-bound",
         &format!("query {{ product(id: \"sized-{near_bound_len}\") {{ id name }} }}"),
     );
     let next = socket.next_message();
-    assert_eq!(next["id"], "near-bound");
+    assert_eq!(next["id"], "near-default-bound");
     assert_eq!(next["type"], "next");
     assert!(next["payload"].get("errors").is_none());
     assert_eq!(
@@ -8670,25 +8766,25 @@ fn websocket_gateway_delivers_large_results_up_to_response_bound_without_disrupt
         Some(near_bound_len)
     );
     let complete = socket.next_message();
-    assert_eq!(complete["id"], "near-bound", "{complete}");
+    assert_eq!(complete["id"], "near-default-bound", "{complete}");
     assert_eq!(complete["type"], "complete", "{complete}");
 
-    products.quiet.push_live_event("after-near-bound");
+    products.quiet.push_live_event("after-near-default-bound");
     let event = socket.next_message();
     assert_eq!(event["id"], "live", "{event}");
     assert_eq!(event["type"], "next", "{event}");
     assert_eq!(
         event["payload"]["data"]["productChanged"]["name"],
-        "after-near-bound"
+        "after-near-default-bound"
     );
 
-    // 3. A result over the 16 MiB response bound is refused, and the sibling subscription STILL keeps receiving events.
-    let over_bound_len = 16 * 1024 * 1024 + 8 * 1024;
+    // 3. A result over the default 1 MiB bound is refused with RESPONSE_TOO_LARGE, and the sibling subscription keeps receiving events.
+    let over_bound_len = 1024 * 1024 + 8 * 1024;
     socket.subscribe(
-        "over-bound",
+        "over-default-bound",
         &format!("query {{ product(id: \"sized-{over_bound_len}\") {{ id name }} }}"),
     );
-    let failure = socket.wait_for_operation_failure("over-bound");
+    let failure = socket.wait_for_operation_failure("over-default-bound");
     assert_eq!(
         failure["payload"]["errors"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
         "oversized result must report RESPONSE_TOO_LARGE: {failure}"
@@ -8731,6 +8827,92 @@ fn websocket_gateway_delivers_large_results_up_to_response_bound_without_disrupt
 }
 
 #[test]
+fn websocket_gateway_at_16mib_maximum_delivers_near_bound_and_refuses_above() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    products.quiet.enabled.store(true, Ordering::Release);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_mode_with_env(
+        "auth-subscriptions",
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+        &[(WS_MAX_RESULT_BYTES_ENV, "16777216")],
+    );
+    router.wait_until_ready();
+
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init();
+    socket.subscribe(
+        "live",
+        "subscription { productChanged(id: \"p1\") { id name } }",
+    );
+    wait_until("live subscription to start", || {
+        products.quiet.active_ordinals() == [1]
+    });
+
+    // Near the 16 MiB maximum is delivered intact.
+    let near_max_len = 16 * 1024 * 1024 - 8 * 1024;
+    socket.subscribe(
+        "near-16m",
+        &format!("query {{ product(id: \"sized-{near_max_len}\") {{ id name }} }}"),
+    );
+    let next = socket.next_message();
+    assert_eq!(next["id"], "near-16m");
+    assert_eq!(next["type"], "next");
+    assert!(next["payload"].get("errors").is_none());
+    assert_eq!(
+        next["payload"]["data"]["product"]["name"]
+            .as_str()
+            .map(str::len),
+        Some(near_max_len)
+    );
+    let complete = socket.next_message();
+    assert_eq!(complete["id"], "near-16m");
+    assert_eq!(complete["type"], "complete");
+
+    // Over the 16 MiB maximum is refused with RESPONSE_TOO_LARGE while sibling keeps running.
+    let over_max_len = 16 * 1024 * 1024 + 8 * 1024;
+    socket.subscribe(
+        "over-16m",
+        &format!("query {{ product(id: \"sized-{over_max_len}\") {{ id name }} }}"),
+    );
+    let failure = socket.wait_for_operation_failure("over-16m");
+    assert_eq!(
+        failure["payload"]["errors"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
+        "result above 16 MiB maximum must report RESPONSE_TOO_LARGE: {failure}"
+    );
+
+    products.quiet.push_live_event("after-16m");
+    let event = socket.next_message();
+    assert_eq!(event["id"], "live", "{event}");
+    assert_eq!(event["type"], "next", "{event}");
+    assert_eq!(
+        event["payload"]["data"]["productChanged"]["name"],
+        "after-16m"
+    );
+
+    socket.close();
+    router.stop();
+}
+
+#[test]
 fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling_subscriptions() {
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
     products.quiet.enabled.store(true, Ordering::Release);
@@ -8749,13 +8931,15 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
         reviews_sdl.endpoint(),
         Vec::new(),
     ));
-    let mut router = TestRouter::spawn_authenticated_subscriptions(
+    let mut router = TestRouter::spawn_authenticated_mode_with_env(
+        "auth-subscriptions",
         products.endpoint(),
         reviews.endpoint(),
         products_sdl.endpoint(),
         reviews_sdl.endpoint(),
         products_protocol.endpoint(),
         reviews_protocol.endpoint(),
+        &[(WS_MAX_RESULT_BYTES_ENV, "262144")],
     );
     router.wait_until_ready();
 
@@ -8775,16 +8959,19 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
         "baseline"
     );
 
-    // 1. Subscription event over the 16 MiB WebSocket gateway result bound (between 16 MiB and
-    //    the 16 MiB + 64 KiB internal frame buffer ceiling): only that subscription fails with
+    // 1. Subscription event over the configured 256 KiB bound (between 256 KiB and the
+    //    256 KiB + 64 KiB internal frame buffer ceiling): only that subscription fails with
     //    RESPONSE_TOO_LARGE, and the sibling subscription keeps receiving events.
-    reviews.set_review_body_len(16 * 1024 * 1024 + 8 * 1024);
+    reviews.set_review_body_len(256 * 1024 + 8 * 1024);
     socket.subscribe(
-        "sub-over-16m",
+        "sub-over-bound",
         "subscription { productChanged(id: \"p1\") { id name reviews { body } } }",
     );
     let sub_err = socket.next_message();
-    assert_eq!(sub_err["id"], "sub-over-16m", "unexpected reply: {sub_err}");
+    assert_eq!(
+        sub_err["id"], "sub-over-bound",
+        "unexpected reply: {sub_err}"
+    );
     assert_eq!(
         sub_err["type"], "error",
         "oversized subscription event must end with protocol error: {sub_err}"
@@ -8793,19 +8980,19 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
         sub_err["payload"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
         "oversized subscription event must fail with RESPONSE_TOO_LARGE: {sub_err}"
     );
-    products.quiet.push_live_event("after-sub-over-16m");
-    let after_16m = socket.next_message();
-    assert_eq!(after_16m["id"], "sibling", "{after_16m}");
-    assert_eq!(after_16m["type"], "next", "{after_16m}");
+    products.quiet.push_live_event("after-sub-over-bound");
+    let after_bound = socket.next_message();
+    assert_eq!(after_bound["id"], "sibling", "{after_bound}");
+    assert_eq!(after_bound["type"], "next", "{after_bound}");
     assert_eq!(
-        after_16m["payload"]["data"]["productChanged"]["name"],
-        "after-sub-over-16m"
+        after_bound["payload"]["data"]["productChanged"]["name"],
+        "after-sub-over-bound"
     );
 
-    // 2. Subscription event above the 16 MiB + 64 KiB internal frame buffer ceiling: drained on
+    // 2. Subscription event above the 256 KiB + 64 KiB internal frame buffer ceiling: drained on
     //    the fly without resetting the internal connection, answered with RESPONSE_TOO_LARGE for
     //    that subscription only, and the sibling subscription keeps receiving events.
-    reviews.set_review_body_len(19_000_000);
+    reviews.set_review_body_len(512 * 1024);
     socket.subscribe(
         "sub-over-ceiling",
         "subscription { productChanged(id: \"p1\") { id name reviews { body } } }",
@@ -8832,9 +9019,9 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
         "after-sub-over-ceiling"
     );
 
-    // 3. One-shot whose raw subgraph data is below 16 MiB (passing the approximate pre-projection
+    // 3. One-shot whose raw subgraph data is below 256 KiB (passing the approximate pre-projection
     //    early refusal) while projection adds __typename aliases pushing the real response over
-    //    16 MiB: answered with RESPONSE_TOO_LARGE + complete, and the sibling subscription keeps
+    //    256 KiB: answered with RESPONSE_TOO_LARGE + complete, and the sibling subscription keeps
     //    receiving events without closing the socket with 1011.
     let pad = "a".repeat(220);
     let mut aliases = String::new();
@@ -8843,7 +9030,7 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
         let _ = write!(aliases, " projected_typename_{pad}_{idx:02}: __typename");
     }
     let projected_query =
-        format!("query {{ product(id: \"sized-16770000\") {{ id name{aliases} }} }}");
+        format!("query {{ product(id: \"sized-255000\") {{ id name{aliases} }} }}");
     socket.subscribe("oneshot-projected", &projected_query);
     let oneshot_next = socket.next_message();
     assert_eq!(
@@ -8906,16 +9093,17 @@ fn websocket_non_reading_client_cannot_buffer_past_connection_budget() {
             (WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32"),
             (WS_BROADCAST_CAPACITY_ENV, "32"),
             (WS_SUBGRAPH_BUFFER_CAPACITY_ENV, "32"),
+            (WS_MAX_RESULT_BYTES_ENV, "262144"),
         ],
     );
     router.wait_until_ready();
 
-    // A non-reading client subscribed to a burst of 28 x 1 MiB events (28 < 32 frame cap for
-    // Hive's broadcast/subgraph buffers and the bridge queue, so frame-count limits cannot fire)
-    // exceeds the 16 MiB + 64 KiB per-connection byte budget and receives
-    // SUBSCRIPTION_CONTINUITY_LOST (or close code 1008) rather than buffering all 28 MiB in
-    // the gateway. Because subscriptions gate on the byte budget alone (not the 16 KiB socket
-    // watermark), this test fails if the byte budget is removed.
+    // A non-reading client subscribed to a burst of 30 x 256 KiB events (7.5 MiB total, bounded
+    // in test memory; 30 < 32 frame cap so frame-count limits cannot fire) exceeds the ~4 MiB
+    // loopback TCP buffer plus the configured 256 KiB + 64 KiB per-connection byte budget and
+    // receives SUBSCRIPTION_CONTINUITY_LOST (or close code 1008). Because subscriptions gate on
+    // the byte budget alone (not the 16 KiB socket watermark), this test fails if the byte
+    // budget is removed.
     let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
     socket.connection_init();
     socket.subscribe(
@@ -8927,7 +9115,7 @@ fn websocket_non_reading_client_cannot_buffer_past_connection_budget() {
     });
 
     const TOTAL_EVENTS: usize = 30;
-    const EVENT_BYTES: usize = 1024 * 1024;
+    const EVENT_BYTES: usize = 256 * 1024 - 1024;
     let payload = "m".repeat(EVENT_BYTES);
     for _ in 0..TOTAL_EVENTS {
         products.quiet.push_live_event(payload.clone());
@@ -9025,10 +9213,11 @@ fn websocket_small_oneshot_after_large_oneshot_succeeds_for_normal_reader() {
     let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
     socket.connection_init();
 
-    // Repeatedly send a large one-shot immediately followed by a small one-shot on the same
-    // socket while reading normally: gating on the 16 MiB + 64 KiB budget alone (not ntex's
-    // ~16 KiB write watermark) delivers every follow-up small query without RESPONSE_BUFFER_EXCEEDED.
-    const LARGE_BYTES: usize = 1024 * 1024;
+    // Repeatedly send a 512 KiB one-shot immediately followed by a small one-shot on the same
+    // socket at the default 1 MiB result bound while reading normally: gating on the byte budget
+    // alone (not ntex's ~16 KiB write watermark) delivers every follow-up small query without
+    // RESPONSE_BUFFER_EXCEEDED.
+    const LARGE_BYTES: usize = 512 * 1024;
     let large_query = format!("query {{ product(id: \"sized-{LARGE_BYTES}\") {{ id name }} }}");
     let small_query = "query { product(id: \"p1\") { id name } }";
     for round in 0..5 {
@@ -9105,7 +9294,10 @@ fn websocket_sibling_subscription_survives_brief_read_pause_during_large_oneshot
         reviews_sdl.endpoint(),
         products_protocol.endpoint(),
         reviews_protocol.endpoint(),
-        &[(WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32")],
+        &[
+            (WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32"),
+            (WS_MAX_RESULT_BYTES_ENV, "6291456"),
+        ],
     );
     router.wait_until_ready();
 
@@ -9126,10 +9318,12 @@ fn websocket_sibling_subscription_survives_brief_read_pause_during_large_oneshot
         "baseline"
     );
 
-    // Send a large one-shot well inside the 16 MiB + 64 KiB budget, pause reading briefly
-    // while a sibling subscription event arrives, then resume reading: the sibling subscription
-    // must keep receiving events without SUBSCRIPTION_CONTINUITY_LOST.
-    const ONESHOT_BYTES: usize = 10 * 1024 * 1024;
+    // Send a 5 MiB one-shot inside the configured 6 MiB + 64 KiB budget (exceeding the ~4 MiB
+    // loopback TCP buffer so ~1 MiB stays unsent in the gateway, well above ntex's ~16 KiB
+    // write watermark), pause reading briefly while a sibling subscription event arrives, then
+    // resume reading: the sibling subscription keeps receiving events without
+    // SUBSCRIPTION_CONTINUITY_LOST.
+    const ONESHOT_BYTES: usize = 5 * 1024 * 1024;
     socket.subscribe(
         "large-oneshot",
         &format!("query {{ product(id: \"sized-{ONESHOT_BYTES}\") {{ id name }} }}"),
@@ -9138,7 +9332,7 @@ fn websocket_sibling_subscription_survives_brief_read_pause_during_large_oneshot
         .stream
         .set_nonblocking(true)
         .expect("set nonblocking for peek");
-    wait_until("10 MiB one-shot to start filling public socket", || {
+    wait_until("5 MiB one-shot to start filling public socket", || {
         let mut probe = [0_u8; 1];
         matches!(socket.stream.peek(&mut probe), Ok(1))
     });
@@ -9146,8 +9340,8 @@ fn websocket_sibling_subscription_survives_brief_read_pause_during_large_oneshot
         .stream
         .set_nonblocking(false)
         .expect("restore blocking mode");
-    // Kept: intentional brief read pause while the 10 MiB one-shot sits unread in the socket
-    // buffer (~6 MiB unsent in gateway) and a sibling event arrives.
+    // Kept: intentional brief read pause while the 5 MiB one-shot sits unread in the socket
+    // buffer (~1 MiB unsent in gateway) and a sibling event arrives.
     products.quiet.push_live_event("during-pause");
     thread::sleep(Duration::from_millis(300));
 
@@ -9223,6 +9417,7 @@ fn websocket_oneshot_exceeding_remaining_connection_budget_gets_buffer_exceeded(
             (WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32"),
             (WS_BROADCAST_CAPACITY_ENV, "32"),
             (WS_SUBGRAPH_BUFFER_CAPACITY_ENV, "32"),
+            (WS_MAX_RESULT_BYTES_ENV, "8388608"),
         ],
     );
     router.wait_until_ready();
@@ -9244,28 +9439,28 @@ fn websocket_oneshot_exceeding_remaining_connection_budget_gets_buffer_exceeded(
         "baseline"
     );
 
-    // Start a 10 MiB one-shot (valid under the 16 MiB result bound) and hold it at the
-    // subgraph while pushing one 15 MiB subscription event to this non-reading client.
-    // Waiting on `TcpStream::peek` (which does not consume any bytes) confirms deterministically
-    // that the gateway has already written the 15 MiB frame into the public socket (~4 MiB
-    // in kernel TCP buffers, ~11 MiB in the gateway's unsent write buffer). Releasing the
-    // 10 MiB one-shot then pushes combined buffered bytes (~21 MiB) past the 16 MiB + 64 KiB
-    // budget, so the one-shot budget gate refuses it with RESPONSE_BUFFER_EXCEEDED. Removing
-    // the one-shot budget gate causes this test to fail because the 10 MiB payload is delivered.
-    const ONESHOT_BYTES: usize = 10 * 1024 * 1024;
+    // Start a 7 MiB one-shot (valid under the configured 8 MiB result bound) and hold it at the
+    // subgraph while pushing one 7 MiB subscription event to this non-reading client. Waiting on
+    // `TcpStream::peek` confirms deterministically that the gateway has already written the 7 MiB
+    // frame into the public socket (~4 MiB in kernel TCP buffers, ~3 MiB unsent in the gateway).
+    // Releasing the 7 MiB one-shot then pushes combined buffered bytes (~10 MiB) past the
+    // 8 MiB + 64 KiB budget, so the one-shot budget gate refuses it with RESPONSE_BUFFER_EXCEEDED.
+    // Removing the one-shot budget gate causes this test to fail because the 7 MiB payload is
+    // delivered instead.
+    const ONESHOT_BYTES: usize = 7 * 1024 * 1024;
     socket.subscribe(
         "over-budget-oneshot",
         &format!("query {{ product(id: \"slow-sized-{ONESHOT_BYTES}\") {{ id name }} }}"),
     );
     products.slow_gate.wait_for_started();
 
-    const FILL_EVENT_BYTES: usize = 15 * 1024 * 1024;
+    const FILL_EVENT_BYTES: usize = 7 * 1024 * 1024;
     products.quiet.push_live_event("f".repeat(FILL_EVENT_BYTES));
     socket
         .stream
         .set_nonblocking(true)
         .expect("set nonblocking for peek");
-    wait_until("15 MiB fill event to reach public socket buffer", || {
+    wait_until("7 MiB fill event to reach public socket buffer", || {
         let mut probe = [0_u8; 1];
         matches!(socket.stream.peek(&mut probe), Ok(1))
     });
@@ -9275,9 +9470,9 @@ fn websocket_oneshot_exceeding_remaining_connection_budget_gets_buffer_exceeded(
         .expect("restore blocking mode");
 
     products.release_slow_request();
-    // Kept: allow the released 10 MiB one-shot to reach the gateway while the client still
-    // holds the 15 MiB event unread in the socket buffer.
-    thread::sleep(Duration::from_secs(1));
+    // Kept: allow the released 7 MiB one-shot to reach the gateway while the client still
+    // holds the 7 MiB event unread in the socket buffer.
+    thread::sleep(Duration::from_millis(800));
 
     socket
         .stream

@@ -12,7 +12,9 @@ supersedes: []
 
 ## Unreleased - 0.37.9
 
-- **No action (#1596, #1597).** No API, configuration, or dependency change.
+- **No action (#1596, #1597).** Additive `subscriptions.maxResultBytes` /
+  `SubscriptionConfig::with_max_result_bytes` setting (default 1 MiB, range
+  64 KiB–16 MiB); no dependency change.
   - Refuses operations containing an untyped inline fragment (`... { ... }`)
     inside a GraphQL introspection selection (`__schema` or `__type`, including
     through aliases, nested introspection fields, and fragment spreads) before
@@ -22,35 +24,40 @@ supersedes: []
     (#1596). Valid introspection queries, including typed inline fragments and
     named fragments, remain allowed.
   - Decouples the internal engine-to-gateway WebSocket result bound from
-    `subscriptions.maxClientMessageBytes` and enforces a 16 MiB WebSocket
-    gateway result bound (HTTP responses have no byte bound of their own)
-    (#1597). WebSocket gateway results of 64 KiB or more up to 16 MiB succeed
-    without interrupting sibling subscriptions on the same connection. An
-    approximate 17 MiB pre-projection check refuses oversized one-shot
-    responses early, the gateway enforces the exact 16 MiB bound on every
-    received frame for both one-shot results and subscription events, and
-    engine frames above the 16 MiB + 64 KiB internal frame buffer ceiling are
-    drained on the fly without buffering or resetting the internal transport:
-    any oversized one-shot result or subscription event fails for that
-    operation only with `RESPONSE_TOO_LARGE` (delivering earlier queued valid
-    events for a subscription first unless the queue is full) while sibling
-    subscriptions keep running.
+    `subscriptions.maxClientMessageBytes` and adds configurable
+    `subscriptions.maxResultBytes` (default **1 MiB**, range **64 KiB** to
+    **16 MiB**; reported by `--check`; HTTP GraphQL responses have no byte
+    bound of their own) (#1597). WebSocket gateway results of 64 KiB or more up
+    to `maxResultBytes` (including full introspection of multi-hundred-type
+    schemas at the 1 MiB default) succeed without interrupting sibling
+    subscriptions on the same connection. An approximate pre-projection check
+    refuses much larger one-shot responses early, the gateway enforces the
+    exact `maxResultBytes` bound on every received frame for both one-shot
+    results and subscription events, and engine frames above the
+    `maxResultBytes + 64 KiB` internal frame buffer ceiling are drained on the
+    fly without buffering or resetting the internal transport: any oversized
+    one-shot result or subscription event fails for that operation only with
+    `RESPONSE_TOO_LARGE` (delivering earlier queued valid events for a
+    subscription first unless the queue is full) while sibling subscriptions
+    keep running.
   - Replaces the ~16 KiB socket write-backpressure watermark check with a
-    shared 16 MiB + 64 KiB per-connection result buffer budget covering queued
-    raw-byte subscription frames plus unsent public-socket write-buffer bytes,
-    so a client that reads normally or pauses briefly while a large result
-    drains keeps its subscriptions and follow-up one-shots as long as the
-    budget is not exceeded. Exceeding the budget refuses over-budget one-shots
-    with `RESPONSE_BUFFER_EXCEEDED`, retires subscriptions with
-    `SUBSCRIPTION_CONTINUITY_LOST`, and closes a stalled socket at the hard
-    budget with WebSocket close code `1008` (`"Response buffer exceeded"`).
-    Counting both the 16 MiB + 64 KiB result buffer budget and the separate
-    16 MiB + 64 KiB private read buffer ceiling gives 32 MiB + 128 KiB
-    steady-state per connection (`maxConnections × (32 MiB + 128 KiB)` ≈
-    32.13 GiB at default `maxConnections = 1024`, plus a brief transient copy
-    up to 16 MiB + 64 KiB while rewriting one `next` frame; engine-side
-    execution memory is separate, as for HTTP). `maxClientMessageBytes` still
-    limits incoming client messages unchanged.
+    shared `maxResultBytes + 64 KiB` per-connection result buffer budget
+    covering queued raw-byte subscription frames plus unsent public-socket
+    write-buffer bytes, so a client that reads normally or pauses briefly while
+    a large result drains keeps its subscriptions and follow-up one-shots as
+    long as the budget is not exceeded. Exceeding the budget refuses
+    over-budget one-shots with `RESPONSE_BUFFER_EXCEEDED`, retires
+    subscriptions with `SUBSCRIPTION_CONTINUITY_LOST`, and closes a stalled
+    socket at the hard budget with WebSocket close code `1008` (`"Response
+    buffer exceeded"`). Counting both the result buffer budget and the separate
+    private read buffer ceiling (`2 × (maxResultBytes + 64 KiB)` steady-state
+    per connection, plus a brief transient copy up to `maxResultBytes + 64 KiB`
+    while rewriting one `next` frame; engine-side execution memory is separate,
+    as for HTTP) gives **2 MiB + 128 KiB** per connection (**2.125 GiB** at
+    default `maxConnections = 1,024`) at the 1 MiB default, and
+    **32 MiB + 128 KiB** per connection (**32.125 GiB** at 1,024 connections)
+    at the 16 MiB maximum. `maxClientMessageBytes` still limits incoming client
+    messages unchanged.
   [Migration](MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597)
 
 ## Unreleased - 0.37.8

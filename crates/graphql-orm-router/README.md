@@ -16,16 +16,17 @@ introspection fields, and fragment spreads) with 400 `GRAPHQL_VALIDATION_FAILED`
 over HTTP or an `error` message over WebSocket before normalization, leaving
 typed inline fragments and named fragments untouched (#1596). It also decouples
 the internal engine-to-gateway WebSocket result bound from
-`subscriptions.maxClientMessageBytes` and enforces a 16 MiB WebSocket gateway
-result bound (HTTP responses have no byte bound of their own): results up to
-16 MiB succeed without disrupting sibling subscriptions, any one-shot result or
-subscription event above 16 MiB fails for that operation only with
-`RESPONSE_TOO_LARGE` without resetting the internal connection, a shared
-16 MiB + 64 KiB per-connection result buffer budget gates both one-shots
+`subscriptions.maxClientMessageBytes` and adds `subscriptions.maxResultBytes`
+(default 1 MiB, range 64 KiB–16 MiB; reported by `--check`; HTTP responses have
+no byte bound of their own): results up to `maxResultBytes` succeed without
+disrupting sibling subscriptions, any one-shot result or subscription event
+above `maxResultBytes` fails for that operation only with `RESPONSE_TOO_LARGE`
+without resetting the internal connection, a shared `maxResultBytes + 64 KiB`
+per-connection result buffer budget gates both one-shots
 (`RESPONSE_BUFFER_EXCEEDED`) and subscriptions (`SUBSCRIPTION_CONTINUITY_LOST`,
 replacing the ~16 KiB socket write-watermark cutoff; stalled sockets close with
 `1008`), and `maxClientMessageBytes` remains unchanged for incoming client
-messages (#1597; **No action**).
+messages (#1597; **No action** for default deployments).
 See [MIGRATION.md](MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597).
 
 Version 0.37.8 counts the cost of fragments on interfaces and unions before

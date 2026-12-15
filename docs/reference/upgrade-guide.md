@@ -79,13 +79,14 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   normalization instead of panicking with 500 `INTERNAL_SERVER_ERROR`, while
   leaving valid introspection (including typed inline fragments and named
   fragments) untouched. Also decouples the internal engine-to-gateway WebSocket
-  result bound from `subscriptions.maxClientMessageBytes` and enforces a 16 MiB
-  WebSocket gateway result bound (HTTP responses have no byte bound of their
-  own): results up to 16 MiB succeed without disrupting sibling subscriptions,
-  any one-shot result or subscription event above 16 MiB fails for that
+  result bound from `subscriptions.maxClientMessageBytes` and adds
+  `subscriptions.maxResultBytes` (default 1 MiB, range 64 KiB–16 MiB; HTTP
+  responses are unchanged and have no byte bound of their own): results up to
+  `maxResultBytes` succeed without disrupting sibling subscriptions, any
+  one-shot result or subscription event above `maxResultBytes` fails for that
   operation only with `RESPONSE_TOO_LARGE` without resetting the internal
-  connection, a shared 16 MiB + 64 KiB per-connection result buffer budget
-  gates both one-shots (`RESPONSE_BUFFER_EXCEEDED`) and subscriptions
+  connection, a shared `maxResultBytes + 64 KiB` per-connection result buffer
+  budget gates both one-shots (`RESPONSE_BUFFER_EXCEEDED`) and subscriptions
   (`SUBSCRIPTION_CONTINUITY_LOST`, replacing the ~16 KiB socket write-watermark
   cutoff so brief read pauses during large results preserve subscriptions;
   stalled sockets hitting the hard budget close with `1008`), and
