@@ -96,14 +96,19 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   preserving entity, row, and field read policies and refusing unsupported key
   types or explicit ordering with `INVALID_INPUT`.
   [Migration](../../MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577)
-- **No action** (router 0.37.9, #1596, #1597): Refuses untyped inline fragments
-  inside GraphQL introspection selections (`__schema` and `__type`, including
-  aliases, nested fields, and fragment spreads) with 400
-  `GRAPHQL_VALIDATION_FAILED` over HTTP or a WebSocket `error` frame before
-  normalization instead of panicking with 500 `INTERNAL_SERVER_ERROR`, while
-  leaving valid introspection (including typed inline fragments and named
-  fragments) untouched. Also decouples the internal engine-to-gateway WebSocket
-  result bound from `subscriptions.maxClientMessageBytes` and adds
+- **Action needed if** WebSocket clients pipeline more than about 1 MiB of
+  query or mutation results per connection over slow links, or need single
+  WebSocket results above 1 MiB: raise `subscriptions.maxResultBytes` (up to
+  16 MiB), and make clients retry on `RESPONSE_BUFFER_EXCEEDED` and reconnect
+  on close code `1008`. **No action** otherwise (router 0.37.9, #1596, #1597):
+  Refuses untyped inline fragments inside GraphQL introspection selections
+  (`__schema` and `__type`, including aliases, nested fields, and fragment
+  spreads) with 400 `GRAPHQL_VALIDATION_FAILED` over HTTP or a WebSocket
+  `error` frame before normalization instead of panicking with 500
+  `INTERNAL_SERVER_ERROR`, while leaving valid introspection (including typed
+  inline fragments and named fragments) untouched. Also decouples the internal
+  engine-to-gateway WebSocket result bound from
+  `subscriptions.maxClientMessageBytes` and adds
   `subscriptions.maxResultBytes` (default 1 MiB, range 64 KiB–16 MiB; HTTP
   responses are unchanged and have no byte bound of their own): results up to
   `maxResultBytes` succeed without disrupting sibling subscriptions, any

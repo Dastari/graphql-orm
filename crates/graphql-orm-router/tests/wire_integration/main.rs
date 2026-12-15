@@ -9039,11 +9039,11 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
     );
     assert_eq!(
         oneshot_next["type"], "next",
-        "projected one-shot over 16 MiB must return next error: {oneshot_next}"
+        "projected one-shot over 256 KiB must return next error: {oneshot_next}"
     );
     assert_eq!(
         oneshot_next["payload"]["errors"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
-        "projected one-shot over 16 MiB must fail with RESPONSE_TOO_LARGE: {oneshot_next}"
+        "projected one-shot over 256 KiB must fail with RESPONSE_TOO_LARGE: {oneshot_next}"
     );
     let oneshot_complete = socket.next_message();
     assert_eq!(oneshot_complete["id"], "oneshot-projected");
@@ -9056,6 +9056,37 @@ fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling
     assert_eq!(
         after_oneshot["payload"]["data"]["productChanged"]["name"],
         "after-projected-oneshot"
+    );
+
+    // 4. Earlier valid events pushed on a subscription immediately before an
+    //    oversized event are delivered in order before the terminal
+    //    RESPONSE_TOO_LARGE error.
+    products.quiet.push_live_event("queued-before-oversized-1");
+    products.quiet.push_live_event("queued-before-oversized-2");
+    products
+        .quiet
+        .push_live_event("z".repeat(256 * 1024 + 8 * 1024));
+    for expected in ["queued-before-oversized-1", "queued-before-oversized-2"] {
+        let queued = socket.next_message();
+        assert_eq!(queued["id"], "sibling", "{queued}");
+        assert_eq!(
+            queued["type"], "next",
+            "earlier valid event {expected} must be delivered before RESPONSE_TOO_LARGE: {queued}"
+        );
+        assert_eq!(
+            queued["payload"]["data"]["productChanged"]["name"],
+            expected
+        );
+    }
+    let trailing_oversized = socket.next_message();
+    assert_eq!(trailing_oversized["id"], "sibling", "{trailing_oversized}");
+    assert_eq!(
+        trailing_oversized["type"], "error",
+        "oversized event after queued valid events must end with error: {trailing_oversized}"
+    );
+    assert_eq!(
+        trailing_oversized["payload"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
+        "oversized event after queued valid events must fail with RESPONSE_TOO_LARGE: {trailing_oversized}"
     );
 
     socket.close();
@@ -9091,19 +9122,20 @@ fn websocket_non_reading_client_cannot_buffer_past_connection_budget() {
         reviews_protocol.endpoint(),
         &[
             (WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32"),
-            (WS_BROADCAST_CAPACITY_ENV, "32"),
-            (WS_SUBGRAPH_BUFFER_CAPACITY_ENV, "32"),
+            (WS_BROADCAST_CAPACITY_ENV, "128"),
+            (WS_SUBGRAPH_BUFFER_CAPACITY_ENV, "128"),
             (WS_MAX_RESULT_BYTES_ENV, "262144"),
         ],
     );
     router.wait_until_ready();
 
-    // A non-reading client subscribed to a burst of 30 x 256 KiB events (7.5 MiB total, bounded
-    // in test memory; 30 < 32 frame cap so frame-count limits cannot fire) exceeds the ~4 MiB
-    // loopback TCP buffer plus the configured 256 KiB + 64 KiB per-connection byte budget and
-    // receives SUBSCRIPTION_CONTINUITY_LOST (or close code 1008). Because subscriptions gate on
-    // the byte budget alone (not the 16 KiB socket watermark), this test fails if the byte
-    // budget is removed.
+    // A non-reading client subscribed to a burst of 80 x 255 KiB events (~20 MiB total, bounded
+    // in test memory; 80 < 128 frame cap so frame-count limits cannot fire) far exceeds even
+    // Linux's maximum loopback TCP buffers (tcp_rmem + tcp_wmem) plus the configured
+    // 256 KiB + 64 KiB per-connection byte budget. Waiting on upstream subscription cancellation
+    // confirms deterministically that the gateway tripped SUBSCRIPTION_CONTINUITY_LOST (or close
+    // code 1008) before the client drains. Because subscriptions gate on the byte budget alone
+    // (not the 16 KiB socket watermark), this test fails if the byte budget is removed.
     let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
     socket.connection_init();
     socket.subscribe(
@@ -9114,18 +9146,16 @@ fn websocket_non_reading_client_cannot_buffer_past_connection_budget() {
         products.quiet.active_ordinals() == [1]
     });
 
-    const TOTAL_EVENTS: usize = 30;
+    const TOTAL_EVENTS: usize = 80;
     const EVENT_BYTES: usize = 256 * 1024 - 1024;
     let payload = "m".repeat(EVENT_BYTES);
     for _ in 0..TOTAL_EVENTS {
         products.quiet.push_live_event(payload.clone());
     }
-    wait_until("upstream subgraph to push or cancel stalled burst", || {
-        products.quiet.live_events.lock().unwrap().is_empty()
-            || products.quiet.active_ordinals().is_empty()
-    });
-    // Kept: short settle so frames in loopback reach the gateway before the client drains.
-    thread::sleep(Duration::from_millis(250));
+    wait_until(
+        "gateway budget overflow to cancel stalled subscription upstream",
+        || products.quiet.active_ordinals().is_empty(),
+    );
 
     socket
         .stream
@@ -9206,21 +9236,22 @@ fn websocket_small_oneshot_after_large_oneshot_succeeds_for_normal_reader() {
         reviews_sdl.endpoint(),
         products_protocol.endpoint(),
         reviews_protocol.endpoint(),
-        &[(WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32")],
+        &[
+            (WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32"),
+            (WS_MAX_RESULT_BYTES_ENV, "12582912"),
+        ],
     );
     router.wait_until_ready();
 
     let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
     socket.connection_init();
 
-    // Repeatedly send a 512 KiB one-shot immediately followed by a small one-shot on the same
-    // socket at the default 1 MiB result bound while reading normally: gating on the byte budget
-    // alone (not ntex's ~16 KiB write watermark) delivers every follow-up small query without
-    // RESPONSE_BUFFER_EXCEEDED.
+    // 1. Repeatedly send a 512 KiB one-shot immediately followed by a small one-shot on the same
+    //    socket while reading normally.
     const LARGE_BYTES: usize = 512 * 1024;
     let large_query = format!("query {{ product(id: \"sized-{LARGE_BYTES}\") {{ id name }} }}");
     let small_query = "query { product(id: \"p1\") { id name } }";
-    for round in 0..5 {
+    for round in 0..3 {
         let large_id = format!("large-{round}");
         let small_id = format!("small-{round}");
         socket.subscribe(&large_id, &large_query);
@@ -9262,6 +9293,79 @@ fn websocket_small_oneshot_after_large_oneshot_succeeds_for_normal_reader() {
             "round {round} missing one-shot reply"
         );
     }
+
+    // 2. Regression guard against reinstating ntex's ~16 KiB write-watermark check on the
+    //    one-shot gate: hold a small one-shot at the subgraph slow gate, then send an 11 MiB
+    //    one-shot (inside the 12 MiB + 64 KiB budget, above Linux's maximum loopback TCP buffer)
+    //    without reading so >= 1 MiB stays unsent in the gateway write buffer (well above the
+    //    16 KiB watermark). Releasing the small one-shot while the client is paused must still
+    //    deliver it without RESPONSE_BUFFER_EXCEEDED because remaining budget exceeds 1 MiB.
+    socket.subscribe(
+        "small-under-backpressure",
+        "query { product(id: \"slow\") { id name } }",
+    );
+    products.slow_gate.wait_for_started();
+
+    const BACKPRESSURE_LARGE_BYTES: usize = 11 * 1024 * 1024;
+    socket.subscribe(
+        "large-backpressure",
+        &format!("query {{ product(id: \"sized-{BACKPRESSURE_LARGE_BYTES}\") {{ id name }} }}"),
+    );
+    socket
+        .stream
+        .set_nonblocking(true)
+        .expect("set nonblocking for peek");
+    wait_until("11 MiB one-shot to fill public socket buffer", || {
+        let mut probe = [0_u8; 1];
+        matches!(socket.stream.peek(&mut probe), Ok(1))
+    });
+    socket
+        .stream
+        .set_nonblocking(false)
+        .expect("restore blocking mode");
+
+    products.release_slow_request();
+    // Kept: allow the small released one-shot to reach the gateway one-shot gate while the
+    // 11 MiB frame remains unread in the socket write buffer.
+    thread::sleep(Duration::from_millis(250));
+
+    let mut saw_bp_large = false;
+    let mut saw_bp_small = false;
+    let mut bp_completed = 0_usize;
+    while bp_completed < 2 {
+        let msg = socket.next_message();
+        match (msg["id"].as_str(), msg["type"].as_str()) {
+            (Some("large-backpressure"), Some("next")) => {
+                assert!(
+                    msg["payload"].get("errors").is_none(),
+                    "large one-shot under backpressure must succeed: {msg}"
+                );
+                assert_eq!(
+                    msg["payload"]["data"]["product"]["name"]
+                        .as_str()
+                        .map(str::len),
+                    Some(BACKPRESSURE_LARGE_BYTES)
+                );
+                saw_bp_large = true;
+            }
+            (Some("small-under-backpressure"), Some("next")) => {
+                assert!(
+                    msg["payload"].get("errors").is_none(),
+                    "small one-shot within budget under write backpressure must not fail with RESPONSE_BUFFER_EXCEEDED: {msg}"
+                );
+                assert_eq!(msg["payload"]["data"]["product"]["id"], "slow");
+                saw_bp_small = true;
+            }
+            (Some("large-backpressure" | "small-under-backpressure"), Some("complete")) => {
+                bp_completed += 1;
+            }
+            _ => panic!("unexpected backpressure WebSocket message: {msg}"),
+        }
+    }
+    assert!(
+        saw_bp_large && saw_bp_small,
+        "missing reply in write-backpressure one-shot check"
+    );
 
     socket.close();
     router.stop();

@@ -854,15 +854,18 @@ impl SubscriptionConfig {
     /// Each authenticated connection has a `max_result_bytes + 64 KiB` budget
     /// for queued subscription frames plus unsent public-socket response bytes
     /// and a separate `max_result_bytes + 64 KiB` private engine-to-gateway
-    /// read buffer ceiling (`2 × (max_result_bytes + 64 KiB)` steady-state per
-    /// connection, plus a brief transient copy of up to `max_result_bytes +
-    /// 64 KiB` while rewriting one `next` frame's public ID). Worst-case
-    /// steady-state gateway buffering therefore scales linearly with both
-    /// `max_connections` and `max_result_bytes`: about **2.13 GiB** at the
-    /// defaults (`1024` connections, `1 MiB` result bound), or about
-    /// **32.13 GiB** at the `16 MiB` maximum (engine-side execution memory is
-    /// separate, as for HTTP). Lower `max_connections` or `max_result_bytes` in
-    /// tighter memory environments.
+    /// read buffer ceiling (`2 × (max_result_bytes + 64 KiB)` steady-state
+    /// gateway result buffering per connection, plus transient copies while
+    /// rewriting a `next` frame and while queued frames drain from a prior
+    /// read buffer). This figure is approximate and excludes the public read
+    /// buffer (bounded by `max_client_message_bytes` plus transport read-buffer
+    /// growth slack), small unbudgeted control frames, pending pre-init
+    /// sockets, and engine-side execution memory inside Hive (as for HTTP).
+    /// Worst-case steady-state gateway result buffering scales linearly with
+    /// both `max_connections` and `max_result_bytes`: about **2.13 GiB** at
+    /// the defaults (`1024` connections, `1 MiB` result bound), or about
+    /// **32.13 GiB** at the `16 MiB` maximum. Lower `max_connections` or
+    /// `max_result_bytes` in tighter memory environments.
     #[must_use]
     pub fn with_max_connections(mut self, value: usize) -> Self {
         self.max_connections = value;
@@ -975,9 +978,12 @@ impl SubscriptionConfig {
     ///
     /// Both the per-connection result buffer budget and the private
     /// engine-to-gateway frame buffer ceiling are derived as
-    /// `max_result_bytes + 64 KiB`, giving `2 × (max_result_bytes + 64 KiB)`
-    /// steady-state gateway buffering per connection (2 MiB + 128 KiB at the
-    /// 1 MiB default, or 32 MiB + 128 KiB at the 16 MiB maximum).
+    /// `max_result_bytes + 64 KiB`, giving an approximate
+    /// `2 × (max_result_bytes + 64 KiB)` steady-state gateway result-buffer
+    /// bound per connection (2 MiB + 128 KiB at the 1 MiB default, or
+    /// 32 MiB + 128 KiB at the 16 MiB maximum), excluding the public read
+    /// buffer, read-buffer growth slack, small unbudgeted control frames,
+    /// transient peak copies, and engine-side execution memory.
     #[must_use]
     pub fn with_max_result_bytes(mut self, value: usize) -> Self {
         self.max_result_bytes = value;
@@ -993,9 +999,11 @@ impl SubscriptionConfig {
     /// one-shot WebSocket operations.
     ///
     /// Adds `clamp(max_result_bytes / 16, 64 KiB, 1 MiB)` above
-    /// `max_result_bytes` so valid responses carrying unprojected federation
-    /// keys or `@requires` fields are not refused early, while much larger
-    /// responses are cut off before projection allocates.
+    /// `max_result_bytes` (`64 KiB` slack at the 1 MiB default; `1 MiB` at the
+    /// 16 MiB maximum). Because pre-projection data still contains fields
+    /// fetched only for federation planning (such as entity `__typename`,
+    /// unselected keys, and `@requires` inputs), results with many joined
+    /// entities can be refused somewhat below `max_result_bytes`.
     pub(crate) fn websocket_early_refusal_bytes(&self) -> usize {
         let headroom = (self.max_result_bytes / 16).clamp(64 * 1024, 1024 * 1024);
         self.max_result_bytes.saturating_add(headroom)

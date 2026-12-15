@@ -26,7 +26,11 @@ per-connection result buffer budget gates both one-shots
 (`RESPONSE_BUFFER_EXCEEDED`) and subscriptions (`SUBSCRIPTION_CONTINUITY_LOST`,
 replacing the ~16 KiB socket write-watermark cutoff; stalled sockets close with
 `1008`), and `maxClientMessageBytes` remains unchanged for incoming client
-messages (#1597; **No action** for default deployments).
+messages (#1597). **Action needed if** WebSocket clients pipeline more than
+about 1 MiB of results per connection over slow links, or need single results
+above 1 MiB: raise `subscriptions.maxResultBytes` and make clients retry on
+`RESPONSE_BUFFER_EXCEEDED` and reconnect on close code `1008`. **No action**
+otherwise.
 See [MIGRATION.md](MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597).
 
 Version 0.37.8 counts the cost of fragments on interfaces and unions before

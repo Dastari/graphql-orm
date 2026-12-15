@@ -714,8 +714,12 @@ All gateway result bounds derive from `maxResultBytes`:
   events.
 - **Approximate pre-projection early refusal
   (`maxResultBytes + clamp(maxResultBytes / 16, 64 KiB, 1 MiB)`):** refuses
-  much larger one-shot responses early before projection (`1 MiB + 64 KiB` at
-  the 1 MiB default; `17 MiB` at the 16 MiB maximum).
+  oversized one-shot responses early before projection (`1 MiB + 64 KiB` at
+  the 1 MiB default; `17 MiB` at the 16 MiB maximum). Because this check runs
+  before projection and allows only 64 KiB of slack at the 1 MiB default, it
+  counts fields fetched only for federation planning (such as entity
+  `__typename`, unselected key fields, and `@requires` inputs), so results with
+  many joined entities can be refused somewhat below `maxResultBytes`.
 - **Private engine-to-gateway frame buffer ceiling
   (`maxResultBytes + 64 KiB`):** engine frames above this ceiling are drained
   on the fly without buffering or resetting the internal transport.
@@ -742,17 +746,28 @@ overflow), and a stalled client that reaches the hard budget is closed with
 WebSocket close code `1008` (`"Response buffer exceeded"`) and forcibly torn
 down after 1 second if it does not read.
 
-Counting every gateway buffer per connection—the `maxResultBytes + 64 KiB`
-result buffer budget plus the separate `maxResultBytes + 64 KiB` private
-engine-to-gateway read buffer ceiling—steady-state worst-case gateway memory is
-`2 × (maxResultBytes + 64 KiB)` per connection, plus a brief transient copy of
-up to `maxResultBytes + 64 KiB` while rewriting one `next` frame's public ID.
-Engine-side execution memory inside Hive is separate, as it is for HTTP:
+Counting the gateway's result buffers per connection—the
+`maxResultBytes + 64 KiB` result buffer budget plus the separate
+`maxResultBytes + 64 KiB` private engine-to-gateway read buffer ceiling—gives
+an approximate steady-state gateway result-buffer bound of
+`2 × (maxResultBytes + 64 KiB)` per connection:
 
-| `subscriptions.maxResultBytes` | Steady-state per connection | Instantaneous peak per connection | Steady-state per router (`maxConnections = 1,024`) |
-| --- | ---: | ---: | ---: |
-| **1 MiB** (default) | **2 MiB + 128 KiB** (~2.13 MiB) | ~3.19 MiB | **2.125 GiB** (~2.13 GiB) |
-| **16 MiB** (maximum) | **32 MiB + 128 KiB** (~32.13 MiB) | ~48.19 MiB | **32.125 GiB** (~32.13 GiB) |
+| `subscriptions.maxResultBytes` | Approximate steady-state result buffers per connection | Approximate steady-state result buffers per router (`maxConnections = 1,024`) |
+| --- | ---: | ---: |
+| **1 MiB** (default) | **2 MiB + 128 KiB** (~2.13 MiB) | **2.125 GiB** (~2.13 GiB) |
+| **16 MiB** (maximum) | **32 MiB + 128 KiB** (~32.13 MiB) | **32.125 GiB** (~32.13 GiB) |
+
+These figures are approximate and exclude:
+
+- the public read buffer (bounded by `maxClientMessageBytes` plus ntex
+  read-buffer growth slack, and the same per pending pre-init socket),
+- small unbudgeted control frames (`Ping`/`Pong`, `connection_ack`, and
+  protocol errors),
+- transient peak copies: up to `maxResultBytes + 64 KiB` while rewriting one
+  `next` frame's public ID, plus an extra read-buffer allocation temporarily
+  retained when queued subscription frames hold slices from a prior read
+  buffer before draining, and
+- engine-side execution memory inside Hive (separate, as it is for HTTP).
 
 Raise `maxResultBytes` only when clients require larger WebSocket results, and
 size `maxConnections` accordingly in tighter memory environments.
