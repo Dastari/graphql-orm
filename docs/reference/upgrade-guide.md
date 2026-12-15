@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.418.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.418.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.8.
 
 - **Action needed if** you match on the closing codes of runs
   (`approval_claim_retry_exhausted` is new), implement
@@ -91,7 +91,31 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   let work survive an identity outage, the principal resolver must report it as
   `AuthServiceUnavailable`, `Store`, `AuthThrottled` or `AuthLocked`; a resolver
   that does not keeps the behavior it had. No schema or breaking API change.
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04150-to-04170-temporary-failures-do-not-close-waiting-work-1527)
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04160-to-04170-temporary-failures-do-not-close-waiting-work-1527)
+- **Action needed if** the retention worker's database handle has an ORM row
+  policy, or its PostgreSQL role is subject to row-level security on an AI
+  table (AI 0.416.0, #1568, #1577). Give `OrmAiSessionRetentionService` a
+  dedicated database handle with no ORM row policy registered and a PostgreSQL
+  role with row-level security inactive on every AI table. While row filtering
+  cannot be excluded, deleting sessions skip proposal purges, attachment
+  cleanup, terminal waiter deletion, checkpoint-pointer clearing, append-only
+  checkpoint deletion, and finalization, and every filtered pass logs a
+  pass-level `WARN` naming `orm_row_policy` or `database_row_security`. Once on
+  an unfiltered handle, retention automatically repairs damaged proposals and
+  orphaned subscription wait adoptions only for sessions still in `deleting`;
+  if retention previously ran on a filtered handle, run all 18 documented
+  read-only SQL audit queries to check for leftovers on sessions already
+  `deleted` and for orphaned `graphql_orm_ai_attachment_artifacts` rows. Bounded whole-session retention
+  scans now page by primary key in constant-size queries instead of growing
+  `not_in` lists. `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04150-to-04160-session-retention-under-row-filtering-and-constant-size-paging-1568-1577)
+- **No action** (ORM/macros 0.333.6, #1577): Adds
+  `MutationQuery::after_primary_key` for constant-size primary-key keyset
+  paging inside a `MutationContext` transaction with keyset-aligned value
+  binding and collation handling across SQLite, PostgreSQL, and SQL Server,
+  preserving entity, row, and field read policies and refusing unsupported key
+  types or explicit ordering with `INVALID_INPUT`.
+  [Migration](../../MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577)
 - **No action** (ORM/macros 0.333.5, #1588): New option
   `#[graphql_orm(enum_text)]` stores an async-graphql enum as its GraphQL value
   names in a text column, with the enum type in generated inputs, outputs and a
@@ -105,6 +129,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   into two themed harnesses with identical test coverage and no API, SDL, or
   runtime changes.
   [Migration](../../MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771)
+
+### workspace-2026.12.14.3
+
+Commit `dd91f9163786` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.14.3)
+
+Packages (changed in bold): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
+
 - **Action needed** (AI 0.415.0, #1576). Apply AI schema module `0.94.0`, which
   adds one nullable column to `graphql_orm_ai_runs`, with the AI workers and hosts
   stopped. The owner's retry of a failed run is now refused (`uncertain`) when one

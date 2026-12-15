@@ -16,7 +16,9 @@ use super::collect::CollectedToolPayloads;
 use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::{close_run_step_record, close_tool_call_record, expire_approval_record};
-use crate::orm_session_retention::support::{ToolPayloadRetentionMode, bounded_retention_rows};
+use crate::orm_session_retention::support::{
+    ToolPayloadRetentionMode, bounded_retention_rows_for_ids,
+};
 use crate::orm_session_retention::validation::{
     approval_state_is_terminal, tool_call_state_is_terminal,
 };
@@ -74,6 +76,21 @@ fn is_selected(
             || is_leftover_prepared_call(call))
 }
 
+pub(super) enum LeftoverReconcileOutcome {
+    Ready { partial_blocked: bool },
+    Blocked,
+}
+
+/// Whether the call is recorded as having owned a native approval candidate
+/// whose row must remain readable before the call may be purged under row
+/// filtering (#1568).
+fn call_requires_native_candidate(call: &AiToolCallRecord) -> bool {
+    matches!(
+        call.authorization_code.as_deref(),
+        Some("native_approval_candidate_missing" | "native_approval_abandoned")
+    )
+}
+
 /// Closes leftover open tool calls, steps, prepared native approval candidates,
 /// and approvals of closed runs in the caller's retention transaction. A run
 /// that is not closed, or that a worker still holds, keeps everything.
@@ -83,9 +100,13 @@ fn is_selected(
 /// closes or whose payload has expired. A call that is closed here keeps its
 /// payload for the raw period, counted from now.
 ///
-/// Returns `Ok(false)` when row filtering cannot be excluded and a linked row
-/// is missing (or a bounded scan overflows), so retention waits without
-/// modifying or half-purging the session until every linked row is visible.
+/// Returns [`LeftoverReconcileOutcome::Blocked`] when row filtering cannot be
+/// excluded and a linked row is missing (or a bounded scan overflows), so
+/// retention waits without modifying or half-purging the session until every
+/// linked row is visible. In active-session raw-payload mode, a closed call
+/// whose native approval candidate row is missing while filtering cannot be
+/// excluded is skipped individually (`partial_blocked = true`) so other expired
+/// payloads in the same session still purge.
 pub(super) async fn reconcile_leftover_open_rows(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     session_id: Uuid,
@@ -94,7 +115,7 @@ pub(super) async fn reconcile_leftover_open_rows(
     now: i64,
     filtering_excluded: bool,
     collected: &mut CollectedToolPayloads,
-) -> Result<bool, OrmPublicError> {
+) -> Result<LeftoverReconcileOutcome, OrmPublicError> {
     let deleting = mode == ToolPayloadRetentionMode::DeletingSession;
     let audit = LeftoverAudit { deleting };
     let run_ids = if deleting {
@@ -103,16 +124,19 @@ pub(super) async fn reconcile_leftover_open_rows(
         collected.closed_runs.keys().copied().collect::<Vec<_>>()
     };
     if run_ids.is_empty() || (!deleting && collected.calls.is_empty()) {
-        return Ok(true);
+        return Ok(LeftoverReconcileOutcome::Ready {
+            partial_blocked: false,
+        });
     }
     let maximum_steps = usize::try_from(limits.tool_call_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let mut prepared_candidates = bounded_retention_rows!(
+    let mut prepared_candidates = bounded_retention_rows_for_ids!(
         tx,
         AiNativeApprovalCandidateRecord,
-        AiNativeApprovalCandidateRecordWhereInput {
+        &run_ids,
+        |chunk| AiNativeApprovalCandidateRecordWhereInput {
             run_id: Some(UuidFilter {
-                in_list: Some(run_ids.clone()),
+                in_list: Some(chunk),
                 ..Default::default()
             }),
             state: Some(StringFilter {
@@ -125,7 +149,7 @@ pub(super) async fn reconcile_leftover_open_rows(
         limits.retention_query_page_size
     );
     if prepared_candidates.overflowed {
-        return Ok(false);
+        return Ok(LeftoverReconcileOutcome::Blocked);
     }
 
     let call_ids = collected
@@ -149,7 +173,7 @@ pub(super) async fn reconcile_leftover_open_rows(
         .enumerate()
         .map(|(index, call)| (call.id, index))
         .collect::<HashMap<_, _>>();
-    let selected_call_ids = collected
+    let mut selected_call_ids = collected
         .calls
         .iter()
         .filter(|call| deleting || is_selected(collected, &prepared_candidate_ids, call))
@@ -161,16 +185,30 @@ pub(super) async fn reconcile_leftover_open_rows(
         prepared_candidates
             .rows
             .retain(|candidate| selected_call_ids.contains(&candidate.id));
-        if selected_call_ids.is_empty() {
-            return Ok(true);
+        if selected_call_ids.is_empty() && collected.eligible_call_ids.is_empty() {
+            return Ok(LeftoverReconcileOutcome::Ready {
+                partial_blocked: false,
+            });
         }
     }
-    let steps = bounded_retention_rows!(
+    let step_run_ids = if deleting {
+        run_ids.clone()
+    } else {
+        let mut ids = run_ids.iter().copied().collect::<HashSet<_>>();
+        for call in &collected.calls {
+            if collected.eligible_call_ids.contains(&call.id) {
+                ids.insert(call.run_id);
+            }
+        }
+        ids.into_iter().collect::<Vec<_>>()
+    };
+    let steps = bounded_retention_rows_for_ids!(
         tx,
         AiRunStepRecord,
-        AiRunStepRecordWhereInput {
+        &step_run_ids,
+        |chunk| AiRunStepRecordWhereInput {
             run_id: Some(UuidFilter {
-                in_list: Some(run_ids.clone()),
+                in_list: Some(chunk),
                 ..Default::default()
             }),
             ..Default::default()
@@ -179,7 +217,7 @@ pub(super) async fn reconcile_leftover_open_rows(
         limits.retention_query_page_size
     );
     if steps.overflowed {
-        return Ok(false);
+        return Ok(LeftoverReconcileOutcome::Blocked);
     }
     let mut tool_steps_by_id = steps
         .rows
@@ -199,7 +237,7 @@ pub(super) async fn reconcile_leftover_open_rows(
     // never leave a partial batch of leftover updates before returning blocked.
     if !filtering_excluded {
         let linked_row_is_missing = collected.calls.iter().any(|call| {
-            selected_call_ids.contains(&call.id)
+            (selected_call_ids.contains(&call.id) || collected.eligible_call_ids.contains(&call.id))
                 && (!tool_steps_by_id.contains_key(&call.id)
                     || call
                         .approval_id
@@ -217,14 +255,14 @@ pub(super) async fn reconcile_leftover_open_rows(
                     .iter()
                     .any(|id| !call_ids.contains(id)));
         if linked_row_is_missing || linked_call_is_missing {
-            return Ok(false);
+            return Ok(LeftoverReconcileOutcome::Blocked);
         }
     }
     for candidate in &prepared_candidates.rows {
         if !collected.closed_runs.contains_key(&candidate.run_id)
             || candidate.final_approval_id.is_some()
         {
-            return Ok(false);
+            return Ok(LeftoverReconcileOutcome::Blocked);
         }
         if let Some(&call_index) = call_index_by_id.get(&candidate.id) {
             let call = &collected.calls[call_index];
@@ -234,18 +272,19 @@ pub(super) async fn reconcile_leftover_open_rows(
                 || !((call.state == "approval_prepared" && call.completed_at.is_none())
                     || call.state == "cancelled")
             {
-                return Ok(false);
+                return Ok(LeftoverReconcileOutcome::Blocked);
             }
         } else if !filtering_excluded {
-            return Ok(false);
+            return Ok(LeftoverReconcileOutcome::Blocked);
         }
     }
+    let mut skipped_missing_candidate_calls = HashSet::new();
     for call in &collected.calls {
         if !selected_call_ids.contains(&call.id) {
             continue;
         }
         if !filtering_excluded
-            && call.authorization_code.as_deref() == Some("native_approval_candidate_missing")
+            && call_requires_native_candidate(call)
             && !prepared_candidate_ids.contains(&call.id)
             && crate::orm_support::heap_future(|| {
                 tx.find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
@@ -254,11 +293,15 @@ pub(super) async fn reconcile_leftover_open_rows(
             .map_err(OrmPublicError::from)?
             .is_none()
         {
-            return Ok(false);
+            if deleting {
+                return Ok(LeftoverReconcileOutcome::Blocked);
+            }
+            skipped_missing_candidate_calls.insert(call.id);
+            continue;
         }
         if !collected.closed_runs.contains_key(&call.run_id) {
             if !tool_call_state_is_terminal(&call.state) {
-                return Ok(false);
+                return Ok(LeftoverReconcileOutcome::Blocked);
             }
             continue;
         }
@@ -281,10 +324,17 @@ pub(super) async fn reconcile_leftover_open_rows(
                 None => filtering_excluded,
             };
             if !can_cancel_prepared {
-                return Ok(false);
+                return Ok(LeftoverReconcileOutcome::Blocked);
             }
         } else if !tool_call_state_is_terminal(&call.state) {
-            return Ok(false);
+            return Ok(LeftoverReconcileOutcome::Blocked);
+        }
+    }
+    let partial_blocked = !skipped_missing_candidate_calls.is_empty();
+    if partial_blocked {
+        for call_id in &skipped_missing_candidate_calls {
+            selected_call_ids.remove(call_id);
+            collected.eligible_call_ids.remove(call_id);
         }
     }
 
@@ -493,22 +543,25 @@ pub(super) async fn reconcile_leftover_open_rows(
         }
     }
 
-    // 4. Expire leftover unconsumed open approvals whose call belongs to a
-    //    closed run, or whose call is proven absent in a deleting session, where
+    // 4. Expire leftover unconsumed open approvals whose `cancelled` or
+    //    `recovery_required` call belongs to a closed run and names that exact
+    //    approval, or whose call is proven absent in a deleting session, where
     //    `collect_session_runs` already verified that all runs are closed.
     let calls_by_id = collected
         .calls
         .iter()
-        .map(|call| (call.id, call.run_id))
+        .map(|call| (call.id, call))
         .collect::<HashMap<_, _>>();
     for approval in &mut collected.approvals {
         if !is_leftover_open_approval(approval) {
             continue;
         }
         let eligible_to_expire = match calls_by_id.get(&approval.tool_call_id) {
-            Some(run_id) => {
-                selected_call_ids.contains(&approval.tool_call_id)
-                    && collected.closed_runs.contains_key(run_id)
+            Some(call) => {
+                selected_call_ids.contains(&call.id)
+                    && collected.closed_runs.contains_key(&call.run_id)
+                    && matches!(call.state.as_str(), "cancelled" | "recovery_required")
+                    && call.approval_id == Some(approval.id)
             }
             None => deleting && filtering_excluded,
         };
@@ -527,7 +580,7 @@ pub(super) async fn reconcile_leftover_open_rows(
             .await?;
     }
 
-    Ok(true)
+    Ok(LeftoverReconcileOutcome::Ready { partial_blocked })
 }
 
 /// Records each closed row, with the kind of retention that closed it.

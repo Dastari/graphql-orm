@@ -5,7 +5,9 @@ use graphql_orm::graphql::filters::UuidFilter;
 use graphql_orm::graphql::orm::RetentionContext;
 use uuid::Uuid;
 
-use super::super::support::{BoundedRetentionRows, bounded_retention_rows};
+use super::super::support::{
+    BoundedRetentionRows, bounded_retention_rows, bounded_retention_rows_for_ids,
+};
 use super::super::validation::{
     approval_state_is_terminal, run_owner_matches_session, run_state_is_retention_closed,
     tool_approval_states_match, tool_call_state_is_terminal, validate_approval, validate_tool_call,
@@ -70,12 +72,13 @@ pub(super) async fn verify_run_tool_graph(
             overflowed: false,
         }
     } else {
-        bounded_retention_rows!(
+        bounded_retention_rows_for_ids!(
             maintenance,
             AiToolCallRecord,
-            AiToolCallRecordWhereInput {
+            &run_ids,
+            |chunk| AiToolCallRecordWhereInput {
                 run_id: Some(UuidFilter {
-                    in_list: Some(run_ids.clone()),
+                    in_list: Some(chunk),
                     ..Default::default()
                 }),
                 ..Default::default()

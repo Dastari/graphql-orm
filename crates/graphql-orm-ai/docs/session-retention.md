@@ -3,7 +3,7 @@ title: "Bounded Session Retention"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -54,8 +54,417 @@ responsibility of `graphql-orm`.
 
 ## Scheduling
 
-Construct the service with the AI ORM database, a trusted `agql-auth::Clock`,
-and validated `AiSessionRetentionLimits`. Use
+Construct the service with a dedicated AI ORM database handle, a trusted
+`agql-auth::Clock`, and validated `AiSessionRetentionLimits`.
+
+**Database handle requirement:** give the retention worker a dedicated database
+handle with **no ORM row policy registered** and a database role for which
+PostgreSQL row-level security is **inactive on every AI table**
+(`recovery_filtering_excluded` is true). Retention proves whole-session
+exhaustion before clearing checkpoint pointers, deleting append-only
+checkpoints, or finalizing a deleted session shell, and it cannot distinguish a
+row that is absent from one that a row policy or row-level security hides. When
+filtering cannot be excluded—even if the active policy hides nothing—retention:
+
+- skips proposal payload purges (`proposal_payload_purges_blocked`), attachment
+  and artifact cleanup (`attachment_cleanups_blocked`), terminal subscription
+  waiter deletion (`tool_payload_purges_blocked`), checkpoint-pointer clearing,
+  append-only checkpoint deletion (`run_checkpoint_purges_blocked`), and
+  deleted-session finalization for deleting sessions past the cutoff;
+- blocks expired run-checkpoint purges on active or archived sessions only when
+  the session actually has expired checkpoint candidates, a parked approval
+  wait, a hidden current checkpoint, or a scan overflow
+  (`raw_checkpoint_purges_blocked`);
+- may still fail individual sessions (`sessions_failed`) when a hidden linked
+  row causes a validation failure (for example a hidden `AiMessageBlockRecord`
+  or `AiRunRecord`), report `sessions_not_ready` when `AiRetentionPolicyRecord`
+  cannot be read, or fail the pass with `Forbidden` when an ORM row policy
+  hides an `AiSessionRecord`; and
+- emits one pass-level `WARN` naming `orm_row_policy` or
+  `database_row_security` whenever filtering cannot be excluded (including on a
+  `Forbidden` pass failure) so operators know which handle or database role to
+  change.
+
+### Deleting-session phases and row-filtering dependencies
+
+While row filtering cannot be excluded, a pass must not take any step of a
+deleting session that a later unfiltered pass relies on to find remaining rows.
+The deleting path executes in the following order:
+
+| Phase | Step | Rows a later unfiltered pass relies on to find what is left | Behaviour when filtering cannot be excluded |
+|---|---|---|---|
+| 0 | Session candidate scan (`AiSessionRecord`) | `AiSessionRecord` (`state IN ('active', 'archived', 'deleting')`). | An ORM row policy hiding a session fails the pass with `Forbidden` (with a pass-level `WARN`); PostgreSQL RLS silently omits hidden sessions (with a pass-level `WARN`). |
+| 1 | Provider-session cleanup (`AiProviderSessionBindingRecord`) | `AiProviderSessionBindingRecord` has its own `session_id` and no child rows. | Safe if hidden: unseen binding stays untouched and a later unfiltered pass finds it by `session_id` and waits for confirmed provider absence (`deleted`) before removing the row. |
+| 2 | Stored provider-response release (`AiStoredProviderResponseRecord`) | `AiStoredProviderResponseRecord` has its own `session_id` and no child rows. | Safe if hidden: unseen rows stay `retained` until a later unfiltered pass releases them by `session_id`; external deletion runs in the stored-response worker. |
+| 3 | Session events, inbox events, and context checkpoints (`AiSessionEventRecord`, `AiInboxEventRecord`, `AiContextCheckpointRecord`) | Each table carries its own `session_id` and has no child rows discovered through it. | Safe if hidden: unseen rows remain in place and are found by `session_id` on the next unfiltered pass. |
+| 4 | Proposals and proposal items (`AiProposalRecord`, `AiProposalItemRecord`) | `AiProposalItemRecord` links only by `proposal_id` (no `session_id`); a later pass discovers items through `AiProposalRecord`. | Skipped whenever any proposal is visible (`proposal_payload_purges_blocked`); never marks `payload_purged_at` under filtering. A hidden `AiProposalRecord` keeps its `session_id` for the next unfiltered pass. On an unfiltered handle, any proposal already marked purged by an earlier version while items still hold protected fields has its items scrubbed. |
+| 5a | Tool calls, steps, approvals, and native approval candidates (`AiRunRecord`, `AiToolCallRecord`, `AiRunStepRecord`, `AiApprovalRecord`, `AiNativeApprovalCandidateRecord`) | Tool calls, steps, and candidates are found through `AiRunRecord.id` (`run_id`); approvals carry `session_id` and link `tool_call_id` / `approval_id`; native candidates share `AiToolCallRecord.id`. | Waits (`tool_payload_purges_blocked`) without mutating open rows or purging calls whenever any linked step, approval, or candidate is missing. A hidden `AiRunRecord` stays untouched so the next unfiltered pass discovers its tool calls, steps, and candidates. |
+| 5b | Terminal subscription waiters and adoptions (`AiSubscriptionWaiterRecord`, `AiSubscriptionWaitAdoptionRecord`) | `AiSubscriptionWaitAdoptionRecord` links by `waiter_id` and `run_id` (no `session_id`); normal waiter cleanup finds adoptions through `AiSubscriptionWaiterRecord`. | Skipped whenever any waiter is visible (`tool_payload_purges_blocked`); never deletes a waiter while an adoption may be hidden. A hidden `AiSubscriptionWaiterRecord` keeps its `session_id` for the next unfiltered pass. On an unfiltered handle, any orphaned adoption whose waiter was already removed by an earlier pass is discovered by `run_id`, settled if open, and deleted once its run is closed and tool call is purged. |
+| 6 | Attachments and attachment artifacts (`AiAttachmentRecord`, `AiAttachmentArtifactRecord`) | `AiAttachmentArtifactRecord` links **only** by `attachment_id` (no `session_id`). Deleting `AiAttachmentRecord` while an artifact is hidden orphans the artifact permanently from per-session queries. | Skipped whenever any attachment is visible (`attachment_cleanups_blocked`); never requests attachment cleanup or deletes attachment/artifact rows under filtering. A hidden `AiAttachmentRecord` keeps its `session_id` for the next unfiltered pass. |
+| 7 | Messages and message blocks (`AiMessageRecord`, `AiMessageBlockRecord`, plus `AiRunRecord`, `AiAttachmentRecord`, `AiContextCheckpointRecord`, `AiProviderSessionBindingRecord`) | `AiMessageBlockRecord` links by `message_id` (no `session_id`); `AiMessageRecord.block_count` checks the exact block set and `AiRunRecord` checks run closure. | A hidden `AiMessageBlockRecord` or `AiRunRecord` fails the session (`sessions_failed`, with pass-level `WARN`) without purging the message or deleting blocks. A hidden `AiMessageRecord`, `AiAttachmentRecord`, `AiContextCheckpointRecord`, or `AiProviderSessionBindingRecord` keeps its `session_id` for the next unfiltered pass, and finalization verifies all of them are exhausted. |
+| 8 | Clear run checkpoint pointers (`AiRunRecord.latest_checkpoint_id`) | `AiRunRecord` (`session_id`) -> `AiRunCheckpointRecord` (`run_id`). | Skipped while filtering cannot be excluded; raises `run_checkpoint_purges_blocked` only when the pass reaches this phase (if an earlier phase such as 4, 5, or 6 blocked first, the pass stops there and does not increment `run_checkpoint_purges_blocked`). |
+| 9 | Purge append-only run checkpoints (`AiRunCheckpointRecord`) | `AiRunRecord` (`session_id`) -> `AiRunCheckpointRecord` (`run_id`) and `AiRunAttemptRecord`. | Skipped while filtering cannot be excluded; raises `run_checkpoint_purges_blocked` only when the pass reaches this phase (not when an earlier phase blocked first). |
+| 10 | Finalize deleted session (`AiSessionRecord`, title/triage/visit metadata) | Once `AiSessionRecord.state` becomes `"deleted"`, the candidate scan stops visiting the session. | Always skipped while filtering cannot be excluded (with `run_checkpoint_purges_blocked` raised only if no earlier phase already blocked first); never deletes metadata or transitions to `"deleted"` until an unfiltered pass proves all dependencies exhausted. |
+
+### Repairing sessions damaged by earlier filtered passes
+
+**Automatic repair covers only sessions that are still in `deleting`.** The
+retention candidate scan visits only `active`, `archived`, and `deleting`
+sessions; once a session was finalized to `deleted` by an earlier version on a
+filtered handle, subsequent unfiltered retention passes will not visit or repair
+it.
+
+When retention moves to a dedicated unfiltered handle, sessions still in
+`deleting` are repaired automatically for two damaged states:
+
+- **Proposals marked purged with unpurged items:** the unfiltered pass detects
+  `AiProposalItemRecord` rows that still hold `protected_suggested_value`,
+  `protected_rationale`, `source_references`, or `protected_review_value` on an
+  already-purged terminal proposal, scrubs those items via CAS, and lets the
+  deleting session finish.
+- **Orphaned subscription wait adoptions (waiter already deleted):** the
+  unfiltered pass scans `AiSubscriptionWaitAdoptionRecord` by the deleting
+  session's closed `run_id`s, settles any open orphaned adoption to
+  `recovery_required`, deletes orphaned adoptions once their run is closed and
+  tool call is purged, and lets the deleting session finalize.
+
+#### Auditing leftovers of sessions already finalized to `deleted`
+
+If retention ever ran on a filtered handle under an earlier release, run all 18
+read-only queries below on a dedicated **unfiltered** database handle (no ORM
+row policy, PostgreSQL RLS inactive on every AI table) to verify whether any
+already-`deleted` session still has unpurged protected content, leftover
+content/waiter rows, or unreleased provider-session bindings or stored provider
+responses, and whether any attachment artifact was orphaned by parent deletion.
+Every query avoids `protected_*` content columns and runs on both SQLite and
+PostgreSQL (handle Queries 7–9 as sensitive per the note below).
+
+1. **Proposals with unpurged content on `deleted` sessions:**
+
+   ```sql
+   SELECT p.id, p.session_id, p.run_id, p.state, p.payload_purged_at
+   FROM graphql_orm_ai_proposals AS p
+   JOIN graphql_orm_ai_sessions AS s ON s.id = p.session_id
+   WHERE s.state = 'deleted'
+     AND (
+         p.payload_purged_at IS NULL
+         OR p.protected_payload IS NOT NULL
+         OR p.source_references IS NOT NULL
+     )
+   ORDER BY p.created_at ASC, p.id ASC;
+   ```
+
+2. **Proposal items with unpurged content on `deleted` sessions:**
+
+   ```sql
+   SELECT pi.id, pi.proposal_id, p.session_id, pi.item_index
+   FROM graphql_orm_ai_proposal_items AS pi
+   JOIN graphql_orm_ai_proposals AS p ON p.id = pi.proposal_id
+   JOIN graphql_orm_ai_sessions AS s ON s.id = p.session_id
+   WHERE s.state = 'deleted'
+     AND (
+         pi.protected_suggested_value IS NOT NULL
+         OR pi.protected_rationale IS NOT NULL
+         OR pi.source_references IS NOT NULL
+         OR pi.protected_review_value IS NOT NULL
+     )
+   ORDER BY pi.proposal_id ASC, pi.item_index ASC, pi.id ASC;
+   ```
+
+3. **Tool calls with unpurged payloads on `deleted` sessions:**
+
+   ```sql
+   SELECT tc.id, tc.run_id, r.session_id, tc.state, tc.payload_purged_at
+   FROM graphql_orm_ai_tool_calls AS tc
+   JOIN graphql_orm_ai_runs AS r ON r.id = tc.run_id
+   JOIN graphql_orm_ai_sessions AS s ON s.id = r.session_id
+   WHERE s.state = 'deleted'
+     AND (
+         tc.payload_purged_at IS NULL
+         OR tc.protected_arguments IS NOT NULL
+         OR tc.protected_result IS NOT NULL
+         OR tc.protected_result_source IS NOT NULL
+     )
+   ORDER BY tc.created_at ASC, tc.id ASC;
+   ```
+
+4. **Approvals with unpurged payloads on `deleted` sessions:**
+
+   ```sql
+   SELECT a.id, a.tool_call_id, a.session_id, a.state, a.payload_purged_at
+   FROM graphql_orm_ai_approvals AS a
+   JOIN graphql_orm_ai_sessions AS s ON s.id = a.session_id
+   WHERE s.state = 'deleted'
+     AND (
+         a.payload_purged_at IS NULL
+         OR a.protected_resource_bindings IS NOT NULL
+         OR a.protected_action_preview IS NOT NULL
+     )
+   ORDER BY a.created_at ASC, a.id ASC;
+   ```
+
+5. **Native approval candidates with unpurged payloads on `deleted` sessions:**
+
+   ```sql
+   SELECT c.id, c.run_id, r.session_id, c.state, c.payload_purged_at
+   FROM graphql_orm_ai_native_approval_candidates AS c
+   JOIN graphql_orm_ai_runs AS r ON r.id = c.run_id
+   JOIN graphql_orm_ai_sessions AS s ON s.id = r.session_id
+   WHERE s.state = 'deleted'
+     AND (
+         c.payload_purged_at IS NULL
+         OR c.protected_preparation IS NOT NULL
+         OR c.protected_control_receipt IS NOT NULL
+     )
+   ORDER BY c.created_at ASC, c.id ASC;
+   ```
+
+6. **Subscription wait adoptions left on `deleted` sessions:**
+
+   ```sql
+   SELECT ad.id, ad.waiter_id, ad.run_id, r.session_id, ad.tool_call_id, ad.state
+   FROM graphql_orm_ai_subscription_wait_adoptions AS ad
+   JOIN graphql_orm_ai_runs AS r ON r.id = ad.run_id
+   JOIN graphql_orm_ai_sessions AS s ON s.id = r.session_id
+   WHERE s.state = 'deleted'
+   ORDER BY ad.queued_at ASC, ad.id ASC;
+   ```
+
+> **Sensitivity note for Queries 7–9:** Queries 7–9 select
+> `quarantine_blob_reference` and `provider_reference` alongside
+> `blob_reference` because the operator needs them to confirm external storage
+> and provider deletion. Portable backups redact `quarantine_blob_reference`
+> and `provider_reference` (`#[backup(redact)]`), and `quarantine_blob_reference`
+> is never exposed to clients or models. Treat the output of Queries 7–9 as
+> sensitive, and copy only `session_id` and `id` into incident records.
+
+7. **Attachments left on `deleted` sessions:**
+
+   ```sql
+   SELECT att.id, att.session_id, att.quarantine_state, att.processing_state,
+          att.blob_reference, att.quarantine_blob_reference, att.deleted_at
+   FROM graphql_orm_ai_attachments AS att
+   JOIN graphql_orm_ai_sessions AS s ON s.id = att.session_id
+   WHERE s.state = 'deleted'
+   ORDER BY att.created_at ASC, att.id ASC;
+   ```
+
+8. **Attachment artifacts still linked to attachments on `deleted` sessions:**
+
+   ```sql
+   SELECT art.id, art.attachment_id, att.session_id, art.artifact_kind,
+          art.cleanup_state, art.blob_reference, art.provider_kind,
+          art.provider_profile_id, art.provider_reference, art.created_at
+   FROM graphql_orm_ai_attachment_artifacts AS art
+   JOIN graphql_orm_ai_attachments AS att ON att.id = art.attachment_id
+   JOIN graphql_orm_ai_sessions AS s ON s.id = att.session_id
+   WHERE s.state = 'deleted'
+   ORDER BY art.created_at ASC, art.id ASC;
+   ```
+
+9. **Orphaned attachment artifacts whose parent attachment was already deleted:**
+   (`graphql_orm_ai_attachment_artifacts` has no `session_id` or `scope_key`
+   column in schema module `0.94.0`, so once an earlier filtered pass deleted
+   the parent `AiAttachmentRecord`, no per-session query can attribute the
+   artifact to a `deleting` or `deleted` session.)
+
+   ```sql
+   SELECT art.id,
+          art.attachment_id,
+          art.artifact_kind,
+          art.cleanup_state,
+          art.blob_reference,
+          art.provider_kind,
+          art.provider_profile_id,
+          art.provider_reference,
+          art.created_at
+   FROM graphql_orm_ai_attachment_artifacts AS art
+   WHERE NOT EXISTS (
+       SELECT 1
+       FROM graphql_orm_ai_attachments AS att
+       WHERE att.id = art.attachment_id
+   )
+   ORDER BY art.created_at ASC, art.id ASC;
+   ```
+
+10. **Run checkpoints left on `deleted` sessions:**
+
+    ```sql
+    SELECT cp.id, cp.run_id, r.session_id, cp.checkpoint_kind, cp.created_at
+    FROM graphql_orm_ai_run_checkpoints AS cp
+    JOIN graphql_orm_ai_runs AS r ON r.id = cp.run_id
+    JOIN graphql_orm_ai_sessions AS s ON s.id = r.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY cp.created_at ASC, cp.id ASC;
+    ```
+
+11. **Context checkpoints left on `deleted` sessions:**
+
+    ```sql
+    SELECT cc.id, cc.session_id, cc.through_sequence, cc.created_at
+    FROM graphql_orm_ai_context_checkpoints AS cc
+    JOIN graphql_orm_ai_sessions AS s ON s.id = cc.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY cc.created_at ASC, cc.id ASC;
+    ```
+
+12. **Messages with unpurged content on `deleted` sessions:**
+
+    ```sql
+    SELECT m.id, m.session_id, m.sequence, m.message_role, m.block_count,
+           m.content_purged_at
+    FROM graphql_orm_ai_messages AS m
+    JOIN graphql_orm_ai_sessions AS s ON s.id = m.session_id
+    WHERE s.state = 'deleted'
+      AND (
+          m.content_purged_at IS NULL
+          OR m.protected_preview IS NOT NULL
+          OR m.block_count <> 0
+      )
+    ORDER BY m.session_id ASC, m.sequence ASC, m.id ASC;
+    ```
+
+13. **Message blocks left on `deleted` sessions:**
+
+    ```sql
+    SELECT mb.id, mb.message_id, m.session_id, mb.block_index, mb.block_kind,
+           mb.created_at
+    FROM graphql_orm_ai_message_blocks AS mb
+    JOIN graphql_orm_ai_messages AS m ON m.id = mb.message_id
+    JOIN graphql_orm_ai_sessions AS s ON s.id = m.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY m.session_id ASC, mb.message_id ASC, mb.block_index ASC, mb.id ASC;
+    ```
+
+14. **Session events left on `deleted` sessions** (every row holds a non-null
+    `protected_payload`):
+
+    ```sql
+    SELECT se.id, se.session_id, se.sequence, se.event_type, se.created_at
+    FROM graphql_orm_ai_session_events AS se
+    JOIN graphql_orm_ai_sessions AS s ON s.id = se.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY se.session_id ASC, se.sequence ASC, se.id ASC;
+    ```
+
+15. **Inbox events with unpurged payloads on `deleted` sessions:**
+
+    ```sql
+    SELECT ie.id, ie.session_id, ie.sequence, ie.event_type,
+           ie.payload_purged_at, ie.created_at
+    FROM graphql_orm_ai_inbox_events AS ie
+    JOIN graphql_orm_ai_sessions AS s ON s.id = ie.session_id
+    WHERE s.state = 'deleted'
+      AND (
+          ie.payload_purged_at IS NULL
+          OR ie.protected_payload IS NOT NULL
+      )
+    ORDER BY ie.session_id ASC, ie.sequence ASC, ie.id ASC;
+    ```
+
+16. **Subscription waiters left on `deleted` sessions:**
+
+    ```sql
+    SELECT w.id, w.session_id, w.run_id, w.tool_call_id, w.state, w.updated_at
+    FROM graphql_orm_ai_subscription_waiters AS w
+    JOIN graphql_orm_ai_sessions AS s ON s.id = w.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY w.updated_at ASC, w.id ASC;
+    ```
+
+17. **Provider-session bindings left on `deleted` sessions:**
+
+    ```sql
+    SELECT b.id, b.session_id, b.provider_kind, b.provider_profile_id,
+           b.provider_model, b.state, b.provider_absence_observed_at,
+           b.updated_at
+    FROM graphql_orm_ai_provider_session_bindings AS b
+    JOIN graphql_orm_ai_sessions AS s ON s.id = b.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY b.updated_at ASC, b.id ASC;
+    ```
+
+18. **Stored provider responses not yet released on `deleted` sessions** (rows
+    already released to `delete_required`, `cleanup_in_progress`,
+    `cleanup_backoff`, or `cleanup_unconfirmed` are owned by the stored-response
+    cleanup worker and are excluded):
+
+    ```sql
+    SELECT spr.id, spr.session_id, spr.provider_kind, spr.provider_profile_id,
+           spr.provider_response_id, spr.cleanup_state, spr.created_at
+    FROM graphql_orm_ai_stored_provider_responses AS spr
+    JOIN graphql_orm_ai_sessions AS s ON s.id = spr.session_id
+    WHERE s.state = 'deleted'
+      AND spr.cleanup_state = 'retained'
+    ORDER BY spr.created_at ASC, spr.id ASC;
+    ```
+
+#### What to do with the audit results
+
+- **First, switch the retention worker to a dedicated unfiltered handle** so no
+  additional sessions can finalize around hidden rows.
+- **If all 18 queries return zero rows:** no already-`deleted` session has
+  unpurged protected content, leftover content or waiter rows, or unreleased
+  provider-session bindings or stored provider responses, and no orphaned
+  attachment artifact exists.
+- **If Query 9 returns orphaned attachment artifacts:** confirm external cleanup
+  first—delete any non-null `blob_reference` from the attachment blob store and
+  confirm absence, and delete any non-null `provider_reference` from the named
+  `(provider_kind, provider_profile_id)` provider and confirm absence. Never
+  delete the database row while external cleanup is unconfirmed. Only after
+  every external object is confirmed absent, delete the orphaned row from
+  `graphql_orm_ai_attachment_artifacts` by exact `id` on an unfiltered handle.
+  Handle the query output as sensitive and record only `id` (and `attachment_id`)
+  in incident records.
+- **If Queries 7 or 8 return attachments or artifacts on an already-`deleted`
+  session:** confirm deletion and absence of every non-null `blob_reference`,
+  `quarantine_blob_reference`, and `provider_reference` in external storage and
+  at the named provider first. Never delete attachment or artifact rows while
+  any external object deletion is unconfirmed. Handle the query output as
+  sensitive and record only `session_id` and `id` in incident records.
+- **If Queries 17 or 18 return provider-session bindings or unreleased stored
+  provider responses on already-`deleted` sessions:** each row must stay until
+  the external provider thread or stored response is confirmed deleted/absent at
+  the named `(provider_kind, provider_profile_id)` provider. **Never** delete a
+  binding or stored-response row by hand before external deletion is confirmed.
+  - For Query 17 (`graphql_orm_ai_provider_session_bindings`), the provider
+    thread identifier is stored inside the encrypted `protected_cursor` (never
+    selected by the audit query), so do not delete the database row by hand;
+    record `session_id` and `id` in the incident record and escalate for an
+    audited provider-session cleanup that confirms provider absence before
+    removing the row.
+  - For Query 18 (`graphql_orm_ai_stored_provider_responses` still in
+    `cleanup_state = 'retained'`), do not delete the row by hand while the
+    named `provider_response_id` may still exist at
+    `(provider_kind, provider_profile_id)`. Record `session_id` and `id` in the
+    incident record and escalate for audited release through the stored-response
+    cleanup path (or confirm provider absence first before removing the row).
+- **If Queries 1–6 or 10–16 return rows on already-`deleted` sessions:** do
+  **not** attempt ad-hoc manual SQL repair on these rows.
+  - `graphql_orm_ai_run_checkpoints` is protected by append-only database
+    triggers (`graphql_orm_ai.run_checkpoint.retention_purge`); ordinary SQL
+    `DELETE` statements are rejected, and dropping or bypassing those triggers
+    by hand breaks the append-only integrity guarantee and audit trail.
+  - Flipping `graphql_orm_ai_sessions.state` back from `'deleted'` to
+    `'deleting'` by hand is not a safe or supported manual step: finalized
+    sessions have cleared lifecycle metadata and are not designed to re-enter
+    `'deleting'` without coordinated validation of run leases, attempts,
+    external cleanup state, and audit history.
+  - Hand-editing `graphql_orm_ai_proposals`, `graphql_orm_ai_proposal_items`,
+    `graphql_orm_ai_tool_calls`, `graphql_orm_ai_approvals`,
+    `graphql_orm_ai_native_approval_candidates`,
+    `graphql_orm_ai_subscription_wait_adoptions`,
+    `graphql_orm_ai_context_checkpoints`, `graphql_orm_ai_messages`,
+    `graphql_orm_ai_message_blocks`, `graphql_orm_ai_session_events`,
+    `graphql_orm_ai_inbox_events`, or `graphql_orm_ai_subscription_waiters`
+    bypasses optimistic concurrency (`row_version`), `block_count` / run-closure
+    verification, and redacted audit recording.
+  - Record the affected `session_id` and row `id` inventory, escalate it as a
+    retention-integrity incident, and wait for a dedicated audited repair tool
+    (tracked separately from automatic `deleting`-session repair) rather than
+    issuing manual SQL writes.
+
+Use
 `new_with_context_checkpoints` when context summaries need a limit distinct
 from the message-row limit, and chain `with_run_checkpoint_limits` when run
 proofs and immutable checkpoint pages need independent bounds. Chain
@@ -66,7 +475,10 @@ call and approval proofs need independent bounds. Chain
 distinct from session events. Chain
 `with_attachment_limit` when a whole-session attachment proof needs its own
 bound, and `with_attachment_artifact_limit` for the independent complete
-artifact-set proof. Schedule `OrmAiAttachmentService::cleanup_once`
+artifact-set proof. Bounded whole-session scans page by primary key (`id`) in
+constant-size queries inside the transaction and chunk parent-ID lookups, so
+every configured limit up to its documented maximum loads or blocks cleanly on
+SQLite and PostgreSQL. Schedule `OrmAiAttachmentService::cleanup_once`
 independently; session retention never performs storage or provider I/O. Start
 a complete scan cycle by calling
 `prune_session_content(None)`. If the report contains
@@ -135,20 +547,39 @@ terminal subset from being scrubbed. Lookahead overflow or malformed eligible
 linkage blocks the age-based phase without a partial update. For closed
 runs, age-based raw-payload retention accepts `recovery_required`, `cancelled`, and `failed`
 calls, skips a step row that is proven absent when row filtering is excluded
-(`recovery_filtering_excluded`), blocks cleanly without failing while a step,
-approval or candidate row may be hidden, and brings the rows of an
+(`recovery_filtering_excluded`), blocks cleanly without failing or mutating any
+row while a step, approval, or prepared candidate row may be hidden, skips
+only the affected call (while still reporting `raw_payload_purges_blocked`) when
+a call recorded as `native_approval_candidate_missing` or
+`native_approval_abandoned` has an unreadable candidate under row filtering so
+unrelated expired tool payloads in the same active session still purge, and
+brings the rows of an
 already-closed eligible call in line once they are visible: an open step closes
 like its call, a cancelled step of a `recovery_required` call becomes
-`recovery_required`, an unused approval expires, and a `prepared` native approval
+`recovery_required`, an unused approval of a `cancelled` or `recovery_required`
+call that names that exact approval expires (leaving approvals beside
+inconsistent `completed`, `failed`, or denied calls untouched), and a `prepared`
+native approval
 candidate is abandoned (each recorded as
 `ai.session_retention.leftover_row_closed`). On a `deleting`
 session whose runs are all closed, retention similarly skips proven-absent
 steps, approvals, or checkpoints when row filtering is excluded, refuses without
-mutating open rows or failing while any linked row may be hidden, and once
+mutating open rows or failing while any linked row (including a candidate of a
+`native_approval_candidate_missing` or `native_approval_abandoned` call) may be
+hidden, and once
 visible closes leftover open calls, steps, prepared native approval candidates,
 and unconsumed approvals of closed runs (as well as orphaned
 unconsumed approvals whose call is proven absent), recording each closure as
-`ai.session_retention.leftover_row_closed`. Provider adapters
+`ai.session_retention.leftover_row_closed`. While row filtering cannot be
+excluded, deleting sessions skip proposal purges, attachment/artifact cleanup,
+terminal waiter deletion, checkpoint-pointer clearing, append-only checkpoint
+deletion, and finalization to `deleted`, active sessions skip expired
+run-checkpoint purges (counting `raw_checkpoint_purges_blocked` only when
+candidates exist), and every pass emits a pass-level `WARN` naming
+`orm_row_policy` or `database_row_security` (hidden rows in other tables such
+as `AiMessageBlockRecord` or `AiRunRecord` can still count in `sessions_failed`,
+and a hidden `AiSessionRecord` under an ORM row policy fails the pass with
+`Forbidden`). Provider adapters
 normalize bounded responses and do not persist raw HTTP envelopes. Protected
 provider/tool continuation state in immutable coordinator checkpoints is a
 separate dependency and is not removed by this age-based phase.

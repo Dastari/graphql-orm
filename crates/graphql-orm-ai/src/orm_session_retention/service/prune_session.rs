@@ -64,7 +64,10 @@ impl OrmAiSessionRetentionService {
                         report.deleting_session_run_checkpoints_deleted =
                             add_count(report.deleting_session_run_checkpoints_deleted, deleted)?;
                     }
-                    if self.finalize_deleted_session(session_id, now).await? {
+                    if self
+                        .finalize_deleted_session(session_id, now, filtering_excluded)
+                        .await?
+                    {
                         session_changed = true;
                         report.deleting_sessions_finalized = report
                             .deleting_sessions_finalized

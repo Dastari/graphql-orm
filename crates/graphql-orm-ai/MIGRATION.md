@@ -51,7 +51,7 @@ closes a run with a stored automatic result or an unused claim as
 was returned once (`approval_handoff_invalid`). Upgrade all workers together, or
 accept that.
 
-## 0.415.0 to 0.417.0: temporary failures do not close waiting work (#1527)
+## 0.416.0 to 0.417.0: temporary failures do not close waiting work (#1527)
 
 **Action needed if** your worker closes a run or wait itself after an error, if
 you match on the closing codes of runs and waits, or if you implement a
@@ -60,8 +60,8 @@ coordinator checkpoint trait yourself. A change to your
 outage of the identity service. There is no schema, GraphQL or breaking Rust
 change, and `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
 
-Versions 0.415.0 and 0.417.0 can run side by side, and no call runs twice. But a
-0.415.0 worker that runs `recover_expired_leases` still closes a run that lost
+Versions 0.416.0 and 0.417.0 can run side by side, and no call runs twice. But a
+0.416.0 worker that runs `recover_expired_leases` still closes a run that lost
 its lease while it resumed from a subscription wait, as
 `lease_recovery_state_invalid`. It also closes waits on an outage, as before.
 Upgrade all workers to get the new behavior for all work.
@@ -124,6 +124,72 @@ example `Conflict` or `ReauthorizationFailed`, when the checkpoint must not be
 tried again.
 
 **Work that an earlier version closed** stays closed.
+
+## 0.415.0 to 0.416.0: session retention under row filtering and constant-size paging (#1568, #1577)
+
+**Action needed if** the retention worker's database handle has an ORM row
+policy, or its PostgreSQL role is subject to row-level security on an AI table.
+Otherwise **No action** beyond updating `graphql-orm` to `0.333.6`.
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"` with no schema migration, GraphQL
+SDL change, or Rust API change. Once schema module `0.94.0` is applied, workers
+on `0.415.0` and `0.416.0` can run together (do not mix `0.414.0` with
+`0.415.0` or `0.416.0`; see the `0.414.0` to `0.415.0` section below).
+
+### What operators newly see
+
+- **Dedicated unfiltered handle required for `OrmAiSessionRetentionService`:**
+  give the retention worker a dedicated database handle with **no ORM row
+  policy registered** and a database role for which PostgreSQL row-level
+  security is **inactive on every AI table** (`recovery_filtering_excluded` is
+  true). Under earlier versions, a handle with PostgreSQL row-level security or
+  an ORM row policy could purge a proposal while its item was hidden, delete an
+  attachment while its artifact was hidden, delete a waiter while its adoption
+  was hidden, or finalize a deleting session around hidden rows.
+- **Blocked phases and pass-level warning on filtered handles:** while row
+  filtering cannot be excluded—even when the active policy hides nothing—a
+  deleting session skips proposal payload purges
+  (`proposal_payload_purges_blocked`), attachment and artifact cleanup
+  (`attachment_cleanups_blocked`), terminal subscription waiter deletion
+  (`tool_payload_purges_blocked`), checkpoint-pointer clearing, append-only
+  checkpoint deletion (`run_checkpoint_purges_blocked`), and finalization to
+  `deleted`. Active and archived sessions skip expired run-checkpoint purges
+  and increment `raw_checkpoint_purges_blocked` only when candidates actually
+  exist to purge. Note that hidden rows in other tables (such as
+  `AiMessageBlockRecord` or `AiRunRecord`) can still increment
+  `sessions_failed`, a hidden `AiRetentionPolicyRecord` increments
+  `sessions_not_ready`, and an ORM row policy hiding an `AiSessionRecord` fails
+  the pass with `Forbidden`. Every pass where filtering cannot be excluded
+  emits one pass-level `WARN` naming `orm_row_policy` or
+  `database_row_security` so operators know which handle or database role to
+  change.
+- **Automatic repair on an unfiltered handle (still-`deleting` sessions only):**
+  once retention moves to an unfiltered handle, sessions that are still in
+  `deleting` automatically repair proposals marked `payload_purged_at` that
+  still have unpurged `AiProposalItemRecord` rows and settle/remove orphaned
+  `AiSubscriptionWaitAdoptionRecord` rows whose waiter was already deleted.
+  Sessions that were already finalized to `deleted` by an earlier version are
+  **not** visited or repaired automatically by the retention scan.
+- **Auditing already-`deleted` sessions and orphaned attachment artifacts from
+  earlier versions:** if retention previously ran on a filtered handle, run all
+  18 read-only SQL queries in
+  [bounded session retention](docs/session-retention.md#auditing-leftovers-of-sessions-already-finalized-to-deleted)
+  on an unfiltered handle to detect leftovers on already-`deleted` sessions
+  (proposals and items with content, unpurged tool calls, approvals, native
+  approval candidates, subscription wait adoptions, attachments and artifacts,
+  run and context checkpoints, messages with unpurged content, message blocks,
+  session events, inbox events with unpurged payloads, subscription waiters,
+  provider-session bindings, and unreleased stored provider responses) as well
+  as orphaned `graphql_orm_ai_attachment_artifacts` rows whose parent
+  `AiAttachmentRecord` was already deleted. Follow the documented guidance on
+  treating Queries 7–9 as sensitive, keeping provider-session binding and
+  stored-response rows until external deletion is confirmed, and avoiding
+  ad-hoc manual SQL writes on rows that cannot safely be edited by hand (such
+  as append-only `graphql_orm_ai_run_checkpoints` or re-entering `'deleting'`).
+- **Higher retention limits without SQLite parameter-limit errors (#1577):**
+  bounded whole-session retention scans now page by primary key inside the
+  transaction and chunk parent-ID lookups in fixed batches of 200, so limits
+  above 1,000 up to their documented maxima load or block cleanly on SQLite and
+  PostgreSQL instead of failing with `sessions_failed`.
 
 ## 0.414.0 to 0.415.0: retries of failed runs that changed something (#1576)
 

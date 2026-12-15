@@ -715,12 +715,31 @@ async fn database_parity_deleted_session_waits_for_a_hidden_attempt() {
         let guarded = hidden.guard(&fixture.database);
 
         let report = prune(&fixture, &guarded, Duration::minutes(5), 8).await;
-        assert_eq!(report.sessions_failed, 1, "{current}: {report:?}");
+        assert_eq!(report.sessions_failed, 0, "{current}: {report:?}");
+        assert!(
+            report.run_checkpoint_purges_blocked >= 1,
+            "{current}: {report:?}"
+        );
         assert!(fixture.checkpoint_exists(checkpoint_id).await, "{current}");
         assert_eq!(fixture.session_state(session_id).await, "deleting");
 
+        // Even once the policy hides nothing, a handle with a row policy cannot
+        // exclude filtering and keeps waiting without failing (#1568).
         hidden.0.show_all();
-        let report = prune(&fixture, &guarded, Duration::minutes(5), 3).await;
+        let report_still_filtered = prune(&fixture, &guarded, Duration::minutes(5), 3).await;
+        assert_eq!(
+            report_still_filtered.sessions_failed, 0,
+            "{current}: {report_still_filtered:?}"
+        );
+        assert!(
+            report_still_filtered.run_checkpoint_purges_blocked >= 1,
+            "{current}: {report_still_filtered:?}"
+        );
+        assert!(fixture.checkpoint_exists(checkpoint_id).await, "{current}");
+        assert_eq!(fixture.session_state(session_id).await, "deleting");
+
+        // On an unfiltered handle (`filtering_excluded == true`), the purge finishes.
+        let report = prune(&fixture, &fixture.database, Duration::minutes(5), 3).await;
         assert_eq!(report.sessions_failed, 0, "{current}: {report:?}");
         assert!(!fixture.checkpoint_exists(checkpoint_id).await, "{current}");
         assert_eq!(fixture.session_state(session_id).await, "deleted");
@@ -763,15 +782,27 @@ async fn database_parity_deleted_session_purges_the_last_generation_without_its_
         }
         fixture.delete_session(session_id).await;
         let rows = HiddenAttempts::default();
-        let database = if hidden {
+        if hidden {
             rows.hide(lease.attempt_id());
-            rows.guard(&fixture.database)
+            let guarded = rows.guard(&fixture.database);
+            // Under a row policy, filtering cannot be excluded so the deleting
+            // session waits without failing or finalizing (#1568).
+            let report = prune(&fixture, &guarded, Duration::minutes(5), 3).await;
+            assert_eq!(report.sessions_failed, 0, "{named}, {hidden}: {report:?}");
+            assert!(
+                report.run_checkpoint_purges_blocked >= 1,
+                "{named}, {hidden}: {report:?}"
+            );
+            assert_eq!(fixture.session_state(session_id).await, "deleting");
+            // On an unfiltered handle, the last generation purges and finalizes.
+            let report = prune(&fixture, &fixture.database, Duration::minutes(5), 3).await;
+            assert_eq!(report.sessions_failed, 0, "{named}, {hidden}: {report:?}");
+            assert_eq!(fixture.session_state(session_id).await, "deleted");
         } else {
-            fixture.database.clone()
-        };
-        let report = prune(&fixture, &database, Duration::minutes(5), 3).await;
-        assert_eq!(report.sessions_failed, 0, "{named}, {hidden}: {report:?}");
-        assert_eq!(fixture.session_state(session_id).await, "deleted");
+            let report = prune(&fixture, &fixture.database, Duration::minutes(5), 3).await;
+            assert_eq!(report.sessions_failed, 0, "{named}, {hidden}: {report:?}");
+            assert_eq!(fixture.session_state(session_id).await, "deleted");
+        }
     }
 }
 

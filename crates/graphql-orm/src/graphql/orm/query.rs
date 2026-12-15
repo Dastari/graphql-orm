@@ -96,6 +96,8 @@ pub(crate) use pagination::{
     scan_budget_exhausted, slice_matching_candidates,
 };
 
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(super) use keyset::PrimaryKeyCursor;
 #[cfg(feature = "postgres")]
 pub(super) use keyset::UNUSABLE_KEYSET_VALUE;
 pub use keyset::{

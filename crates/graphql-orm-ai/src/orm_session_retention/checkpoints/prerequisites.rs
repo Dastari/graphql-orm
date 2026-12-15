@@ -108,7 +108,7 @@ pub(super) async fn verify_session_content_purged(
         let remaining_items = maximum_proposal_items
             .checked_sub(proposal_item_count)
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-        let items = bounded_retention_rows!(
+        let mut items = bounded_retention_rows!(
             maintenance,
             AiProposalItemRecord,
             AiProposalItemRecordWhereInput {
@@ -124,6 +124,7 @@ pub(super) async fn verify_session_content_purged(
         if items.overflowed {
             return Ok(false);
         }
+        items.rows.sort_by_key(|item| (item.item_index, item.id));
         proposal_item_count = proposal_item_count
             .checked_add(items.rows.len())
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;

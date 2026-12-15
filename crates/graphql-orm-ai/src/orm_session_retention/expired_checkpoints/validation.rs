@@ -8,6 +8,7 @@ use uuid::Uuid;
 use super::super::native_checkpoints;
 use super::super::support::{
     BoundedRetentionRows, PROTECTED_RUN_CHECKPOINT_KINDS, bounded_retention_rows,
+    bounded_retention_rows_for_ids,
 };
 use super::super::validation::{stamped_by_end_of_attempt, validate_tool_call};
 use super::context::{ExpiredCheckpointLimits, ExpiredCheckpointTarget};
@@ -51,15 +52,18 @@ pub(super) async fn validate_expired_checkpoints(
         .eligible
         .iter()
         .map(|checkpoint| checkpoint.run_id)
-        .collect::<HashSet<_>>();
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
     let maximum_calls = usize::try_from(limits.tool_call_limit)
         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let calls = bounded_retention_rows!(
+    let calls = bounded_retention_rows_for_ids!(
         maintenance,
         AiToolCallRecord,
-        AiToolCallRecordWhereInput {
+        &eligible_run_ids,
+        |chunk| AiToolCallRecordWhereInput {
             run_id: Some(UuidFilter {
-                in_list: Some(eligible_run_ids.iter().copied().collect()),
+                in_list: Some(chunk),
                 ..Default::default()
             }),
             ..Default::default()
@@ -110,7 +114,6 @@ pub(super) async fn validate_expired_checkpoints(
             .collect::<HashMap<_, _>>(),
         filtering_excluded,
     };
-    let eligible_run_ids = eligible_run_ids.into_iter().collect::<Vec<_>>();
     for call in graph.calls {
         validate_tool_call(call, &eligible_run_ids)?;
     }
