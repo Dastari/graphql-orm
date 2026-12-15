@@ -9,20 +9,24 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::classification::{ExpiredLeaseTransition, classify_expired_lease};
-use super::filtering::{is_recovery_state_invalid, missing_linked_row, recovery_state_invalid};
+use super::filtering::{
+    is_linked_row_not_visible, is_recovery_state_invalid, missing_linked_row,
+    recovery_state_invalid,
+};
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::events::terminal_event_session;
 use crate::orm_runs::{
-    AiRunRecoveryReport, AiRunServiceLimits, OrmAiRunService, append_attempt_outcome,
-    append_terminal_run_event_with_filtering, canonical_second, close_run_dependents_with_calls,
-    exact_state, lease_from_record, recovery_filtering_excluded, retry_transaction,
-    stamp_run_recovery_progress,
+    AiRunRecoveryReport, AiRunServiceLimits, MissingToolStepPolicy, OrmAiRunService,
+    append_attempt_outcome, append_terminal_run_event_with_step_policy, canonical_second,
+    close_open_tool_calls_of_run, close_run_dependents, exact_state, lease_from_record,
+    recovery_filtering_excluded, retry_transaction, stamp_run_recovery_progress,
 };
 use crate::orm_support::map_transaction;
 use crate::persistence::{
     AiAuditEventRecord, AiRunRecord, AiRunRecordOrderByInput, AiRunRecordWhereInput,
     CreateAiAuditEventRecordInput, UpdateAiRunRecordInput,
 };
+use crate::run_state::CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE;
 use crate::{AiError, AiOrmBackend, AiRunState, AiRunTerminalEvent};
 
 impl OrmAiRunService {
@@ -36,7 +40,9 @@ impl OrmAiRunService {
     /// before the next provider call. When the adopting attempt also loses its
     /// lease before consuming that checkpoint, the checkpoint is validated
     /// against the attempt that wrote it and the run is requeued for adoption
-    /// again, bounded by the run retry ceiling. Live `WaitingApproval` runs are
+    /// again, bounded by the run retry ceiling. The unconsumed outcome of a
+    /// durable subscription wait is requeued in the same way and with the same
+    /// limit. Live `WaitingApproval` runs are
     /// excluded because the bounded approval-wait reconciler owns their current
     /// policy, decision, and cutoff handling without heartbeating the human
     /// wait. Every other running or waiting state becomes `RecoveryRequired`;
@@ -49,7 +55,11 @@ impl OrmAiRunService {
     /// `lease_recovery_state_invalid` and counted in
     /// [`AiRunRecoveryReport::quarantined`]; a row whose transaction still
     /// fails is left unchanged for the next pass and counted in
-    /// [`AiRunRecoveryReport::skipped`]. Neither stops the pass. The pass then
+    /// [`AiRunRecoveryReport::skipped`]. Neither stops the pass. A run with a
+    /// linked row that cannot be read, and may be hidden, is skipped too: the
+    /// pass counts as a retry, at most once in 15 minutes, and after the last
+    /// retry the run closes as `checkpoint_adoption_retry_exhausted`. A run
+    /// whose session cannot be read stays open. The pass then
     /// settles expired unresolved budget reservations whose attempt no longer
     /// holds a live lease (see
     /// [`AiRunRecoveryReport::budget_reservations_settled`]).
@@ -168,15 +178,30 @@ impl OrmAiRunService {
                     // refused read, a database error after the bounded
                     // serialization retries). The run stays exactly as it
                     // was; a fenced stamp moves it behind the rest of the
-                    // scan so it cannot starve the rows behind it.
-                    Err(_) => {
+                    // scan so it cannot starve the rows behind it. A linked
+                    // row that could not be read also counts as a retry.
+                    Err(error) => {
                         report.skipped = report.skipped.saturating_add(1);
                         let observed_state = observed_state.clone();
+                        let unreadable = is_linked_row_not_visible(error.public_error());
                         let stamped = retry_transaction(limits.maximum_transaction_retries, || {
                             let observed_state = observed_state.clone();
                             self.database
                                 .transaction(TransactionMode::StateMachine, move |tx| {
                                     Box::pin(async move {
+                                        if unreadable
+                                            && count_unreadable_run(
+                                                tx,
+                                                run_id,
+                                                observed_version,
+                                                &observed_state,
+                                                now.unix_timestamp(),
+                                                limits,
+                                            )
+                                            .await?
+                                        {
+                                            return Ok(true);
+                                        }
                                         stamp_run_recovery_progress(
                                             tx,
                                             run_id,
@@ -184,13 +209,23 @@ impl OrmAiRunService {
                                             &observed_state,
                                             now.unix_timestamp(),
                                         )
-                                        .await
+                                        .await?;
+                                        Ok(false)
                                     })
                                 })
                         })
                         .await;
-                        if let Err(error) = stamped {
-                            stamp_failure.get_or_insert(error);
+                        match stamped {
+                            // At most once per pace and run, and the same for
+                            // a hidden row and a missing one.
+                            Ok(true) => tracing::warn!(
+                                run_id = %run_id,
+                                "AI run recovery could not read a row that the run is linked to"
+                            ),
+                            Ok(false) => {}
+                            Err(error) => {
+                                stamp_failure.get_or_insert(error);
+                            }
                         }
                     }
                 }
@@ -205,6 +240,13 @@ impl OrmAiRunService {
     }
 }
 
+/// How long recovery waits before it counts another examination of a run whose
+/// linked rows it cannot read.
+///
+/// Recovery may run every few seconds, and a row that is hidden for a moment
+/// must not use up the retries of its run.
+const UNREADABLE_ROW_PACE: time::Duration = time::Duration::minutes(15);
+
 /// Outcome of reconciling one expired-lease candidate in its own transaction.
 enum ExpiredLeaseRecovery {
     /// The row changed or renewed after the scan; nothing was written.
@@ -214,6 +256,62 @@ enum ExpiredLeaseRecovery {
     /// The row's durable lease or checkpoint state was malformed and it was
     /// closed as `RecoveryRequired`.
     Quarantined,
+}
+
+/// Counts one examination of a run that recovery could not decide because a
+/// linked row was not found and may be hidden.
+///
+/// Only the run itself is written, with the fencing of
+/// [`stamp_run_recovery_progress`]: one retry, up to the limit, and the time of
+/// the next examination that counts. The lease stays expired, so nothing can
+/// run. Returns `false` without a write when the run changed since the scan or
+/// an examination was already counted within [`UNREADABLE_ROW_PACE`].
+async fn count_unreadable_run(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    run_id: Uuid,
+    observed_version: i64,
+    observed_state: &str,
+    now: i64,
+    limits: AiRunServiceLimits,
+) -> Result<bool, OrmPublicError> {
+    crate::orm_runtime_recovery::require_live_epoch(tx).await?;
+    let Some(current) = tx
+        .find_by_id::<AiRunRecord>(&run_id)
+        .await
+        .map_err(OrmPublicError::from)?
+    else {
+        return Ok(false);
+    };
+    if current.row_version != observed_version
+        || current.state != observed_state
+        || !unreadable_examination_is_due(&current, now)
+    {
+        return Ok(false);
+    }
+    let outcome = tx
+        .compare_and_swap::<AiRunRecord>(
+            &run_id,
+            observed_version,
+            exact_state(observed_state),
+            UpdateAiRunRecordInput {
+                retry_count: (current.retry_count < i64::from(limits.maximum_run_retries))
+                    .then_some(current.retry_count.saturating_add(1)),
+                next_attempt_at: Some(Some(
+                    now.saturating_add(UNREADABLE_ROW_PACE.whole_seconds()),
+                )),
+                recovery_examined_at: Some(now.max(current.recovery_examined_at.saturating_add(1))),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(OrmPublicError::from)?;
+    Ok(matches!(outcome, ConditionalUpdateOutcome::Updated(_)))
+}
+
+/// Whether an examination of `run` that could not read a linked row counts now.
+/// An active run has no other use for `next_attempt_at`.
+fn unreadable_examination_is_due(run: &AiRunRecord, now: i64) -> bool {
+    run.next_attempt_at.is_none_or(|at| at <= now)
 }
 
 /// Reconciles one scanned expired-lease candidate.
@@ -255,6 +353,32 @@ async fn recover_expired_run(
             classify_expired_lease(tx, &current, lease, now, limits, filtering_excluded).await
         }
         Err(error) => Err(error.clone()),
+    };
+    // A run whose linked rows stay unreadable ends when its retries are used
+    // up. What it did is unknown then, so it is never continued.
+    let retries_exhausted = current.retry_count >= i64::from(limits.maximum_run_retries)
+        && unreadable_examination_is_due(&current, now.unix_timestamp());
+    let classified = match classified {
+        Err(error) if retries_exhausted && is_linked_row_not_visible(&error) => {
+            Ok(ExpiredLeaseTransition {
+                next_state: AiRunState::RecoveryRequired,
+                outcome_code: CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE,
+                next_retry_count: current.retry_count,
+                next_attempt_at: None,
+                provider_response_id: None,
+            })
+        }
+        classified => classified,
+    };
+    let step_policy = if retries_exhausted && !filtering_excluded {
+        MissingToolStepPolicy::SkipAndAudit {
+            actor_principal_kind: "system",
+            actor_subject: "run-lease-recovery",
+            action: "ai.run.recovery_step_missing",
+            reason_code: "recovery_tool_step_missing",
+        }
+    } else {
+        MissingToolStepPolicy::from_filtering_excluded(filtering_excluded)
     };
     // Only an explicitly identified durable failure of the run's own stored
     // state quarantines it: a malformed lease, checkpoint, reservation, call,
@@ -321,13 +445,13 @@ async fn recover_expired_run(
         // linkage that failed classification. The audit row and the run state
         // are the durable record; clients observe the state on their next read.
         // The run's approvals and parked provider session still close here.
-        close_run_dependents_with_calls(
+        close_run_dependents(tx, &current).await?;
+        close_open_tool_calls_of_run(
             tx,
-            &current,
-            AiRunState::RecoveryRequired,
-            Some("lease_recovery_state_invalid"),
+            current.id,
+            "lease_recovery_state_invalid",
             now.unix_timestamp(),
-            filtering_excluded,
+            step_policy,
         )
         .await?;
         tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
@@ -357,12 +481,13 @@ async fn recover_expired_run(
     )
     .await?;
     if AiRunTerminalEvent::from_run_state(transition.next_state).is_some() {
-        append_terminal_run_event_with_filtering(
+        append_terminal_run_event_with_step_policy(
             tx,
             &current,
             transition.next_state,
             Some(transition.outcome_code),
             now,
+            step_policy,
             filtering_excluded,
         )
         .await?;

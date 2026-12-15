@@ -3,13 +3,13 @@
 use agql_auth::{PrincipalReference, ResolvedPrincipal};
 use serde_json::Value;
 
+use crate::content_protection::{map_stored_protection_error, stored_envelope};
 use crate::orm_sessions::map_protection;
 use crate::orm_support::{principal_identity, record_scope};
 use crate::persistence::{AiSessionRecord, AiSubscriptionWaiterRecord};
 use crate::{
     AiAgentRuleResolution, AiContentProtectionPolicy, AiError, AiRuleRunUsage, AiRunLease, AiScope,
-    AiSessionAction, AiSessionId, ContentProtectionContext, ProtectedContentEnvelope, ToolMaturity,
-    ai_scope_key,
+    AiSessionAction, AiSessionId, ContentProtectionContext, ToolMaturity, ai_scope_key,
 };
 
 use super::service::OrmAiSubscriptionWaitService;
@@ -122,7 +122,10 @@ impl OrmAiSubscriptionWaitService {
             .content_protection_policy_resolver()
             .resolve(principal.principal(), scope)
             .await?;
-        if !policy.ready || policy.scope != *scope {
+        if policy.scope != *scope {
+            return Err(AiError::Forbidden);
+        }
+        if !policy.ready {
             return Err(AiError::RuntimeNotReady);
         }
         Ok(policy)
@@ -178,18 +181,19 @@ impl OrmAiSubscriptionWaitService {
         serde_json::to_value(envelope).map_err(|_| AiError::PersistenceFailed)
     }
 
+    /// Opens stored content of a wait. [`AiError::Conflict`] means that the
+    /// content itself is damaged, which no later attempt can change.
     pub(super) async fn open(
         &self,
         policy: &AiContentProtectionPolicy,
         context: ContentProtectionContext,
         value: &Value,
     ) -> Result<Value, AiError> {
-        let envelope: ProtectedContentEnvelope =
-            serde_json::from_value(value.clone()).map_err(|_| AiError::PersistenceFailed)?;
+        let envelope = stored_envelope(value)?;
         self.runtime
             .content_protector()
             .open(policy, &context, &envelope)
             .await
-            .map_err(map_protection)
+            .map_err(|error| map_stored_protection_error("subscription_wait", error))
     }
 }

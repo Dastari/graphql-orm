@@ -11,14 +11,20 @@ impl AiReadOnlyAgentCoordinator {
     /// Executes one freshly claimed lease through a bounded terminal outcome.
     ///
     /// A successful return means the corresponding terminal or
-    /// `RecoveryRequired` state was durably committed. An error means that even
-    /// that final write could not be proven; normal expired-lease/restore
-    /// reconciliation must remain authoritative.
+    /// `RecoveryRequired` state was durably committed. An error means that the
+    /// attempt ended without one: either that final write could not be proven,
+    /// or a temporary failure kept the attempt from adopting or consuming its
+    /// checkpoint. Normal expired-lease/restore reconciliation must remain
+    /// authoritative. It queues a run with an unconsumed checkpoint again, up to
+    /// the run's retry limit.
     ///
     /// # Errors
     ///
     /// Returns an error for a stale/invalid claim, failed terminal write, lost
-    /// heartbeat fence, or malformed service result. Provider/tool/output
+    /// heartbeat fence, or malformed service result. Returns
+    /// [`AiError::PersistenceFailed`] or [`AiError::RuntimeNotReady`] when the
+    /// checkpoint could not be adopted or consumed for now; a refusal there is
+    /// a durable [`RecoveryRequired`] outcome. Provider/tool/output
     /// ambiguity is converted to a durable [`RecoveryRequired`] outcome when
     /// the current fence can still commit it.
     pub async fn execute_claimed(
@@ -180,6 +186,30 @@ impl AiReadOnlyAgentCoordinator {
             provider_turns: guard.provider_turns(),
             total_tool_calls: guard.total_tool_calls(),
         })
+    }
+
+    /// Ends this attempt without an outcome, because a temporary failure kept it
+    /// from adopting or consuming the linked checkpoint.
+    ///
+    /// Nothing was asked of the provider and the checkpoint stays linked.
+    /// Expired-lease recovery queues the run again once the lease is over, and
+    /// closes it as `checkpoint_adoption_retry_exhausted` when the run's retries
+    /// are used up.
+    pub(super) async fn leave_to_next_attempt(
+        &self,
+        lease: &AiRunLease,
+        guard: &AiAgentLoopGuard,
+        code: &str,
+        error: AiError,
+    ) -> Result<AiReadOnlyAgentRunOutcome, AiError> {
+        if self.run_control.cancellation(lease).await?.is_some() {
+            return Ok(Cancelled {
+                provider_turns: guard.provider_turns(),
+                total_tool_calls: guard.total_tool_calls(),
+            });
+        }
+        crate::run_state::log_interrupted_attempt(lease, code);
+        Err(error)
     }
 
     pub(super) async fn finish_recovery(

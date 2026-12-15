@@ -143,7 +143,7 @@ impl OrmAiCoordinatorCheckpointService {
             .cloned()
             .ok_or(AiError::Conflict)?;
         let payload: CoordinatorCheckpointPayload =
-            serde_json::from_value(opened).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(opened).map_err(|_| AiError::Conflict)?;
         if payload.format_version != 2
             || payload.checkpoint_kind != "provider_turn_persisted"
             || payload.scope != scope

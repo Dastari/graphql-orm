@@ -90,6 +90,7 @@ mod leftovers;
 mod lifecycle;
 mod quarantine;
 mod repair;
+mod temporary_failures;
 mod waiter_schema_upgrade;
 
 #[cfg(feature = "sqlite")]
@@ -97,9 +98,59 @@ pub(crate) use brokered::BrokeredReplayFixture;
 
 const TEST_NOW: i64 = 1_900_000_000;
 
+/// What the fixture's identity service answers: the principal while `active`,
+/// otherwise a refusal, and no answer at all during an outage.
+struct TestIdentity {
+    active: AtomicBool,
+    /// Answers left before the outage begins, if one does.
+    answers: std::sync::Mutex<Option<usize>>,
+    /// What content protection answers instead of working, if anything.
+    protection: std::sync::Mutex<Option<ProtectionFault>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ProtectionFault {
+    /// Stored content cannot be opened for this reason.
+    Open(crate::ContentProtectionError),
+    /// The policy is one for another scope.
+    OtherScope,
+    /// The policy is not ready.
+    NotReady,
+}
+
+impl TestIdentity {
+    fn store(&self, active: bool, ordering: Ordering) {
+        self.active.store(active, ordering);
+    }
+
+    fn set_outage(&self, outage: bool) {
+        *self.answers.lock().unwrap() = outage.then_some(0);
+    }
+
+    fn set_protection(&self, fault: Option<ProtectionFault>) {
+        *self.protection.lock().unwrap() = fault;
+    }
+
+    /// Starts an outage after `answers` more resolutions.
+    fn set_outage_after(&self, answers: usize) {
+        *self.answers.lock().unwrap() = Some(answers);
+    }
+
+    fn unavailable(&self) -> bool {
+        match self.answers.lock().unwrap().as_mut() {
+            None => false,
+            Some(0) => true,
+            Some(answers) => {
+                *answers -= 1;
+                false
+            }
+        }
+    }
+}
+
 struct TestPrincipalResolver {
     principal: AuthPrincipal,
-    active: Arc<AtomicBool>,
+    active: Arc<TestIdentity>,
     clock: Arc<FixedClock>,
 }
 
@@ -109,7 +160,10 @@ impl CurrentPrincipalResolver for TestPrincipalResolver {
         &self,
         reference: &PrincipalReference,
     ) -> agql_auth::AuthResult<ResolvedPrincipal> {
-        if !self.active.load(Ordering::SeqCst) {
+        if self.active.unavailable() {
+            return Err(agql_auth::AuthError::AuthServiceUnavailable);
+        }
+        if !self.active.active.load(Ordering::SeqCst) {
             return Err(agql_auth::AuthError::Forbidden);
         }
         ResolvedPrincipal::new(reference.clone(), self.principal.clone(), self.clock.now())
@@ -443,6 +497,54 @@ impl crate::AiContentProtectionPolicyResolver for TestProtection {
     }
 }
 
+/// [`TestProtection`] with the faults of the fixture's [`TestIdentity`].
+struct FaultyProtection(Arc<TestIdentity>);
+
+#[async_trait]
+impl crate::AiContentProtectionPolicyResolver for FaultyProtection {
+    async fn resolve(
+        &self,
+        principal: &AuthPrincipal,
+        scope: &AiScope,
+    ) -> Result<AiContentProtectionPolicy, AiError> {
+        let mut policy = TestProtection.resolve(principal, scope).await?;
+        match *self.0.protection.lock().unwrap() {
+            Some(ProtectionFault::OtherScope) => policy.scope.id.push_str("-other"),
+            Some(ProtectionFault::NotReady) => policy.ready = false,
+            Some(ProtectionFault::Open(_)) | None => {}
+        }
+        Ok(policy)
+    }
+}
+
+#[async_trait]
+impl crate::AiContentProtector for FaultyProtection {
+    async fn protect(
+        &self,
+        policy: &AiContentProtectionPolicy,
+        context: &crate::ContentProtectionContext,
+        value: Value,
+    ) -> Result<crate::ProtectedContentEnvelope, crate::ContentProtectionError> {
+        crate::DatabaseManagedContentProtector
+            .protect(policy, context, value)
+            .await
+    }
+
+    async fn open(
+        &self,
+        policy: &AiContentProtectionPolicy,
+        context: &crate::ContentProtectionContext,
+        envelope: &crate::ProtectedContentEnvelope,
+    ) -> Result<Value, crate::ContentProtectionError> {
+        if let Some(ProtectionFault::Open(error)) = *self.0.protection.lock().unwrap() {
+            return Err(error);
+        }
+        crate::DatabaseManagedContentProtector
+            .open(policy, context, envelope)
+            .await
+    }
+}
+
 struct TestRules(crate::AiResolvedRuleSet);
 
 #[async_trait]
@@ -484,7 +586,15 @@ struct TestReplaySource {
     >,
     opened_positions: Arc<Mutex<Vec<String>>>,
     captured_requests: Arc<Mutex<Vec<ToolGraphqlRequest>>>,
+    /// Runs whenever a worker opens the source.
+    on_open: Arc<Mutex<Option<OpenHook>>>,
+    /// While set and true, the source cannot authorize an event.
+    unavailable: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// While true, the source never finishes the authorization of an event.
+    stalled: Arc<AtomicBool>,
 }
+
+type OpenHook = Arc<dyn Fn() + Send + Sync>;
 
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
 impl TestReplaySource {
@@ -519,6 +629,10 @@ impl crate::AiReplayableSubscriptionSource for TestReplaySource {
             .lock()
             .expect("opened positions lock")
             .push(request.position().fingerprint().to_owned());
+        let hook = self.on_open.lock().expect("open hook lock").clone();
+        if let Some(hook) = hook {
+            hook();
+        }
         let item = self.items.lock().expect("source queue lock").pop_front();
         Ok(Box::pin(stream::iter(item)))
     }
@@ -529,6 +643,18 @@ impl crate::AiReplayableSubscriptionSource for TestReplaySource {
         _request: &ToolGraphqlRequest,
         event: &AiReplayableSubscriptionEvent,
     ) -> Result<crate::ToolGraphqlResponse, crate::AiSubscriptionSourceError> {
+        if self
+            .unavailable
+            .lock()
+            .expect("unavailable lock")
+            .as_ref()
+            .is_some_and(|failing| failing.load(Ordering::SeqCst))
+        {
+            return Err(crate::AiSubscriptionSourceError::Unavailable);
+        }
+        if self.stalled.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         Ok(crate::ToolGraphqlResponse {
             data: event.data().clone(),
             error_codes: Vec::new(),
@@ -660,7 +786,7 @@ struct WaitFixture {
     principal: AuthPrincipal,
     scope: AiScope,
     clock: Arc<FixedClock>,
-    principal_active: Arc<AtomicBool>,
+    principal_active: Arc<TestIdentity>,
     access_allowed: Arc<AtomicBool>,
     capability_id: AiToolId,
     capability_fingerprint: String,
@@ -691,7 +817,7 @@ const WAIT_SDL: &str = "schema { query: Query, subscription: Subscription }\n\
 async fn subscription_runtime(
     database: &Database<AiOrmBackend>,
     principal: &AuthPrincipal,
-    principal_active: &Arc<AtomicBool>,
+    principal_active: &Arc<TestIdentity>,
     access_allowed: &Arc<AtomicBool>,
     clock: &Arc<FixedClock>,
     target_id: &crate::GraphqlExecutionTargetId,
@@ -751,8 +877,8 @@ async fn subscription_runtime(
         .generated_graphql_target_policy(generated_policy)
         .tool_catalog(tool_catalog)
         .secret_store(Arc::new(crate::EnvironmentSecretStore::new()))
-        .content_protection_policy_resolver(Arc::new(TestProtection))
-        .content_protector(Arc::new(crate::DatabaseManagedContentProtector))
+        .content_protection_policy_resolver(Arc::new(FaultyProtection(principal_active.clone())))
+        .content_protector(Arc::new(FaultyProtection(principal_active.clone())))
         .build()
         .expect("subscription runtime builds");
     runtime
@@ -825,7 +951,11 @@ async fn wait_fixture_on(
     limits: AiSubscriptionWaitLimits,
     #[cfg(not(feature = "sqlite"))] server: crate::durable_database::OwnedServer,
 ) -> WaitFixture {
-    let principal_active = Arc::new(AtomicBool::new(true));
+    let principal_active = Arc::new(TestIdentity {
+        active: AtomicBool::new(true),
+        answers: std::sync::Mutex::new(None),
+        protection: std::sync::Mutex::new(None),
+    });
     let access_allowed = Arc::new(AtomicBool::new(true));
     let semantics = test_semantics();
     let target_id =
@@ -867,6 +997,9 @@ async fn wait_fixture_on(
         items: Arc::new(Mutex::new(VecDeque::new())),
         opened_positions: Arc::new(Mutex::new(Vec::new())),
         captured_requests: Arc::new(Mutex::new(Vec::new())),
+        on_open: Arc::new(Mutex::new(None)),
+        unavailable: Arc::new(Mutex::new(None)),
+        stalled: Arc::new(AtomicBool::new(false)),
     };
     let source_descriptor = crate::AiReplayableSubscriptionSourceDescriptor::new(
         "subscription-test-source",

@@ -8,16 +8,27 @@ use super::tool_execution::effective_approval_requirement;
 use super::types::{AiRuntime, AiToolExecutionResult, AiToolPreauthorization};
 
 impl AiRuntime {
+    /// Decides whether the current principal may observe one compiled
+    /// subscription.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::RuntimeNotReady`] while the start gate is closed and
+    /// [`AiError::PersistenceFailed`] while the identity service is
+    /// unavailable: nothing was decided, and a durable wait may ask again.
+    /// Every other failure is the refusal [`AiError::Forbidden`].
     pub(crate) async fn preauthorize_compiled_subscription(
         &self,
         principal_reference: &PrincipalReference,
         descriptor: &AiToolDescriptor,
         request: &ToolGraphqlRequest,
     ) -> Result<AiToolPreauthorization, AiError> {
-        if !self.start_gate.is_ready()
-            || !self
-                .generated_graphql_target_policy
-                .allows_subscription(descriptor)
+        if !self.start_gate.is_ready() {
+            return Err(AiError::RuntimeNotReady);
+        }
+        if !self
+            .generated_graphql_target_policy
+            .allows_subscription(descriptor)
             || descriptor.maturity > self.maximum_tool_maturity
             || descriptor.graphql_contract.as_ref() != Some(&request.contract)
         {
@@ -25,9 +36,8 @@ impl AiRuntime {
         }
         let (principal, authorization) = self
             .tool_bridge
-            .preauthorize(principal_reference, descriptor, request)
-            .await
-            .map_err(|_| AiError::Forbidden)?;
+            .preauthorize_durable(principal_reference, descriptor, request)
+            .await?;
         Ok(AiToolPreauthorization {
             principal,
             approval_requirement: effective_approval_requirement(descriptor, &authorization),

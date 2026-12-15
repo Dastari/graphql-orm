@@ -3,7 +3,7 @@
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
 
-use crate::orm_runs::{canonical_second, retry_transaction};
+use crate::orm_runs::{canonical_second, missing_row_failure, retry_transaction};
 use crate::orm_subscription_waits::processing::OpenedWait;
 use crate::orm_subscription_waits::service::OrmAiSubscriptionWaitService;
 use crate::orm_subscription_waits::support::{validate_claimed_waiter, waiter_exact_state};
@@ -64,7 +64,7 @@ impl OrmAiSubscriptionWaitService {
     ) -> Result<(), AiError> {
         let principal = self
             .runtime
-            .resolve_current_principal(&opened.principal_reference)
+            .resolve_durable_principal(&opened.principal_reference)
             .await?;
         self.ensure_fresh(&principal, &opened.principal_reference)?;
         let scope = AiScope {
@@ -95,7 +95,7 @@ impl OrmAiSubscriptionWaitService {
             .ok_or(AiError::PersistenceFailed)?;
         let now = canonical_second(self.clock.now());
         let claim = claim.clone();
-        retry_transaction(self.limits.maximum_transaction_retries, || {
+        let advanced = retry_transaction(self.limits.maximum_transaction_retries, || {
             let claim = claim.clone();
             let cursor_fingerprint = cursor_fingerprint.clone();
             let protected_cursor = protected_cursor.clone();
@@ -138,7 +138,10 @@ impl OrmAiSubscriptionWaitService {
                     })
                 })
         })
-        .await
-        .map_err(map_transaction)
+        .await;
+        match advanced {
+            Ok(()) => Ok(()),
+            Err(error) => Err(missing_row_failure(self.database(), map_transaction(error)).await),
+        }
     }
 }

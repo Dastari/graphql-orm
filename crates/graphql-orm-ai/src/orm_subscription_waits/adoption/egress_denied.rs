@@ -4,6 +4,7 @@ use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::StringFilter;
 use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
 
+use super::claim::adoption_is_available;
 use crate::orm_runs::{
     append_attempt_outcome, append_terminal_run_event, canonical_second, exact_state,
     load_and_validate_active_lease, retry_transaction,
@@ -67,10 +68,7 @@ impl OrmAiSubscriptionWaitService {
                             || adoption.run_id != run.id
                             || adoption.waiter_id != waiter.id
                             || adoption.tool_call_id != waiter.tool_call_id
-                            || adoption.state != "queued"
-                            || adoption.claimed_attempt_id.is_some()
-                            || adoption.claimed_lease_generation.is_some()
-                            || adoption.consumed_at.is_some()
+                            || !adoption_is_available(&adoption, &lease)
                             || waiter.run_id != run.id
                             || waiter.session_id != run.session_id
                             || waiter.state != "adopted"
@@ -91,7 +89,7 @@ impl OrmAiSubscriptionWaitService {
                                 adoption.row_version,
                                 AiSubscriptionWaitAdoptionRecordWhereInput {
                                     state: Some(StringFilter {
-                                        eq: Some("queued".to_owned()),
+                                        eq: Some(adoption.state.clone()),
                                         ..Default::default()
                                     }),
                                     ..Default::default()

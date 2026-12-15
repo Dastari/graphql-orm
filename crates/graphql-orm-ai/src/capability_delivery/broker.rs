@@ -296,6 +296,20 @@ impl AiCapabilityDiscoveryBroker {
             .find_map(|entry| entry.issued.resolve(capability_id, reference, fence))
     }
 
+    /// Like [`Self::rehydrate`], for a durable wait: an unavailable identity
+    /// service is not a refusal.
+    pub(super) async fn rehydrate_durable(
+        &self,
+        reference: &PrincipalReference,
+    ) -> Result<ResolvedPrincipal, AiError> {
+        crate::principal_projection::resolve_current_reference(
+            self.principal_resolver.as_ref(),
+            reference,
+        )
+        .await
+        .map_err(|error| crate::principal_projection::durable_resolution_failure(&error))
+    }
+
     pub(super) async fn rehydrate(
         &self,
         reference: &PrincipalReference,
