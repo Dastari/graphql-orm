@@ -166,6 +166,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   from their first statement, so they wait for `busy_timeout` instead of failing
   at once with `database is locked`. PostgreSQL and SQL Server are unchanged.
   [Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
+
+### workspace-2026.12.15.2
+
+Commit `708aa723d93d` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.15.2)
+
+Packages (changed in bold): `graphql-orm` 0.333.6; `graphql-orm-macros` 0.333.6; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.421.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.9.
+
 - **Action needed** (AI 0.421.0, #1606). Apply AI schema module `0.95.0`, which
   adds one nullable column to `graphql_orm_ai_runs`, with the AI workers and
   hosts stopped. A run that stored its assistant answer and then stopped before
