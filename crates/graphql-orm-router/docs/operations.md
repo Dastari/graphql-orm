@@ -77,6 +77,7 @@ than merely raising defaults.
 | Operations per WebSocket | 32 | operation limit errors |
 | Subscription fan-out / upstream buffers | 32 / 1024 | Hive lagged/dropped counters |
 | Client WebSocket message | 64 KiB | enforced in the frame codec before payload buffering; close code 4400 |
+| WebSocket gateway result | 16 MiB | `RESPONSE_TOO_LARGE` for oversized one-shot results or operation-scoped `error` for oversized subscription frames; sibling subscriptions keep running |
 | Connection-init deadline | 3 s | close code 4408 |
 | WebSocket idle / ping watchdog | 60 s idle / 30 s ping | server `Ping`; close code 4408 when unresponsive |
 | Graceful drain | 10 s | shutdown duration and listener release |

@@ -3,12 +3,23 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.37.9 refuses untyped inline fragments inside GraphQL introspection
+selections (`__schema` and `__type`, including through aliases, nested
+introspection fields, and fragment spreads) with 400 `GRAPHQL_VALIDATION_FAILED`
+over HTTP or an `error` message over WebSocket before normalization, leaving
+typed inline fragments and named fragments untouched (#1596). It also decouples
+the internal engine-to-gateway WebSocket result frame limit from
+`subscriptions.maxClientMessageBytes`, allowing WebSocket gateway results up to
+the 16 MiB response bound without disrupting sibling subscriptions while keeping
+`maxClientMessageBytes` unchanged for client messages (#1597; **No action**).
+See [MIGRATION.md](MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597).
 
 Version 0.37.8 counts the cost of fragments on interfaces and unions before
 planning, and refuses an operation beyond the limit like one that expands too

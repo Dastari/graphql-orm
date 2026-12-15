@@ -3,12 +3,34 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.37.9
+
+- **No action (#1596, #1597).** No API, configuration, or dependency change.
+  - Refuses operations containing an untyped inline fragment (`... { ... }`)
+    inside a GraphQL introspection selection (`__schema` or `__type`, including
+    through aliases, nested introspection fields, and fragment spreads) before
+    normalization with 400 `GRAPHQL_VALIDATION_FAILED` over HTTP and an `error`
+    message with `GRAPHQL_VALIDATION_FAILED` over the WebSocket gateway, instead
+    of panicking in the engine and returning 500 `INTERNAL_SERVER_ERROR`
+    (#1596). Valid introspection queries, including typed inline fragments and
+    named fragments, remain allowed.
+  - Gives the internal engine-to-gateway WebSocket connection its own 16 MiB
+    response bound (matching the engine's upstream WebSocket response frame
+    limit, plus framing headroom) instead of `subscriptions.maxClientMessageBytes`
+    (#1597). WebSocket gateway results of 64 KiB or more up to 16 MiB now
+    succeed without interrupting sibling subscriptions on the same connection;
+    one-shot WebSocket responses over 16 MiB fail for that operation with
+    `RESPONSE_TOO_LARGE` without disrupting other subscriptions.
+    `maxClientMessageBytes` still limits incoming client messages exactly as
+    before.
+  [Migration](MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597)
 
 ## Unreleased - 0.37.8
 

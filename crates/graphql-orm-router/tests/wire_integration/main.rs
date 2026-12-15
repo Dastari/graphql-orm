@@ -6623,6 +6623,75 @@ impl TestRouter {
             .expect("static router child should start")
     }
 
+    fn spawn_static_capturing_stderr(
+        products_endpoint: String,
+        reviews_endpoint: String,
+        products_sdl_endpoint: String,
+        reviews_sdl_endpoint: String,
+        extra_env: &[(&str, &str)],
+    ) -> (Self, JoinHandle<String>) {
+        let mut child = Command::new(env::current_exe().expect("test executable path"))
+            .arg("--exact")
+            .arg("router_child_entrypoint")
+            .arg("--nocapture")
+            .envs(extra_env.iter().copied())
+            .env(CHILD_ENV, "static")
+            .env(PRODUCTS_ENDPOINT_ENV, products_endpoint)
+            .env(REVIEWS_ENDPOINT_ENV, reviews_endpoint)
+            .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl_endpoint)
+            .env(REVIEWS_SDL_ENDPOINT_ENV, reviews_sdl_endpoint)
+            .env("RUST_TEST_THREADS", "1")
+            .env("RUST_LOG", "error")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("static router child should start");
+        let stderr = child.stderr.take().expect("piped child stderr");
+        let stderr_reader = thread::spawn(move || {
+            let mut text = String::new();
+            let _ = BufReader::new(stderr).read_to_string(&mut text);
+            text
+        });
+        (Self::from_child(child, false).0, stderr_reader)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_authenticated_subscriptions_capturing_stderr(
+        products_endpoint: String,
+        reviews_endpoint: String,
+        products_sdl_endpoint: String,
+        reviews_sdl_endpoint: String,
+        products_protocol_endpoint: String,
+        reviews_protocol_endpoint: String,
+        extra_env: &[(&str, &str)],
+    ) -> (Self, JoinHandle<String>) {
+        let mut child = Command::new(env::current_exe().expect("test executable path"))
+            .envs(extra_env.iter().copied())
+            .arg("--exact")
+            .arg("router_child_entrypoint")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "auth-subscriptions")
+            .env(PRODUCTS_ENDPOINT_ENV, products_endpoint)
+            .env(REVIEWS_ENDPOINT_ENV, reviews_endpoint)
+            .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl_endpoint)
+            .env(REVIEWS_SDL_ENDPOINT_ENV, reviews_sdl_endpoint)
+            .env(PRODUCTS_PROTOCOL_ENDPOINT_ENV, products_protocol_endpoint)
+            .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol_endpoint)
+            .env("RUST_TEST_THREADS", "1")
+            .env("RUST_LOG", "error")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("authenticated subscriptions router child should start");
+        let stderr = child.stderr.take().expect("piped child stderr");
+        let stderr_reader = thread::spawn(move || {
+            let mut text = String::new();
+            let _ = BufReader::new(stderr).read_to_string(&mut text);
+            text
+        });
+        (Self::from_child(child, false).0, stderr_reader)
+    }
+
     fn spawn_static_with_logs(
         products_endpoint: String,
         reviews_endpoint: String,
@@ -6935,6 +7004,8 @@ struct QuietSubscriptions {
     started: AtomicUsize,
     saw_refreshed_bearer: AtomicBool,
     ordinals: Mutex<std::collections::BTreeSet<usize>>,
+    live_events: Mutex<std::collections::VecDeque<String>>,
+    live_events_ready: Condvar,
 }
 
 impl QuietSubscriptions {
@@ -6945,6 +7016,14 @@ impl QuietSubscriptions {
             .iter()
             .copied()
             .collect()
+    }
+
+    fn push_live_event(&self, name: impl Into<String>) {
+        self.live_events
+            .lock()
+            .expect("live events lock")
+            .push_back(name.into());
+        self.live_events_ready.notify_all();
     }
 }
 
@@ -7671,6 +7750,20 @@ fn handle_subgraph(stream: TcpStream, kind: SubgraphKind, state: SubgraphHandler
             }]
         }),
         SubgraphKind::Products => {
+            if let Some(rest) = query.split("sized-").nth(1) {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(len) = digits.parse::<usize>() {
+                    let id = format!("sized-{len}");
+                    let payload_name = "x".repeat(len);
+                    let response = json!({"data": {"product": {"id": id, "name": payload_name}}});
+                    let _ = write_http_response(
+                        request.stream,
+                        200,
+                        &serde_json::to_vec(&response).expect("sized response JSON"),
+                    );
+                    return;
+                }
+            }
             let id = if query.contains("slow") {
                 "slow"
             } else if query.contains("partial") {
@@ -7775,12 +7868,52 @@ fn handle_subgraph_websocket(
         match message["type"].as_str() {
             Some("subscribe") => {
                 let id = message["id"].as_str().unwrap_or_default();
+                let query = message["payload"]["query"].as_str().unwrap_or_default();
                 if state.quiet.enabled.load(Ordering::Acquire) {
                     quiet_operations
                         .insert(id.to_owned(), QuietSubscription::new(state.quiet.clone()));
+                    if query.contains("productChanged") {
+                        let mut writer = request.stream.try_clone()?;
+                        let quiet = state.quiet.clone();
+                        let stopping = state.stopping.clone();
+                        let sub_id = id.to_owned();
+                        thread::spawn(move || {
+                            while !stopping.load(Ordering::Acquire) {
+                                let event_name = {
+                                    let mut queue =
+                                        quiet.live_events.lock().expect("live events lock");
+                                    loop {
+                                        if let Some(name) = queue.pop_front() {
+                                            break Some(name);
+                                        }
+                                        if stopping.load(Ordering::Acquire)
+                                            || quiet.active.load(Ordering::Acquire) == 0
+                                        {
+                                            break None;
+                                        }
+                                        let (next, _) = quiet
+                                            .live_events_ready
+                                            .wait_timeout(queue, Duration::from_millis(50))
+                                            .expect("live events condvar");
+                                        queue = next;
+                                    }
+                                };
+                                let Some(event_name) = event_name else {
+                                    return;
+                                };
+                                let event = json!({
+                                    "type": "next",
+                                    "id": sub_id,
+                                    "payload": {"data": {"productChanged": {"id": "p1", "name": event_name}}}
+                                });
+                                if write_server_websocket_json(&mut writer, &event).is_err() {
+                                    return;
+                                }
+                            }
+                        });
+                    }
                     continue;
                 }
-                let query = message["payload"]["query"].as_str().unwrap_or_default();
                 if query.contains("failure") {
                     write_server_websocket_close(&mut request.stream, 1011, "upstream failure")?;
                     return Ok(());
@@ -8240,4 +8373,317 @@ fn wait_for_graphql(mut request: impl FnMut() -> Value) -> Value {
         // Kept: polling interval; the schema swap is only visible to requests.
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn introspection_untyped_inline_fragment_is_refused_without_panic_over_http_and_websocket() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+
+    let refused_queries = [
+        "query { __schema { ... { queryType { name } } } }",
+        "query { __type(name: \"Query\") { ... { name } } }",
+        "query { s: __schema { ... { queryType { name } } } }",
+        "query { __schema { types { ... { name } } } }",
+        "query { __schema { ...S } } fragment S on __Schema { ... { queryType { name } } }",
+    ];
+    let allowed_queries = [
+        "query { __type(name: \"Query\") { ... on __Type { name } } }",
+        "query { __schema { ...S } } fragment S on __Schema { queryType { name } }",
+        "query { ... { __schema { queryType { name } } } }",
+    ];
+
+    // 1. Anonymous HTTP with introspection enabled.
+    let (mut anon_router, anon_stderr) = TestRouter::spawn_static_capturing_stderr(
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        &[("PERSISTED_INTROSPECTION", "1")],
+    );
+    anon_router.wait_until_ready();
+    for query in refused_queries {
+        let (status, body) =
+            anon_router.graphql_response_at("/api/graphql", json!({"query": query}), &[]);
+        assert_eq!(
+            status, 400,
+            "anonymous HTTP must return 400 for {query}: {body}"
+        );
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"], "GRAPHQL_VALIDATION_FAILED",
+            "anonymous HTTP error code for {query}: {body}"
+        );
+    }
+    for query in allowed_queries {
+        let (status, body) =
+            anon_router.graphql_response_at("/api/graphql", json!({"query": query}), &[]);
+        assert_eq!(
+            status, 200,
+            "valid introspection over anonymous HTTP for {query}: {body}"
+        );
+        assert!(
+            body.get("errors").is_none(),
+            "unexpected errors for {query}: {body}"
+        );
+        assert!(
+            body.get("data").is_some(),
+            "expected data for {query}: {body}"
+        );
+    }
+    anon_router.stop();
+    let anon_log = anon_stderr.join().expect("anon stderr reader");
+    assert!(
+        !anon_log.contains("panicked"),
+        "anonymous router panicked during introspection: {anon_log}"
+    );
+
+    // 2. Authenticated HTTP (with bearer token) and WebSocket gateway with introspection enabled.
+    let (mut auth_router, auth_stderr) =
+        TestRouter::spawn_authenticated_subscriptions_capturing_stderr(
+            products.endpoint(),
+            reviews.endpoint(),
+            products_sdl.endpoint(),
+            reviews_sdl.endpoint(),
+            products_protocol.endpoint(),
+            reviews_protocol.endpoint(),
+            &[("PERSISTED_INTROSPECTION", "1")],
+        );
+    auth_router.wait_until_ready();
+    let bearer = [("Authorization", "Bearer product-events")];
+    for query in refused_queries {
+        let (status, body) =
+            auth_router.graphql_response_at("/api/graphql", json!({"query": query}), &bearer);
+        assert_eq!(
+            status, 400,
+            "authenticated HTTP must return 400 for {query}: {body}"
+        );
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"], "GRAPHQL_VALIDATION_FAILED",
+            "authenticated HTTP error code for {query}: {body}"
+        );
+    }
+    for query in allowed_queries {
+        let (status, body) =
+            auth_router.graphql_response_at("/api/graphql", json!({"query": query}), &bearer);
+        assert_eq!(
+            status, 200,
+            "valid introspection over authenticated HTTP for {query}: {body}"
+        );
+        assert!(
+            body.get("errors").is_none(),
+            "unexpected errors for {query}: {body}"
+        );
+        assert!(
+            body.get("data").is_some(),
+            "expected data for {query}: {body}"
+        );
+    }
+
+    let mut socket = TestWebSocket::connect_at(auth_router.address, "/api/graphql");
+    socket.connection_init();
+    for (index, query) in refused_queries.iter().enumerate() {
+        let id = format!("bad-{index}");
+        socket.subscribe(&id, query);
+        let reply = socket.next_message();
+        assert_eq!(reply["id"], id, "WS reply id for {query}: {reply}");
+        assert_eq!(reply["type"], "error", "WS must refuse {query}: {reply}");
+        assert_eq!(
+            reply["payload"][0]["extensions"]["code"], "GRAPHQL_VALIDATION_FAILED",
+            "WS error code for {query}: {reply}"
+        );
+    }
+    // Connection remains open and serves valid introspection.
+    socket.subscribe("good", allowed_queries[0]);
+    let next = socket.next_message();
+    assert_eq!(next["id"], "good", "{next}");
+    assert_eq!(next["type"], "next", "{next}");
+    assert!(next["payload"].get("errors").is_none(), "{next}");
+    assert_eq!(next["payload"]["data"]["__type"]["name"], "Query", "{next}");
+    let complete = socket.next_message();
+    assert_eq!(complete["id"], "good", "{complete}");
+    assert_eq!(complete["type"], "complete", "{complete}");
+    socket.close();
+
+    auth_router.stop();
+    let auth_log = auth_stderr.join().expect("auth stderr reader");
+    assert!(
+        !auth_log.contains("panicked"),
+        "authenticated router panicked during introspection: {auth_log}"
+    );
+}
+
+#[test]
+fn websocket_gateway_delivers_large_results_up_to_response_bound_without_disrupting_subscriptions()
+{
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    products.quiet.enabled.store(true, Ordering::Release);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+
+    // Configure maxClientMessageBytes below 64 KiB (16 KiB) to verify that the
+    // internal engine-to-gateway response bound does not depend on it, while
+    // client messages above 16 KiB are still rejected as before.
+    let mut router = TestRouter::spawn_authenticated_mode_with_env(
+        "auth-subscriptions",
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+        &[(WS_MAX_CLIENT_MESSAGE_BYTES_ENV, "16384")],
+    );
+    router.wait_until_ready();
+
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init();
+    socket.subscribe(
+        "live",
+        "subscription { productChanged(id: \"p1\") { id name } }",
+    );
+    wait_until("live subscription to start", || {
+        products.quiet.active_ordinals() == [1]
+    });
+
+    // Baseline event on the sibling subscription.
+    products.quiet.push_live_event("before-large");
+    let baseline = socket.next_message();
+    assert_eq!(baseline["id"], "live", "{baseline}");
+    assert_eq!(baseline["type"], "next", "{baseline}");
+    assert_eq!(
+        baseline["payload"]["data"]["productChanged"]["name"],
+        "before-large"
+    );
+
+    // 1. A result just over 64 KiB is delivered, and the sibling subscription keeps receiving events.
+    let over_64k_len = 70_000_usize;
+    socket.subscribe(
+        "over-64k",
+        &format!("query {{ product(id: \"sized-{over_64k_len}\") {{ id name }} }}"),
+    );
+    let next = socket.next_message();
+    assert_eq!(next["id"], "over-64k", "expected next for over-64k: {next}");
+    assert_eq!(next["type"], "next", "expected next for over-64k: {next}");
+    assert!(next["payload"].get("errors").is_none(), "{next}");
+    assert_eq!(
+        next["payload"]["data"]["product"]["name"]
+            .as_str()
+            .map(str::len),
+        Some(over_64k_len)
+    );
+    let complete = socket.next_message();
+    assert_eq!(complete["id"], "over-64k", "{complete}");
+    assert_eq!(complete["type"], "complete", "{complete}");
+
+    products.quiet.push_live_event("after-64k");
+    let event = socket.next_message();
+    assert_eq!(event["id"], "live", "{event}");
+    assert_eq!(event["type"], "next", "{event}");
+    assert_eq!(
+        event["payload"]["data"]["productChanged"]["name"],
+        "after-64k"
+    );
+
+    // 2. A result near the 16 MiB response bound is delivered, and the sibling subscription keeps receiving events.
+    let near_bound_len = 16 * 1024 * 1024 - 8 * 1024;
+    socket.subscribe(
+        "near-bound",
+        &format!("query {{ product(id: \"sized-{near_bound_len}\") {{ id name }} }}"),
+    );
+    let next = socket.next_message();
+    assert_eq!(next["id"], "near-bound");
+    assert_eq!(next["type"], "next");
+    assert!(next["payload"].get("errors").is_none());
+    assert_eq!(
+        next["payload"]["data"]["product"]["name"]
+            .as_str()
+            .map(str::len),
+        Some(near_bound_len)
+    );
+    let complete = socket.next_message();
+    assert_eq!(complete["id"], "near-bound", "{complete}");
+    assert_eq!(complete["type"], "complete", "{complete}");
+
+    products.quiet.push_live_event("after-near-bound");
+    let event = socket.next_message();
+    assert_eq!(event["id"], "live", "{event}");
+    assert_eq!(event["type"], "next", "{event}");
+    assert_eq!(
+        event["payload"]["data"]["productChanged"]["name"],
+        "after-near-bound"
+    );
+
+    // 3. A result over the 16 MiB response bound is refused, and the sibling subscription STILL keeps receiving events.
+    let over_bound_len = 16 * 1024 * 1024 + 8 * 1024;
+    socket.subscribe(
+        "over-bound",
+        &format!("query {{ product(id: \"sized-{over_bound_len}\") {{ id name }} }}"),
+    );
+    let failure = socket.wait_for_operation_failure("over-bound");
+    assert_eq!(
+        failure["payload"]["errors"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
+        "oversized result must report RESPONSE_TOO_LARGE: {failure}"
+    );
+    // Also verify the sibling subscription itself can deliver a > 64 KiB event.
+    let large_event = "e".repeat(70_000);
+    products.quiet.push_live_event(large_event.clone());
+    let event = socket.next_message();
+    assert_eq!(event["id"], "live");
+    assert_eq!(event["type"], "next");
+    assert_eq!(
+        event["payload"]["data"]["productChanged"]["name"]
+            .as_str()
+            .map(str::len),
+        Some(large_event.len())
+    );
+
+    socket.close();
+    wait_until("live subscription to stop", || {
+        products.quiet.active_ordinals().is_empty()
+    });
+
+    // 4. maxClientMessageBytes (16 KiB) still limits client messages exactly as before.
+    let mut oversized_client = TestWebSocket::connect_at(router.address, "/api/graphql");
+    oversized_client.connection_init();
+    let oversized_msg = json!({
+        "id": "too-large-client",
+        "type": "subscribe",
+        "payload": {
+            "query": "query { product(id: \"p1\") { id } }",
+            "extensions": {"padding": "x".repeat(16_384)}
+        }
+    });
+    let bytes = serde_json::to_vec(&oversized_msg).unwrap();
+    assert!(bytes.len() > 16_384);
+    let _ = write_websocket_frame(&mut oversized_client.stream, 0x1, &bytes);
+    assert_eq!(oversized_client.wait_for_close(), 4400);
+
+    router.stop();
 }

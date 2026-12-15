@@ -46,11 +46,22 @@ const GRAPHQL_TRANSPORT_WS: &str = "graphql-transport-ws";
 const MAX_AUTHORIZATION_VARIABLE_BYTES: usize = 4 * 1024;
 /// Lower bound on the per-connection loopback subscription bridge queue
 /// between Hive's internal WebSocket and the public socket. Matches the
-/// default `broadcast_capacity` (`32`), preserving the ~2 MiB worst-case
-/// per-connection buffer bound under default settings.
+/// default `broadcast_capacity` (`32`).
 const MIN_BRIDGE_QUEUE_CAPACITY: usize = 32;
 /// Upper bound on the per-connection loopback subscription bridge queue.
 const MAX_BRIDGE_QUEUE_CAPACITY: usize = 4_096;
+/// Maximum GraphQL response body size delivered over the private engine-to-gateway
+/// WebSocket connection. Matches the pinned engine's 16 MiB upstream WebSocket
+/// response frame bound (`hive-router` `websocket_client`) rather than
+/// `max_client_message_bytes`, which bounds client-to-router frames only.
+pub(crate) const INTERNAL_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Headroom above [`INTERNAL_RESPONSE_BODY_BYTES`] for the `graphql-transport-ws`
+/// `next` message envelope (`{"id":"...","type":"next","payload":...}`).
+const INTERNAL_RESPONSE_ENVELOPE_BYTES: usize = 1024;
+/// Maximum frame size accepted by the gateway's loopback WebSocket client from
+/// the private engine endpoint.
+pub(crate) const INTERNAL_RESPONSE_FRAME_BYTES: usize =
+    INTERNAL_RESPONSE_BODY_BYTES + INTERNAL_RESPONSE_ENVELOPE_BYTES;
 const MAX_AUTHORIZATION_VARIABLE_VALUE_BYTES: usize = 1024;
 /// Grace period after a server-initiated WebSocket `Close` frame for the
 /// client to complete the closing handshake before the router shuts down the
@@ -1547,11 +1558,9 @@ async fn connect_internal(
     builder
         .address(gateway.connect_address)
         .protocols([GRAPHQL_TRANSPORT_WS])
-        .max_frame_size(if gateway.persisted_documents.is_some() {
-            crate::persisted::INTERNAL_FRAME_BYTES
-        } else {
-            gateway.config.max_client_message_bytes
-        })
+        // `max_frame_size` bounds incoming engine-to-gateway result frames, not
+        // client-to-router frames (`max_client_message_bytes`).
+        .max_frame_size(INTERNAL_RESPONSE_FRAME_BYTES)
         .timeout(gateway.config.connection_init_timeout)
         .set_header(
             INTERNAL_SUBSCRIPTION_HEADER,

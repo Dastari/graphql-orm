@@ -1587,6 +1587,34 @@ impl RouterPlugin for StaticGraphPlugin {
         // Every refusal below still precedes any subgraph request. Errors Hive
         // reports to the error hook from here on come from execution.
         payload.context.insert(ExecutionStarted);
+        let trusted_internal = payload
+            .context
+            .get_ref::<TrustedInternalSubscription>()
+            .is_some();
+        let metrics = self.runtime.lifecycle.metrics();
+        let proceed = move |payload: OnExecuteStartHookPayload<'execution>| {
+            if !trusted_internal {
+                return payload.proceed();
+            }
+            payload.on_end(move |end_payload| {
+                if !graphql_response_within_bytes(
+                    &end_payload.data,
+                    &end_payload.errors,
+                    &end_payload.extensions,
+                    crate::subscriptions::INTERNAL_RESPONSE_BODY_BYTES,
+                ) {
+                    metrics.graphql_error();
+                    return end_payload.end_with_graphql_error(
+                        GraphQLError::from_message_and_code(
+                            "GraphQL WebSocket response exceeds the maximum frame size",
+                            "RESPONSE_TOO_LARGE",
+                        ),
+                        hive_router::http::StatusCode::OK,
+                    );
+                }
+                end_payload.proceed()
+            })
+        };
         let selected = selected_policy(payload.context);
         let Some(catalog) = selected.as_ref().and_then(|selected| selected.0.as_ref()) else {
             if self.runtime.authentication.is_some() {
@@ -1598,7 +1626,7 @@ impl RouterPlugin for StaticGraphPlugin {
                     hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
                 );
             }
-            return payload.proceed();
+            return proceed(payload);
         };
         let Some(principal) = contain_now("operation authentication", || {
             self.operation_principal(payload.context)
@@ -1632,7 +1660,7 @@ impl RouterPlugin for StaticGraphPlugin {
             return payload.end_with_graphql_error(error, status);
         };
         if denials.is_empty() {
-            return payload.proceed();
+            return proceed(payload);
         }
         self.runtime
             .lifecycle
@@ -1782,6 +1810,140 @@ fn internal_failure() -> (GraphQLError, hive_router::http::StatusCode) {
         GraphQLError::from_message_and_code(message, code),
         hive_router::http::StatusCode::INTERNAL_SERVER_ERROR,
     )
+}
+
+/// Counts serialized bytes written to it and stops as soon as `limit` is exceeded.
+struct LimitedByteCounter {
+    count: usize,
+    limit: usize,
+}
+
+impl LimitedByteCounter {
+    fn add(&mut self, bytes: usize) -> bool {
+        self.count = self.count.saturating_add(bytes);
+        self.count <= self.limit
+    }
+
+    fn add_json_str(&mut self, value: &str) -> bool {
+        if !self.add(2) {
+            return false;
+        }
+        // Fast reject before inspecting escape bytes.
+        if self.count.saturating_add(value.len()) > self.limit {
+            self.count = self.limit.saturating_add(1);
+            return false;
+        }
+        for byte in value.bytes() {
+            let extra = match byte {
+                b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
+                0x00..=0x1f => 6,
+                _ => 1,
+            };
+            if !self.add(extra) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl std::io::Write for LimitedByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if !self.add(buf.len()) {
+            return Err(std::io::Error::other("response byte limit exceeded"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Returns whether the serialized GraphQL response JSON (`data`, `errors`,
+/// `extensions`) fits within `limit` bytes without allocating the output buffer.
+fn graphql_response_within_bytes(
+    data: &hive_router::executor::response::value::Value<'_>,
+    errors: &[GraphQLError],
+    extensions: &std::collections::HashMap<String, hive_router::sonic_rs::Value>,
+    limit: usize,
+) -> bool {
+    use hive_router::executor::response::value::Value as ResponseValue;
+
+    let mut counter = LimitedByteCounter { count: 0, limit };
+    if !counter.add(r#"{"data":}"#.len()) {
+        return false;
+    }
+    let mut pending = vec![data];
+    while let Some(value) = pending.pop() {
+        match value {
+            ResponseValue::Null => {
+                if !counter.add(4) {
+                    return false;
+                }
+            }
+            ResponseValue::Bool(value) => {
+                if !counter.add(if *value { 4 } else { 5 }) {
+                    return false;
+                }
+            }
+            ResponseValue::I64(number) => {
+                if serde_json::to_writer(&mut counter, number).is_err() {
+                    return false;
+                }
+            }
+            ResponseValue::U64(number) => {
+                if serde_json::to_writer(&mut counter, number).is_err() {
+                    return false;
+                }
+            }
+            ResponseValue::F64(number) => {
+                if serde_json::to_writer(&mut counter, number).is_err() {
+                    return false;
+                }
+            }
+            ResponseValue::String(text) => {
+                if !counter.add_json_str(text) {
+                    return false;
+                }
+            }
+            ResponseValue::RawJson(raw) => {
+                if !counter.add(raw.len()) {
+                    return false;
+                }
+            }
+            ResponseValue::Array(items) => {
+                if !counter.add(2_usize.saturating_add(items.len().saturating_sub(1))) {
+                    return false;
+                }
+                pending.extend(items.iter());
+            }
+            ResponseValue::Object(entries) => {
+                if !counter.add(2_usize.saturating_add(entries.len().saturating_sub(1))) {
+                    return false;
+                }
+                for (key, value) in entries {
+                    if !counter.add_json_str(key) || !counter.add(1) {
+                        return false;
+                    }
+                    pending.push(value);
+                }
+            }
+        }
+    }
+    if !errors.is_empty()
+        && (!counter.add(r#","errors":"#.len())
+            || serde_json::to_writer(&mut counter, errors).is_err())
+    {
+        return false;
+    }
+    if !extensions.is_empty()
+        && (!counter.add(r#","extensions":"#.len())
+            || serde_json::to_writer(&mut counter, extensions).is_err())
+    {
+        return false;
+    }
+    counter.count <= limit
 }
 
 impl StaticGraphPlugin {
@@ -3494,5 +3656,67 @@ mod tests {
             "poisoned version must stay fail-closed on the lock-free fast path"
         );
         assert!(cache.get_fast(3).is_none());
+    }
+
+    #[test]
+    fn graphql_response_byte_bound_counts_data_escapes_errors_and_extensions() {
+        use hive_router::executor::response::value::Value as ResponseValue;
+        use std::{borrow::Cow, collections::HashMap};
+
+        let empty_extensions = HashMap::new();
+        // `{"data":{"text":"a\nb"}}` -> 24 bytes (`\n` escapes to 2 bytes).
+        let data =
+            ResponseValue::Object(vec![("text", ResponseValue::String(Cow::Borrowed("a\nb")))]);
+        assert!(graphql_response_within_bytes(
+            &data,
+            &[],
+            &empty_extensions,
+            24
+        ));
+        assert!(!graphql_response_within_bytes(
+            &data,
+            &[],
+            &empty_extensions,
+            23
+        ));
+
+        // Control characters below 0x20 escape to 6 bytes (`\u0001`).
+        let ctrl = ResponseValue::Object(vec![("c", ResponseValue::String(Cow::Borrowed("\x01")))]);
+        // `{"data":{"c":"\u0001"}}` -> 23 bytes.
+        assert!(graphql_response_within_bytes(
+            &ctrl,
+            &[],
+            &empty_extensions,
+            23
+        ));
+        assert!(!graphql_response_within_bytes(
+            &ctrl,
+            &[],
+            &empty_extensions,
+            22
+        ));
+
+        // Errors and extensions count toward the bound.
+        let errors = vec![GraphQLError::from_message_and_code("boom", "ERR")];
+        let mut extensions = HashMap::new();
+        extensions.insert("k".to_owned(), hive_router::sonic_rs::Value::from("value"));
+        let full = serde_json::json!({
+            "data": null,
+            "errors": &errors,
+            "extensions": {"k": "value"}
+        })
+        .to_string();
+        assert!(graphql_response_within_bytes(
+            &ResponseValue::Null,
+            &errors,
+            &extensions,
+            full.len()
+        ));
+        assert!(!graphql_response_within_bytes(
+            &ResponseValue::Null,
+            &errors,
+            &extensions,
+            full.len() - 1
+        ));
     }
 }

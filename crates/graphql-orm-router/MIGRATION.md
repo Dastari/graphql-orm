@@ -3,12 +3,50 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.37.8 to 0.37.9: refuse untyped inline fragments in introspection and raise the internal WebSocket result limit (#1596, #1597)
+
+**No action.** No API, configuration, or dependency change. Refresh consumer
+lockfiles with `graphql-orm-router` `0.37.9`.
+
+Client-visible behavior changes:
+
+- **Untyped inline fragments inside introspection selections (#1596):**
+  Previously, an introspection query containing an untyped inline fragment
+  (`... { ... }`) anywhere inside a `__schema` or `__type` selection (directly,
+  through aliases, inside nested introspection fields, or via named fragments
+  spread into the selection) panicked during engine normalization and returned
+  HTTP 500 `INTERNAL_SERVER_ERROR` or a WebSocket error. The router now refuses
+  these operations before normalization with HTTP 400
+  `GRAPHQL_VALIDATION_FAILED` (`"GraphQL introspection inline fragments must
+  include a type condition"`) or a `graphql-transport-ws` `error` frame carrying
+  the same message and code, without panicking. Clients that write inline
+  fragments inside introspection selections must include a type condition (for
+  example `... on __Schema` or `... on __Type`) or use named fragments; valid
+  introspection queries, including typed inline fragments, named fragments, and
+  untyped inline fragments outside introspection, are unchanged.
+- **WebSocket gateway results of 64 KiB or more (#1597):** Previously, the
+  internal engine-to-gateway WebSocket connection reused
+  `subscriptions.maxClientMessageBytes` (at most 64 KiB), causing any WebSocket
+  result of 64 KiB or more (such as full introspection of a large schema) to
+  fail with `INTERNAL_SERVER_ERROR` and terminate sibling subscriptions on the
+  same connection with `SUBSCRIPTION_CONTINUITY_LOST`. The internal connection
+  now uses its own 16 MiB response bound (derived from the engine's upstream
+  WebSocket response frame bound) rather than `maxClientMessageBytes`. Results
+  up to 16 MiB are delivered without disrupting other subscriptions on the
+  connection; one-shot WebSocket responses over 16 MiB fail for that operation
+  with `RESPONSE_TOO_LARGE` while sibling subscriptions continue receiving
+  events. `subscriptions.maxClientMessageBytes` continues to limit incoming
+  client messages unchanged.
+
+See [request limits](docs/configuration.md#request-and-websocket-limits) and
+[WebSocket and subscription limits](docs/configuration.md#websocket-and-subscription-limits).
 
 ## 0.37.7 to 0.37.8: count fragments on interfaces and unions before planning
 

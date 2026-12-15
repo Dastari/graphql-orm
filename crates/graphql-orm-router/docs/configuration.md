@@ -578,11 +578,15 @@ router can also find that an operation is at or beyond `maxFields` before it
 validates the document; the refusal is the same as after validation.
 
 An operation beyond a limit is refused with 400 `OPERATION_LIMIT_EXCEEDED`. A
-fragment that spreads itself, directly or through other fragments, is refused
-with 400 `GRAPHQL_VALIDATION_FAILED`. Over the WebSocket gateway the client
-receives an `error` message with the same code, and the connection stays open.
-An operation that only exceeds `maxFields` after normalization receives the same
-code in a `next` message, followed by `complete`.
+fragment that spreads itself, directly or through other fragments, or an
+untyped inline fragment (`... { ... }`) inside a `__schema` or `__type`
+introspection selection (including through aliases, nested introspection
+fields, and fragment spreads), is refused with 400 `GRAPHQL_VALIDATION_FAILED`.
+Typed inline fragments and named fragments inside introspection remain allowed.
+Over the WebSocket gateway the client receives an `error` message with the same
+code, and the connection stays open. An operation that only exceeds `maxFields`
+after normalization receives the same code in a `next` message, followed by
+`complete`.
 
 A document that fails validation is answered with at most 100 validation errors,
 each with a message of at most 1 KiB and 64 KiB together. They come in the same
@@ -688,10 +692,15 @@ authenticated connections and `router_pending_websocket_connections` for
 sockets still waiting for `connection_init`. A socket is counted in exactly one
 of them.
 
-The message limit applies to the complete serialized
-`graphql-transport-ws` message, including variables and base64 expansion. Bulk
-uploads belong on a bounded HTTP endpoint or an application chunk protocol,
-not in one WebSocket operation.
+The client message limit (`maxClientMessageBytes`, default and ceiling 64 KiB)
+applies only to incoming client `graphql-transport-ws` messages, including
+variables and base64 expansion. Bulk uploads belong on a bounded HTTP endpoint
+or an application chunk protocol, not in one WebSocket operation. Server-to-client
+GraphQL results over the WebSocket gateway are bounded independently at 16 MiB
+(matching the engine's upstream WebSocket response frame limit): results up to
+16 MiB are delivered without affecting sibling subscriptions, and one-shot
+WebSocket responses over 16 MiB fail for that operation with
+`RESPONSE_TOO_LARGE` while other subscriptions on the connection keep running.
 
 ## Byte routes
 
