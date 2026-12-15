@@ -83,13 +83,6 @@ pub(super) async fn purge_session_proposals(
             outcome.blocked = true;
             break;
         }
-        let expected_items = usize::try_from(proposal.item_count)
-            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-        if items.rows.len() > expected_items
-            || (!items.rows.is_empty() && items.rows.len() != expected_items)
-        {
-            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
-        }
         items.rows.sort_by_key(|item| (item.item_index, item.id));
         item_count = item_count
             .checked_add(items.rows.len())

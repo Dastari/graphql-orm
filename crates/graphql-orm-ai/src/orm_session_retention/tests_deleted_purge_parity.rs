@@ -1338,6 +1338,13 @@ pub(super) struct WarningCapture(pub(super) Arc<Mutex<Vec<String>>>);
 
 #[cfg(not(feature = "_mssql"))]
 impl tracing::Subscriber for WarningCapture {
+    fn register_callsite(
+        &self,
+        _metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         *metadata.level() <= tracing::Level::WARN
     }
@@ -1366,6 +1373,30 @@ impl tracing::Subscriber for WarningCapture {
 
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Runs `future` with a thread-local `WarningCapture` subscriber serialized
+/// across warning-capturing tests and refreshes the `tracing` callsite interest
+/// cache after installing the subscriber so concurrent unsubscribed threads
+/// cannot poison a callsite to `Interest::never()` under multi-threaded
+/// `cargo test`.
+#[cfg(not(feature = "_mssql"))]
+pub(super) async fn capture_warnings_during<F, T>(future: F) -> (T, Vec<String>)
+where
+    F: std::future::Future<Output = T>,
+{
+    static CAPTURE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _lock = CAPTURE_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+    let capture = WarningCapture::default();
+    let guard = tracing::subscriber::set_default(capture.clone());
+    tracing::callsite::rebuild_interest_cache();
+    let output = future.await;
+    drop(guard);
+    let logs = capture.0.lock().unwrap().clone();
+    (output, logs)
 }
 
 /// #1532: When a session's owner differs from its run's owner, reconciliation
@@ -1415,7 +1446,7 @@ async fn database_parity_owner_mismatch_refuses_automatically_logs_session_id_an
     assert_eq!(rec.skipped, 3, "{rec:?}");
     assert_eq!(rec.cancelled_expired, 1, "{rec:?}");
 
-    let capture = WarningCapture::default();
+    let mut captured_logs = Vec::new();
     let limits = AiSessionRetentionLimits::new(2, 200, 100, 1_000).unwrap();
     let retention = OrmAiSessionRetentionService::new(
         fixture.database.clone(),
@@ -1427,9 +1458,10 @@ async fn database_parity_owner_mismatch_refuses_automatically_logs_session_id_an
     for _ in 0..6 {
         let mut cursor = None;
         loop {
-            let guard = tracing::subscriber::set_default(capture.clone());
-            let report = retention.prune_session_content(cursor).await.unwrap();
-            drop(guard);
+            let (report, page_logs) =
+                capture_warnings_during(retention.prune_session_content(cursor)).await;
+            let report = report.unwrap();
+            captured_logs.extend(page_logs);
             total_failed += report.sessions_failed;
             cursor = report.next_session_cursor;
             if cursor.is_none() {
@@ -1455,7 +1487,7 @@ async fn database_parity_owner_mismatch_refuses_automatically_logs_session_id_an
         "healthy session behind mismatched sessions must still purge"
     );
 
-    let logs = capture.0.lock().unwrap().clone();
+    let logs = captured_logs;
     for (session_id, run_id) in &mismatched {
         let session = AiSessionRecord::find_by_id(&fixture.database, session_id)
             .await

@@ -51,12 +51,7 @@ async fn prune_capturing_warnings(
     after: Duration,
     passes: usize,
 ) -> (AiSessionRetentionReport, Vec<String>) {
-    let capture = WarningCapture::default();
-    let guard = tracing::subscriber::set_default(capture.clone());
-    let report = prune(fixture, database, after, passes).await;
-    drop(guard);
-    let logs = capture.0.lock().unwrap().clone();
-    (report, logs)
+    capture_warnings_during(prune(fixture, database, after, passes)).await
 }
 
 async fn insert_expired_completed_call(
@@ -314,7 +309,7 @@ async fn database_parity_active_session_skips_only_missing_candidate_call_under_
     // `other_call_id` purges cleanly with zero session failures.
     let policy = HiddenRows::default();
     let guarded = policy.guard(&fixture.database);
-    let report = prune(&fixture, &guarded, LATER, 1).await;
+    let (report, _) = prune_capturing_warnings(&fixture, &guarded, LATER, 1).await;
     assert_eq!(report.sessions_failed, 0, "{report:?}");
     assert_eq!(
         report.raw_payload_purges_blocked, 1,
@@ -432,7 +427,7 @@ async fn database_parity_candidate_hidden_only_during_retention_blocks_call_purg
     hidden.hide("AiNativeApprovalCandidateRecord", deleting_call_id.0);
     let guarded = hidden.guard(&fixture.database);
 
-    let report = prune(&fixture, &guarded, LATER, 2).await;
+    let (report, _) = prune_capturing_warnings(&fixture, &guarded, LATER, 2).await;
     assert_eq!(report.sessions_failed, 0, "{report:?}");
     assert!(report.raw_payload_purges_blocked >= 1, "{report:?}");
     assert!(report.tool_payload_purges_blocked >= 1, "{report:?}");
@@ -663,7 +658,7 @@ async fn database_parity_active_session_does_not_abandon_candidate_when_step_is_
         let hidden = HiddenRows::default();
         hidden.hide("AiRunStepRecord", call_id.0);
         let guarded = hidden.guard(&fixture.database);
-        let report = prune(&fixture, &guarded, LATER, 1).await;
+        let (report, _) = prune_capturing_warnings(&fixture, &guarded, LATER, 1).await;
         assert_eq!(report.sessions_failed, 0, "{case}: {report:?}");
         assert_eq!(report.raw_payload_purges_blocked, 1, "{case}: {report:?}");
         assert_eq!(report.expired_tool_payloads_purged, 0, "{case}: {report:?}");

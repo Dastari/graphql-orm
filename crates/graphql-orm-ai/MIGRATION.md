@@ -47,18 +47,26 @@ on `0.415.0` and `0.416.0` can run together (do not mix `0.414.0` with
   emits one pass-level `WARN` naming `orm_row_policy` or
   `database_row_security` so operators know which handle or database role to
   change.
-- **Automatic repair on an unfiltered handle:** once retention moves to an
-  unfiltered handle, sessions previously damaged by an earlier filtered pass
-  automatically repair proposals marked `payload_purged_at` that still have
-  unpurged `AiProposalItemRecord` rows and settle/remove orphaned
+- **Automatic repair on an unfiltered handle (still-`deleting` sessions only):**
+  once retention moves to an unfiltered handle, sessions that are still in
+  `deleting` automatically repair proposals marked `payload_purged_at` that
+  still have unpurged `AiProposalItemRecord` rows and settle/remove orphaned
   `AiSubscriptionWaitAdoptionRecord` rows whose waiter was already deleted.
-- **Checking for orphaned attachment artifacts from earlier versions:** if
-  retention previously ran on a filtered handle, run the read-only SQL query in
-  [bounded session retention](docs/session-retention.md#repairing-sessions-damaged-by-earlier-filtered-passes)
-  on an unfiltered handle to detect any orphaned
+  Sessions that were already finalized to `deleted` by an earlier version are
+  **not** visited or repaired automatically by the retention scan.
+- **Auditing already-`deleted` sessions and orphaned attachment artifacts from
+  earlier versions:** if retention previously ran on a filtered handle, run all
+  11 read-only SQL queries in
+  [bounded session retention](docs/session-retention.md#auditing-leftovers-of-sessions-already-finalized-to-deleted)
+  on an unfiltered handle to detect leftovers on already-`deleted` sessions
+  (proposals and items with content, unpurged tool calls, approvals, native
+  approval candidates, subscription wait adoptions, attachments and artifacts,
+  run checkpoints, and context checkpoints) as well as orphaned
   `graphql_orm_ai_attachment_artifacts` rows whose parent `AiAttachmentRecord`
-  was already deleted, confirm external local-blob and provider-file deletion
-  first, and only then remove the orphaned metadata rows.
+  was already deleted. Follow the documented guidance on what can be cleaned
+  after confirmed external deletion versus what cannot safely be edited by hand
+  (such as append-only `graphql_orm_ai_run_checkpoints` or re-entering
+  `'deleting'`).
 - **Higher retention limits without SQLite parameter-limit errors (#1577):**
   bounded whole-session retention scans now page by primary key inside the
   transaction and chunk parent-ID lookups in fixed batches of 200, so limits

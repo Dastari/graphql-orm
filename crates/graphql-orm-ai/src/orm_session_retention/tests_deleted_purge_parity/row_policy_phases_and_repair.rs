@@ -22,12 +22,7 @@ async fn prune_capturing_warnings(
     after: Duration,
     passes: usize,
 ) -> (AiSessionRetentionReport, Vec<String>) {
-    let capture = WarningCapture::default();
-    let guard = tracing::subscriber::set_default(capture.clone());
-    let report = prune(fixture, database, after, passes).await;
-    drop(guard);
-    let logs = capture.0.lock().unwrap().clone();
-    (report, logs)
+    capture_warnings_during(prune(fixture, database, after, passes)).await
 }
 
 async fn prune_sum(
@@ -864,19 +859,17 @@ async fn database_parity_hidden_provider_binding_waiter_blocks_runs_and_d1_warni
     // D1: hidden AiSessionRecord fails the pass with Forbidden AND emits warning.
     let hide_session = HiddenRows::default();
     hide_session.hide("AiSessionRecord", binding_session);
-    let capture = WarningCapture::default();
-    let guard = tracing::subscriber::set_default(capture.clone());
-    let err = OrmAiSessionRetentionService::new(
-        hide_session.guard(&fixture.database),
-        Arc::new(FixedClock::new(fixture.clock.now() + LATER)),
-        AiSessionRetentionLimits::default(),
+    let (res, forbidden_logs) = capture_warnings_during(
+        OrmAiSessionRetentionService::new(
+            hide_session.guard(&fixture.database),
+            Arc::new(FixedClock::new(fixture.clock.now() + LATER)),
+            AiSessionRetentionLimits::default(),
+        )
+        .prune_session_content(None),
     )
-    .prune_session_content(None)
-    .await
-    .unwrap_err();
-    drop(guard);
+    .await;
+    let err = res.unwrap_err();
     assert!(matches!(err, AiError::Forbidden), "got {err:?}");
-    let forbidden_logs = capture.0.lock().unwrap().clone();
     assert!(
         forbidden_logs
             .iter()
@@ -1111,7 +1104,8 @@ async fn database_parity_eligible_call_ids_check_blocks_when_terminal_leased_run
 
     let hidden = HiddenRows::default();
     hidden.hide("AiRunStepRecord", leased_call_id);
-    let report = prune(&fixture, &hidden.guard(&fixture.database), LATER, 1).await;
+    let (report, _) =
+        prune_capturing_warnings(&fixture, &hidden.guard(&fixture.database), LATER, 1).await;
     assert_eq!(
         report.sessions_failed, 0,
         "N1: missing step of eligible_call_ids row must block cleanly, not fail: {report:?}"
@@ -1244,4 +1238,298 @@ async fn database_parity_postgres_rls_hidden_proposal_item_and_artifact_never_le
         .expect("artifact must await confirmed external cleanup");
     assert_eq!(art.cleanup_state.as_deref(), Some("cleanup_required"));
     assert_eq!(fixture.session_state(att_session).await, "deleting");
+}
+
+/// F1: `AiProposalRecord.item_count` is the logical item count of the proposal
+/// payload; `accept_edited` updates `item_count` without modifying
+/// `AiProposalItemRecord` rows. Retention must still purge both proposal and
+/// item content and finalize the deleting session when `item_count` differs
+/// from the number of materialized item rows (higher or lower, unpurged or
+/// already-purged parent).
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_accept_edited_proposal_item_count_mismatch_still_purges_and_finalizes() {
+    for (state, edited_item_count, already_purged_parent) in [
+        ("applied", 2_i64, false),
+        ("applied", 2_i64, true),
+        ("expired", 3_i64, false),
+        ("applied", 0_i64, false),
+    ] {
+        let fixture = PurgeFixture::new().await;
+        fixture.ensure_retention_policy().await;
+        let (lease, _, _) = fixture.stage_executing_tool("high_impact").await;
+        fixture.close_run_alone(lease.run_id().0, "failed").await;
+        let session_id = lease.session_id().0;
+        let (proposal_id, item_id) = seed_proposal_with_item(
+            &fixture,
+            session_id,
+            lease.run_id().0,
+            already_purged_parent,
+        )
+        .await;
+        fixture
+            .set(
+                "graphql_orm_ai_proposals",
+                proposal_id,
+                &format!("state = '{state}', item_count = {edited_item_count}"),
+            )
+            .await;
+        fixture.delete_session(session_id).await;
+
+        let report = prune_sum(&fixture, &fixture.database, LATER, 6).await;
+        assert_eq!(
+            report.sessions_failed, 0,
+            "F1 (state={state}, item_count={edited_item_count}, purged={already_purged_parent}): {report:?}"
+        );
+        assert_eq!(
+            fixture.session_state(session_id).await,
+            "deleted",
+            "F1: session must finalize (state={state}, item_count={edited_item_count}, purged={already_purged_parent})"
+        );
+        let proposal = AiProposalRecord::find_by_id(&fixture.database, &proposal_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(proposal.payload_purged_at.is_some());
+        assert!(proposal.protected_payload.is_none());
+        assert!(proposal.source_references.is_none());
+        let item = AiProposalItemRecord::find_by_id(&fixture.database, &item_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(item.protected_suggested_value.is_none());
+        assert!(item.protected_rationale.is_none());
+        assert!(item.source_references.is_none());
+        assert!(item.protected_review_value.is_none());
+    }
+}
+
+/// F2: every read-only SQL audit query documented in `docs/session-retention.md`
+/// runs verbatim on both SQLite and PostgreSQL and returns exactly the leftover
+/// rows of already-`deleted` sessions (and orphaned artifacts), excluding both
+/// active-session rows and cleanly purged rows of `deleted` sessions.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable PostgreSQL container"
+)]
+async fn database_parity_documented_deleted_session_audit_queries_return_exact_leftovers() {
+    use std::collections::BTreeSet;
+
+    let doc = include_str!("../../../docs/session-retention.md");
+    let section = doc
+        .split("#### Auditing leftovers of sessions already finalized to `deleted`")
+        .nth(1)
+        .expect("F2 audit section heading must exist")
+        .split("#### What to do with the audit results")
+        .next()
+        .expect("F2 follow-up heading must exist");
+    let queries: Vec<&str> = section
+        .split("```sql")
+        .skip(1)
+        .map(|chunk| chunk.split("```").next().unwrap().trim())
+        .collect();
+    assert_eq!(
+        queries.len(),
+        11,
+        "expected exactly 11 documented F2 SQL audit queries"
+    );
+
+    let fixture = PurgeFixture::new().await;
+    fixture.ensure_retention_policy().await;
+    let now = fixture.clock.now().unix_timestamp();
+
+    // --- Control A: active session containing every row kind (must NOT match any query) ---
+    let (act_cand, _, _) = fixture.stage_prepared_native_approval().await;
+    let (act_appr, _, _) = fixture.stage_approval_wait().await;
+    let (act_lease, _, _) = fixture.stage_executing_tool("high_impact").await;
+    fixture.write_turn(&act_lease).await;
+    let active_session = act_lease.session_id().0;
+    let _ = seed_proposal_with_item(&fixture, active_session, act_lease.run_id().0, false).await;
+    let _ = seed_attachment_with_artifact(&fixture, active_session, None).await;
+    let _ = seed_purged_waiter_and_adoption(&fixture, active_session, "adopted", "consumed", true)
+        .await;
+    AiContextCheckpointRecord::insert(
+        &fixture.database,
+        CreateAiContextCheckpointRecordInput {
+            id: Uuid::new_v4(),
+            session_id: active_session,
+            through_sequence: 1,
+            source_hash: "active-hash".to_owned(),
+            token_estimate: 10,
+            provider_kind: "local_harness".to_owned(),
+            provider_model: "purge-test".to_owned(),
+            protected_summary: serde_json::json!({"summary": "active"}),
+            invalidated_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let _ = (act_cand, act_appr);
+
+    // --- Control B: cleanly purged `deleted` session (must NOT match any query) ---
+    let (clean_cand, _, _) = fixture.stage_prepared_native_approval().await;
+    let (clean_appr, _, _) = fixture.stage_approval_wait().await;
+    let (clean_lease, _, _) = fixture.stage_executing_tool("high_impact").await;
+    fixture
+        .close_run_alone(clean_cand.run_id().0, "completed")
+        .await;
+    fixture
+        .close_run_alone(clean_appr.lease().run_id().0, "completed")
+        .await;
+    fixture
+        .close_run_alone(clean_lease.run_id().0, "failed")
+        .await;
+    let clean_session = clean_lease.session_id().0;
+    let _ = seed_proposal_with_item(&fixture, clean_session, clean_lease.run_id().0, false).await;
+    for sid in [
+        clean_cand.session_id().0,
+        clean_appr.lease().session_id().0,
+        clean_session,
+    ] {
+        fixture.delete_session(sid).await;
+    }
+    let clean_report = prune_sum(&fixture, &fixture.database, LATER, 8).await;
+    assert_eq!(clean_report.sessions_failed, 0, "{clean_report:?}");
+    for sid in [
+        clean_cand.session_id().0,
+        clean_appr.lease().session_id().0,
+        clean_session,
+    ] {
+        assert_eq!(fixture.session_state(sid).await, "deleted");
+    }
+
+    // --- Target: already-`deleted` sessions with leftovers of EVERY audited kind ---
+    let (del_cand, del_cand_call, _) = fixture.stage_prepared_native_approval().await;
+    let (del_appr, del_appr_call, _) = fixture.stage_approval_wait().await;
+    let del_approval_id = del_appr.approval_id().0;
+    let (del_lease, del_tool_call, _) = fixture.stage_executing_tool("high_impact").await;
+    let (_, del_checkpoint) = fixture.write_turn(&del_lease).await;
+    let del_session = del_lease.session_id().0;
+    let del_run = del_lease.run_id().0;
+    let (del_prop_unpurged, del_item_on_unpurged) =
+        seed_proposal_with_item(&fixture, del_session, del_run, false).await;
+    let (del_prop_purged_with_item, del_item_on_purged) =
+        seed_proposal_with_item(&fixture, del_session, del_run, true).await;
+    let (del_attachment, del_artifact_linked) =
+        seed_attachment_with_artifact(&fixture, del_session, None).await;
+    let (del_waiter, del_adoption) =
+        seed_purged_waiter_and_adoption(&fixture, del_session, "adopted", "consumed", true).await;
+    let _ = del_waiter;
+    let del_context_checkpoint = Uuid::new_v4();
+    AiContextCheckpointRecord::insert(
+        &fixture.database,
+        CreateAiContextCheckpointRecordInput {
+            id: del_context_checkpoint,
+            session_id: del_session,
+            through_sequence: 1,
+            source_hash: "deleted-hash".to_owned(),
+            token_estimate: 10,
+            provider_kind: "local_harness".to_owned(),
+            provider_model: "purge-test".to_owned(),
+            protected_summary: serde_json::json!({"summary": "leftover"}),
+            invalidated_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    // Orphaned artifact whose parent attachment row was deleted (Query 9).
+    let (orphan_att, orphan_artifact) =
+        seed_attachment_with_artifact(&fixture, del_session, None).await;
+    crate::seeded_rows::execute(
+        &fixture.database,
+        &format!("DELETE FROM graphql_orm_ai_attachments WHERE id = '{orphan_att}'"),
+    )
+    .await;
+
+    // Force all three target sessions to `deleted` (simulating an earlier release
+    // finalizing around RLS-hidden rows).
+    let target_sessions = [
+        del_cand.session_id().0,
+        del_appr.lease().session_id().0,
+        del_session,
+    ];
+    for sid in target_sessions {
+        fixture.delete_session(sid).await;
+        fixture
+            .set(
+                "graphql_orm_ai_sessions",
+                sid,
+                &format!("state = 'deleted', title = '', deleted_at = {now}"),
+            )
+            .await;
+    }
+
+    // Also collect every run checkpoint that belongs to the three target `deleted` sessions
+    // (stage_prepared_native_approval and stage_approval_wait also commit checkpoints).
+    let target_run_ids: BTreeSet<Uuid> = AiRunRecord::query(fixture.database.pool())
+        .fetch_all()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|run| target_sessions.contains(&run.session_id))
+        .map(|run| run.id)
+        .collect();
+    let expected_run_checkpoints: BTreeSet<Uuid> =
+        AiRunCheckpointRecord::query(fixture.database.pool())
+            .fetch_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|cp| target_run_ids.contains(&cp.run_id))
+            .map(|cp| cp.id)
+            .collect();
+    assert!(expected_run_checkpoints.contains(&del_checkpoint));
+
+    let expected_unpurged_calls: BTreeSet<Uuid> =
+        [del_cand_call.0, del_appr_call.0, del_tool_call.0]
+            .into_iter()
+            .collect();
+    let expected_by_query: [(&str, BTreeSet<Uuid>); 11] = [
+        ("1. proposals", BTreeSet::from([del_prop_unpurged])),
+        (
+            "2. proposal_items",
+            BTreeSet::from([del_item_on_unpurged, del_item_on_purged]),
+        ),
+        ("3. tool_calls", expected_unpurged_calls),
+        ("4. approvals", BTreeSet::from([del_approval_id])),
+        (
+            "5. native_approval_candidates",
+            BTreeSet::from([del_cand_call.0]),
+        ),
+        (
+            "6. subscription_wait_adoptions",
+            BTreeSet::from([del_adoption]),
+        ),
+        ("7. attachments", BTreeSet::from([del_attachment])),
+        (
+            "8. attachment_artifacts (linked)",
+            BTreeSet::from([del_artifact_linked]),
+        ),
+        (
+            "9. attachment_artifacts (orphaned)",
+            BTreeSet::from([orphan_artifact]),
+        ),
+        ("10. run_checkpoints", expected_run_checkpoints),
+        (
+            "11. context_checkpoints",
+            BTreeSet::from([del_context_checkpoint]),
+        ),
+    ];
+    let _ = del_prop_purged_with_item;
+
+    for (sql, (label, expected)) in queries.iter().zip(expected_by_query.iter()) {
+        let actual: BTreeSet<Uuid> =
+            crate::seeded_rows::query_first_column_uuids(&fixture.database, sql)
+                .await
+                .into_iter()
+                .collect();
+        assert_eq!(
+            &actual, expected,
+            "F2 documented audit query `{label}` did not return the exact expected leftovers\nSQL:\n{sql}"
+        );
+    }
 }
