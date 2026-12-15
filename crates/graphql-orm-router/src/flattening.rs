@@ -661,7 +661,7 @@ mod tests {
     }
 
     fn expansion(graph: &ActiveGraph) -> TypeExpansion {
-        TypeExpansion::new(graph.hive.planner.supergraph())
+        TypeExpansion::new(graph.hive.planner.supergraph(), &graph.hive.metadata)
     }
 
     fn document(query: &str) -> Document<'static, String> {

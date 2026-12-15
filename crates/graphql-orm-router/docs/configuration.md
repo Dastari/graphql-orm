@@ -577,7 +577,11 @@ not measure it exactly.
   mutation's root fields, and every field that is merged into the plan for the
   response, for each object type it can return. A field inside a fragment on an
   interface or union also counts for the object types of that fragment, and a
-  field that returns an enum for each of the enum's values. The same operation
+  field that returns an enum for each of the enum's values. Hive finds the list
+  of object types or enum values that a field returns by comparing it with the
+  other lists of the same length that it stored, so such a field also counts,
+  in each place, for the members its list shares with those lists in the
+  schema. The same operation
   always takes the same number of steps, in every process and after every
   supergraph reload. The refusal is the same as for growth.
 - **Memory.** The router estimates the memory Hive takes to expand the fragments
