@@ -993,6 +993,128 @@ async fn stateless_tool_batch_is_checkpointed_and_consumed_without_response_id()
         Err(AiError::ReauthorizationFailed)
     ));
     rule_resolver.fingerprint_version.store(0, Ordering::SeqCst);
+    {
+        // No answer about the principal, or about a linked row, is not a
+        // refusal. A refusal that the identity service names stays one.
+        struct Failing(fn() -> agql_auth::AuthError);
+        #[async_trait]
+        impl CurrentPrincipalResolver for Failing {
+            async fn resolve(
+                &self,
+                _reference: &agql_auth::PrincipalReference,
+            ) -> agql_auth::AuthResult<ResolvedPrincipal> {
+                Err((self.0)())
+            }
+        }
+        struct Unopened(crate::ContentProtectionError);
+        #[async_trait]
+        impl crate::AiContentProtector for Unopened {
+            async fn protect(
+                &self,
+                _: &AiContentProtectionPolicy,
+                _: &crate::ContentProtectionContext,
+                _: serde_json::Value,
+            ) -> Result<crate::ProtectedContentEnvelope, crate::ContentProtectionError>
+            {
+                Err(self.0)
+            }
+
+            async fn open(
+                &self,
+                _: &AiContentProtectionPolicy,
+                _: &crate::ContentProtectionContext,
+                _: &crate::ProtectedContentEnvelope,
+            ) -> Result<serde_json::Value, crate::ContentProtectionError> {
+                Err(self.0)
+            }
+        }
+        let protected_service =
+            |run_service,
+             resolver: Arc<dyn CurrentPrincipalResolver>,
+             protector: Arc<dyn crate::AiContentProtector>| {
+                OrmAiCoordinatorCheckpointService::new(
+                    run_service,
+                    resolver,
+                    Arc::new(AllowAccess),
+                    Arc::new(ProtectionPolicy),
+                    protector,
+                    rule_resolver.clone(),
+                    Arc::new(SystemClock),
+                    AiCoordinatorCheckpointLimits::new(256 * 1_024, Duration::seconds(30)).unwrap(),
+                )
+            };
+        let service = |run_service, resolver| {
+            protected_service(
+                run_service,
+                resolver,
+                Arc::new(DatabaseManagedContentProtector),
+            )
+        };
+        // Damaged content is a refusal, a key that is not available is not.
+        for (error, refused) in [
+            (crate::ContentProtectionError::ValidationFailed, true),
+            (crate::ContentProtectionError::KeyUnavailable, false),
+            (crate::ContentProtectionError::PolicyNotReady, false),
+            (crate::ContentProtectionError::Unsupported, false),
+        ] {
+            let result = protected_service(
+                fixture.run_service.clone(),
+                Arc::new(Resolver(fixture.principal.clone())),
+                Arc::new(Unopened(error)),
+            )
+            .adopt_tool_batch(&lease)
+            .await;
+            let Err(result) = result else {
+                panic!("{error:?}")
+            };
+            assert_eq!(
+                !crate::run_state::is_operational_failure(&result),
+                refused,
+                "{error:?}: {result:?}"
+            );
+        }
+        let unanswered = service(
+            fixture.run_service.clone(),
+            Arc::new(Failing(|| agql_auth::AuthError::AuthServiceUnavailable)),
+        );
+        assert!(matches!(
+            unanswered.adopt_tool_batch(&lease).await,
+            Err(AiError::PersistenceFailed)
+        ));
+        let refused = service(
+            fixture.run_service.clone(),
+            Arc::new(Failing(|| agql_auth::AuthError::Forbidden)),
+        );
+        assert!(matches!(
+            refused.adopt_tool_batch(&lease).await,
+            Err(AiError::ReauthorizationFailed)
+        ));
+        for (entity, id, consumes) in [
+            ("AiRunCheckpointRecord", checkpoint_id, true),
+            ("AiSessionRecord", lease.session_id().0, false),
+        ] {
+            let rows = crate::hidden_rows_test_policy::HiddenRows::default();
+            rows.hide(entity, id);
+            let hidden = service(
+                OrmAiRunService::new(
+                    rows.guard(&fixture.database),
+                    Arc::new(SystemClock),
+                    AiRunServiceLimits::new(Duration::minutes(5), Duration::hours(1), 16, 2, 8)
+                        .unwrap(),
+                ),
+                Arc::new(Resolver(fixture.principal.clone())),
+            );
+            let adopted = hidden.adopt_tool_batch(&lease).await;
+            assert!(
+                matches!(adopted, Err(AiError::PersistenceFailed)),
+                "{entity}"
+            );
+            if consumes {
+                let consumed = hidden.consume_before_provider(&lease, checkpoint_id).await;
+                assert!(matches!(consumed, Err(AiError::PersistenceFailed)));
+            }
+        }
+    }
     let adopted = checkpoint_service
         .adopt_tool_batch(&lease)
         .await
@@ -1456,6 +1578,34 @@ async fn stateless_checkpoint_adoption_validates_every_historical_tool_turn() {
         .expect("restored stateless checkpoint should be adoptable");
     assert_eq!(restored.provider_turns(), 2);
     assert_eq!(restored.total_tool_calls(), 2);
+    let read = adopt_with_each_row_hidden(&fixture, replacement.run_id().0, async |run_service| {
+        OrmAiCoordinatorCheckpointService::new(
+            run_service,
+            Arc::new(Resolver(fixture.principal.clone())),
+            Arc::new(AllowAccess),
+            Arc::new(ProtectionPolicy),
+            Arc::new(DatabaseManagedContentProtector),
+            Arc::new(TestRuleResolver::default()),
+            Arc::new(SystemClock),
+            AiCoordinatorCheckpointLimits::new(256 * 1_024, Duration::seconds(30)).unwrap(),
+        )
+        .adopt_tool_batch(&replacement)
+        .await
+        .map(|adopted| assert!(adopted.is_some()))
+    })
+    .await;
+    assert_eq!(
+        read,
+        BTreeSet::from([
+            "AiBudgetReservationRecord",
+            "AiEgressEventRecord",
+            "AiRunAttemptRecord",
+            "AiRunCheckpointRecord",
+            "AiRunStepRecord",
+            "AiSessionRecord",
+            "AiToolCallRecord",
+        ])
+    );
     fixture
         .database
         .transaction(TransactionMode::Default, |tx| {

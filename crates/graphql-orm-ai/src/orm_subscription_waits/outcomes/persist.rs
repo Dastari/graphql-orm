@@ -7,7 +7,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::orm_read_bounds::InternalReadBound as _;
-use crate::orm_runs::{canonical_second, exact_state, retry_transaction};
+use crate::orm_runs::{canonical_second, exact_state, missing_row_failure, retry_transaction};
 use crate::orm_subscription_waits::service::OrmAiSubscriptionWaitService;
 use crate::orm_subscription_waits::support::{validate_claimed_waiter, waiter_exact_state};
 use crate::orm_subscription_waits::types::AiSubscriptionWaitClaim;
@@ -43,7 +43,7 @@ impl OrmAiSubscriptionWaitService {
     ) -> Result<(), AiError> {
         let claim = claim.clone();
         let now = canonical_second(self.clock.now());
-        retry_transaction(self.limits.maximum_transaction_retries, || {
+        let persisted = retry_transaction(self.limits.maximum_transaction_retries, || {
             let adoption = adoption.clone();
             let claim = claim.clone();
             self.custody_database()
@@ -199,7 +199,10 @@ impl OrmAiSubscriptionWaitService {
                     })
                 })
         })
-        .await
-        .map_err(map_transaction)
+        .await;
+        match persisted {
+            Ok(()) => Ok(()),
+            Err(error) => Err(missing_row_failure(self.database(), map_transaction(error)).await),
+        }
     }
 }

@@ -1139,6 +1139,69 @@ mod static_sql_template_tests {
         }
     }
 
+    /// SQL Server refuses to compare columns of different collations, so the
+    /// batch compares such a key with the bind and not with its source copy.
+    #[cfg(feature = "mssql")]
+    #[test]
+    fn mssql_upsert_compares_exact_text_keys_with_their_binds() {
+        let upsert = |options: &str, code: &str| {
+            let input: syn::DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(
+                    table = "dbo.items",
+                    plural = "Items",
+                    backend = "mssql",
+                    schema_policy = "external_writable",
+                    unique_composite = "region,code",
+                    upsert = "region,code"
+                    {options}
+                )]
+                struct Item {{
+                    #[primary_key]
+                    id: String,
+                    region: String,
+                    {code},
+                    label: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_operations(&input).unwrap().to_string();
+            (
+                extract_const_str(&generated, "__GOM_UPSERT_SQL"),
+                generated.contains("__GOM_UPSERT_BOUND_COLUMNS"),
+            )
+        };
+        const PROJECTION: &str =
+            "SELECT @P1 AS [id], @P2 AS [region], @P3 AS [code], @P4 AS [label], @@TRANCOUNT";
+        const SOURCE: &str =
+            "WHERE target.[region] = source.[region] AND target.[code] = source.[code];";
+        for (options, code, predicate) in [
+            ("", "code: String", SOURCE),
+            (
+                ", exact_string_filters = true",
+                "code: String",
+                "WHERE target.[region] = @P2 AND target.[code] = @P3;",
+            ),
+            (
+                ", exact_string_filters = true",
+                "code: i64",
+                "WHERE target.[region] = @P2 AND target.[code] = source.[code];",
+            ),
+            (
+                "",
+                "#[graphql_orm(enum_text)] code: Code",
+                "WHERE target.[region] = source.[region] AND target.[code] = @P3;",
+            ),
+        ] {
+            let (sql, bound) = upsert(options, code);
+            assert!(sql.starts_with(PROJECTION), "{sql}");
+            assert!(sql.contains(predicate), "{options} {code}: {sql}");
+            assert_eq!(bound, predicate != SOURCE);
+            assert!(!sql.contains("COLLATE"), "{sql}");
+        }
+    }
+
     #[test]
     fn sort_normalizer_write_sql_keeps_source_and_shadow_in_lockstep_across_backends() {
         let lanes: &[(&str, &str)] = &[

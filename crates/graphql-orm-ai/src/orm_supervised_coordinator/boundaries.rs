@@ -84,6 +84,13 @@ pub trait AiAgentSupervisedCheckpointControl: Send + Sync {
     /// Returns a safe error for a missing, unknown, malformed, or unauthorized
     /// linked checkpoint. Implementations must never reinterpret a failed
     /// proof as another checkpoint kind.
+    ///
+    /// [`AiError::PersistenceFailed`] and [`AiError::RuntimeNotReady`] mean that
+    /// nothing could be decided now: the coordinator stops without closing the
+    /// run, so that another attempt tries again, up to the run's retry limit.
+    /// The same holds for [`Self::consume`], [`Self::consume_automatic`] and
+    /// [`Self::consume_subscription`].
+    /// Return any other error when the checkpoint must not be tried again.
     async fn adopt_classified(
         &self,
         lease: &AiRunLease,
@@ -236,14 +243,16 @@ impl AiAgentSupervisedCheckpointControl for OrmAiCoordinatorCheckpointService {
         &self,
         lease: &AiRunLease,
     ) -> Result<Option<AiAdoptedClassifiedMutationBatch>, AiError> {
-        self.adopt_classified_mutation_batch(lease).await
+        self.keep_hidden_rows_open(self.adopt_classified_mutation_batch(lease).await)
+            .await
     }
 
     async fn adopt(
         &self,
         lease: &AiRunLease,
     ) -> Result<Option<AiAdoptedSupervisedToolBatch>, AiError> {
-        self.adopt_supervised_tool_batch(lease).await
+        self.keep_hidden_rows_open(self.adopt_supervised_tool_batch(lease).await)
+            .await
     }
 
     async fn consume(
@@ -251,15 +260,19 @@ impl AiAgentSupervisedCheckpointControl for OrmAiCoordinatorCheckpointService {
         lease: &AiRunLease,
         adopted: &AiAdoptedSupervisedToolBatch,
     ) -> Result<AiRunLease, AiError> {
-        self.consume_supervised_before_provider(lease, adopted)
-            .await
+        self.keep_hidden_rows_open(
+            self.consume_supervised_before_provider(lease, adopted)
+                .await,
+        )
+        .await
     }
 
     async fn adopt_automatic(
         &self,
         lease: &AiRunLease,
     ) -> Result<Option<AiAdoptedAutomaticMutationBatch>, AiError> {
-        self.adopt_automatic_mutation_batch(lease).await
+        self.keep_hidden_rows_open(self.adopt_automatic_mutation_batch(lease).await)
+            .await
     }
 
     async fn consume_automatic(
@@ -267,8 +280,11 @@ impl AiAgentSupervisedCheckpointControl for OrmAiCoordinatorCheckpointService {
         lease: &AiRunLease,
         adopted: &AiAdoptedAutomaticMutationBatch,
     ) -> Result<AiRunLease, AiError> {
-        self.consume_automatic_mutation_before_provider(lease, adopted)
-            .await
+        self.keep_hidden_rows_open(
+            self.consume_automatic_mutation_before_provider(lease, adopted)
+                .await,
+        )
+        .await
     }
 }
 

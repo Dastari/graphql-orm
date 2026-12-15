@@ -160,6 +160,12 @@ pub(super) fn approval_wait_linkage_is_valid(
         (None, Some(checkpoint)) => checkpoint.attempt_id,
         _ => return false,
     };
+    // The graph of the wait belongs to the generation that requested the
+    // approval. The run of a parked wait has a later one after claims that were
+    // given back unused.
+    let wait_generation = parked_checkpoint.map_or(snapshot.run.lease_generation, |parked| {
+        parked.lease_generation
+    });
     let Some(provider_response_id) = checkpoint
         .provider_response_id
         .as_deref()
@@ -178,7 +184,7 @@ pub(super) fn approval_wait_linkage_is_valid(
     let expected_hash = coordinator_checkpoint_hash(
         AiRunId(snapshot.run.id),
         attempt_id,
-        snapshot.run.lease_generation,
+        wait_generation,
         checkpoint.id,
         &checkpoint.checkpoint_kind,
         &reservation.provider_kind,
@@ -197,7 +203,7 @@ pub(super) fn approval_wait_linkage_is_valid(
             let parked_hash = coordinator_checkpoint_hash(
                 AiRunId(snapshot.run.id),
                 attempt_id,
-                snapshot.run.lease_generation,
+                wait_generation,
                 parked.id,
                 &parked.checkpoint_kind,
                 &reservation.provider_kind,
@@ -217,7 +223,8 @@ pub(super) fn approval_wait_linkage_is_valid(
                 && snapshot.run.latest_checkpoint_id == Some(parked.id)
                 && parked.run_id == snapshot.run.id
                 && parked.attempt_id == attempt_id
-                && parked.lease_generation == snapshot.run.lease_generation
+                && parked.lease_generation <= snapshot.run.lease_generation
+                && parked.lease_generation > 0
                 && parked.checkpoint_kind == "approval_wait_parked"
                 && parked.provider_response_id.as_deref() == Some(provider_response_id)
                 && parked.budget_reservation_id == Some(budget_reservation_id)
@@ -225,7 +232,7 @@ pub(super) fn approval_wait_linkage_is_valid(
                 && parked_hash.is_ok_and(|expected| parked.checkpoint_hash == expected)
                 && outcome.run_id == snapshot.run.id
                 && outcome.attempt_id == attempt_id
-                && outcome.lease_generation == snapshot.run.lease_generation
+                && outcome.lease_generation == wait_generation
                 && outcome.final_state == crate::AiRunState::WaitingApproval.as_str()
                 && outcome.outcome_code == "approval_wait_parked"
                 && outcome.provider_response_id.as_deref() == Some(provider_response_id)
@@ -257,7 +264,7 @@ pub(super) fn approval_wait_linkage_is_valid(
         .calls
         .iter()
         .filter(|candidate| {
-            candidate.lease_generation == snapshot.run.lease_generation
+            candidate.lease_generation == wait_generation
                 && candidate.provider_response_id.as_deref() == Some(provider_response_id)
                 && candidate.budget_reservation_id == Some(budget_reservation_id)
         })
@@ -280,7 +287,7 @@ pub(super) fn approval_wait_linkage_is_valid(
         && parked_graph_valid
         && checkpoint.run_id == snapshot.run.id
         && checkpoint.attempt_id == attempt_id
-        && checkpoint.lease_generation == snapshot.run.lease_generation
+        && checkpoint.lease_generation == wait_generation
         && (native_source || checkpoint.checkpoint_kind == "provider_turn_persisted")
         && checkpoint.assistant_message_id.is_none()
         && expected_hash.is_ok_and(|expected_hash| checkpoint.checkpoint_hash == expected_hash)
@@ -293,13 +300,13 @@ pub(super) fn approval_wait_linkage_is_valid(
         && reservation.session_id == session.id
         && reservation.run_id == snapshot.run.id
         && reservation.attempt_id == attempt_id
-        && reservation.lease_generation == snapshot.run.lease_generation
+        && reservation.lease_generation == wait_generation
         && reservation.state == "committed"
         && reservation.actual_runs == Some(1)
         && reservation.reconciled_at.is_some()
         && (native_source || (relevant_calls.len() == 1 && relevant_calls[0].id == call.id))
         && call.run_id == snapshot.run.id
-        && call.lease_generation == snapshot.run.lease_generation
+        && call.lease_generation == wait_generation
         && call.provider_kind.as_deref() == Some(reservation.provider_kind.as_str())
         && call.provider_model.as_deref() == Some(reservation.provider_model.as_str())
         && call.provider_response_id.as_deref() == Some(provider_response_id)
@@ -312,7 +319,7 @@ pub(super) fn approval_wait_linkage_is_valid(
         && call.risk != "read_only"
         && step.id == call.id
         && step.run_id == snapshot.run.id
-        && step.lease_generation == snapshot.run.lease_generation
+        && step.lease_generation == wait_generation
         && step.step_kind == "application_tool"
         && step.state == "running"
         && step.finished_at.is_none()

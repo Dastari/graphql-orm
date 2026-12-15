@@ -21,13 +21,14 @@ const STEPS: &str = "graphql_orm_ai_run_steps";
 const BUDGETS: &str = "graphql_orm_ai_budget_reservations";
 
 /// Every failure code that can allow a retry.
-const RETRYABLE_CODES: [&str; 16] = [
+const RETRYABLE_CODES: [&str; 17] = [
     "provider_session_cleanup_unavailable",
     "provider_budget_denied",
     "provider_pre_transport_failed",
     "agent_rule_budget_exceeded",
     "agent_rule_changed_after_provider",
     "agent_turn_limit_reached",
+    "approval_claim_retry_exhausted",
     "provider_unavailable",
     "provider_rate_limited",
     "provider_request_rejected",

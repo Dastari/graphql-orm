@@ -2,6 +2,8 @@
 
 use futures::StreamExt;
 
+use super::open_claim::OpenClaimError;
+use crate::orm_runs::missing_row_failure;
 use crate::orm_subscription_waits::conditions::condition_matches;
 use crate::orm_subscription_waits::outcomes::{OutcomeQueueError, refusal_close_reason};
 use crate::orm_subscription_waits::service::OrmAiSubscriptionWaitService;
@@ -23,8 +25,19 @@ impl OrmAiSubscriptionWaitService {
     ///
     /// # Errors
     ///
-    /// Returns only safe service errors. Source unavailability releases the
-    /// waiter for replay; retention reset is durably recovery-required.
+    /// Returns only safe service errors. A refusal (a revoked principal, a
+    /// policy denial, a stale capability) closes the wait and is an `Ok`
+    /// outcome. Source unavailability while the stream opens or is read
+    /// releases the waiter for replay; retention reset is durably
+    /// recovery-required.
+    ///
+    /// [`AiError::PersistenceFailed`] and [`AiError::RuntimeNotReady`] decided
+    /// nothing: the database, the identity service or the source could not
+    /// answer, or a linked row could not be read. Nothing was delivered, the
+    /// claim lapses after its lease time and the next one tries again. A wait
+    /// that still fails one hour after its own timeout closes as
+    /// `recovery_required` with `subscription_wait_overdue`, which is an
+    /// [`AiSubscriptionWaitWorkerOutcome::RecoveryRequired`] outcome.
     pub async fn process_next(
         &self,
         worker_id: impl Into<String>,
@@ -39,29 +52,64 @@ impl OrmAiSubscriptionWaitService {
         &self,
         claim: AiSubscriptionWaitClaim,
     ) -> Result<AiSubscriptionWaitWorkerOutcome, AiError> {
-        let opened = match self.open_claim(&claim).await {
-            Ok(opened) => opened,
-            Err(error) if refusal_close_reason(&error).is_some() => {
-                return self.close_refused(&claim, error).await;
+        match Box::pin(self.process_claim_once(&claim)).await {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                let error = missing_row_failure(self.database(), error).await;
+                self.leave_to_next_claim(&claim, error).await
             }
-            Err(error) => return Err(error),
+        }
+    }
+
+    /// One pass over a claimed wait. An error is a failure that decided nothing
+    /// about the wait: every refusal has closed it before this returns.
+    async fn process_claim_once(
+        &self,
+        claim: &AiSubscriptionWaitClaim,
+    ) -> Result<AiSubscriptionWaitWorkerOutcome, AiError> {
+        let opened = match self.open_claim(claim).await {
+            Ok(opened) => opened,
+            // No later claim can read damaged content differently.
+            Err(OpenClaimError::StoredStateInvalid) => {
+                self.close_claim(
+                    claim,
+                    AiRunState::RecoveryRequired,
+                    "subscription_wait_graph_invalid",
+                )
+                .await?;
+                return Ok(AiSubscriptionWaitWorkerOutcome::RecoveryRequired {
+                    waiter_id: claim.waiter_id,
+                    run_id: claim.run_id,
+                });
+            }
+            Err(OpenClaimError::Other(error)) if refusal_close_reason(&error).is_some() => {
+                return self.close_refused(claim, error).await;
+            }
+            Err(OpenClaimError::Other(error)) => return Err(error),
         };
         if opened.waiter.expires_at <= self.clock.now().unix_timestamp() {
-            return self.queue_timeout(&claim, &opened).await;
+            return self.queue_timeout(claim, &opened).await;
         }
-        let principal = self
-            .runtime
-            .resolve_current_principal(&opened.principal_reference)
-            .await?;
-        self.ensure_fresh(&principal, &opened.principal_reference)?;
-        let resolved = self.sources.resolve_compiled(&opened.descriptor)?;
+        let current = async {
+            let principal = self
+                .runtime
+                .resolve_durable_principal(&opened.principal_reference)
+                .await?;
+            self.ensure_fresh(&principal, &opened.principal_reference)?;
+            let resolved = self.sources.resolve_compiled(&opened.descriptor)?;
+            Ok::<_, AiError>((principal, resolved))
+        };
+        let (principal, resolved) = match current.await {
+            Ok(current) => current,
+            Err(error) => return self.close_refused(claim, error).await,
+        };
         let remaining_claim_seconds = claim
             .claim_expires_at
             .unix_timestamp()
             .saturating_sub(self.clock.now().unix_timestamp())
             .saturating_sub(1);
         if remaining_claim_seconds <= 0 {
-            self.release_claim(&claim).await?;
+            self.release_claim(claim).await?;
             return Ok(AiSubscriptionWaitWorkerOutcome::Waiting {
                 waiter_id: claim.waiter_id,
             });
@@ -82,14 +130,14 @@ impl OrmAiSubscriptionWaitService {
         .await;
         let mut stream = match stream {
             Err(_) => {
-                self.release_claim(&claim).await?;
+                self.release_claim(claim).await?;
                 return Ok(AiSubscriptionWaitWorkerOutcome::Waiting {
                     waiter_id: claim.waiter_id,
                 });
             }
             Ok(Ok(stream)) => stream,
             Ok(Err(crate::AiSubscriptionSourceError::Authorization)) => {
-                self.close_claim(&claim, AiRunState::Failed, "subscription_authority_revoked")
+                self.close_claim(claim, AiRunState::Failed, "subscription_authority_revoked")
                     .await?;
                 return Ok(AiSubscriptionWaitWorkerOutcome::Closed {
                     waiter_id: claim.waiter_id,
@@ -98,7 +146,7 @@ impl OrmAiSubscriptionWaitService {
             }
             Ok(Err(crate::AiSubscriptionSourceError::ResetRequired)) => {
                 self.close_claim(
-                    &claim,
+                    claim,
                     AiRunState::RecoveryRequired,
                     "subscription_reset_required",
                 )
@@ -109,14 +157,14 @@ impl OrmAiSubscriptionWaitService {
                 });
             }
             Ok(Err(crate::AiSubscriptionSourceError::Unavailable)) => {
-                self.release_claim(&claim).await?;
+                self.release_claim(claim).await?;
                 return Ok(AiSubscriptionWaitWorkerOutcome::Waiting {
                     waiter_id: claim.waiter_id,
                 });
             }
             Ok(Err(error)) if source_state_is_invalid(&error) => {
                 self.close_claim(
-                    &claim,
+                    claim,
                     AiRunState::RecoveryRequired,
                     "subscription_source_state_invalid",
                 )
@@ -141,9 +189,9 @@ impl OrmAiSubscriptionWaitService {
         if item_seconds <= 0 {
             drop(stream);
             if waiter_remaining <= 0 {
-                return self.queue_timeout(&claim, &opened).await;
+                return self.queue_timeout(claim, &opened).await;
             }
-            self.release_claim(&claim).await?;
+            self.release_claim(claim).await?;
             return Ok(AiSubscriptionWaitWorkerOutcome::Waiting {
                 waiter_id: claim.waiter_id,
             });
@@ -159,15 +207,15 @@ impl OrmAiSubscriptionWaitService {
             Err(_) => {
                 drop(stream);
                 if self.clock.now().unix_timestamp() >= opened.waiter.expires_at {
-                    return self.queue_timeout(&claim, &opened).await;
+                    return self.queue_timeout(claim, &opened).await;
                 }
-                self.release_claim(&claim).await?;
+                self.release_claim(claim).await?;
                 return Ok(AiSubscriptionWaitWorkerOutcome::Waiting {
                     waiter_id: claim.waiter_id,
                 });
             }
             Ok(None) | Ok(Some(Err(crate::AiSubscriptionSourceError::Unavailable))) => {
-                self.release_claim(&claim).await?;
+                self.release_claim(claim).await?;
                 return Ok(AiSubscriptionWaitWorkerOutcome::Waiting {
                     waiter_id: claim.waiter_id,
                 });
@@ -175,7 +223,7 @@ impl OrmAiSubscriptionWaitService {
             Ok(Some(Ok(AiReplayableSubscriptionSourceItem::ResetRequired)))
             | Ok(Some(Err(crate::AiSubscriptionSourceError::ResetRequired))) => {
                 self.close_claim(
-                    &claim,
+                    claim,
                     AiRunState::RecoveryRequired,
                     "subscription_reset_required",
                 )
@@ -186,7 +234,7 @@ impl OrmAiSubscriptionWaitService {
                 });
             }
             Ok(Some(Err(crate::AiSubscriptionSourceError::Authorization))) => {
-                self.close_claim(&claim, AiRunState::Failed, "subscription_authority_revoked")
+                self.close_claim(claim, AiRunState::Failed, "subscription_authority_revoked")
                     .await?;
                 return Ok(AiSubscriptionWaitWorkerOutcome::Closed {
                     waiter_id: claim.waiter_id,
@@ -195,7 +243,7 @@ impl OrmAiSubscriptionWaitService {
             }
             Ok(Some(Err(error))) if source_state_is_invalid(&error) => {
                 self.close_claim(
-                    &claim,
+                    claim,
                     AiRunState::RecoveryRequired,
                     "subscription_source_state_invalid",
                 )
@@ -215,7 +263,7 @@ impl OrmAiSubscriptionWaitService {
             .saturating_sub(self.clock.now().unix_timestamp());
         let post_event_seconds = remaining / 2;
         if post_event_seconds <= 0 {
-            self.release_claim(&claim).await?;
+            self.release_claim(claim).await?;
             return Ok(AiSubscriptionWaitWorkerOutcome::Waiting {
                 waiter_id: claim.waiter_id,
             });
@@ -223,7 +271,7 @@ impl OrmAiSubscriptionWaitService {
         let post_event = async {
             let principal = self
                 .runtime
-                .resolve_current_principal(&opened.principal_reference)
+                .resolve_durable_principal(&opened.principal_reference)
                 .await?;
             self.ensure_fresh(&principal, &opened.principal_reference)?;
             let preauthorization = self
@@ -242,7 +290,7 @@ impl OrmAiSubscriptionWaitService {
             let response = match response {
                 Ok(response) => response,
                 Err(crate::AiSubscriptionSourceError::Authorization) => {
-                    self.close_claim(&claim, AiRunState::Failed, "subscription_authority_revoked")
+                    self.close_claim(claim, AiRunState::Failed, "subscription_authority_revoked")
                         .await?;
                     return Ok(AiSubscriptionWaitWorkerOutcome::Closed {
                         waiter_id: claim.waiter_id,
@@ -251,7 +299,7 @@ impl OrmAiSubscriptionWaitService {
                 }
                 Err(error) if source_state_is_invalid(&error) => {
                     self.close_claim(
-                        &claim,
+                        claim,
                         AiRunState::RecoveryRequired,
                         "subscription_source_state_invalid",
                     )
@@ -287,7 +335,7 @@ impl OrmAiSubscriptionWaitService {
                 .checked_add(1)
                 .ok_or(AiError::PersistenceFailed)?;
             if matches {
-                self.queue_event_outcome(&claim, &opened, &event, validated)
+                self.queue_event_outcome(claim, &opened, &event, validated)
                     .await?;
                 return Ok(AiSubscriptionWaitWorkerOutcome::Queued {
                     waiter_id: claim.waiter_id,
@@ -296,7 +344,7 @@ impl OrmAiSubscriptionWaitService {
             }
             if examined >= opened.waiter.maximum_events {
                 self.queue_limit_outcome(
-                    &claim,
+                    claim,
                     &opened,
                     "event_limit",
                     Some(&event),
@@ -308,7 +356,7 @@ impl OrmAiSubscriptionWaitService {
                     run_id: claim.run_id,
                 });
             }
-            self.advance_cursor_and_release(&claim, &opened, &event)
+            self.advance_cursor_and_release(claim, &opened, &event)
                 .await?;
             Ok::<_, OutcomeQueueError>(AiSubscriptionWaitWorkerOutcome::Waiting {
                 waiter_id: claim.waiter_id,
@@ -324,7 +372,7 @@ impl OrmAiSubscriptionWaitService {
         {
             Ok(Ok(outcome)) => Ok(outcome),
             Ok(Err(OutcomeQueueError::AuditedEgressDenied)) => {
-                self.close_claim(&claim, AiRunState::Failed, "subscription_egress_denied")
+                self.close_claim(claim, AiRunState::Failed, "subscription_egress_denied")
                     .await?;
                 Ok(AiSubscriptionWaitWorkerOutcome::Closed {
                     waiter_id: claim.waiter_id,
@@ -332,15 +380,13 @@ impl OrmAiSubscriptionWaitService {
                 })
             }
             Ok(Err(OutcomeQueueError::Other(error))) if refusal_close_reason(&error).is_some() => {
-                self.close_refused(&claim, error).await
+                self.close_refused(claim, error).await
             }
             Ok(Err(OutcomeQueueError::Other(
-                AiError::InvalidInput(_)
-                | AiError::ToolExecutionFailed
-                | AiError::PersistenceFailed,
+                AiError::InvalidInput(_) | AiError::ToolExecutionFailed,
             ))) => {
                 self.close_claim(
-                    &claim,
+                    claim,
                     AiRunState::RecoveryRequired,
                     "subscription_event_validation_failed",
                 )
@@ -351,16 +397,12 @@ impl OrmAiSubscriptionWaitService {
                 })
             }
             Ok(Err(OutcomeQueueError::Other(error))) => Err(error),
+            // Slow checks decide nothing. The cursor has not moved, so the
+            // next claim replays the same event.
             Err(_) => {
-                self.close_claim(
-                    &claim,
-                    AiRunState::RecoveryRequired,
-                    "subscription_claim_deadline_exceeded",
-                )
-                .await?;
-                Ok(AiSubscriptionWaitWorkerOutcome::RecoveryRequired {
+                self.release_claim(claim).await?;
+                Ok(AiSubscriptionWaitWorkerOutcome::Waiting {
                     waiter_id: claim.waiter_id,
-                    run_id: claim.run_id,
                 })
             }
         }

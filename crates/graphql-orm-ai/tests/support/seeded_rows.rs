@@ -100,6 +100,34 @@ pub(crate) async fn query_uuids(
     }
 }
 
+#[cfg(not(feature = "_mssql"))]
+pub(crate) async fn query_first_column_uuids(
+    database: &Database<SeedBackend>,
+    sql: &str,
+) -> Vec<graphql_orm::uuid::Uuid> {
+    use graphql_orm::sqlx::Row as _;
+    #[cfg(feature = "sqlite")]
+    {
+        graphql_orm::sqlx::query(sql)
+            .fetch_all(database.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"))
+            .into_iter()
+            .map(|row| graphql_orm::uuid::Uuid::parse_str(&row.get::<String, _>(0)).unwrap())
+            .collect()
+    }
+    #[cfg(feature = "postgres")]
+    {
+        graphql_orm::sqlx::query(sql)
+            .fetch_all(database.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"))
+            .into_iter()
+            .map(|row| row.get::<graphql_orm::uuid::Uuid, _>(0))
+            .collect()
+    }
+}
+
 /// Gives the planner current statistics for `table`.
 pub(crate) async fn refresh_statistics(database: &Database<SeedBackend>, table: &str) {
     execute(

@@ -28,6 +28,7 @@ pub(super) async fn validate_tool_call_graph(
         || (matches!(
             checkpoint.checkpoint_kind.as_str(),
             "supervised_tool_batch_persisted"
+                | "automatic_mutation_batch_persisted"
                 | "subscription_wait_parked"
                 | "subscription_wait_adopted"
         ) && relevant_calls.len() != 1)

@@ -65,7 +65,7 @@ pub(super) fn generated_resolver_schema_signature(
                 search.propagate_change
             )
         });
-        field_signatures.push(format!(
+        let mut field_signature = format!(
             concat!(
                 "field graphql={:?} rust={:?} type={:?}",
                 " output={} create={} update={}",
@@ -101,7 +101,12 @@ pub(super) fn generated_resolver_schema_signature(
             search,
             search_json,
             search_relation,
-        ));
+        );
+        // Only when declared, so other signatures keep their text.
+        if meta.enum_text {
+            field_signature.push_str(" enum_text=true");
+        }
+        field_signatures.push(field_signature);
     }
     field_signatures.sort();
 

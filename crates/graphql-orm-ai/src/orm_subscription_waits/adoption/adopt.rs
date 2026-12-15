@@ -5,6 +5,8 @@ use graphql_orm::graphql::errors::OrmPublicError;
 use serde_json::json;
 use uuid::Uuid;
 
+use super::claim::adoption_is_available;
+use crate::orm_runs::missing_row_failure;
 use crate::orm_subscription_waits::protected::{
     ProtectedProviderResult, ProtectedWaitOutcome, ProtectedWaitRequest,
 };
@@ -22,7 +24,24 @@ use crate::{
 };
 
 impl OrmAiSubscriptionWaitService {
+    /// Reopens the queued outcome of a wait under current authority and takes it
+    /// for this attempt.
+    ///
+    /// `PersistenceFailed` and `RuntimeNotReady` decided nothing, see
+    /// [`crate::run_state::is_operational_failure`]. A row that a policy may be
+    /// hiding is one of them.
     pub(in crate::orm_subscription_waits) async fn adopt_wait(
+        &self,
+        lease: &AiRunLease,
+        checkpoint_id: Uuid,
+    ) -> Result<Option<crate::AiAdoptedReadOnlyToolBatch>, AiError> {
+        match Box::pin(self.adopt_visible_wait(lease, checkpoint_id)).await {
+            Ok(adopted) => Ok(adopted),
+            Err(error) => Err(missing_row_failure(self.database(), error).await),
+        }
+    }
+
+    async fn adopt_visible_wait(
         &self,
         lease: &AiRunLease,
         checkpoint_id: Uuid,
@@ -55,10 +74,7 @@ impl OrmAiSubscriptionWaitService {
             || adoption.waiter_id != waiter.id
             || adoption.run_id != waiter.run_id
             || adoption.tool_call_id != waiter.tool_call_id
-            || adoption.state != "queued"
-            || adoption.claimed_attempt_id.is_some()
-            || adoption.claimed_lease_generation.is_some()
-            || adoption.consumed_at.is_some()
+            || !adoption_is_available(&adoption, lease)
             || adoption.checkpoint_fingerprint != checkpoint.checkpoint_hash
             || checkpoint.run_id != waiter.run_id
             || checkpoint.attempt_id != waiter.source_attempt_id
@@ -70,7 +86,7 @@ impl OrmAiSubscriptionWaitService {
         }
         let principal_reference: PrincipalReference =
             serde_json::from_value(waiter.principal_reference.clone())
-                .map_err(|_| AiError::PersistenceFailed)?;
+                .map_err(|_| AiError::Conflict)?;
         if &principal_reference != lease.principal_reference()
             || canonical_json_hash(&waiter.principal_reference)?
                 != waiter.principal_reference_fingerprint
@@ -79,7 +95,7 @@ impl OrmAiSubscriptionWaitService {
         }
         let principal = self
             .runtime
-            .resolve_current_principal(&principal_reference)
+            .resolve_durable_principal(&principal_reference)
             .await?;
         self.ensure_fresh(&principal, &principal_reference)?;
         let scope = record_scope(&session);
@@ -95,14 +111,11 @@ impl OrmAiSubscriptionWaitService {
                     "protected_request",
                     &scope,
                 ),
-                waiter
-                    .protected_request
-                    .as_ref()
-                    .ok_or(AiError::PersistenceFailed)?,
+                waiter.protected_request.as_ref().ok_or(AiError::Conflict)?,
             )
             .await?;
         let request_payload: ProtectedWaitRequest =
-            serde_json::from_value(request_value).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(request_value).map_err(|_| AiError::Conflict)?;
         let outcome_value = self
             .open(
                 &policy,
@@ -115,17 +128,17 @@ impl OrmAiSubscriptionWaitService {
                 adoption
                     .protected_outcome
                     .as_ref()
-                    .ok_or(AiError::PersistenceFailed)?,
+                    .ok_or(AiError::Conflict)?,
             )
             .await?;
         if canonical_json_hash(&outcome_value)? != adoption.outcome_fingerprint {
             return Err(AiError::Conflict);
         }
         let mut outcome: ProtectedWaitOutcome =
-            serde_json::from_value(outcome_value).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(outcome_value).map_err(|_| AiError::Conflict)?;
         let provider: ProtectedProviderResult =
             serde_json::from_value(request_payload.provider_result.clone())
-                .map_err(|_| AiError::PersistenceFailed)?;
+                .map_err(|_| AiError::Conflict)?;
         let provider_tool = provider.tool_calls.first().ok_or(AiError::Conflict)?;
         let (subscription_id, subscription_plan) =
             Self::stored_subscription_call(&request_payload, provider_tool)?;
@@ -308,7 +321,7 @@ impl OrmAiSubscriptionWaitService {
                 ));
         let decision = self
             .runtime
-            .authorize_egress(&principal_reference, &outcome.egress_manifest)
+            .authorize_durable_egress(&principal_reference, &outcome.egress_manifest)
             .await?;
         self.egress_audit
             .record(&outcome.egress_manifest, &decision)

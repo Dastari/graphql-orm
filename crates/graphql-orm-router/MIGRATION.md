@@ -3,14 +3,24 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
 
-## 0.37.8 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
+## 0.37.9 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
+
+Coming from 0.37.8 or earlier, apply
+[0.37.8 to 0.37.9](#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597)
+first. Everything 0.37.9 added carries over unchanged to 0.38.0:
+`subscriptions.maxResultBytes` (`SubscriptionConfig::with_max_result_bytes`,
+default 1 MiB, 64 KiB to 16 MiB), the per-connection WebSocket result budget,
+`RESPONSE_TOO_LARGE` for a single oversized result, `RESPONSE_BUFFER_EXCEEDED`
+and `SUBSCRIPTION_CONTINUITY_LOST` when the budget is spent, close code `1008`
+for a stalled socket, and the `400 GRAPHQL_VALIDATION_FAILED` refusal of
+untyped inline fragments inside introspection selections.
 
 **Action needed** if your program awaits `RouterConfig::prepare` or
 `PreparedRouter::run*` on its own ntex runtime, if your clients send very large
@@ -145,6 +155,83 @@ consumer lockfile with `graphql-orm-router` `0.38.0`. No configuration or Rust s
    return one.
 
 Hosts that also depend on `hive-router` directly must move to `=0.3.27`.
+
+## 0.37.8 to 0.37.9: refuse untyped inline fragments in introspection and raise the internal WebSocket result limit (#1596, #1597)
+
+**Action needed if** WebSocket clients pipeline more than about 1 MiB of query
+or mutation results per connection over slow links, or need single WebSocket
+results above 1 MiB: raise `subscriptions.maxResultBytes` (or
+`SubscriptionConfig::with_max_result_bytes`, up to 16 MiB), and make clients
+retry on `RESPONSE_BUFFER_EXCEEDED` and reconnect on close code `1008`. **No
+action** otherwise. Refresh consumer lockfiles with `graphql-orm-router`
+`0.37.9`. HTTP GraphQL responses are unchanged and have no byte bound of their
+own. No dependency change.
+
+Client-visible behavior changes:
+
+- **Untyped inline fragments inside introspection selections (#1596):**
+  Previously, an introspection query containing an untyped inline fragment
+  (`... { ... }`) anywhere inside a `__schema` or `__type` selection (directly,
+  through aliases, inside nested introspection fields, or via named fragments
+  spread into the selection) panicked during engine normalization and returned
+  HTTP 500 `INTERNAL_SERVER_ERROR` or a WebSocket error. The router now refuses
+  these operations before normalization with HTTP 400
+  `GRAPHQL_VALIDATION_FAILED` (`"GraphQL introspection inline fragments must
+  include a type condition"`) or a `graphql-transport-ws` `error` frame carrying
+  the same message and code, without panicking. Clients that write inline
+  fragments inside introspection selections must include a type condition (for
+  example `... on __Schema` or `... on __Type`) or use named fragments; valid
+  introspection queries, including typed inline fragments, named fragments, and
+  untyped inline fragments outside introspection, are unchanged.
+- **Configurable WebSocket gateway result bound (`subscriptions.maxResultBytes`)
+  and per-connection result buffering (#1597):** Previously, the internal
+  engine-to-gateway WebSocket connection reused
+  `subscriptions.maxClientMessageBytes` (at most 64 KiB), causing any WebSocket
+  result of 64 KiB or more (such as full introspection of a large schema) to
+  fail with `INTERNAL_SERVER_ERROR` and terminate sibling subscriptions on the
+  same connection with `SUBSCRIPTION_CONTINUITY_LOST`. The WebSocket gateway
+  now enforces an independent configurable `subscriptions.maxResultBytes` bound
+  (default **1 MiB**, valid range **64 KiB** to **16 MiB**, reported by
+  `--check`; HTTP GraphQL responses are unchanged and have no byte bound of
+  their own). An approximate pre-projection check (`maxResultBytes +
+  clamp(maxResultBytes / 16, 64 KiB, 1 MiB)`, allowing 64 KiB slack at the
+  1 MiB default) refuses oversized one-shot responses early—counting
+  planning-only fields such as entity `__typename`, unselected keys, and
+  `@requires` inputs, so results with many joined entities can be refused
+  somewhat below `maxResultBytes`—the gateway enforces the exact
+  `maxResultBytes` bound on every received frame for both one-shot results and
+  subscription events, and engine frames above the `maxResultBytes + 64 KiB`
+  internal frame buffer ceiling are drained on the fly without buffering or
+  resetting the internal connection. Results up to `maxResultBytes` are
+  delivered without disrupting other subscriptions; any one-shot result or
+  subscription event over `maxResultBytes` fails for that operation only with
+  `RESPONSE_TOO_LARGE` (one-shot `next` + `complete`, or terminal subscription
+  `error`, with earlier queued valid events for that subscription delivered
+  first unless the queue is full) while sibling subscriptions keep running.
+  Per-connection gateway result buffering (queued raw-byte subscription frames
+  plus unsent public-socket bytes) is capped by a `maxResultBytes + 64 KiB`
+  byte budget alone rather than the ~16 KiB socket write-backpressure watermark
+  used in 0.37.8: a client that pauses briefly while a large result drains now
+  keeps its subscriptions instead of losing them at ~16 KiB unsent, while
+  exceeding the budget refuses over-budget one-shots with
+  `RESPONSE_BUFFER_EXCEEDED`, retires subscriptions with
+  `SUBSCRIPTION_CONTINUITY_LOST`, and closes a stalled socket at the hard
+  budget with WebSocket close code `1008` (`"Response buffer exceeded"`).
+  Counting the gateway's result buffers (the result buffer budget plus the
+  separate `maxResultBytes + 64 KiB` private read buffer ceiling) gives an
+  approximate steady-state result-buffer bound of **2 MiB + 128 KiB** per
+  connection (**2.125 GiB** at default `maxConnections = 1,024`) at the 1 MiB
+  default, or **32 MiB + 128 KiB** per connection (**32.125 GiB** at 1,024
+  connections) at the 16 MiB maximum; this excludes the public read buffer and
+  read-buffer growth slack, small unbudgeted control frames, pending pre-init
+  sockets, transient peak copies (frame rewrite and queued frames sharing a
+  prior read buffer), and engine-side execution memory inside Hive (as for
+  HTTP).
+  `subscriptions.maxClientMessageBytes` continues to limit incoming client
+  messages unchanged.
+
+See [request limits](docs/configuration.md#request-and-websocket-limits) and
+[WebSocket and subscription limits](docs/configuration.md#websocket-and-subscription-limits).
 
 ## 0.37.7 to 0.37.8: count fragments on interfaces and unions before planning
 

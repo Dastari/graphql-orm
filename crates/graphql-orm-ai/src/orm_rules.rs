@@ -69,7 +69,7 @@ async fn resolve_current_rule_principal(
         lease.principal_reference(),
     )
     .await
-    .map_err(|_| AiError::ReauthorizationFailed)?;
+    .map_err(|error| crate::principal_projection::durable_resolution_failure(&error))?;
     let now = clock.now();
     if principal.reference() != lease.principal_reference()
         || principal.resolved_at() > now

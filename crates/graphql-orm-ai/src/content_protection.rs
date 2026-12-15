@@ -125,6 +125,38 @@ pub(crate) fn map_orm_protection_error(
     AiError::PersistenceFailed
 }
 
+/// Maps a failure to open content that this deployment stored.
+///
+/// An envelope or authentication check that failed will fail for every later
+/// attempt too, so it is the refusal [`AiError::Conflict`]. A key or a policy
+/// that is not available now, and a mode that this worker does not support, may
+/// work for a later attempt or another worker.
+pub(crate) fn map_stored_protection_error(
+    operation: &'static str,
+    error: ContentProtectionError,
+) -> AiError {
+    match error {
+        ContentProtectionError::ValidationFailed => {
+            tracing::warn!(
+                target: "graphql_orm_ai::content_protection",
+                operation,
+                code = "validation_failed",
+                "stored AI content failed its protection check"
+            );
+            AiError::Conflict
+        }
+        error => map_orm_protection_error(operation, error),
+    }
+}
+
+/// Reads the stored envelope of protected content. One that is malformed stays
+/// malformed, so it is the refusal [`AiError::Conflict`].
+pub(crate) fn stored_envelope(
+    value: &serde_json::Value,
+) -> Result<ProtectedContentEnvelope, AiError> {
+    serde_json::from_value(value.clone()).map_err(|_| AiError::Conflict)
+}
+
 /// Application-level content protection seam. Implementations should bind
 /// authenticated encryption to every field in [`ContentProtectionContext`].
 ///

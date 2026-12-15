@@ -1406,8 +1406,12 @@ async fn sqlite_a_brokered_wait_row_cannot_be_downgraded_to_a_direct_one() {
     fixture.source.push(fixture.event(1, "wanted"));
     assert!(matches!(
         fixture.service.process_next("downgraded-wait-worker").await,
-        Err(AiError::Conflict)
+        Ok(AiSubscriptionWaitWorkerOutcome::RecoveryRequired { .. })
     ));
+    assert!(
+        fixture.source.opened_positions.lock().unwrap().is_empty(),
+        "a wait that contradicts its own call asks the source nothing"
+    );
     assert_eq!(
         AiSubscriptionWaitAdoptionRecord::query(fixture.database.pool())
             .fetch_all()

@@ -663,3 +663,87 @@ async fn a_lapsed_park_of_a_run_that_is_not_waiting_is_cleaned_up() {
         .expect("a park without a wait should be cleaned up");
     assert_eq!(claim.binding_id(), fixture.binding_id);
 }
+
+/// Claiming a parked approved run starts a new lease generation, but runs
+/// nothing. What was known about earlier calls therefore still holds: a run that
+/// fails before the approval is used can be retried, unless it could not be
+/// retried before the claim either.
+#[tokio::test]
+async fn claiming_a_parked_approval_keeps_what_is_known_about_earlier_calls() {
+    for (known, expected_after, admission) in [
+        (Some(1), Some(2), "allowed"),
+        (Some(0), Some(0), "refused_uncertain"),
+        // Decided by its calls: the only change was never approved for use.
+        (None, None, "allowed"),
+    ] {
+        let fixture = parked_wait_fixture().await;
+        let parked = fixture
+            .service
+            .park_for_wait(&fixture.lease, fixture.request.clone())
+            .await
+            .expect("exact provider session should park");
+        persist_approval_wait_graph(&fixture, &parked).await;
+        fixture
+            .service
+            .confirm_parked_wait(&parked)
+            .await
+            .expect("exact wait should confirm");
+        approve(&fixture).await;
+        let run_id = fixture.lease.run_id().0;
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &run_id,
+            crate::persistence::UpdateAiRunRecordInput {
+                effect_free_generation: Some(known),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("evidence should persist");
+        let runs = crate::OrmAiRunService::new(
+            fixture.database.clone(),
+            fixture.clock.clone(),
+            crate::AiRunServiceLimits::new(Duration::minutes(5), Duration::hours(1), 16, 2, 8)
+                .expect("test run limits should validate"),
+        );
+        let claim = runs
+            .claim_next_approved("approval-worker")
+            .await
+            .expect("claim should succeed")
+            .expect("the approved wait should be claimed");
+        assert_eq!(claim.lease().lease_generation(), 2);
+        let run = AiRunRecord::find_by_id(&fixture.database, &run_id)
+            .await
+            .expect("run lookup should succeed")
+            .expect("run should exist");
+        assert_eq!(run.effect_free_generation, expected_after, "{known:?}");
+
+        runs.finish(
+            claim.lease(),
+            crate::AiRunCompletion::new(
+                crate::AiRunState::Failed,
+                "runtime_not_ready",
+                Some("runtime_not_ready".to_owned()),
+                None,
+            )
+            .expect("completion should validate"),
+        )
+        .await
+        .expect("the claimed run should close");
+        let events = crate::persistence::AiSessionEventRecord::query(fixture.database.pool())
+            .fetch_all()
+            .await
+            .expect("event lookup should succeed");
+        let event = events
+            .iter()
+            .find(|event| event.event_type == "run_failed")
+            .expect("the run should have failed");
+        let metadata = crate::orm_runs::open_terminal_event_metadata(
+            &event.event_type,
+            &event.protected_payload,
+        )
+        .expect("the terminal event should open")
+        .expect("the terminal event should carry metadata");
+        assert_eq!(metadata["failure"]["admission"], admission, "{known:?}");
+    }
+}

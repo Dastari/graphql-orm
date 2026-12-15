@@ -428,7 +428,8 @@ impl AiCapabilityDiscoveryBroker {
     /// Returns [`AI_CAPABILITY_STALE`](super::AI_CAPABILITY_STALE) when the entry was removed, replaced
     /// or lost its in-process proof, [`AiError::Forbidden`] when host policy
     /// no longer admits it, [`AiError::ReauthorizationFailed`] when the
-    /// principal cannot be rehydrated, and propagates an index failure.
+    /// principal is refused, [`AiError::PersistenceFailed`] when the identity
+    /// service cannot answer, and propagates an index failure.
     pub(crate) async fn readmit_brokered_subscription(
         &self,
         principal_reference: &PrincipalReference,
@@ -436,7 +437,7 @@ impl AiCapabilityDiscoveryBroker {
         capability_id: &AiToolId,
         capability_fingerprint: &str,
     ) -> Result<String, AiError> {
-        let principal = self.rehydrate(principal_reference).await?;
+        let principal = self.rehydrate_durable(principal_reference).await?;
         let indexes = self.current_index_set(run)?;
         let (index, entry) =
             current_subscription_entry(&indexes, capability_id, capability_fingerprint)?;

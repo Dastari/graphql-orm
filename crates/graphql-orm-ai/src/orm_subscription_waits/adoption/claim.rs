@@ -13,7 +13,31 @@ use crate::persistence::{
 };
 use crate::{AiError, AiRunLease};
 
+/// Whether the attempt that holds `lease` may take this outcome.
+///
+/// A queued outcome is free. One that an earlier attempt took and did not
+/// consume is free again: that attempt has lost its lease for good, and only
+/// the claiming attempt can consume. The same attempt takes it only once.
+pub(super) fn adoption_is_available(
+    adoption: &AiSubscriptionWaitAdoptionRecord,
+    lease: &AiRunLease,
+) -> bool {
+    adoption.consumed_at.is_none()
+        && match (
+            adoption.state.as_str(),
+            adoption.claimed_attempt_id,
+            adoption.claimed_lease_generation,
+        ) {
+            ("queued", None, None) => true,
+            ("claimed", Some(attempt_id), Some(generation)) => {
+                attempt_id != lease.attempt_id() && generation < lease.lease_generation()
+            }
+            _ => false,
+        }
+}
+
 impl OrmAiSubscriptionWaitService {
+    /// Takes an available outcome for the attempt that holds `lease`.
     pub(super) async fn claim_adoption(
         &self,
         lease: &AiRunLease,
@@ -24,6 +48,7 @@ impl OrmAiSubscriptionWaitService {
         let now = canonical_second(self.clock.now());
         retry_transaction(self.limits.maximum_transaction_retries, || {
             let lease = lease.clone();
+            let adoption = adoption.clone();
             self.custody_database()
                 .transaction(TransactionMode::StateMachine, move |tx| {
                     Box::pin(async move {
@@ -34,7 +59,7 @@ impl OrmAiSubscriptionWaitService {
                                 adoption.row_version,
                                 AiSubscriptionWaitAdoptionRecordWhereInput {
                                     state: Some(StringFilter {
-                                        eq: Some("queued".to_owned()),
+                                        eq: Some(adoption.state.clone()),
                                         ..Default::default()
                                     }),
                                     ..Default::default()

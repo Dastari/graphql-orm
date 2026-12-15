@@ -175,7 +175,7 @@ impl OrmAiCoordinatorCheckpointService {
                     || call.provider_call_id != expected.call_id()
                     || call.tool_id != expected.tool_id().as_str()
                     || call.tool_fingerprint != expected.tool_fingerprint()
-                    || call.risk != class.durable_risk()
+                    || !class.accepts_risk(&call.risk)
                     || call.approval_id.is_some()
                     || !matches!(call.state.as_str(), "completed" | "execution_failed")
                     || call.completed_at.is_none()

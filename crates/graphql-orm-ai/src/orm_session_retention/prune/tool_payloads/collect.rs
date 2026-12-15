@@ -10,6 +10,7 @@ use super::reconcile_leftovers::is_leftover_open_call;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_session_retention::support::{
     BoundedRetentionRows, ToolPayloadRetentionMode, bounded_retention_rows,
+    bounded_retention_rows_for_ids,
 };
 use crate::orm_session_retention::validation::{
     run_owner_matches_session, tool_call_state_is_terminal, validate_tool_call,
@@ -155,12 +156,13 @@ async fn collect_eligible_tool_calls(
     } else {
         let maximum_calls = usize::try_from(limits.tool_call_limit)
             .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-        bounded_retention_rows!(
+        bounded_retention_rows_for_ids!(
             tx,
             AiToolCallRecord,
-            AiToolCallRecordWhereInput {
+            &runs.run_ids,
+            |run_ids| AiToolCallRecordWhereInput {
                 run_id: Some(UuidFilter {
-                    in_list: Some(runs.run_ids.clone()),
+                    in_list: Some(run_ids),
                     ..Default::default()
                 }),
                 ..Default::default()

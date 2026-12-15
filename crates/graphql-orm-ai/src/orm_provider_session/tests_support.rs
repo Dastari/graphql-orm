@@ -581,6 +581,45 @@ pub(super) async fn persist_approval_wait_graph(
     tool_call_id
 }
 
+pub(super) fn park_run_service(fixture: &ParkFixture) -> crate::OrmAiRunService {
+    crate::OrmAiRunService::new(
+        fixture.database.clone(),
+        fixture.clock.clone(),
+        crate::AiRunServiceLimits::new(Duration::minutes(5), Duration::hours(1), 16, 2, 8)
+            .and_then(|limits| limits.with_lease_recovery_grace(Duration::ZERO))
+            .expect("test run limits should validate"),
+    )
+}
+
+pub(super) async fn approve_parked_wait(fixture: &ParkFixture) {
+    AiApprovalRecord::update_by_id(
+        &fixture.database,
+        &fixture.approval_id.0,
+        crate::persistence::UpdateAiApprovalRecordInput {
+            state: Some("approved".to_owned()),
+            approver_subject: Some(Some("parked-wait-owner".to_owned())),
+            decided_at: Some(Some(fixture.clock.now().unix_timestamp())),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("approval should persist");
+}
+
+/// Approves the wait, lets one worker claim it and lets that claim lapse.
+pub(super) async fn let_approval_claim_lapse(fixture: &ParkFixture) -> crate::AiRunRecoveryReport {
+    approve_parked_wait(fixture).await;
+    let runs = park_run_service(fixture);
+    runs.claim_next_approved("unlucky-worker")
+        .await
+        .expect("approval claim should succeed")
+        .expect("approved parked wait should be claimable");
+    fixture.clock.advance_seconds(5 * 60);
+    runs.recover_expired_leases()
+        .await
+        .expect("recovery should succeed")
+}
+
 pub(super) async fn consume_approval_and_reclaim_lease(
     fixture: &ParkFixture,
     tool_call_id: Uuid,
@@ -620,10 +659,7 @@ pub(super) async fn consume_approval_and_reclaim_lease(
         .expect("approved parked wait should be claimable");
     assert_eq!(approved.approval_id().0, fixture.approval_id.0);
     assert_eq!(approved.tool_call_id().0, tool_call_id);
-    assert_eq!(
-        approved.lease().lease_generation(),
-        fixture.lease.lease_generation() + 1
-    );
+    assert!(approved.lease().lease_generation() > fixture.lease.lease_generation());
     let approval = AiApprovalRecord::find_by_id(&fixture.database, &fixture.approval_id.0)
         .await
         .expect("claimed approval lookup should succeed")

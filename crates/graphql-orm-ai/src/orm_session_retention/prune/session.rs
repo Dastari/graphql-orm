@@ -37,7 +37,14 @@ impl OrmAiSessionRetentionService {
                         && collected.inbox_events.is_empty()
                         && collected.context_checkpoint_ids.is_empty()
                     {
-                        purge_session_proposals(tx, &target.session, &limits, now).await?
+                        purge_session_proposals(
+                            tx,
+                            &target.session,
+                            &limits,
+                            now,
+                            filtering_excluded,
+                        )
+                        .await?
                     } else {
                         ProposalPurgeOutcome::default()
                     };
@@ -69,9 +76,16 @@ impl OrmAiSessionRetentionService {
                         && !proposals.blocked
                         && tools.deleting_tool_payloads_purged == 0
                         && tools.deleting_approval_payloads_purged == 0
+                        && tools.candidate_payloads_purged == 0
                         && !tools.tool_payload_purge_blocked
                     {
-                        cleanup_session_attachments(tx, target.session.id, &limits).await?
+                        cleanup_session_attachments(
+                            tx,
+                            target.session.id,
+                            &limits,
+                            filtering_excluded,
+                        )
+                        .await?
                     } else {
                         AttachmentCleanupOutcome::default()
                     };
@@ -83,6 +97,7 @@ impl OrmAiSessionRetentionService {
                             || proposals.blocked
                             || tools.deleting_tool_payloads_purged > 0
                             || tools.deleting_approval_payloads_purged > 0
+                            || tools.candidate_payloads_purged > 0
                             || tools.tool_payload_purge_blocked)
                     {
                         None
@@ -114,6 +129,7 @@ impl OrmAiSessionRetentionService {
                         && !proposals.blocked
                         && tools.deleting_tool_payloads_purged == 0
                         && tools.deleting_approval_payloads_purged == 0
+                        && tools.candidate_payloads_purged == 0
                         && !tools.tool_payload_purge_blocked
                         && attachments.attachment_cleanups_requested == 0
                         && attachments.attachments_deleted == 0
@@ -141,6 +157,7 @@ impl OrmAiSessionRetentionService {
                         && tools.deleting_approval_payloads_purged == 0
                         && tools.expired_tool_payloads_purged == 0
                         && tools.expired_approval_payloads_purged == 0
+                        && tools.candidate_payloads_purged == 0
                         && attachments.attachment_cleanups_requested == 0
                         && attachments.attachments_deleted == 0
                         && attachments.attachment_artifact_cleanups_requested == 0

@@ -26,7 +26,7 @@ impl OrmAiCoordinatorCheckpointService {
             )
             .await?;
         let source: crate::tool_media::RetainedToolResultSource =
-            serde_json::from_value(opened).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(opened).map_err(|_| AiError::Conflict)?;
         if source.scope != *scope
             || source.execution.tool_call_id().0 != call.id
             || source.execution.run_id().0 != call.run_id

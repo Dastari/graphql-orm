@@ -10,6 +10,120 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.418.0
+
+No schema, GraphQL or breaking Rust API change. See the
+[migration guide](MIGRATION.md#04170-to-04180-automatic-changes-and-claimed-approvals-are-continued-1591-1592).
+
+- **Fixed (#1591): a run continues after an automatic mutation.** With the ORM
+  checkpoint service, the checkpoint that holds the result of the mutation was
+  refused when it was saved. The mutation ran, and the run closed as
+  `recovery_required` with `automatic_mutation_checkpoint_uncertain`. The
+  checkpoint is now saved, adopted and consumed, also for a mutation with the risk
+  `low_risk_write`. If the worker stops in between, another attempt continues from
+  the stored result, up to the run's retry limit. The mutation never runs again.
+  Session retention purges these checkpoints like the ones of approved mutations.
+- **Fixed (#1592): an approval survives a worker that claimed it and did not use
+  it.** When the lease of such a claim ran out, lease recovery closed the run as
+  `recovery_required`, although nothing had run, and the approval was lost. The
+  run now waits for a claim again, at most `maximum_run_retries` times. Then it
+  closes as `failed` with `approval_claim_retry_exhausted`. The approval is still
+  used at most once, each claim checks the principal and the policies again, and
+  the former worker cannot use it any more. New audit action:
+  `ai.run.approval_claim_released`.
+
+## Unreleased - 0.417.0
+
+No schema, GraphQL or breaking Rust API change. See the
+[migration guide](MIGRATION.md#04160-to-04170-temporary-failures-do-not-close-waiting-work-1527).
+
+- **Fixed (#1527): an attempt that cannot adopt its checkpoint now leaves the run
+  to the next one.** Both coordinators closed a run as `recovery_required` when a
+  step before the provider call failed, also when only the database or the
+  identity service could not answer, or when a linked row could not be read. The
+  attempt now stops without reaching the provider or a tool, and expired-lease
+  recovery queues the run again, at most `maximum_run_retries` times. Then it
+  closes as `checkpoint_adoption_retry_exhausted`. A refusal (a policy, a revoked
+  principal, a mismatch) closes the run at once, with the same codes as before.
+  Damaged stored content and a protection policy for another scope are refusals
+  too; a key that is not available is not.
+  The result of an automatic mutation batch is never taken over by another
+  attempt: such a run still ends as `recovery_required`.
+- **Fixed (#1527): a run whose linked rows stay hidden ends.** Lease recovery
+  skipped such a run in every pass, forever. It now counts a pass as a retry, at
+  most once in 15 minutes, and closes the run as
+  `checkpoint_adoption_retry_exhausted` after the last one. Such a run cannot be
+  retried by its owner. On SQL Server this includes a row that is really gone. A
+  run whose session is the hidden row still cannot close; each counted pass logs
+  a warning.
+- **Fixed (#1527): an identity outage no longer closes a subscription wait as
+  `subscription_authority_revoked`.** The principal resolver already reports an
+  outage with its own `agql_auth::AuthError` values. With those, and with an
+  unavailable event source, database or row, the claim lapses and the wait stays
+  open. Every other resolver error still closes the wait at once. An event that
+  arrived during the outage is replayed by the next claim.
+- **Fixed (#1527): a subscription wait that cannot reach its own timeout ends.**
+  A wait that still fails one hour after its timeout closes with its run, call
+  and step as `recovery_required`. The code is `subscription_wait_overdue` and
+  the audit action `ai.subscription_wait.overdue_closed`; neither says what
+  failed. Before, a permanently hidden row kept such a wait open forever. A wait
+  whose run or session is the hidden row still cannot close.
+- **Fixed (#1527): the outcome of a subscription wait survives a lost attempt.**
+  When the attempt that resumed a run stopped before it used the outcome, lease
+  recovery closed the run as `lease_recovery_state_invalid`. The run is now
+  queued again, and the next attempt takes the outcome over. It is still used
+  only once.
+
+## Unreleased - 0.416.0
+
+**Action needed if** the retention worker's database handle has an ORM row
+policy, or its PostgreSQL role is subject to row-level security on an AI table.
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"` with no schema, GraphQL, or Rust
+API change (requires `graphql-orm` `0.333.6`). See the
+[migration guide](MIGRATION.md#04150-to-04160-session-retention-under-row-filtering-and-constant-size-paging-1568-1577).
+
+- **Fixed (#1568): session retention never deletes, marks purged, or finalizes
+  while row filtering cannot be excluded.** When `OrmAiSessionRetentionService`
+  runs on a database handle with an ORM row policy or a PostgreSQL role subject
+  to active row-level security on any AI table (`recovery_filtering_excluded`
+  is false)—even when the policy hides nothing—deleting sessions skip proposal
+  payload purges (`proposal_payload_purges_blocked`), attachment and artifact
+  cleanup (`attachment_cleanups_blocked`), terminal subscription waiter
+  deletion (`tool_payload_purges_blocked`), checkpoint-pointer clearing,
+  append-only checkpoint deletion (`run_checkpoint_purges_blocked`), and
+  finalization to `deleted`. Active sessions skip expired run-checkpoint purges
+  and increment `raw_checkpoint_purges_blocked` only when candidates actually
+  exist to purge. Every pass where filtering cannot be excluded emits one
+  pass-level `WARN` naming `orm_row_policy` or `database_row_security`
+  (including when hidden rows fail a session, report `sessions_not_ready`, or
+  fail the pass with `Forbidden`).
+- **Fixed (#1568): unfiltered passes repair damaged proposals and orphaned
+  subscription wait adoptions for sessions still in `deleting`.** On a dedicated
+  unfiltered handle, retention automatically scrubs unpurged
+  `AiProposalItemRecord` rows left on a proposal already marked
+  `payload_purged_at`, and settles and removes orphaned
+  `AiSubscriptionWaitAdoptionRecord` rows whose parent waiter was already
+  deleted by an earlier pass, only for sessions still in `deleting`.
+  `docs/session-retention.md` documents 18 read-only SQL audit queries and
+  follow-up guidance for leftovers on already-`deleted` sessions and any
+  orphaned `graphql_orm_ai_attachment_artifacts` rows left by earlier versions.
+- **Fixed (#1568): active-session and tool-graph row-filtering refinements.**
+  In active sessions under row filtering, a `native_approval_candidate_missing`
+  or `native_approval_abandoned` call with an unreadable candidate is skipped
+  individually (still reporting `raw_payload_purges_blocked`) so unrelated
+  expired tool payloads in the same session still purge; prepared native
+  approval candidates are never marked `abandoned` while any linked step or
+  approval of an eligible call is hidden; and leftover reconciliation never
+  expires an unconsumed approval beside an inconsistent `completed`, `failed`,
+  or `approval_denied` call or beside a `cancelled`/`recovery_required` call
+  that does not name that approval.
+- **Fixed (#1577): constant-size primary-key paging for bounded retention
+  scans.** Bounded whole-session retention loops now page by primary key via
+  `MutationQuery::after_primary_key` inside the transaction and chunk parent-ID
+  lookups into fixed batches of 200 instead of growing `not_in` lists, so every
+  configured limit up to its documented maximum loads or blocks cleanly on
+  SQLite and PostgreSQL without hitting SQLite's parameter limit.
+
 ## Unreleased - 0.415.0
 
 **Action needed:** apply AI schema module `0.94.0`, one nullable column. There is

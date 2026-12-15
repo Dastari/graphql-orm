@@ -275,6 +275,74 @@ pub fn render_upsert_sql_with_clock(
     updated_at_expr: Option<&str>,
     managed_version: Option<&str>,
 ) -> String {
+    render_upsert_sql_with_bound_keys(
+        dialect,
+        table,
+        insert_columns,
+        insert_values,
+        conflict_columns,
+        &[],
+        update_columns,
+        updated_at_expr,
+        managed_version,
+    )
+}
+
+/// The complete generated upsert statement with its placeholders numbered from
+/// 1. It must not be normalized again: see `bound_columns` below.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_numbered_upsert_sql(
+    dialect: DatabaseBackend,
+    table: &str,
+    insert_columns: &[&str],
+    insert_values: &[&str],
+    conflict_columns: &[&str],
+    bound_columns: &[&str],
+    update_columns: &[&str],
+    updated_at_expr: Option<&str>,
+    managed_version: Option<&str>,
+) -> String {
+    let mut next = 1usize;
+    let numbered = insert_values
+        .iter()
+        .map(|value| {
+            let sql = dialect.normalize_sql(value, next);
+            next += super::super::dialect::placeholder_spans(dialect, value).len();
+            sql
+        })
+        .collect::<Vec<_>>();
+    render_upsert_sql_with_bound_keys(
+        dialect,
+        table,
+        insert_columns,
+        &numbered.iter().map(String::as_str).collect::<Vec<_>>(),
+        conflict_columns,
+        bound_columns,
+        update_columns,
+        updated_at_expr,
+        managed_version,
+    )
+}
+
+/// [`render_upsert_sql_with_clock`] where the SQL Server batch compares the
+/// stored `bound_columns` of the conflict key with their insert values instead
+/// of the copied source row. The copy has the database's default collation, and
+/// SQL Server refuses to compare two columns of different collations; a bind
+/// takes the collation of the stored column. The bind then occurs twice, so the
+/// values of `bound_columns` need numbered placeholders.
+#[allow(clippy::too_many_arguments)]
+fn render_upsert_sql_with_bound_keys(
+    dialect: DatabaseBackend,
+    table: &str,
+    insert_columns: &[&str],
+    insert_values: &[&str],
+    conflict_columns: &[&str],
+    bound_columns: &[&str],
+    update_columns: &[&str],
+    updated_at_expr: Option<&str>,
+    managed_version: Option<&str>,
+) -> String {
     let quoted_table = dialect.render_table_identifier_path(table);
     let quoted_insert_columns = insert_columns
         .iter()
@@ -303,7 +371,18 @@ pub fn render_upsert_sql_with_clock(
             .iter()
             .map(|column| {
                 let quoted = dialect.quote_identifier_path(column);
-                format!("target.{quoted} = source.{quoted}",)
+                let bound = bound_columns
+                    .contains(column)
+                    .then(|| {
+                        quoted_insert_columns
+                            .iter()
+                            .position(|name| *name == quoted)
+                    })
+                    .flatten();
+                match bound {
+                    Some(index) => format!("target.{quoted} = {}", insert_values[index]),
+                    None => format!("target.{quoted} = source.{quoted}"),
+                }
             })
             .collect::<Vec<_>>();
         if let Some(column) = managed_version {
