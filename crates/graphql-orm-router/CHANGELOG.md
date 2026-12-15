@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.37.8
+
+- **No action** for default deployments. Check your largest operations if your
+  graph has interfaces or unions with many object types, or if you raise
+  `requestLimits.maxFields` above 1,500. No API, configuration, dependency or
+  message-format change.
+  - The router now counts the cost of fragments on interfaces and unions before
+    planning: the copies that are made for each object type while fragments are
+    expanded, including those that are dropped again, and the fields that the
+    response is planned with. It also estimates the memory that both take. An
+    operation beyond the limit receives the same 400 `OPERATION_LIMIT_EXCEEDED`
+    response, or `error` message over the WebSocket gateway, as one that expands
+    too far.
+  - The limit on steps grows with a `maxFields` above 500. The limit on memory is
+    fixed.
+  [Migration](MIGRATION.md#0377-to-0378-count-fragments-on-interfaces-and-unions-before-planning)
+
 ## Unreleased - 0.37.7
 
 - **No action (#1578).** Builds `hive-router` with its `graphiql` feature so

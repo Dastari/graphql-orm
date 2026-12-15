@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.37.8 counts the cost of fragments on interfaces and unions before
+planning, and refuses an operation beyond the limit like one that expands too
+far. It needs no configuration (**No action** with the default `requestLimits`).
+See [MIGRATION.md](MIGRATION.md#0377-to-0378-count-fragments-on-interfaces-and-unions-before-planning).
+
 Version 0.37.7 enables `hive-router`'s `graphiql` feature so building the
 router from source no longer runs `npm`, no longer requires Node.js or npm, and
 leaves Hive's unused Laboratory page and bundled Monaco assets out of the

@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -530,7 +530,7 @@ parameters, also has a fixed nesting limit. It is refused with 400 `BAD_REQUEST`
 when arrays and objects nest more than 200 levels deep.
 
 The router checks every GraphQL document before validation, over HTTP and the
-WebSocket gateway. These limits need no configuration. Two grow with
+WebSocket gateway. These limits need no configuration. Three grow with
 `maxFields` and one with `maxDepth`, from the default upward, and each stops at
 a maximum:
 
@@ -539,21 +539,31 @@ a maximum:
 | Selection sets around a selection once fragments are expanded | 256 | Follows a `maxDepth` above 256, up to 512 | Every operation and fragment |
 | Growth once fragments and object types are expanded: selections, directives and argument values, with long names and strings counted by length | 80,000 above the size written | 160 for each field of a `maxFields` above 500, up to 200,000 | The selected operation, and all fragments together without object types |
 | Comparisons between overlapping selections | 250,000 above the size written | 500 for each field of a `maxFields` above 500, up to 500,000 | Every operation and fragment |
+| Steps to copy fragments on interfaces and unions for their object types and to plan the response | 50,000,000 | 100,000 for each field of a `maxFields` above 500, up to 150,000,000 | The selected operation |
+| Estimated memory to copy fragments on interfaces and unions, and estimated memory to plan the response | 250 MB for each of the two | Fixed | The selected operation |
 | Text needed to report conflicting selections | 1 MiB | Fixed | Every operation and fragment |
 | Text needed to check variable uses in shared fragments | 8 MiB | Fixed | Every operation |
 | Bytes in one name | 1,024 | Fixed | Every operation and fragment |
 | Introspection lists (`fields`, `interfaces`, `possibleTypes`, `inputFields`) inside each other | 2 | Fixed | The selected operation |
 
 Lowering `maxFields` or `maxDepth` does not lower these limits, and neither does
-raising `maxFields` to 500 or `maxDepth` to 256 raise them. The limits on growth
-and comparisons estimate the work an operation takes; they do not measure it
-exactly.
+raising `maxFields` to 500 or `maxDepth` to 256 raise them. The limits on growth,
+copies and comparisons estimate the work or memory an operation takes; they do
+not measure it exactly.
 
 - **Growth.** A document is never refused for the size it was written with. A
   fragment or field on an interface or union counts once for each object type
   the router expands it to, and repeating one very many times counts for merging
   the copies as well. A selection that a constant `@skip(if: true)` or
   `@include(if: false)` drops does not count.
+- **Copies.** A fragment on an interface or union is copied for each object type,
+  with what is in it. Copies that are dropped again, because they contain a
+  fragment for another object type, count as well. So do the object types of an
+  interface, for each selection on it. Conditional fragments inside each other
+  are copied once more for each level. A field that is selected for every object
+  type and again for one of them is planned for each object type, with everything
+  below it. Steps and memory have separate limits. The refusal is the same as for
+  growth.
 - **Comparisons.** Validation compares selections that give the same response
   name in one place, and remembers which fragments it has compared. The limit
   does so as well, so spreading one fragment many times costs little. A
