@@ -3,7 +3,7 @@ title: "Bounded Session Retention"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -71,6 +71,12 @@ filtering cannot be excluded—even if the active policy hides nothing—retenti
   waiter deletion (`tool_payload_purges_blocked`), checkpoint-pointer clearing,
   append-only checkpoint deletion (`run_checkpoint_purges_blocked`), and
   deleted-session finalization for deleting sessions past the cutoff;
+- blocks age-based message purging on active, archived, and pre-cutoff deleting
+  sessions when `message_retention_seconds` is enabled, leaving every message,
+  message block, covering context checkpoint, and provider-session binding
+  untouched, and increments `messages_blocked` only for eligible expired or
+  unfinalized messages (not for sessions with no messages or only fresh
+  messages);
 - blocks expired run-checkpoint purges on active or archived sessions only when
   the session actually has expired checkpoint candidates, a parked approval
   wait, a hidden current checkpoint, or a scan overflow
@@ -108,23 +114,39 @@ The deleting path executes in the following order:
 
 ### Repairing sessions damaged by earlier filtered passes
 
-**Automatic repair covers only sessions that are still in `deleting`.** The
+**Automatic repair covers sessions still in `deleting` and leftover context
+checkpoints on active, archived, or pre-cutoff deleting sessions.** The
 retention candidate scan visits only `active`, `archived`, and `deleting`
 sessions; once a session was finalized to `deleted` by an earlier version on a
 filtered handle, subsequent unfiltered retention passes will not visit or repair
 it.
 
-When retention moves to a dedicated unfiltered handle, sessions still in
-`deleting` are repaired automatically for two damaged states:
+When retention moves to a dedicated unfiltered handle:
 
-- **Proposals marked purged with unpurged items:** the unfiltered pass detects
-  `AiProposalItemRecord` rows that still hold `protected_suggested_value`,
-  `protected_rationale`, `source_references`, or `protected_review_value` on an
-  already-purged terminal proposal, scrubs those items via CAS, and lets the
-  deleting session finish.
-- **Orphaned subscription wait adoptions (waiter already deleted):** the
-  unfiltered pass scans `AiSubscriptionWaitAdoptionRecord` by the deleting
-  session's closed `run_id`s, settles any open orphaned adoption to
+- **Context checkpoints covering already-purged messages (active, archived, or
+  pre-cutoff deleting sessions):** an earlier filtered pass could purge a
+  message while a covering `AiContextCheckpointRecord` was hidden. On an
+  unfiltered handle, retention finds the earliest already-purged message in the
+  session (`content_purged_at IS NOT NULL`) and deletes every context checkpoint
+  with `through_sequence >= earliest_purged.sequence` (using constant-size
+  primary-key paging under `maximum_context_checkpoints_per_session`), reporting
+  the removed rows in `context_checkpoints_invalidated` (or blocking cleanly in
+  `messages_blocked` without partial deletion if the checkpoint set exceeds the
+  limit). Checkpoints strictly before the earliest purged message remain intact.
+  This repair runs even if `message_retention_seconds` was later disabled.
+  Provider-session bindings left `active` by an earlier filtered pass are not
+  retired retrospectively because a binding created or rebound after an earlier
+  message was purged also carries `through_message_sequence` past that message;
+  historical bindings expire under their ordinary `idle_expires_at` /
+  `absolute_expires_at` bounds (and deleting the session retires them directly).
+- **Proposals marked purged with unpurged items (`deleting` sessions):** the
+  unfiltered pass detects `AiProposalItemRecord` rows that still hold
+  `protected_suggested_value`, `protected_rationale`, `source_references`, or
+  `protected_review_value` on an already-purged terminal proposal, scrubs those
+  items via CAS, and lets the deleting session finish.
+- **Orphaned subscription wait adoptions (`deleting` sessions, waiter already
+  deleted):** the unfiltered pass scans `AiSubscriptionWaitAdoptionRecord` by
+  the deleting session's closed `run_id`s, settles any open orphaned adoption to
   `recovery_required`, deletes orphaned adoptions once their run is closed and
   tool call is purged, and lets the deleting session finalize.
 
@@ -573,10 +595,12 @@ unconsumed approvals whose call is proven absent), recording each closure as
 `ai.session_retention.leftover_row_closed`. While row filtering cannot be
 excluded, deleting sessions skip proposal purges, attachment/artifact cleanup,
 terminal waiter deletion, checkpoint-pointer clearing, append-only checkpoint
-deletion, and finalization to `deleted`, active sessions skip expired
-run-checkpoint purges (counting `raw_checkpoint_purges_blocked` only when
-candidates exist), and every pass emits a pass-level `WARN` naming
-`orm_row_policy` or `database_row_security` (hidden rows in other tables such
+deletion, and finalization to `deleted`, active, archived, and pre-cutoff
+deleting sessions skip age-based message purges (counting `messages_blocked`
+only for expired or unfinalized messages) and expired run-checkpoint purges
+(counting `raw_checkpoint_purges_blocked` only when candidates exist), and every
+pass emits a pass-level `WARN` naming `orm_row_policy` or
+`database_row_security` (hidden rows in other tables on deleting sessions such
 as `AiMessageBlockRecord` or `AiRunRecord` can still count in `sessions_failed`,
 and a hidden `AiSessionRecord` under an ORM row policy fails the pass with
 `Forbidden`). Provider adapters
@@ -813,21 +837,31 @@ Message content is scrubbed only when all of these are true:
 
 - either `message_retention_seconds` is configured and the finalized timestamp
   has expired, or the deleting-session cutoff has been reached;
+- for active, archived, and pre-cutoff deleting sessions, row filtering is
+  excluded (`recovery_filtering_excluded` is true) so covering context
+  checkpoints, provider-session bindings, and linked attachments cannot be
+  hidden;
 - the message is complete and still has a protected preview plus an exact,
   bounded set of ordered blocks;
 - the linked run belongs to the same session and is terminal;
-- no attachment row references the message; and
+- no attachment row references the message;
 - every context checkpoint whose exact prefix could cover the message fits the
   independent checkpoint lookahead bound; and
 - the message CAS version still matches.
 
 Before touching the message, ordinary retention physically deletes every
-checkpoint with `through_sequence >= message.sequence`. The query includes a
-one-row lookahead; an over-bound set blocks the message and deletes no
-checkpoint. The same transaction then clears the protected preview, deletes
-exact block rows, writes `content_purged_at`, sets `block_count` to zero, and
-appends a redacted audit fact. Any failure rolls back the whole session change.
-`context_checkpoints_invalidated` reports the exact covering rows removed.
+checkpoint with `through_sequence >= message.sequence`. The query uses
+constant-size primary-key paging with a one-row lookahead; an over-bound set
+blocks the message and deletes no checkpoint. The same transaction then clears
+the protected preview, deletes exact block rows, writes `content_purged_at`,
+sets `block_count` to zero, retires an idle `active` provider-session binding
+whose watermark covers the message (or blocks the message if the binding is
+`claimed` or `parked_wait`), and appends a redacted audit fact. On an unfiltered
+handle, ordinary retention also checks for any context checkpoint left over an
+already-purged message (`through_sequence >= earliest_purged.sequence`) and
+deletes it in the same transaction. Any failure rolls back the whole session
+change. `context_checkpoints_invalidated` reports the exact covering rows
+removed.
 
 Run-checkpoint purge starts only in a later pass that proves no protected
 session event, context checkpoint, proposal/item payload, tool/approval

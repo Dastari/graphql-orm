@@ -17,7 +17,7 @@ use crate::orm_read_bounds::InternalReadBound as _;
 use crate::persistence::{
     AiAttachmentRecord, AiAttachmentRecordWhereInput, AiContextCheckpointRecord,
     AiContextCheckpointRecordWhereInput, AiMessageBlockRecord, AiMessageBlockRecordWhereInput,
-    AiMessageRecord, AiMessageRecordWhereInput, UpdateAiMessageRecordInput,
+    AiMessageRecord, AiMessageRecordWhereInput, AiSessionRecord, UpdateAiMessageRecordInput,
 };
 use crate::{AiOrmBackend, AiRunState};
 
@@ -35,6 +35,7 @@ pub(super) async fn purge_session_messages(
     limits: &PruneLimits,
     now: i64,
     message_cutoff: i64,
+    filtering_excluded: bool,
 ) -> Result<MessagePurgeOutcome, OrmPublicError> {
     let mut outcome = MessagePurgeOutcome::default();
     let session = &target.session;
@@ -58,6 +59,25 @@ pub(super) async fn purge_session_messages(
         .fetch_all()
         .await
         .map_err(OrmPublicError::from)?;
+    // Never purge messages on an active, archived, or pre-cutoff deleting
+    // session while row filtering cannot be excluded: a hidden context
+    // checkpoint, provider-session binding, or linked attachment could stay
+    // behind after the message is tombstoned (#1593).
+    if !deletion_cutoff_reached && !filtering_excluded {
+        let mut previous_message_sequence = None;
+        for message in messages {
+            validate_message(&message, session, previous_message_sequence)?;
+            previous_message_sequence = Some(message.sequence);
+            let Some(finalized_at) = message.finalized_at else {
+                outcome.messages_blocked += 1;
+                continue;
+            };
+            if finalized_at <= message_cutoff {
+                outcome.messages_blocked += 1;
+            }
+        }
+        return Ok(outcome);
+    }
     // A retained provider-side thread holds every message at or below its
     // watermark. Purging such a message must also retire that thread, or the
     // provider keeps the purged content in context until the binding expires.
@@ -176,27 +196,7 @@ pub(super) async fn purge_session_messages(
             }
         }
         if cached_context_checkpoints.is_none() {
-            let checkpoints = bounded_retention_rows!(
-                tx,
-                AiContextCheckpointRecord,
-                AiContextCheckpointRecordWhereInput {
-                    session_id: Some(UuidFilter {
-                        eq: Some(session.id),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                limits.maximum_context_checkpoints,
-                limits.retention_query_page_size
-            );
-            cached_context_checkpoints = if checkpoints.overflowed {
-                Some(Err(()))
-            } else {
-                for checkpoint in &checkpoints.rows {
-                    validate_context_checkpoint_row(checkpoint, session)?;
-                }
-                Some(Ok(checkpoints.rows))
-            };
+            cached_context_checkpoints = Some(load_context_checkpoints(tx, session, limits).await?);
         }
         match cached_context_checkpoints.as_mut() {
             Some(Err(())) => {
@@ -250,10 +250,134 @@ pub(super) async fn purge_session_messages(
         }
         outcome.messages_purged += 1;
     }
+    if !deletion_cutoff_reached && filtering_excluded {
+        collect_leftover_context_checkpoints_for_purged_messages(
+            tx,
+            session,
+            limits,
+            &mut cached_context_checkpoints,
+            &mut invalidated_checkpoint_ids,
+            &mut outcome,
+        )
+        .await?;
+    }
     delete_ids_exact::<AiContextCheckpointRecord>(tx, &invalidated_checkpoint_ids).await?;
     delete_ids_exact::<AiMessageBlockRecord>(tx, &block_ids_to_delete).await?;
     if retained_content_purged && let Some(binding) = retained_binding.as_ref() {
         retire_purged_provider_session(tx, binding, now).await?;
     }
     Ok(outcome)
+}
+
+/// Repairs active, archived, or pre-cutoff deleting sessions on an unfiltered
+/// handle when an earlier filtered pass purged a message while a covering
+/// context-checkpoint summary stayed behind (#1593).
+pub(super) async fn reconcile_purged_message_context_checkpoints(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    session: &AiSessionRecord,
+    limits: &PruneLimits,
+) -> Result<MessagePurgeOutcome, OrmPublicError> {
+    let mut outcome = MessagePurgeOutcome::default();
+    let mut cached_context_checkpoints = None;
+    let mut invalidated_checkpoint_ids = Vec::new();
+    collect_leftover_context_checkpoints_for_purged_messages(
+        tx,
+        session,
+        limits,
+        &mut cached_context_checkpoints,
+        &mut invalidated_checkpoint_ids,
+        &mut outcome,
+    )
+    .await?;
+    delete_ids_exact::<AiContextCheckpointRecord>(tx, &invalidated_checkpoint_ids).await?;
+    Ok(outcome)
+}
+
+async fn load_context_checkpoints(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    session: &AiSessionRecord,
+    limits: &PruneLimits,
+) -> Result<Result<Vec<AiContextCheckpointRecord>, ()>, OrmPublicError> {
+    let checkpoints = bounded_retention_rows!(
+        tx,
+        AiContextCheckpointRecord,
+        AiContextCheckpointRecordWhereInput {
+            session_id: Some(UuidFilter {
+                eq: Some(session.id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        limits.maximum_context_checkpoints,
+        limits.retention_query_page_size
+    );
+    if checkpoints.overflowed {
+        Ok(Err(()))
+    } else {
+        for checkpoint in &checkpoints.rows {
+            validate_context_checkpoint_row(checkpoint, session)?;
+        }
+        Ok(Ok(checkpoints.rows))
+    }
+}
+
+async fn collect_leftover_context_checkpoints_for_purged_messages(
+    tx: &mut MutationContext<'_, AiOrmBackend>,
+    session: &AiSessionRecord,
+    limits: &PruneLimits,
+    cached_context_checkpoints: &mut Option<Result<Vec<AiContextCheckpointRecord>, ()>>,
+    invalidated_checkpoint_ids: &mut Vec<uuid::Uuid>,
+    outcome: &mut MessagePurgeOutcome,
+) -> Result<(), OrmPublicError> {
+    let Some(earliest_purged) = tx
+        .query::<AiMessageRecord>()
+        .filter(AiMessageRecordWhereInput {
+            session_id: Some(UuidFilter {
+                eq: Some(session.id),
+                ..Default::default()
+            }),
+            content_purged_at: Some(IntFilter {
+                is_null: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .default_order()
+        .internal_limit(1)
+        .fetch_one()
+        .await
+        .map_err(OrmPublicError::from)?
+    else {
+        return Ok(());
+    };
+    if earliest_purged.session_id != session.id
+        || earliest_purged.sequence <= 0
+        || earliest_purged.sequence > session.message_head
+    {
+        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+    }
+    if cached_context_checkpoints.is_none() {
+        *cached_context_checkpoints = Some(load_context_checkpoints(tx, session, limits).await?);
+    }
+    match cached_context_checkpoints.as_mut() {
+        Some(Err(())) => {
+            if outcome.messages_blocked == 0 {
+                outcome.messages_blocked += 1;
+            }
+        }
+        Some(Ok(remaining_checkpoints)) => {
+            let mut kept = Vec::with_capacity(remaining_checkpoints.len());
+            for checkpoint in remaining_checkpoints.drain(..) {
+                if checkpoint.through_sequence >= earliest_purged.sequence {
+                    invalidated_checkpoint_ids.push(checkpoint.id);
+                    outcome.context_checkpoints_invalidated += 1;
+                } else {
+                    kept.push(checkpoint);
+                }
+            }
+            *remaining_checkpoints = kept;
+        }
+        None => unreachable!(),
+    }
+    Ok(())
 }

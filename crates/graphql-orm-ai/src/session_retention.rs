@@ -34,7 +34,8 @@ pub struct AiSessionRetentionReport {
     /// Protected context-summary checkpoints deleted before message scrubbing.
     pub deleting_session_context_checkpoints_deleted: u32,
     /// Context-summary checkpoints invalidated by physical deletion before an
-    /// ordinarily expired covered message is scrubbed.
+    /// ordinarily expired covered message is scrubbed, or when an unfiltered
+    /// pass repairs a summary left behind over an already-purged message.
     pub context_checkpoints_invalidated: u32,
     /// Terminal proposal payloads scrubbed after their context dependencies.
     pub deleting_session_proposal_payloads_purged: u32,
@@ -88,8 +89,10 @@ pub struct AiSessionRetentionReport {
     pub sessions_not_ready: u32,
     /// Sessions whose bounded transaction lost a CAS race.
     pub sessions_conflicted: u32,
-    /// Eligible messages retained because their run was nonterminal or a
-    /// linked attachment still owned external/protected content.
+    /// Eligible messages retained because their run was nonterminal, a linked
+    /// attachment or active/parked provider thread still owned the content,
+    /// context-checkpoint invalidation exceeded its bound, or active-session
+    /// message retention waited while row filtering could not be excluded.
     pub messages_blocked: u32,
     /// Deleting sessions still waiting for bounded attachment/artifact proof,
     /// exact external absence, or a configured provider-file cleanup boundary.

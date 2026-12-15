@@ -3,12 +3,24 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.419.0 (**Action needed if** the retention worker's database handle has an
+ORM row policy or active PostgreSQL row-level security and
+`message_retention_seconds` is enabled; `AI_SCHEMA_MODULE_VERSION` remains
+`"0.94.0"`) makes age-based message retention on active, archived, and
+pre-cutoff deleting sessions wait (`messages_blocked`, pass-level `WARN` naming
+`orm_row_policy` or `database_row_security`) while row filtering cannot be
+excluded so covering context-checkpoint summaries and provider-session bindings
+are never left behind, and automatically invalidates leftover context
+checkpoints covering already-purged messages on a later unfiltered pass (#1593).
+See the
+[migration guide](MIGRATION.md#04180-to-04190-active-session-message-retention-under-row-filtering-1593).
 
 AI 0.418.0 (**Action needed** if you match on closing codes, implement a
 checkpoint control yourself, or run workers of several versions;
