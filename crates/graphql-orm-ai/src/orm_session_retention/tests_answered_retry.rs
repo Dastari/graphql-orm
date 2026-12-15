@@ -212,7 +212,10 @@ async fn database_parity_a_run_that_stored_its_answer_is_not_cancelled() {
                 },
             )
             .await;
-        assert!(cancelled.is_err(), "{reader}: {cancelled:?}");
+        assert!(
+            matches!(cancelled, Err(AiError::Conflict)),
+            "{reader}: {cancelled:?}"
+        );
         let run = fixture.run_record(lease.run_id()).await;
         assert_eq!(run.state, "running", "{reader}");
         assert_eq!(run.cancellation_request_id, None, "{reader}");

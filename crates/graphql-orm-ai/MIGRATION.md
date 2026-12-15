@@ -51,8 +51,10 @@ PostgreSQL row-level security) admitted the retry, and the new run asked the
 provider again and stored a second answer. With the column set:
 
 - `retryAiRun` refuses such a run as already answered
-  (`retryRefusal: "already_answered"`) through every handle, and the `run_failed`
-  or `run_cancelled` event says `"admission": "refused_already_answered"`.
+  (`retryRefusal: "already_answered"`) through every handle. The terminal event
+  says `"admission": "refused_already_answered"`: `run_failed` or
+  `run_cancelled`, and also `run_recovery_required` when expired-lease recovery
+  or the closure after a restore closes an answered run that way.
 - Owner cancellation of such a run is refused with `Conflict`, through every
   handle, as it already was when the answer could be read. The run completes.
 

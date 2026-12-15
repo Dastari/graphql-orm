@@ -23,7 +23,8 @@ column to `graphql_orm_ai_runs`. No GraphQL or Rust API change. See the
   the new run asked the provider again and stored a second answer. The
   transaction that stores the answer now records it on the run row
   (`assistant_output_generation`), and the retry decision, the `admission` of
-  terminal events, and owner cancellation read it there: such a run is refused
+  terminal events (`run_failed`, `run_cancelled` and `run_recovery_required`),
+  and owner cancellation read it there: such a run is refused
   as already answered, and cannot be cancelled, through every handle. Runs
   without the record (answered before the upgrade) keep the earlier rule.
 
