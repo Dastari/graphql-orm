@@ -17,11 +17,14 @@ No API, configuration, or dependency change.
 
 - Queued subscription `error` and `complete` frames now charge the
   per-connection WebSocket result budget using the JSON-escaped client-visible
-  operation ID length (matching their release length) instead of the internal
-  operation ID length, and their final pre-send budget check now includes held
-  one-shot `complete` reserves so interleaved queued terminal frames cannot
-  consume a one-shot's reserve and close a reading client with Close `1008`
-  (#1603).
+  operation ID length (including any `outcome: "refused"` markers when
+  `refusalOutcome` is enabled, matching their release length) instead of the
+  internal operation ID length.
+- Their final pre-send budget check and the continuity watch's
+  `SUBSCRIPTION_CONTINUITY_LOST` sends now both enforce the per-connection
+  result budget and include held one-shot `complete` reserves so neither can be
+  written into a held one-shot `complete` reserve or push buffered bytes past
+  the per-connection budget (#1603).
 - Ordinary small `next` events now skip JSON parsing in the WebSocket
   document-refusal restore path via a cheap byte pre-filter.
 

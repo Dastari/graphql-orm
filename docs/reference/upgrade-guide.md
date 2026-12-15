@@ -74,11 +74,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
 
 - **No action** (router 0.38.2, #1603). Queued subscription `error` and
   `complete` frames now charge the per-connection WebSocket result budget with
-  the JSON-escaped client-visible operation ID length and include held one-shot
-  `complete` reserves in their final pre-send budget check so interleaved
-  queued terminal frames cannot close a reading client with Close `1008`;
-  ordinary small `next` events also skip JSON parsing in the document-refusal
-  restore path.
+  the JSON-escaped client-visible operation ID length (including any
+  `refusalOutcome` markers), and both their final pre-send check and the
+  continuity watch's `SUBSCRIPTION_CONTINUITY_LOST` sends now enforce the
+  per-connection budget and held one-shot `complete` reserves so neither can be
+  written into a held reserve or exceed the per-connection budget; ordinary
+  small `next` events also skip JSON parsing in the document-refusal restore
+  path.
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0381-to-0382-account-for-public-ids-and-held-reserves-on-queued-subscription-terminal-frames-1603)
 - **No action** — router 0.38.1 (#1598). The limit on planning cost counts the
   object types below a field once for the field as selected, as Hive does, not
