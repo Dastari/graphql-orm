@@ -10,6 +10,15 @@ use quote::quote;
 use std::collections::HashMap;
 use syn::Field;
 
+/// The keyset value of an `enum_text` field bound as `value`: its stored text.
+pub(super) fn enum_text_keyset_value() -> proc_macro2::TokenStream {
+    quote! {
+        ::graphql_orm::graphql::pagination::KeysetValue::String(::std::borrow::ToOwned::to_owned(
+            ::graphql_orm::graphql::orm::__enum_text_name(*value),
+        ))
+    }
+}
+
 pub(crate) fn runtime_keyset_value(
     ty: &syn::Type,
     meta: &FieldMetadata,
@@ -33,6 +42,8 @@ pub(crate) fn runtime_keyset_value(
                 )
             )
         }
+    } else if meta.enum_text {
+        enum_text_keyset_value()
     } else if is_string_type(inner) {
         quote! { ::graphql_orm::graphql::pagination::KeysetValue::String(value.clone()) }
     } else if is_byte_vec_type(inner) {

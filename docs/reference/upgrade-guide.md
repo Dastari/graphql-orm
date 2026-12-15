@@ -92,6 +92,14 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   `AuthServiceUnavailable`, `Store`, `AuthThrottled` or `AuthLocked`; a resolver
   that does not keeps the behavior it had. No schema or breaking API change.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04150-to-04170-temporary-failures-do-not-close-waiting-work-1527)
+- **No action** (ORM/macros 0.333.5, #1588): New option
+  `#[graphql_orm(enum_text)]` stores an async-graphql enum as its GraphQL value
+  names in a text column, with the enum type in generated inputs, outputs and a
+  new `EnumFilter`. Existing schemas do not change. Moving a field from `json`
+  needs a rewrite of its rows. Also fixes a panic when reading the metadata of a
+  filterable `derived_scalar` with an `enum_type`, and SQL Server error 468 in
+  upserts with an `exact_string_filters` string key.
+  [Migration](../../MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588)
 - **No action** (ORM/macros 0.333.3, #771): Test-harness consolidation only;
   groups 7 SQL Server owned-lane integration test binaries of `graphql-orm`
   into two themed harnesses with identical test coverage and no API, SDL, or

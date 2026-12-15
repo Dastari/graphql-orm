@@ -14,10 +14,11 @@ pub use generated_filter::*;
 pub use generated_read::*;
 #[doc(hidden)]
 pub use guarded_updates::{
-    __register_guarded_delete_table, __register_guarded_update_table, __register_sort_keyed_table,
+    __register_enum_text_table, __register_guarded_delete_table, __register_guarded_update_table,
+    __register_sort_keyed_table,
 };
 pub(crate) use guarded_updates::{
-    is_guarded_delete_table, is_guarded_update_table, is_sort_keyed_table,
+    is_enum_text_table, is_guarded_delete_table, is_guarded_update_table, is_sort_keyed_table,
 };
 mod authorized_page;
 pub use authorized_page::*;
@@ -32,6 +33,8 @@ mod core;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod default_equivalence;
 mod dialect;
+mod enum_text;
+pub use enum_text::*;
 mod execution;
 mod lease;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]

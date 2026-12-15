@@ -2961,3 +2961,21 @@ async fn relation_field_where_refuses_nested_relation_filter()
     owner.cleanup()?;
     Ok(())
 }
+
+/// Reading the metadata panicked: the enum was declared as an object, which no
+/// filter operand can be (#1588).
+#[test]
+fn a_filterable_derived_enum_has_readable_semantic_metadata() {
+    use graphql_orm::graphql::orm::{GraphqlSemanticTypeKind, GraphqlSemanticTypeRef};
+    let entity = fixture_schema::DeliveryWindow::graphql_semantic_metadata().expect("metadata");
+    let field = entity
+        .fields
+        .iter()
+        .find(|field| field.field_name == "state")
+        .expect("derived field");
+    let expected =
+        GraphqlSemanticTypeRef::named("DeliveryWindowState", GraphqlSemanticTypeKind::Enum, false);
+    assert_eq!(field.type_ref, expected);
+    let filter = field.filter_input.as_ref().expect("derived filter");
+    filter.validate().expect("valid filter contract");
+}

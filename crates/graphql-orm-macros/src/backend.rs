@@ -911,7 +911,10 @@ pub(crate) fn backend_render_insert_if_absent_sql(
 }
 
 /// Render a static upsert statement with backend-native placeholders, matching
-/// `normalize_sql(&render_upsert_sql_with_clock(...), 1)`.
+/// `render_numbered_upsert_sql(...)`. The SQL Server
+/// batch compares `bound_columns` of the conflict key with their insert values:
+/// a bind takes the stored column's collation, while the copied source row has
+/// the database's default one and SQL Server refuses to compare the two.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn backend_render_upsert_sql(
     backend: BackendKind,
@@ -919,6 +922,7 @@ pub(crate) fn backend_render_upsert_sql(
     insert_columns: &[String],
     numbered_insert_values: &[String],
     conflict_columns: &[String],
+    bound_columns: &[String],
     update_columns: &[String],
     updated_at_expr: Option<&str>,
     managed_version: Option<&str>,
@@ -951,7 +955,16 @@ pub(crate) fn backend_render_upsert_sql(
             .iter()
             .map(|column| {
                 let quoted = backend_delimit_identifier_path(backend, column);
-                format!("target.{quoted} = source.{quoted}")
+                let bound = bound_columns
+                    .contains(column)
+                    .then(|| insert_columns.iter().position(|name| name == column))
+                    .flatten();
+                match bound {
+                    Some(index) => {
+                        format!("target.{quoted} = {}", numbered_insert_values[index])
+                    }
+                    None => format!("target.{quoted} = source.{quoted}"),
+                }
             })
             .collect::<Vec<_>>();
         if let Some(column) = managed_version {
@@ -1314,6 +1327,7 @@ mod identifier_path_tests {
             &cols,
             &["$1".to_string(), "$2".to_string(), "$3".to_string()],
             &conflicts,
+            &[],
             &update_cols,
             Some("EXTRACT(EPOCH FROM NOW())::bigint"),
             Some("version"),
@@ -1331,6 +1345,7 @@ mod identifier_path_tests {
             &cols,
             &["@P1".to_string(), "@P2".to_string(), "@P3".to_string()],
             &conflicts,
+            &[],
             &update_cols,
             Some("DATEDIFF_BIG(second, '1970-01-01', SYSUTCDATETIME())"),
             Some("version"),
