@@ -2323,9 +2323,12 @@ mod tests {
         }
     }
 
-    /// Steps, and bytes for flattening and for planning, that `query` takes,
-    /// whatever the limits on them.
-    fn planning_work(graph: &ActiveGraph, query: &str) -> [u64; 3] {
+    /// Checks `query` with room for any size and steps, and `max_bytes` for each kind of memory.
+    fn check_bytes(
+        graph: &ActiveGraph,
+        query: &str,
+        max_bytes: u64,
+    ) -> Result<Expanded, DocumentRefusal> {
         let document = document(query);
         let fragments = Fragments::new(&document);
         let operation = document.definitions.iter().find_map(|definition| {
@@ -2334,16 +2337,18 @@ mod tests {
             };
             Some(operation)
         });
-        let plenty = 1_000_000_000_000;
-        let expanded = graph
-            .document_schema
-            .expansion
-            .check_within(
-                operation.unwrap(),
-                &fragments,
-                (10_000_000, plenty, plenty),
-                100_000,
-            )
+        graph.document_schema.expansion.check_within(
+            operation.unwrap(),
+            &fragments,
+            (10_000_000, 1_000_000_000_000, max_bytes),
+            100_000,
+        )
+    }
+
+    /// Steps, and bytes for flattening and for planning, that `query` takes,
+    /// whatever the limits on them.
+    fn planning_work(graph: &ActiveGraph, query: &str) -> [u64; 3] {
+        let expanded = check_bytes(graph, query, 1_000_000_000_000)
             .expect("only the limits on steps and bytes refuse it");
         [expanded.copy_steps, expanded.bytes[0], expanded.bytes[1]]
     }
@@ -2414,6 +2419,12 @@ mod tests {
             for (kind, (work, limit)) in work.into_iter().zip(limits).enumerate() {
                 assert_eq!(work > limit, kind == beyond, "{beyond}: {kind} took {work}");
             }
+            // The bounds on memory refuse it by themselves.
+            assert_eq!(
+                check_bytes(&graph, &refused, MAX_PLANNED_BYTES).is_err(),
+                beyond != 0,
+                "{beyond}"
+            );
             assert_eq!(
                 check(&graph, &refused, None, 50_000),
                 Err(DocumentRefusal::ExpandedSize),
@@ -2421,6 +2432,47 @@ mod tests {
             );
             assert!(check(&graph, &accepted, None, 500).is_ok(), "{beyond}");
         }
+    }
+
+    #[test]
+    fn planning_counts_type_scopes_and_flattening_holds_copies() {
+        let graph_of = |types: usize| {
+            let objects = (0..types)
+                .map(|index| {
+                    format!("type Item{index} implements Item & Node {{ id: ID! related: Item }} ")
+                })
+                .collect::<String>();
+            graph(&[&format!(
+                "type Query {{ item: Item }} interface Node {{ id: ID! }} \
+                 interface Item {{ id: ID! related: Item }} {objects}"
+            )])
+        };
+        let (hundred, two_hundred) = (graph_of(100), graph_of(200));
+        let growth =
+            |query: &str| planning_work(&two_hundred, query)[0] - planning_work(&hundred, query)[0];
+        // A conditional fragment on an interface puts what is in it in a scope that lists the
+        // object types. The field in it counts them once for the fragment, and it and each field
+        // below it count them again for the list.
+        let scoped = growth(
+            "query($c: Boolean!) { item { ... on Item @include(if: $c) \
+             { related { related { id } } } } }",
+        );
+        let plain =
+            growth("query($c: Boolean!) { item @include(if: $c) { related { related { id } } } }");
+        // 100 more object types: 2,400 for the fragment and 9,600 for the three lists, and the
+        // rest for listing them when the scope is flattened and merged.
+        assert_eq!(scoped - plain, 2_400 + 9_600 + 4_400, "{scoped} {plain}");
+
+        // Flattening holds the copy for one object type next to what it flattened before, and
+        // a conditional fragment that holds only fragments twice what is in it while it moves the
+        // condition to them. Both as (size of the operation + units held) * 450 bytes.
+        let graph = graph_of(5);
+        let copied = "query($c: Boolean!) { item { ... on Node @include(if: $c) \
+                      { id ... on Item { related { related { id } } } } } }";
+        assert_eq!(planning_work(&graph, copied)[1], 18_450);
+        let moved = "query($c: Boolean!) { item { ... on Item @include(if: $c) \
+                     { ... on Item0 { id related { id related { id } } } ... on Item1 { id } } } }";
+        assert_eq!(planning_work(&graph, moved)[1], 11_700);
     }
 
     #[test]
