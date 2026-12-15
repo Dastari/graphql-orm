@@ -112,6 +112,9 @@ impl DocumentRefusal {
         Self::RequiresPlan,
     ];
 
+    /// Distinct error codes returned by [`Self::code`] across [`Self::ALL`].
+    pub(crate) const CODES: [&str; 2] = ["OPERATION_LIMIT_EXCEEDED", "GRAPHQL_VALIDATION_FAILED"];
+
     pub(crate) const fn message(self) -> &'static str {
         match self {
             Self::Nesting => "GraphQL operation exceeds the nesting limit",

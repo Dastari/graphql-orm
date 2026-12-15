@@ -80,6 +80,16 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   unchanged. The limits are unchanged.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0383-to-0384-count-comparing-returned-type-lists-1608)
 
+- **No action** (router 0.38.2, #1603). Queued subscription `error` and
+  `complete` frames now charge the per-connection WebSocket result budget with
+  the JSON-escaped client-visible operation ID length (including any
+  `refusalOutcome` markers), and both their final pre-send check and the
+  continuity watch's `SUBSCRIPTION_CONTINUITY_LOST` sends now enforce the
+  per-connection budget and held one-shot `complete` reserves so neither can be
+  written into a held reserve or exceed the per-connection budget; ordinary
+  small `next` events also skip JSON parsing in the document-refusal restore
+  path.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0381-to-0382-account-for-public-ids-and-held-reserves-on-queued-subscription-terminal-frames-1603)
 - **No action** — router 0.38.1 (#1598). The limit on planning cost counts the
   object types below a field once for the field as selected, as Hive does, not
   for each object type's copy of it. Some ordinary operations on interfaces with
@@ -89,7 +99,6 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   step more in each place. The count is the same in every process and
   after every supergraph reload; the limits are unchanged.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0380-to-0381-count-listed-object-types-once-for-each-selected-field-1598)
-
 - **Action needed** for hosts that run the router on their own ntex runtime, for
   very large operations, for graphs with `@requires` on types with more than
   one key, and for non-conforming clients (router 0.38.0, #1496).
