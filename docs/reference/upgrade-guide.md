@@ -94,7 +94,9 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   cost, which includes the copies of fragments on interfaces and unions for each
   object type, applies to default settings too: test operations that nest selections on
   interfaces or unions several levels deep, and raise `requestLimits.maxFields`
-  if a needed one is refused with `OPERATION_LIMIT_EXCEEDED`. A mutation can
+  if a needed one is refused with `OPERATION_LIMIT_EXCEEDED`. A raised
+  `maxFields` can let the slowest accepted operation take up to about three
+  times as long to plan; the bound on planning memory stays fixed. A mutation can
   have about 17 root fields that each need two subgraph requests at the same
   time. An operation that selects a field with `@requires` on an entity type with
   more than one key, counted over all subgraphs, is refused; give the type one

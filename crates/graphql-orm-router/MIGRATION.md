@@ -93,10 +93,21 @@ consumer lockfile with `graphql-orm-router` `0.38.0`. No configuration or Rust s
    - **What counts for fields:** the number of copies of the same field, squared,
      times the object types and the variable `@skip` and `@include` conditions
      around them. A condition counts about ten times as much as an object type.
+     A field inside a fragment on an interface or union also counts for the
+     object types of that fragment, and a field that returns an enum for each of
+     the enum's values.
    - **Default:** 50 million steps, for a `requestLimits.maxFields` up to 500.
    - **To raise it:** raise `maxFields`. Each field above 500 allows 100,000
      steps more, up to 150 million at 1,500. The limit has no setting of its
-     own, and a lower `maxFields` does not lower it.
+     own, and a lower `maxFields` does not lower it. At 150 million steps the
+     slowest operation the router accepts can take up to about three times as
+     long to plan as at the default; size the router's CPU for that before you
+     raise `maxFields`.
+   - **Memory:** the router also estimates the memory Hive takes to expand the
+     fragments and to plan the response, and refuses an operation that would
+     need more than 250 MB for either. This bound is fixed: `maxFields` does not
+     raise it. The estimate errs high, so the memory an accepted operation
+     takes stays below it.
    - **To stay below it:** nest fewer levels on interfaces, name the object types
      you need, put one condition on a field instead of on each level, or split
      the operation.

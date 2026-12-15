@@ -67,8 +67,14 @@ supersedes: []
     that stay. An operation beyond it is refused with
     `OPERATION_LIMIT_EXCEEDED`, before authorization and planning. It is 50
     million steps by default and follows a `maxFields` above 500, by 100,000 for
-    each field, up to 150 million. It applies to default settings too, so test
-    your largest operations. Three fixed limits are new as well: one field can be
+    each field, up to 150 million. The slowest operation that a raised
+    `maxFields` admits can therefore take up to about three times as long to plan
+    as at the default. A field that returns an enum also counts for each of the
+    enum's values. The router also estimates the memory that Hive 0.3 takes to
+    expand the fragments and to plan the response, and refuses an operation above
+    a fixed bound on either, whatever `maxFields` is. These limits apply to
+    default settings too, so test your largest operations. Three fixed limits are
+    new as well: one field can be
     merged 1,000 times in one place, a mutation can have about 17 root fields
     that each need two subgraph requests at the same time, and the object types
     of nested interface and union fragments are limited.
