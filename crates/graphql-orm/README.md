@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.333.3 consolidates 7 SQL Server owned-lane integration test binaries
+into two themed harnesses (`read_predicate_closure_contracts` and
+`portable_quoting_and_row_scopes`) with identical test coverage and no public
+API, SDL, or runtime behavior changes (refs #771).
+[Migration](../../MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771).
+
 Version 0.333.1 consolidates 18 PostgreSQL owned-lane integration test binaries
 into four themed harnesses (`postgres_rls_contracts`,
 `postgres_legacy_write_contracts`, `postgres_legacy_policy_subscriptions`, and

@@ -45,7 +45,7 @@ run_bounded_set_delete() {
 
 run_identifier_quoting() {
   cargo test -p graphql-orm --locked --no-default-features --features "$1" \
-    --test identifier_quoting_properties --test qualified_read_predicates --test read_predicate_row_binding --test read_predicate_row_scopes \
+    --test portable_quoting_and_row_scopes --test read_predicate_row_binding \
     -- --test-threads=1
 }
 
@@ -89,7 +89,7 @@ run_sqlite() {
     --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test field_write_denial --test page_limit_contract --test repository_explicit_limits \
     --test bulk_write_filter_authority --test static_input_object_shape --test client_error_contract --test client_facing_metadata --locked
   cargo test -p graphql-orm --no-default-features --features sqlite \
-    --test read_predicate_closure --test read_predicate_closure_parity --test read_predicate_closure_delivery --test read_predicate_budget_shapes --test read_predicate_statement_budget --locked
+    --test read_predicate_closure_contracts --test read_predicate_statement_budget --locked
   cargo test -p graphql-orm --no-default-features --features sqlite \
     --test temporal_bind_compatibility --test grouped_aggregates --test complete_group_pages --test portable_group_pages --test host_timestamps --test implicit_timestamp_defaults --locked
   cargo test --manifest-path \
@@ -164,7 +164,7 @@ run_postgres() {
     --test runtime_many_to_many -- --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features postgres \
     --test static_related_filter -- --ignored --test-threads=1
-  cargo test -p graphql-orm --locked --no-default-features --features postgres --test read_predicate --test read_predicate_closure --test read_predicate_closure_parity --test read_predicate_budget_shapes --test visible_row_pages --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test authorized_page_context_binding --test page_limit_contract --test bulk_write_filter_authority --test client_error_contract --test client_facing_metadata -- --include-ignored --test-threads=1
+  cargo test -p graphql-orm --locked --no-default-features --features postgres --test read_predicate --test read_predicate_closure_contracts --test visible_row_pages --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test authorized_page_context_binding --test page_limit_contract --test bulk_write_filter_authority --test client_error_contract --test client_facing_metadata -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql \
     --lib --test runtime_graphql --test runtime_mutations --test runtime_migrations --test runtime_schema_ir --test runtime_migration_memory \
     --test migration_planner --test migration_apply_contracts --test migration_safety \
@@ -292,11 +292,11 @@ run_mssql() {
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql \
     --lib the_probe_reads_the_rows_the_filtered_index_covers -- --ignored --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm --no-default-features --features mssql \
-    --test mssql_owned_writes --test mssql_owned_queries --test computed_field_invalidation --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test field_write_denial --test implicit_timestamp_defaults --test read_predicate --test read_predicate_closure --test read_predicate_closure_parity --test read_predicate_closure_delivery --test read_predicate_budget_shapes --test point_read_visibility_backends --test server_only_relation_keys --test internal_relation_keys --test principal_bound_upserts --test visible_row_pages --test query_loader_batch --test order_aggregate_visibility --test page_limit_contract --locked -- --ignored --test-threads=1
+    --test mssql_owned_writes --test mssql_owned_queries --test computed_field_invalidation --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test field_write_denial --test implicit_timestamp_defaults --test read_predicate --test read_predicate_closure_contracts --test point_read_visibility_backends --test server_only_relation_keys --test internal_relation_keys --test principal_bound_upserts --test visible_row_pages --test query_loader_batch --test order_aggregate_visibility --test page_limit_contract --locked -- --ignored --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql \
     --test ordinary_write_pipeline -- --ignored --test-threads=1
   # Closure rendering and depth refusals need no server.
-  cargo test -p graphql-orm --locked --no-default-features --features mssql --test read_predicate_closure
+  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql --test read_predicate_closure_contracts read_predicate_closure::
   cargo test -p graphql-orm --locked --no-default-features --features sqlite,mssql,router-protocol \
     --test composed_root_sets_contracts --test composed_root_sets_mssql_sqlite -- --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features sqlite \
@@ -352,8 +352,7 @@ run_static_related_filter() {
 
 run_read_predicate() {
   cargo test -p graphql-orm --locked --no-default-features --features mssql \
-    --test read_predicate --test read_predicate_closure --test read_predicate_closure_parity \
-    --test read_predicate_closure_delivery --test read_predicate_budget_shapes -- --include-ignored --test-threads=1
+    --test read_predicate --test read_predicate_closure_contracts -- --include-ignored --test-threads=1
 }
 
 case "${lane}" in
