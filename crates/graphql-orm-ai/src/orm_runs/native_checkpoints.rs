@@ -738,4 +738,200 @@ impl OrmAiRunService {
             .await
             .map_err(map_transaction)
     }
+
+    /// Proves that an ordinary (non-native) provider turn parked its
+    /// provider session for exactly this approval, so the fresh fence may
+    /// execute the call with the parking attempt's committed reservation.
+    ///
+    /// The parked checkpoint, its source turn, the parking attempt's outcome
+    /// and the parked provider session must all name the same wait, and the
+    /// reservation must be committed and settled for exactly one provider
+    /// run. A native candidate for the call, or any missing linked row,
+    /// refuses.
+    pub(crate) async fn validate_parked_approved_budget(
+        &self,
+        lease: &AiRunLease,
+        approval_id: AiApprovalId,
+        tool_call_id: AiToolCallId,
+        budget_id: Uuid,
+    ) -> Result<(), AiError> {
+        let now = canonical_second(self.clock.now());
+        let lease = lease.clone();
+        self.database
+            .transaction(TransactionMode::StateMachine, move |tx| {
+                Box::pin(async move {
+                    let checked: Result<(), NativeCheckError> = async {
+                        let run = load_and_validate_active_lease(tx, &lease, now).await?;
+                        if persisted_state(&run)? != AiRunState::WaitingTool {
+                            return Err(conflict());
+                        }
+                        if tx
+                            .find_by_id::<AiNativeApprovalCandidateRecord>(&tool_call_id.0)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .is_some()
+                        {
+                            return Err(conflict());
+                        }
+                        let budget = tx
+                            .find_by_id::<AiBudgetReservationRecord>(&budget_id)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(missing)?;
+                        let approval = tx
+                            .find_by_id::<AiApprovalRecord>(&approval_id.0)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(missing)?;
+                        let call = tx
+                            .find_by_id::<AiToolCallRecord>(&tool_call_id.0)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(missing)?;
+                        let parked = tx
+                            .query::<AiRunCheckpointRecord>()
+                            .filter(AiRunCheckpointRecordWhereInput {
+                                id: Some(UuidFilter {
+                                    eq: Some(run.latest_checkpoint_id.ok_or_else(conflict)?),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            })
+                            .internal_limit(1)
+                            .fetch_one()
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(missing)?;
+                        let protected = parked
+                            .protected_state
+                            .as_ref()
+                            .filter(|value| {
+                                serde_json::to_vec(value)
+                                    .is_ok_and(|bytes| bytes.len() <= 64 * 1024 * 1024)
+                            })
+                            .ok_or_else(conflict)?;
+                        if parked.run_id != run.id
+                            || parked.checkpoint_kind != "approval_wait_parked"
+                            || parked.attempt_id == lease.attempt_id
+                            || parked.lease_generation >= lease.lease_generation
+                            || parked.attempt_id != budget.attempt_id
+                            || parked.lease_generation != budget.lease_generation
+                            || parked.budget_reservation_id != Some(budget_id)
+                            || parked.assistant_message_id.is_some()
+                            || parked.provider_response_id.is_none()
+                            || parked.provider_response_id != call.provider_response_id
+                            || coordinator_checkpoint_hash(
+                                lease.run_id,
+                                parked.attempt_id,
+                                parked.lease_generation,
+                                parked.id,
+                                &parked.checkpoint_kind,
+                                &budget.provider_kind,
+                                &budget.provider_model,
+                                parked.provider_response_id.as_deref(),
+                                budget_id,
+                                protected,
+                            )
+                            .map_err(|_| conflict())?
+                                != parked.checkpoint_hash
+                            || budget.run_id != run.id
+                            || budget.session_id != run.session_id
+                            || budget.state != "committed"
+                            || budget.actual_runs != Some(1)
+                            || budget.reconciled_at.is_none()
+                            || approval.tool_call_id != call.id
+                            || approval.session_id != run.session_id
+                            || approval.state != "resume_claimed"
+                            || approval.maximum_uses != 1
+                            || approval.consumed_uses != 0
+                            || approval.consumed_at.is_some()
+                            || approval.decided_at.is_none()
+                            || approval.approver_subject.is_none()
+                            || approval.expires_at <= now.unix_timestamp()
+                            || approval.argument_hash != call.argument_hash
+                            || approval.tool_fingerprint != call.tool_fingerprint
+                            || call.run_id != run.id
+                            || call.approval_id != Some(approval.id)
+                            || call.budget_reservation_id != Some(budget_id)
+                        {
+                            return Err(conflict());
+                        }
+                        if !super::reservation_parked_for_approval(
+                            tx,
+                            run.id,
+                            &budget,
+                            parked.provider_response_id.as_deref(),
+                        )
+                        .await?
+                            .ok_or_else(missing)?
+                        {
+                            return Err(conflict());
+                        }
+                        let bindings = tx
+                            .query::<AiProviderSessionBindingRecord>()
+                            .filter(
+                                crate::orm_provider_session::AiProviderSessionBindingRecordWhereInput {
+                                    session_id: Some(UuidFilter {
+                                        eq: Some(run.session_id),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                },
+                            )
+                            .internal_limit(2)
+                            .fetch_all()
+                            .await
+                            .map_err(OrmPublicError::from)?;
+                        let [binding] = bindings.as_slice() else {
+                            return Err(incomplete());
+                        };
+                        let source_id = binding
+                            .parked_source_checkpoint_id
+                            .ok_or_else(conflict)?;
+                        let source = tx
+                            .query::<AiRunCheckpointRecord>()
+                            .filter(AiRunCheckpointRecordWhereInput {
+                                id: Some(UuidFilter {
+                                    eq: Some(source_id),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            })
+                            .internal_limit(1)
+                            .fetch_one()
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(missing)?;
+                        if binding.state != "parked_wait"
+                            || binding.parked_wait_kind.as_deref() != Some("approval")
+                            || binding.parked_wait_id != Some(approval.id)
+                            || binding.claimed_run_id != Some(run.id)
+                            || binding.parked_confirmed_at.is_none()
+                            || binding.parked_checkpoint_id != Some(parked.id)
+                            || binding.parked_checkpoint_fingerprint.as_deref()
+                                != Some(parked.checkpoint_hash.as_str())
+                            || binding.parked_source_checkpoint_fingerprint.as_deref()
+                                != Some(source.checkpoint_hash.as_str())
+                            || binding
+                                .parked_expires_at
+                                .is_none_or(|expiry| expiry <= now.unix_timestamp())
+                            || source.run_id != run.id
+                            || source.checkpoint_kind != "provider_turn_persisted"
+                            || source.assistant_message_id.is_some()
+                            || source.attempt_id != parked.attempt_id
+                            || source.lease_generation != parked.lease_generation
+                            || source.budget_reservation_id != Some(budget_id)
+                            || source.provider_response_id != parked.provider_response_id
+                        {
+                            return Err(conflict());
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    checked.map_err(OrmPublicError::from)
+                })
+            })
+            .await
+            .map_err(map_transaction)
+    }
 }

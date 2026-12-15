@@ -760,6 +760,19 @@ impl PurgeFixture {
         risk: &str,
         awaits_approval: bool,
     ) -> (AiRunLease, AiToolCallId) {
+        self.try_begin_tool(lease, budget_id, risk, awaits_approval)
+            .await
+            .unwrap()
+    }
+
+    /// Starts one tool call under `lease`, or reports why it cannot start.
+    pub(super) async fn try_begin_tool(
+        &self,
+        lease: &AiRunLease,
+        budget_id: Uuid,
+        risk: &str,
+        awaits_approval: bool,
+    ) -> Result<(AiRunLease, AiToolCallId), crate::AiError> {
         let tool_call_id = AiToolCallId::new();
         let lease = self
             .run_service
@@ -800,9 +813,8 @@ impl PurgeFixture {
                     expected_tenant_id: self.scope.tenant_id.clone(),
                 },
             )
-            .await
-            .unwrap();
-        (lease, tool_call_id)
+            .await?;
+        Ok((lease, tool_call_id))
     }
 
     pub(super) async fn stage_approval_wait(&self) -> (AiRequestedApproval, AiToolCallId, Uuid) {

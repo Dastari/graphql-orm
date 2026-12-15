@@ -47,7 +47,8 @@ pub(super) async fn admit_and_insert_retry_run(
     let evidence = AiRunRetryEvidence {
         terminal,
         produced_assistant_output: run_produced_assistant_output(tx, session_id, run_id).await?,
-        provider_dispatch_possible: run_provider_dispatch_possible(tx, run_id).await?,
+        provider_dispatch_possible: run_provider_dispatch_possible(tx, run, filtering_excluded)
+            .await?,
         consequential_tool_dispatch_possible: run_consequential_tool_dispatch_possible(
             tx,
             run,

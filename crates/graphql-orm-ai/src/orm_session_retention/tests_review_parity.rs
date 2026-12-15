@@ -875,7 +875,15 @@ async fn database_parity_retry_evidence_treats_hidden_or_missing_call_as_possibl
             .await
             .unwrap();
         // Now delete the call row directly so only the `application_tool` step
-        // remains on an `owner_cancelled` run.
+        // remains on an `owner_cancelled` run, and drop the run's own evidence,
+        // as a run of an earlier version has none, so the rows decide.
+        crate::seeded_rows::execute(
+            &fixture.database,
+            &format!(
+                "UPDATE graphql_orm_ai_runs SET effect_free_generation = NULL WHERE id = '{so_run_id}'"
+            ),
+        )
+        .await;
         crate::seeded_rows::execute(
             &fixture.database,
             &format!(

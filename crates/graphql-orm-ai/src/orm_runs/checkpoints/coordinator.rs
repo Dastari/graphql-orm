@@ -15,9 +15,9 @@ use crate::orm_runs::{
 };
 use crate::orm_support::map_transaction;
 use crate::persistence::{
-    AiApprovalRecord, AiBudgetReservationRecord, AiRunCheckpointRecord, AiRunRecord,
-    AiRunStepRecord, AiToolCallRecord, AiToolCallRecordWhereInput,
-    CreateAiRunCheckpointRecordInput, UpdateAiRunRecordInput,
+    AiApprovalRecord, AiBudgetReservationRecord, AiRunCheckpointRecord,
+    AiRunCheckpointRecordWhereInput, AiRunRecord, AiRunStepRecord, AiToolCallRecord,
+    AiToolCallRecordWhereInput, CreateAiRunCheckpointRecordInput, UpdateAiRunRecordInput,
 };
 use crate::{AiError, AiRunState};
 
@@ -202,9 +202,53 @@ impl OrmAiRunService {
                             }
                         }
                     }
+                    // The approved mutation of an ordinary turn that parked
+                    // its provider session runs under the later generation
+                    // that claimed the approval, while the provider turn and
+                    // its reservation belong to the attempt that parked. That
+                    // parked checkpoint is still the run's latest one here.
+                    let parked_source = checkpoint.checkpoint_kind
+                        == "supervised_tool_batch_persisted"
+                        && reservation.lease_generation < lease.lease_generation
+                        && match current.latest_checkpoint_id {
+                            Some(parked_id) => tx
+                                .query::<AiRunCheckpointRecord>()
+                                .filter(AiRunCheckpointRecordWhereInput {
+                                    id: Some(UuidFilter {
+                                        eq: Some(parked_id),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                })
+                                .internal_limit(1)
+                                .fetch_one()
+                                .await
+                                .map_err(OrmPublicError::from)?
+                                .is_some_and(|parked| {
+                                    parked.run_id == lease.run_id.0
+                                        && parked.checkpoint_kind == "approval_wait_parked"
+                                        && parked.attempt_id == reservation.attempt_id
+                                        && parked.lease_generation
+                                            == reservation.lease_generation
+                                        && parked.budget_reservation_id
+                                            == Some(reservation.id)
+                                        && parked.provider_response_id
+                                            == checkpoint.provider_response_id
+                                }),
+                            None => false,
+                        }
+                        && crate::orm_runs::reservation_parked_for_approval(
+                            tx,
+                            lease.run_id.0,
+                            &reservation,
+                            checkpoint.provider_response_id.as_deref(),
+                        )
+                        .await?
+                            == Some(true);
                     if reservation.session_id != lease.session_id.0
                         || reservation.run_id != lease.run_id.0
                         || (!native_outcome
+                            && !parked_source
                             && (reservation.attempt_id != lease.attempt_id
                                 || reservation.lease_generation != lease.lease_generation))
                         || reservation.provider_kind != checkpoint.provider_kind

@@ -199,10 +199,19 @@ pub(super) async fn commit_cancellation(
     ) {
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
-    let effect_uncertain = missing_rows
-        .iter()
-        .any(|row| row.reason_code == "owner_cancelled_tool_call_missing")
-        || (run.lease_generation > 0 && !filtering_excluded);
+    // The run row records the start of every consequential call in the
+    // transaction that starts it, and that transaction and this one both
+    // update the run under its row version. So evidence that covers the
+    // current lease generation proves that no such call started and none can
+    // start after this commit, and neither a missing call row nor a handle
+    // that may hide one changes the answer.
+    let proven_effect_free =
+        run.lease_generation > 0 && run.effect_free_generation == Some(run.lease_generation);
+    let effect_uncertain = !proven_effect_free
+        && (missing_rows
+            .iter()
+            .any(|row| row.reason_code == "owner_cancelled_tool_call_missing")
+            || (run.lease_generation > 0 && !filtering_excluded));
     let run_error_code = if effect_uncertain {
         crate::orm_runs::OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE
     } else {

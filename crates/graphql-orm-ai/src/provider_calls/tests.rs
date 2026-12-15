@@ -39,6 +39,8 @@ mod mocks;
 mod native_approval_tests;
 #[cfg(feature = "sqlite")]
 mod native_coordinator_tests;
+#[cfg(feature = "sqlite")]
+mod parked_supervised_resume_tests;
 mod plan_fixtures;
 #[cfg(feature = "sqlite")]
 mod pre_execution_rejection_tests;
