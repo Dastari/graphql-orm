@@ -114,7 +114,7 @@ impl OrmAiCoordinatorCheckpointService {
             .await?;
         enforce_size(&opened, self.limits.maximum_state_bytes)?;
         let payload: CoordinatorCheckpointPayload =
-            serde_json::from_value(opened).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(opened).map_err(|_| AiError::Conflict)?;
         if payload.format_version != 2
             || payload.checkpoint_kind != class.checkpoint_kind()
             || payload.scope != scope

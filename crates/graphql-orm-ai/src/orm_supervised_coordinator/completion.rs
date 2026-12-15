@@ -64,6 +64,32 @@ impl AiSupervisedAgentCoordinator {
             total_tool_calls,
         })
     }
+
+    /// Ends this attempt without an outcome, because a temporary failure kept it
+    /// from continuing with the linked checkpoint.
+    ///
+    /// Nothing was asked of the provider and the checkpoint stays linked.
+    /// Expired-lease recovery queues the run again once the lease is over, and
+    /// closes it as `checkpoint_adoption_retry_exhausted` when the run's retries
+    /// are used up. The checkpoint holds the results of calls that ran, so the
+    /// next attempt repeats none of them.
+    pub(in crate::orm_supervised_coordinator) async fn leave_to_next_attempt(
+        &self,
+        lease: &AiRunLease,
+        code: &str,
+        error: AiError,
+        provider_turns: u32,
+        total_tool_calls: u32,
+    ) -> Result<AiSupervisedAgentRunOutcome, AiError> {
+        if self.run_control.cancellation(lease).await?.is_some() {
+            return Ok(AiSupervisedAgentRunOutcome::Cancelled {
+                provider_turns,
+                total_tool_calls,
+            });
+        }
+        crate::run_state::log_interrupted_attempt(lease, code);
+        Err(error)
+    }
 }
 
 pub(in crate::orm_supervised_coordinator) enum SupervisedProviderTurnFailure {

@@ -13,6 +13,21 @@ use crate::{
 };
 
 impl OrmAiCoordinatorCheckpointService {
+    /// Answers a coordinator for a linked row that was not found: a refusal only
+    /// when the row is certainly gone, and a temporary failure while a policy
+    /// may be hiding it.
+    pub(crate) async fn keep_hidden_rows_open<T>(
+        &self,
+        result: Result<T, AiError>,
+    ) -> Result<T, AiError> {
+        match result {
+            Err(error) => {
+                Err(crate::orm_runs::missing_row_failure(self.run_service.database(), error).await)
+            }
+            found => found,
+        }
+    }
+
     /// Reopens one exact completed automatic-mutation result under current
     /// authority without replaying its non-idempotent resolver.
     ///
@@ -122,10 +137,12 @@ impl AiAgentCheckpointAdopter for OrmAiCoordinatorCheckpointService {
         lease: &AiRunLease,
     ) -> Result<Option<AiAdoptedReadOnlyToolBatch>, AiError> {
         match lease.latest_checkpoint_id() {
-            Some(checkpoint_id) => self
-                .adopt(lease, checkpoint_id, CompletedToolCheckpointClass::ReadOnly)
-                .await
-                .map(Some),
+            Some(checkpoint_id) => {
+                let adopted = self
+                    .adopt(lease, checkpoint_id, CompletedToolCheckpointClass::ReadOnly)
+                    .await;
+                self.keep_hidden_rows_open(adopted).await.map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -135,8 +152,10 @@ impl AiAgentCheckpointAdopter for OrmAiCoordinatorCheckpointService {
         lease: &AiRunLease,
         checkpoint_id: Uuid,
     ) -> Result<AiRunLease, AiError> {
-        self.run_service
+        let consumed = self
+            .run_service
             .consume_adoption_checkpoint(lease, checkpoint_id, "tool_batch_persisted")
-            .await
+            .await;
+        self.keep_hidden_rows_open(consumed).await
     }
 }

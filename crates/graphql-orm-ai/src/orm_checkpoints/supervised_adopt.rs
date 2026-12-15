@@ -171,7 +171,7 @@ impl OrmAiCoordinatorCheckpointService {
             .await?;
         enforce_size(&opened, self.limits.maximum_state_bytes)?;
         let payload: SupervisedCoordinatorCheckpointPayload =
-            serde_json::from_value(opened).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(opened).map_err(|_| AiError::Conflict)?;
         if payload.format_version != 2
             || payload.checkpoint_kind != "supervised_tool_batch_persisted"
             || payload.scope != scope
@@ -384,7 +384,7 @@ impl OrmAiCoordinatorCheckpointService {
             )
             .await?;
         let mut resources: Vec<crate::AiApprovalResourceBinding> =
-            serde_json::from_value(resources).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(resources).map_err(|_| AiError::Conflict)?;
         let preview_value = self
             .open(
                 &policy,
@@ -401,7 +401,7 @@ impl OrmAiCoordinatorCheckpointService {
             )
             .await?;
         let preview: crate::AiCanonicalActionPreview =
-            serde_json::from_value(preview_value).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(preview_value).map_err(|_| AiError::Conflict)?;
         resources.sort();
         let mut preview_targets = preview.targets.clone();
         preview_targets.sort();

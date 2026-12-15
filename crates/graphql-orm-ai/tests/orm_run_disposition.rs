@@ -1165,6 +1165,29 @@ fn a_clean_last_turn_does_not_prove_the_whole_run_was_unstarted() {
     }
 }
 
+/// A run whose checkpoint could not be adopted called a provider, and may have
+/// changed something. Budget rows that cannot be read do not say otherwise.
+#[test]
+fn a_run_with_an_unadopted_checkpoint_is_never_retried() {
+    for (produced_assistant_output, expected) in [
+        (false, AiRunRetryAdmission::RefusedUncertain),
+        (true, AiRunRetryAdmission::RefusedAlreadyAnswered),
+    ] {
+        assert_eq!(
+            classify_run_retry(
+                AiRunRetryEvidence {
+                    terminal: AiRunTerminalEvent::RecoveryRequired,
+                    produced_assistant_output,
+                    provider_dispatch_possible: false,
+                    consequential_tool_dispatch_possible: false,
+                },
+                Some("checkpoint_adoption_retry_exhausted"),
+            ),
+            expected
+        );
+    }
+}
+
 /// A failure code describes the last turn only. Whatever it is, a consequential
 /// call anywhere in the run prevents the retry.
 #[test]

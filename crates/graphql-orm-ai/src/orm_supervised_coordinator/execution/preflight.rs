@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::super::coordinator::AiSupervisedAgentCoordinator;
 use super::super::plan::AiSupervisedAgentTurnPlan;
 use super::super::types::AiSupervisedAgentRunOutcome;
+use crate::run_state::is_operational_failure;
 use crate::{
     AiAdoptedAutomaticMutationBatch, AiAdoptedSupervisedToolBatch, AiAgentLoopGuard,
     AiAgentRecoveryPhase, AiError, AiProviderCallPlan, AiResolvedRuleSet, AiRuleRunUsage,
@@ -80,6 +81,24 @@ impl AiSupervisedAgentCoordinator {
             Ok(resolution) if resolution.rules().fingerprint() == planned_rules.fingerprint() => {
                 resolution
             }
+            // The checkpoint is still linked here. The result of an automatic
+            // mutation is not taken over by another attempt, so it closes.
+            Err(error)
+                if (adopted.is_some() || adopted_subscription.is_some())
+                    && is_operational_failure(&error) =>
+            {
+                return (crate::orm_support::heap_future(|| {
+                    self.leave_to_next_attempt(
+                        &lease,
+                        "supervised_rule_plan_stale",
+                        error,
+                        guard.provider_turns(),
+                        guard.total_tool_calls(),
+                    )
+                })
+                .await)
+                    .map(PreflightOutcome::Finished);
+            }
             _ => {
                 return (crate::orm_support::heap_future(|| {
                     self.finish_failed(&lease, &guard, "supervised_rule_plan_stale")
@@ -119,6 +138,19 @@ impl AiSupervisedAgentCoordinator {
             .await
             {
                 Ok(renewed) => renewed,
+                Err(error) if is_operational_failure(&error) => {
+                    return (crate::orm_support::heap_future(|| {
+                        self.leave_to_next_attempt(
+                            &lease,
+                            "supervised_checkpoint_consumption_failed",
+                            error,
+                            guard.provider_turns(),
+                            guard.total_tool_calls(),
+                        )
+                    })
+                    .await)
+                        .map(PreflightOutcome::Finished);
+                }
                 Err(_) => {
                     return (crate::orm_support::heap_future(|| {
                         self.finish_recovery(
@@ -196,6 +228,19 @@ impl AiSupervisedAgentCoordinator {
             .await;
             lease = match consumed {
                 Ok(renewed) => renewed,
+                Err(error) if is_operational_failure(&error) => {
+                    return (crate::orm_support::heap_future(|| {
+                        self.leave_to_next_attempt(
+                            &lease,
+                            "subscription_checkpoint_consumption_failed",
+                            error,
+                            guard.provider_turns(),
+                            guard.total_tool_calls(),
+                        )
+                    })
+                    .await)
+                        .map(PreflightOutcome::Finished);
+                }
                 Err(_) => {
                     return (crate::orm_support::heap_future(|| {
                         self.finish_recovery(

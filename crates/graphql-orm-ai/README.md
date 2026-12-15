@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.417.0 (**Action needed** if your worker closes a run itself after an error,
+or you match on closing codes; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`) keeps runs and
+subscription waits open when the database or the identity service cannot answer,
+or a linked row cannot be read, instead of closing them like a refusal. The next
+attempts are limited, and a wait that cannot end by itself closes one hour after
+its timeout (#1527). See the
+[migration guide](MIGRATION.md#04160-to-04170-temporary-failures-do-not-close-waiting-work-1527).
+
 AI 0.416.0 (**Action needed if** the retention worker's database handle has an
 ORM row policy, or its PostgreSQL role is subject to row-level security on an
 AI table; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`, requires `graphql-orm`

@@ -10,6 +10,80 @@ supersedes: []
 
 # Migration Guide
 
+## 0.416.0 to 0.417.0: temporary failures do not close waiting work (#1527)
+
+**Action needed if** your worker closes a run or wait itself after an error, if
+you match on the closing codes of runs and waits, or if you implement a
+coordinator checkpoint trait yourself. A change to your
+`CurrentPrincipalResolver` is optional: it is needed only to let work survive an
+outage of the identity service. There is no schema, GraphQL or breaking Rust
+change, and `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
+
+Versions 0.416.0 and 0.417.0 can run side by side, and no call runs twice. But a
+0.416.0 worker that runs `recover_expired_leases` still closes a run that lost
+its lease while it resumed from a subscription wait, as
+`lease_recovery_state_invalid`. It also closes waits on an outage, as before.
+Upgrade all workers to get the new behavior for all work.
+
+**Principal resolver.** An outage must be told from a refusal. These values of
+`agql_auth::AuthError` say that the identity service cannot answer now:
+`AuthServiceUnavailable`, `Store`, `AuthThrottled` and `AuthLocked` (the login
+rate limit). Every other value refuses the principal and closes the work at
+once, as before. So a resolver that returns, for example, `Forbidden` when its
+own store is down compiles and is as safe as before, but still closes waiting
+work. Return `AuthServiceUnavailable` there to keep the work. Never return one of the four
+for a revoked or disabled account: the work would not run, but it would stay
+open until the limits below.
+
+**What stays open now, and for how long.**
+
+| Work | Failure | Next try | End |
+|---|---|---|---|
+| Run with a completed tool batch, approved action or subscription outcome to adopt | Database, identity service or runtime gate cannot answer; a linked row cannot be read | After the lease and the recovery grace | After `maximum_run_retries`: `recovery_required`, `checkpoint_adoption_retry_exhausted` |
+| The same run, while lease recovery cannot read a linked row | That row may be hidden | The next recovery pass. A pass counts as a retry at most once in 15 minutes | The same limit and code |
+| Claimed subscription wait | The same, or the event source cannot answer | After the claim lapses | One hour after the wait's own timeout: `recovery_required`, `subscription_wait_overdue` |
+
+In that time nothing is sent to the provider, no tool runs and no event is
+delivered. Each try checks the principal, the policies and the rules again. A
+completed change is not repeated: only its stored result is read.
+
+**What a worker sees.**
+
+- `execute_claimed` of both coordinators, and `execute_approved_claim`, return
+  `PersistenceFailed` or `RuntimeNotReady` without closing the run. If your worker
+  closes a run after an error, leave it open after these two. Run
+  `recover_expired_leases` regularly, as before; it queues the run again.
+- `OrmAiSubscriptionWaitService::process_next` returns the same two errors and
+  leaves the wait open. Wait before the next call, as after any error.
+- `subscription_claim_deadline_exceeded` is not written any more: a worker whose
+  checks after an event take too long releases the wait, and the event is
+  replayed. `subscription_event_validation_failed` is written only for an event
+  that is really invalid.
+- Stored content that is malformed or fails its protection check, and a
+  protection policy for another scope, are refusals. The wait closes at once as
+  `subscription_wait_graph_invalid` (damaged content) or
+  `subscription_authority_revoked` (policy scope), a run with the codes of its
+  coordinator. A content protector must therefore return `ValidationFailed` only
+  for content that no later attempt can open, and `KeyUnavailable` for a key that
+  it cannot get now.
+- `retryAiRun` refuses a run that closed as `checkpoint_adoption_retry_exhausted`
+  (`retryRefusal: "uncertain"`).
+- The title-work and background-response services return `PersistenceFailed`
+  instead of `ReauthorizationFailed` during an identity outage. They close
+  nothing; schedule a retry.
+- New audit actions: `ai.subscription_wait.overdue_closed`,
+  `ai.subscription_wait.overdue_step_missing` and `ai.run.recovery_step_missing`,
+  the last two when a step could not be read.
+
+**Own checkpoint implementations.** If you implement `AiAgentCheckpointAdopter`
+or `AiAgentSupervisedCheckpointControl`, the coordinator now reads
+`PersistenceFailed` and `RuntimeNotReady` from the adopt and consume methods as
+temporary, except from `consume_automatic`. Return another error, for
+example `Conflict` or `ReauthorizationFailed`, when the checkpoint must not be
+tried again.
+
+**Work that an earlier version closed** stays closed.
+
 ## 0.415.0 to 0.416.0: session retention under row filtering and constant-size paging (#1568, #1577)
 
 **Action needed if** the retention worker's database handle has an ORM row

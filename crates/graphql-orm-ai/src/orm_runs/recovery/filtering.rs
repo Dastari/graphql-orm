@@ -3,7 +3,7 @@
 use graphql_orm::db::Database;
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 
-use crate::AiOrmBackend;
+use crate::{AiError, AiOrmBackend};
 
 /// Row security the backend applies to the AI tables for the current role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +86,23 @@ pub(crate) fn missing_linked_row(filtering_excluded: bool) -> OrmPublicError {
         recovery_state_invalid()
     } else {
         OrmPublicError::with_message(OrmErrorCode::ServiceUnavailable, LINKED_ROW_NOT_VISIBLE)
+    }
+}
+
+/// Reports a row that an attempt did not find as an operational failure while a
+/// policy may be hiding it.
+///
+/// Only a row that is certainly gone stays [`AiError::NotFound`], which is a
+/// refusal. Hidden and missing rows are otherwise the same neutral
+/// [`AiError::PersistenceFailed`], so a later attempt can continue the work.
+pub(crate) async fn missing_row_failure(
+    database: &Database<AiOrmBackend>,
+    error: AiError,
+) -> AiError {
+    if matches!(error, AiError::NotFound) && !recovery_filtering_excluded(database).await {
+        AiError::PersistenceFailed
+    } else {
+        error
     }
 }
 

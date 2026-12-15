@@ -70,8 +70,20 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.416.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.9**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.417.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.9**.
 
+- **Action needed if** your worker closes a run itself when `execute_claimed` or
+  `execute_approved_claim` returns `PersistenceFailed` or `RuntimeNotReady`, you
+  match on the closing codes `subscription_claim_deadline_exceeded` (no longer
+  written) or `subscription_wait_overdue` (new), or you implement a coordinator
+  checkpoint trait (AI 0.417.0, #1527). Runs and subscription waits stay open for
+  another attempt when the database, the identity service or a linked row cannot
+  be read, instead of closing like a refusal. The attempts are limited: a run
+  closes after `maximum_run_retries`, a wait one hour after its own timeout. To
+  let work survive an identity outage, the principal resolver must report it as
+  `AuthServiceUnavailable`, `Store`, `AuthThrottled` or `AuthLocked`; a resolver
+  that does not keeps the behavior it had. No schema or breaking API change.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04160-to-04170-temporary-failures-do-not-close-waiting-work-1527)
 - **Action needed if** the retention worker's database handle has an ORM row
   policy, or its PostgreSQL role is subject to row-level security on an AI
   table (AI 0.416.0, #1568, #1577). Give `OrmAiSessionRetentionService` a

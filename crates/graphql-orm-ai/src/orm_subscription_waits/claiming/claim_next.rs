@@ -51,7 +51,11 @@ impl OrmAiSubscriptionWaitService {
     /// waiter only when nothing can be filtering this worker's reads: no row
     /// policy on the database handle and, on PostgreSQL, no row-level security
     /// active for its role. Otherwise, and always on SQL Server, it is a claim
-    /// failure like any other: the waiter stays open and rotates.
+    /// failure like any other: the waiter stays open and rotates. One hour
+    /// after its own timeout such a waiter closes with its run as
+    /// `recovery_required` and `subscription_wait_overdue`, which is not a
+    /// failure of the pass. A waiter whose run or session is the hidden row
+    /// cannot close and keeps rotating.
     ///
     /// # Errors
     ///
@@ -83,6 +87,7 @@ impl OrmAiSubscriptionWaitService {
                 attempted_quarantine: false,
             }));
             let mut failed = None;
+            let mut linked_row_hidden = false;
             let mut retry = 0;
             loop {
                 {
@@ -126,11 +131,13 @@ impl OrmAiSubscriptionWaitService {
                         let excluded = recovery_filtering_excluded(self.database()).await;
                         filtering_excluded = Some(excluded);
                         if !excluded {
+                            linked_row_hidden = true;
                             failed = Some(map_transaction(error));
                             break;
                         }
                     }
                     Err(error) => {
+                        linked_row_hidden = is_linked_row_not_visible(error.public_error());
                         let mapped = map_transaction(error);
                         if matches!(mapped, AiError::RuntimeNotReady) {
                             return Err(AiError::RuntimeNotReady);
@@ -151,6 +158,20 @@ impl OrmAiSubscriptionWaitService {
                         state.attempted_quarantine,
                     )
                 };
+                // An overdue wait closes without the row, see
+                // `close_overdue`. Otherwise it rotates as before.
+                if linked_row_hidden
+                    && matches!(
+                        crate::orm_support::heap_future(|| {
+                            self.close_overdue(candidate.id, observed_version, &worker_id)
+                        })
+                        .await,
+                        Ok(true)
+                    )
+                {
+                    self.clear_failure_episode(candidate.id);
+                    continue;
+                }
                 let kind = if attempted_quarantine {
                     ClaimFailureKind::Quarantine
                 } else {

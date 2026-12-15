@@ -3,7 +3,7 @@
 
 use super::coordinator::AiSupervisedAgentCoordinator;
 use super::types::{AiAdoptedClassifiedMutationBatch, AiSupervisedAgentRunOutcome};
-use crate::run_state::planner_failure_code;
+use crate::run_state::{is_operational_failure, planner_failure_code};
 use crate::{
     AiAdoptedAutomaticMutationBatch, AiAdoptedSupervisedToolBatch, AiAgentLoopGuard,
     AiAgentRecoveryPhase, AiError, AiRuleRunUsage, AiRunLease, AiSupervisedResumeOutcome,
@@ -15,7 +15,11 @@ impl AiSupervisedAgentCoordinator {
     /// # Errors
     ///
     /// Returns an error for a stale claim, lost fence, or failure to durably
-    /// classify an otherwise safe failure/recovery outcome.
+    /// classify an otherwise safe failure/recovery outcome. Returns
+    /// [`AiError::PersistenceFailed`] or [`AiError::RuntimeNotReady`] when a
+    /// temporary failure kept the attempt from adopting or consuming its
+    /// checkpoint. The run then stays open: expired-lease recovery queues it
+    /// again, up to its retry limit.
     pub async fn execute_claimed(
         &self,
         claimed: &AiRunLease,
@@ -58,6 +62,16 @@ impl AiSupervisedAgentCoordinator {
                         provider_turns: 0,
                         total_tool_calls: 0,
                     })
+                }
+                Err(error) if is_operational_failure(&error) => {
+                    self.leave_to_next_attempt(
+                        &lease,
+                        "classified_mutation_checkpoint_adoption_failed",
+                        error,
+                        0,
+                        0,
+                    )
+                    .await
                 }
                 Ok(None) | Err(_) => {
                     let guard = AiAgentLoopGuard::new(&lease, self.limits.loop_limits);
@@ -114,7 +128,9 @@ impl AiSupervisedAgentCoordinator {
     /// # Errors
     ///
     /// Returns a safe error for stale/denied pre-execution evidence, lost
-    /// fencing, or failure to persist a terminal classification.
+    /// fencing, or failure to persist a terminal classification. A temporary
+    /// failure after the mutation was checkpointed is an error too, and leaves
+    /// the checkpoint to another attempt as [`Self::execute_claimed`] does.
     pub async fn execute_approved_claim(
         &self,
         claim: &crate::AiApprovedRunClaim,
@@ -177,6 +193,19 @@ impl AiSupervisedAgentCoordinator {
         let lease = checkpointed.lease().clone();
         let adopted = match self.checkpoint_control.adopt(&lease).await {
             Ok(Some(adopted)) => adopted,
+            // The approved call has run and its result is protected in this
+            // checkpoint, so another attempt can continue from it.
+            Err(error) if is_operational_failure(&error) => {
+                return self
+                    .leave_to_next_attempt(
+                        &lease,
+                        "supervised_checkpoint_adoption_failed",
+                        error,
+                        checkpointed.provider_turns(),
+                        checkpointed.total_tool_calls(),
+                    )
+                    .await;
+            }
             Ok(None) | Err(_) => {
                 return self
                     .finish_recovery_counts(

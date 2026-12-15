@@ -345,7 +345,9 @@ pub struct AiRunRecoveryReport {
     /// `lease_recovery_state_invalid` and audited; the pass continued.
     pub quarantined: u32,
     /// Rows or reservations whose reconciliation transaction failed in this
-    /// pass. They are unchanged and are retried by the next pass.
+    /// pass. The next pass tries them again. They are unchanged, except that a
+    /// run with a linked row that could not be read counts the pass as a retry,
+    /// at most once in 15 minutes.
     pub skipped: u32,
     /// Expired `reserved` or `uncertain` budget reservations whose attempt no
     /// longer holds a live lease, settled by committing the full reserved

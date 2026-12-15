@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use graphql_orm::graphql::errors::OrmPublicError;
 use uuid::Uuid;
 
+use crate::orm_runs::missing_row_failure;
 use crate::orm_support::map_orm;
 use crate::persistence::AiRunCheckpointRecord;
 use crate::{AiError, AiRunLease};
@@ -95,11 +96,13 @@ impl crate::AiAgentCheckpointAdopter for AiSubscriptionCheckpointAdopter {
         lease: &AiRunLease,
         checkpoint_id: Uuid,
     ) -> Result<AiRunLease, AiError> {
-        let checkpoint =
+        let Some(checkpoint) =
             AiRunCheckpointRecord::find_by_id(self.waits.custody_database(), &checkpoint_id)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::NotFound)?;
+        else {
+            return Err(missing_row_failure(self.waits.database(), AiError::NotFound).await);
+        };
         if checkpoint.checkpoint_kind == "subscription_wait_adopted" {
             self.waits.consume_wait_adoption(lease, checkpoint_id).await
         } else {
