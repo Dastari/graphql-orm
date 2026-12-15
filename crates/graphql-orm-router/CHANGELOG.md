@@ -18,8 +18,12 @@ supersedes: []
   selections of the field. The router now counts them the same way, so ordinary
   operations on interfaces with hundreds of object types that select a field for
   the interface and again for some of its object types take fewer steps. Some
-  that 0.38.0 refused at the default `maxFields` are accepted. The limits on
-  steps and memory, and the refusal of operations beyond them, are unchanged.
+  that 0.38.0 refused at the default `maxFields` are accepted. Hive stores the
+  nested condition of each field in each place by comparing each part with every
+  part stored before it, so a field now also counts the square of the conditions
+  around it there; fields under many nested conditional fragments take more
+  steps. The limits on steps and memory, and the refusal of operations beyond
+  them, are unchanged.
 
 ## Unreleased - 0.38.0
 

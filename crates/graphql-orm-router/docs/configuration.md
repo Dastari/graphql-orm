@@ -570,7 +570,9 @@ not measure it exactly.
   each merge, not for every copy. Each object type around a copy counts as one
   step, and each `@skip` or `@include` with a variable as ten, or more if the
   variable's name is long. Fragments with such conditions inside each other count
-  for everything in them, once more for each level. So do the copies of a
+  for everything in them, once more for each level, and every field in them
+  counts in each place of the plan with the square of the conditions around it.
+  So do the copies of a
   mutation's root fields, and every field that is merged into the plan for the
   response, for each object type it can return. A field inside a fragment on an
   interface or union also counts for the object types of that fragment, and a

@@ -76,7 +76,8 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   object types below a field once for the field as selected, as Hive does, not
   for each object type's copy of it. Some ordinary operations on interfaces with
   hundreds of object types that 0.38.0 refused at the default `maxFields` are
-  accepted; the limits are unchanged.
+  accepted. Fields under many nested conditional fragments count with the
+  square of their conditions in each place; the limits are unchanged.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0380-to-0381-count-listed-object-types-once-for-each-selected-field-1598)
 
 - **Action needed** for hosts that run the router on their own ntex runtime, for

@@ -374,6 +374,11 @@ const STEPS_PER_LISTED: u64 = 12;
 /// conditions of each into one nested condition, whose depth this bounds.
 const MAX_MERGED: u64 = 1_000;
 
+/// Parts of a condition that the planner compares in one step while it stores the condition of a
+/// field in each place. It stores each part of the nested condition once and finds it again by
+/// comparing it with every part stored before it, so this grows with the square of the parts.
+const CONDITIONS_COMPARED_PER_STEP: u64 = 4;
+
 /// Steps that a value of an enum takes for each field that returns it, when the planner reads that
 /// field into the plan. It lists and sorts them.
 const STEPS_PER_ENUM_VALUE: u64 = 20;
@@ -1235,10 +1240,16 @@ impl<'d> Walk<'d> {
     ) -> Result<(), DocumentRefusal> {
         let outputs = if place.outputs > 1 { place.outputs } else { 0 };
         let enum_values = place.enum_values;
+        // Its condition joins these, and the object types and enum values that it returns.
+        let conditions = field.conditions
+            + field.narrowing
+            + u64::from(outputs > 0)
+            + u64::from(enum_values > 0);
         let mut steps = field.steps
             + STEPS_PER_PLANNED
             + outputs * STEPS_PER_PLANNED_OUTPUT
-            + enum_values * STEPS_PER_PLANNED_ENUM_VALUE;
+            + enum_values * STEPS_PER_PLANNED_ENUM_VALUE
+            + conditions.saturating_mul(conditions) / (2 * CONDITIONS_COMPARED_PER_STEP);
         if is_first {
             steps += outputs * STEPS_PER_OUTPUT
                 + enum_values * STEPS_PER_ENUM_VALUE
@@ -1247,11 +1258,6 @@ impl<'d> Walk<'d> {
                     * place.objects;
         }
         self.spend_steps(steps.saturating_mul(field.copied))?;
-        // Its condition joins these, and the object types and enum values that it returns.
-        let conditions = field.conditions
-            + field.narrowing
-            + u64::from(outputs > 0)
-            + u64::from(enum_values > 0);
         let joined = conditions * BYTES_PER_CONDITION;
         let mut bytes = BYTES_PER_LISTED;
         if place.is_narrowed {
@@ -2600,6 +2606,28 @@ mod tests {
             let work = planning_work(&graph, &query);
             assert!(check(&graph, &query, None, 500).is_ok(), "{work:?}");
         }
+    }
+
+    #[test]
+    fn the_conditions_of_a_field_count_with_their_square_in_each_place() {
+        let graph = graph(&["type Query { item: Item } type Item { id: ID! title: String }"]);
+        let steps = |depth: usize, fields: &str| {
+            let mut selection = fields.to_owned();
+            for level in 0..depth {
+                let directive = ["include", "skip"][level % 2];
+                selection = format!("... @{directive}(if: $v{}) {{ {selection} }}", level % 3);
+            }
+            let query = format!(
+                "query($v0: Boolean!, $v1: Boolean!, $v2: Boolean!) {{ item {{ {selection} }} }}"
+            );
+            planning_work(&graph, &query)[0]
+        };
+        let squared = |fields: &str| steps(40, fields) - 2 * steps(20, fields) + steps(0, fields);
+        // Storing the nested condition of a field compares each part with every part stored
+        // before it: (40 * 40 - 2 * 20 * 20) / 8 steps for each field. The rest is what moving the
+        // conditions of the fragments onto what is in them takes.
+        assert_eq!(squared("id"), 65_956 + 100);
+        assert_eq!(squared("id title"), 65_924 + 2 * 100);
     }
 
     #[test]

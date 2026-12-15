@@ -22,7 +22,13 @@ selections, so the router now counts them that way. Operations on interfaces
 with hundreds of object types that select a field both for the interface and for
 some of its object types use fewer steps. Some of them that 0.38.0 refused with
 `OPERATION_LIMIT_EXCEEDED` at the default `requestLimits.maxFields` are
-accepted. The limits themselves, and the refusal of operations beyond them, are
+accepted.
+
+Hive stores the nested `@skip` and `@include` condition of each field in each
+place of the plan by comparing each part with every part stored before it. The
+router now counts that with the square of the conditions around the field, so
+fields under many nested conditional fragments take more steps than in 0.38.0.
+The limits themselves, and the refusal of operations beyond them, are
 unchanged.
 
 ## 0.37.8 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
