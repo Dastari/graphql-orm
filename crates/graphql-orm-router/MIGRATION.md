@@ -10,6 +10,24 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.38.1 to 0.38.2: account for public IDs and held reserves on queued subscription terminal frames (#1603)
+
+**No action.** Refresh the consumer lockfile with `graphql-orm-router` `0.38.2`.
+No API, configuration, or dependency change.
+
+- Queued subscription `error` and `complete` frames now charge the
+  per-connection WebSocket result budget using the JSON-escaped client-visible
+  operation ID length (including any `outcome: "refused"` markers when
+  `refusalOutcome` is enabled, matching their release length) instead of the
+  internal operation ID length.
+- Their final pre-send budget check and the continuity watch's
+  `SUBSCRIPTION_CONTINUITY_LOST` sends now both enforce the per-connection
+  result budget and include held one-shot `complete` reserves so neither can be
+  written into a held one-shot `complete` reserve or push buffered bytes past
+  the per-connection budget (#1603).
+- Ordinary small `next` events now skip JSON parsing in the WebSocket
+  document-refusal restore path via a cheap byte pre-filter.
+
 ## 0.38.0 to 0.38.1: count listed object types once for each selected field (#1598)
 
 **No action.** No API, configuration or message-format change. Refresh the
@@ -182,6 +200,13 @@ consumer lockfile with `graphql-orm-router` `0.38.0`. No configuration or Rust s
 10. **Expect a new fingerprint if your graph has unions.** The composed graph now
    names the subgraphs of each union, which Hive 0.3 needs to plan fields that
    return one.
+11. **Check non-conforming WebSocket clients.** A one-shot operation refused by
+   the router's parse hook (for example, exceeding `maxFields` only after
+   normalization) now receives a single terminal `error` frame and no
+   `complete`, instead of `next` with the error followed by `complete` as in
+   0.37.9 (see [request and WebSocket limits](docs/configuration.md#request-and-websocket-limits)).
+   Because `graphql-transport-ws` treats `error` as terminal, only
+   non-conforming clients that wait for a trailing `complete` are affected.
 
 Hosts that also depend on `hive-router` directly must move to `=0.3.27`.
 

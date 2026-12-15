@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.38.2 fixes per-connection WebSocket result-budget accounting for
+queued subscription `error` and `complete` frames (charging the JSON-escaped
+client-visible operation ID length and any `refusalOutcome` markers) and routes
+continuity-watch `SUBSCRIPTION_CONTINUITY_LOST` sends through the same
+reserve-aware bounded check, and adds a byte pre-filter so ordinary small
+`next` events skip JSON parsing in the document-refusal restore path
+(#1603; **No action**). See
+[MIGRATION.md](MIGRATION.md#0381-to-0382-account-for-public-ids-and-held-reserves-on-queued-subscription-terminal-frames-1603).
+
 Version 0.38.1 counts the object types below a field once for the field as
 selected, as Hive does, instead of once for each object type's copy of it, so
 some ordinary operations on interfaces with hundreds of object types are no
