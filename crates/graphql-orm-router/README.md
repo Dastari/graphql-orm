@@ -10,11 +10,11 @@ supersedes: []
 
 # graphql-orm-router
 
-Version 0.38.3 counts how Hive compares the list of object types or enum values
+Version 0.38.4 counts how Hive compares the list of object types or enum values
 that a field returns with the other lists of the same length, so graphs where
 many interfaces of the same size list nearly the same object types take more
 steps (#1608; **No action**). See
-[MIGRATION.md](MIGRATION.md#0382-to-0383-count-comparing-returned-type-lists-1608).
+[MIGRATION.md](MIGRATION.md#0383-to-0384-count-comparing-returned-type-lists-1608).
 
 Version 0.38.1 counts the object types below a field once for the field as
 selected, as Hive does, instead of once for each object type's copy of it, so

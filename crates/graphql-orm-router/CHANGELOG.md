@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.38.3
+## Unreleased - 0.38.4
 
 - **No action (#1608).** Hive keeps the lists of object types that fields
   return, and the values of enums, in one table, and finds each list again by

@@ -10,10 +10,10 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
-## 0.38.2 to 0.38.3: count comparing returned type lists (#1608)
+## 0.38.3 to 0.38.4: count comparing returned type lists (#1608)
 
 **No action.** No API, configuration or message-format change. Refresh the
-consumer lockfile with `graphql-orm-router` `0.38.3`.
+consumer lockfile with `graphql-orm-router` `0.38.4`.
 
 Hive stores the list of object types that a field returns, and the list of
 values of an enum, once in a table for the whole plan of the response, and finds
