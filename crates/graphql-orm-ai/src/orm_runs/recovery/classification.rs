@@ -19,6 +19,7 @@ use crate::persistence::{
     AiSubscriptionWaitAdoptionRecord, AiSubscriptionWaiterRecord, AiToolCallRecord,
     AiToolCallRecordWhereInput,
 };
+use crate::run_state::CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE;
 use crate::{AiOrmBackend, AiRunState};
 
 /// The checkpoint that links the outcome of a durable subscription wait to its
@@ -373,7 +374,7 @@ pub(super) async fn classify_expired_lease(
             if retry_count >= limits.maximum_run_retries {
                 (
                     AiRunState::RecoveryRequired,
-                    "checkpoint_adoption_retry_exhausted",
+                    CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE,
                     current.retry_count,
                     None,
                     None,

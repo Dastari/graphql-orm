@@ -10,8 +10,8 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.417.0 (**Action needed** if your principal resolver does not report outages
-as such; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`) keeps runs and
+AI 0.417.0 (**Action needed** if your worker closes a run itself after an error,
+or you match on closing codes; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`) keeps runs and
 subscription waits open when the database or the identity service cannot answer,
 or a linked row cannot be read, instead of closing them like a refusal. The next
 attempts are limited, and a wait that cannot end by itself closes one hour after

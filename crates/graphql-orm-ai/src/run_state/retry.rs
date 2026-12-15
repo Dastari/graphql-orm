@@ -69,6 +69,11 @@ pub struct AiRunRetryEvidence {
     pub consequential_tool_dispatch_possible: bool,
 }
 
+/// The code of a run whose stored checkpoint no attempt could adopt within the
+/// run's retries.
+pub(crate) const CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE: &str =
+    "checkpoint_adoption_retry_exhausted";
+
 /// Classifies whether a terminal run may be retried as a new run.
 ///
 /// The rules are deliberately conservative:
@@ -76,7 +81,9 @@ pub struct AiRunRetryEvidence {
 /// - `RecoveryRequired` is retryable only when committed rows prove that no
 ///   assistant output exists and no provider dispatch was possible. This
 ///   repairs conservative pre-transport classifications without weakening the
-///   fail-closed boundary for an actually possible external effect.
+///   fail-closed boundary for an actually possible external effect. A run that
+///   closed with `checkpoint_adoption_retry_exhausted` is never retryable: it
+///   has a checkpoint, so it called a provider, whatever rows can be read.
 /// - `Completed` is never retryable; the message already has its answer.
 /// - `Cancelled` is retryable only when the run produced no durable assistant
 ///   output and committed rows prove that no consequential (non-read-only)
@@ -116,7 +123,9 @@ pub fn classify_run_retry(
         AiRunTerminalEvent::RecoveryRequired => {
             if evidence.produced_assistant_output {
                 AiRunRetryAdmission::RefusedAlreadyAnswered
-            } else if evidence.provider_dispatch_possible {
+            } else if evidence.provider_dispatch_possible
+                || outcome_code == Some(CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE)
+            {
                 AiRunRetryAdmission::RefusedUncertain
             } else {
                 AiRunRetryAdmission::Allowed

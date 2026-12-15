@@ -48,11 +48,11 @@ impl OrmAiCoordinatorCheckpointService {
             )
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::Conflict)?;
+            .ok_or(AiError::NotFound)?;
             let step = AiRunStepRecord::find_by_id(self.run_service.custody_database(), &call.id)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::Conflict)?;
+                .ok_or(AiError::NotFound)?;
             let preflight_code = crate::orm_tools::native_preflight_failure_code(&call);
             if call.run_id != lease.run_id().0
                 || call.lease_generation != lease.lease_generation()
@@ -457,7 +457,7 @@ impl OrmAiCoordinatorCheckpointService {
         )
         .await
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
-        .ok_or(AiError::Conflict)?;
+        .ok_or(AiError::NotFound)?;
         if !checkpoint_budget_matches(
             &budget,
             lease,
@@ -477,7 +477,7 @@ impl OrmAiCoordinatorCheckpointService {
         )
         .await
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
-        .ok_or(AiError::Conflict)?;
+        .ok_or(AiError::NotFound)?;
         if candidate.state != candidate_state
             || candidate.run_id != lease.run_id().0
             || candidate.attempt_id != provider.attempt_id
@@ -578,11 +578,11 @@ impl OrmAiCoordinatorCheckpointService {
             )
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::Conflict)?;
+            .ok_or(AiError::NotFound)?;
             let step = AiRunStepRecord::find_by_id(self.run_service.custody_database(), &call.id)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::Conflict)?;
+                .ok_or(AiError::NotFound)?;
             if call.run_id != provider.run_id
                 || call.payload_purged_at.is_some()
                 || step.step_kind != "application_tool"
@@ -863,7 +863,7 @@ impl OrmAiCoordinatorCheckpointService {
             AiEgressEventRecord::find_by_id(self.run_service.custody_database(), &decision_id)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::EgressDenied)?;
+                .ok_or(AiError::NotFound)?;
         if event.run_id != Some(lease.run_id().0)
             || event.principal_subject != lease.principal_reference().subject
             || event.scope_kind != scope.kind
@@ -921,7 +921,7 @@ impl OrmAiCoordinatorCheckpointService {
         let row = AiRunCheckpointRecord::find_by_id(self.run_service.custody_database(), &id)
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::Conflict)?;
+            .ok_or(AiError::NotFound)?;
         if row.run_id != lease.run_id().0
             || row.checkpoint_kind != kind
             || row.assistant_message_id.is_some()
@@ -936,7 +936,7 @@ impl OrmAiCoordinatorCheckpointService {
         )
         .await
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
-        .ok_or(AiError::Conflict)?;
+        .ok_or(AiError::NotFound)?;
         if (kind == SOURCE_KIND
             && (budget.attempt_id != row.attempt_id
                 || budget.lease_generation != row.lease_generation))
@@ -991,7 +991,7 @@ impl OrmAiCoordinatorCheckpointService {
             AiSessionRecord::find_by_id(self.run_service.custody_database(), &lease.session_id().0)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::Conflict)?;
+                .ok_or(AiError::NotFound)?;
         let scope = AiScope {
             kind: session.scope_kind,
             id: session.scope_id,
@@ -1028,7 +1028,7 @@ impl OrmAiCoordinatorCheckpointService {
         )
         .await
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
-        .ok_or(AiError::Conflict)?;
+        .ok_or(AiError::NotFound)?;
         if binding.session_id != lease.session_id().0
             || binding.claimed_run_id != Some(lease.run_id().0)
             || binding.state != "parked_wait"
@@ -1071,14 +1071,14 @@ impl OrmAiCoordinatorCheckpointService {
             AiToolCallRecord::find_by_id(self.run_service.custody_database(), &source.candidate_id)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::Conflict)?;
+                .ok_or(AiError::NotFound)?;
         let approval = AiApprovalRecord::find_by_id(
             self.run_service.custody_database(),
             &claim.approval_id().0,
         )
         .await
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
-        .ok_or(AiError::Conflict)?;
+        .ok_or(AiError::NotFound)?;
         validate_native_approval(lease, &proof.preparation, &call, &approval)?;
         if approval.state != "resume_claimed"
             || approval.consumed_uses != 0
@@ -1167,7 +1167,7 @@ impl OrmAiCoordinatorCheckpointService {
             AiApprovalRecord::find_by_id(self.run_service.custody_database(), &approval_id)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::Conflict)?;
+                .ok_or(AiError::NotFound)?;
         let payload = NativeApprovedOutcome {
             format_version: 1,
             checkpoint_kind: OUTCOME_KIND.to_owned(),
@@ -1189,7 +1189,7 @@ impl OrmAiCoordinatorCheckpointService {
         let call = AiToolCallRecord::find_by_id(self.run_service.custody_database(), &tool.id)
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::Conflict)?;
+            .ok_or(AiError::NotFound)?;
         if call.lease_generation != lease.lease_generation() {
             return Err(AiError::Conflict);
         }
@@ -1315,12 +1315,12 @@ impl OrmAiCoordinatorCheckpointService {
         )
         .await
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
-        .ok_or(AiError::Conflict)?;
+        .ok_or(AiError::NotFound)?;
         let approval =
             AiApprovalRecord::find_by_id(self.run_service.custody_database(), &payload.approval_id)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::Conflict)?;
+                .ok_or(AiError::NotFound)?;
         validate_native_approval(lease, &proof.preparation, &call, &approval)?;
         if tool.id != call.id
             || tool.provider_call_id != call.provider_call_id
@@ -1467,7 +1467,7 @@ impl OrmAiCoordinatorCheckpointService {
             AiSessionRecord::find_by_id(self.run_service.custody_database(), &lease.session_id().0)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
-                .ok_or(AiError::Conflict)?;
+                .ok_or(AiError::NotFound)?;
         let scope = AiScope {
             kind: session.scope_kind.clone(),
             id: session.scope_id.clone(),
@@ -1497,7 +1497,7 @@ impl OrmAiCoordinatorCheckpointService {
         let call = AiToolCallRecord::find_by_id(self.run_service.custody_database(), &tool.id)
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
-            .ok_or(AiError::Conflict)?;
+            .ok_or(AiError::NotFound)?;
         if call.lease_generation != row.lease_generation {
             return Err(AiError::Conflict);
         }

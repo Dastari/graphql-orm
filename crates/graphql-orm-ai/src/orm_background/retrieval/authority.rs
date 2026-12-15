@@ -14,7 +14,7 @@ impl OrmAiOpenAiBackgroundRetrievalService {
         let now = self.clock.now();
         let principal = self
             .runtime
-            .resolve_current_principal(&claim.principal_reference)
+            .resolve_durable_principal(&claim.principal_reference)
             .await?;
         if principal.resolved_at() > now
             || now - principal.resolved_at() > self.limits.maximum_principal_age

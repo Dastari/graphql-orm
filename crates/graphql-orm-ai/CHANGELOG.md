@@ -23,8 +23,17 @@ No schema, GraphQL or breaking Rust API change. See the
   recovery queues the run again, at most `maximum_run_retries` times. Then it
   closes as `checkpoint_adoption_retry_exhausted`. A refusal (a policy, a revoked
   principal, a mismatch) closes the run at once, with the same codes as before.
+  Damaged stored content and a protection policy for another scope are refusals
+  too; a key that is not available is not.
   The result of an automatic mutation batch is never taken over by another
   attempt: such a run still ends as `recovery_required`.
+- **Fixed (#1527): a run whose linked rows stay hidden ends.** Lease recovery
+  skipped such a run in every pass, forever. It now counts a pass as a retry, at
+  most once in 15 minutes, and closes the run as
+  `checkpoint_adoption_retry_exhausted` after the last one. Such a run cannot be
+  retried by its owner. On SQL Server this includes a row that is really gone. A
+  run whose session is the hidden row still cannot close; each counted pass logs
+  a warning.
 - **Fixed (#1527): an identity outage no longer closes a subscription wait as
   `subscription_authority_revoked`.** The principal resolver already reports an
   outage with its own `agql_auth::AuthError` values. With those, and with an

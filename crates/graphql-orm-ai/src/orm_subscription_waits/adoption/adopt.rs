@@ -86,7 +86,7 @@ impl OrmAiSubscriptionWaitService {
         }
         let principal_reference: PrincipalReference =
             serde_json::from_value(waiter.principal_reference.clone())
-                .map_err(|_| AiError::PersistenceFailed)?;
+                .map_err(|_| AiError::Conflict)?;
         if &principal_reference != lease.principal_reference()
             || canonical_json_hash(&waiter.principal_reference)?
                 != waiter.principal_reference_fingerprint
@@ -111,14 +111,11 @@ impl OrmAiSubscriptionWaitService {
                     "protected_request",
                     &scope,
                 ),
-                waiter
-                    .protected_request
-                    .as_ref()
-                    .ok_or(AiError::PersistenceFailed)?,
+                waiter.protected_request.as_ref().ok_or(AiError::Conflict)?,
             )
             .await?;
         let request_payload: ProtectedWaitRequest =
-            serde_json::from_value(request_value).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(request_value).map_err(|_| AiError::Conflict)?;
         let outcome_value = self
             .open(
                 &policy,
@@ -131,17 +128,17 @@ impl OrmAiSubscriptionWaitService {
                 adoption
                     .protected_outcome
                     .as_ref()
-                    .ok_or(AiError::PersistenceFailed)?,
+                    .ok_or(AiError::Conflict)?,
             )
             .await?;
         if canonical_json_hash(&outcome_value)? != adoption.outcome_fingerprint {
             return Err(AiError::Conflict);
         }
         let mut outcome: ProtectedWaitOutcome =
-            serde_json::from_value(outcome_value).map_err(|_| AiError::PersistenceFailed)?;
+            serde_json::from_value(outcome_value).map_err(|_| AiError::Conflict)?;
         let provider: ProtectedProviderResult =
             serde_json::from_value(request_payload.provider_result.clone())
-                .map_err(|_| AiError::PersistenceFailed)?;
+                .map_err(|_| AiError::Conflict)?;
         let provider_tool = provider.tool_calls.first().ok_or(AiError::Conflict)?;
         let (subscription_id, subscription_plan) =
             Self::stored_subscription_call(&request_payload, provider_tool)?;
@@ -324,7 +321,7 @@ impl OrmAiSubscriptionWaitService {
                 ));
         let decision = self
             .runtime
-            .authorize_egress(&principal_reference, &outcome.egress_manifest)
+            .authorize_durable_egress(&principal_reference, &outcome.egress_manifest)
             .await?;
         self.egress_audit
             .record(&outcome.egress_manifest, &decision)

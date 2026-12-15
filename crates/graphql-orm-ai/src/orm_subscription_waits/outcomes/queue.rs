@@ -251,7 +251,7 @@ impl OrmAiSubscriptionWaitService {
         );
         let decision = self
             .runtime
-            .authorize_egress(&opened.principal_reference, &manifest)
+            .authorize_durable_egress(&opened.principal_reference, &manifest)
             .await?;
         self.egress_audit.record(&manifest, &decision).await?;
         if decision.authorize(&manifest).is_err() {

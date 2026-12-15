@@ -1119,3 +1119,61 @@ pub(super) async fn reservation_count(database: &Database<SqliteBackend>) -> i64
         .await
         .expect("reservation count should query")
 }
+
+/// Adopts the checkpoint of a run once for every row of the run, while only that
+/// row is hidden, and returns the entities that the adoption reads.
+///
+/// A hidden row may be one that the adoption does not need. It is never a
+/// refusal, because that would close the run.
+pub(super) async fn adopt_with_each_row_hidden(
+    fixture: &Fixture,
+    run_id: Uuid,
+    adopt: impl AsyncFn(OrmAiRunService) -> Result<(), AiError>,
+) -> BTreeSet<&'static str> {
+    let mut rows = Vec::new();
+    macro_rules! rows_of_run {
+        ($($record:ident => $run:expr),+ $(,)?) => {
+            $(rows.extend(
+                $record::query(fixture.database.pool())
+                    .limit(100)
+                    .fetch_all()
+                    .await
+                    .expect("rows of the run")
+                    .into_iter()
+                    .filter(|row: &$record| $run(row) == Some(run_id))
+                    .map(|row| (stringify!($record), row.id)),
+            );)+
+        };
+    }
+    rows_of_run!(
+        AiApprovalRecord => |_: &AiApprovalRecord| Some(run_id),
+        AiBudgetReservationRecord => |row: &AiBudgetReservationRecord| Some(row.run_id),
+        AiEgressEventRecord => |row: &AiEgressEventRecord| row.run_id,
+        AiNativeApprovalCandidateRecord => |row: &AiNativeApprovalCandidateRecord| Some(row.run_id),
+        AiRunAttemptRecord => |row: &AiRunAttemptRecord| Some(row.run_id),
+        AiRunCheckpointRecord => |row: &AiRunCheckpointRecord| Some(row.run_id),
+        AiRunStepRecord => |row: &AiRunStepRecord| Some(row.run_id),
+        AiSessionRecord => |_: &AiSessionRecord| Some(run_id),
+        AiSubscriptionWaitAdoptionRecord => |row: &AiSubscriptionWaitAdoptionRecord| Some(row.run_id),
+        AiSubscriptionWaiterRecord => |row: &AiSubscriptionWaiterRecord| Some(row.run_id),
+        AiToolCallRecord => |row: &AiToolCallRecord| Some(row.run_id),
+    );
+    let mut read = BTreeSet::new();
+    for (entity, id) in rows {
+        let hidden = crate::hidden_rows_test_policy::HiddenRows::default();
+        hidden.hide(entity, id);
+        let run_service = OrmAiRunService::new(
+            hidden.guard(&fixture.database),
+            Arc::new(SystemClock),
+            AiRunServiceLimits::new(Duration::minutes(5), Duration::hours(1), 16, 2, 8).unwrap(),
+        );
+        match adopt(run_service).await {
+            Ok(()) => {}
+            Err(AiError::PersistenceFailed) => {
+                read.insert(entity);
+            }
+            Err(error) => panic!("a hidden {entity} is a refusal: {error:?}"),
+        }
+    }
+    read
+}

@@ -65,7 +65,7 @@ contradict each other are a defect everywhere.
 
 | Worker | Row is certainly gone | Row may be hidden |
 |---|---|---|
-| Expired-lease recovery | Run closes as `recovery_required` | Run is skipped |
+| Expired-lease recovery | Run closes as `recovery_required` | Run is skipped, and closes after [its last retry](#temporary-failures-and-refusals) |
 | Subscription-wait claim | Waiter, run, call and step close as `recovery_required` | Waiter stays open, moves behind the others and is audited once as `ai.subscription_wait.claim_candidate_failed` |
 | Processing a claimed subscription wait | Wait closes | `PersistenceFailed`; the claim lapses and the wait stays open until it is [overdue](#temporary-failures-and-refusals) |
 | Adopting or consuming a checkpoint before the provider call | Run closes as `recovery_required` | `PersistenceFailed`; the lease lapses and [another attempt](#temporary-failures-and-refusals) tries |
@@ -125,9 +125,12 @@ stays open when nothing could be decided (#1527). `PersistenceFailed` and
 - the runtime gate or the content-protection policy is not ready.
 
 Everything else is a refusal: a policy denial, a principal that does not resolve
-for any other reason, a stale capability, or stored values that contradict each
-other. An error that the runtime does not know counts as a refusal too, so it
-never keeps work open by mistake. Neither kind permits anything. Each attempt
+for any other reason, a stale capability, a protection policy for another scope,
+or stored content that is malformed, fails its protection check or contradicts
+itself. A protection key that is not available now (`KeyUnavailable`) is a
+temporary failure, like a protection mode that this worker does not support. An
+error that the runtime does not know counts as a refusal, so it never keeps work
+open by mistake. Neither kind permits anything. Each attempt
 resolves the principal and checks the policies and rules again before it reaches
 the provider, and a completed change is adopted from its stored result, never
 run again.
@@ -135,18 +138,28 @@ run again.
 | Work | Between two tries | Limit | Code at the limit |
 |---|---|---|---|
 | Run with a checkpoint to adopt (coordinators) | The lease lapses; `recover_expired_leases` queues the run | `maximum_run_retries` of the run service, shared with other retries of the run | `checkpoint_adoption_retry_exhausted` |
-| Subscription wait | The claim lapses (`claim_ttl`) | One hour after the wait's own timeout. The first failure after that closes the wait, its run, call and step, also when the stored values contradict each other | `subscription_wait_overdue`, audited as `ai.subscription_wait.overdue_closed` |
+| The same run, while `recover_expired_leases` cannot read a linked row | The run stays as it is. A recovery pass counts as a retry at most once in 15 minutes | The same limit | The same code |
+| Subscription wait | The claim lapses (`claim_ttl`) | One hour after the wait's own timeout. The first failure after that closes the wait, its run, call and step | `subscription_wait_overdue`, audited as `ai.subscription_wait.overdue_closed` |
 
 The worker does no other work for the run or wait in between, and other runs and
 waits go on. The codes, errors and log lines do not say which failure it was: a
-hidden row looks like any other. A missing step is named in an extra
-`ai.subscription_wait.overdue_step_missing` audit event.
+hidden row looks like any other. A step that could not be read is named in an
+extra `ai.subscription_wait.overdue_step_missing` or
+`ai.run.recovery_step_missing` audit event.
 
-Three limits remain. The result of an automatic mutation batch is not taken over
+Lease recovery needs the checkpoint, the budget reservation, the tool calls with
+their steps, and the approval or the wait, to decide how a run goes on. While one
+of them is hidden, it counts the pass in `retry_count` of the run row and logs
+that it could not read a linked row, with the run ID. Nothing runs in that time.
+After the last retry the run closes, and `retryAiRun` refuses it, because what it
+did is unknown.
+
+Four limits remain. The result of an automatic mutation batch is not taken over
 by another attempt, so its run ends as `recovery_required` after any failure. A
-subscription wait whose run or session is the hidden row
-cannot close, because neither could be told; it stays open and moves behind the
-others. And a run whose checkpoint was consumed already closes as before when a
+subscription wait whose run or session is the hidden row cannot close, because
+neither could be told; it stays open and moves behind the others. A run whose session is hidden does not close for the same reason, however
+many retries it used: each counted pass logs a warning, and the run ends normally
+once the session can be read. And a run whose checkpoint was consumed already closes as before when a
 later step before the provider call fails: there is nothing left to adopt.
 
 ### Retry of a failed run

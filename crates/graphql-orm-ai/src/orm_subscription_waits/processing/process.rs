@@ -2,6 +2,7 @@
 
 use futures::StreamExt;
 
+use super::open_claim::OpenClaimError;
 use crate::orm_runs::missing_row_failure;
 use crate::orm_subscription_waits::conditions::condition_matches;
 use crate::orm_subscription_waits::outcomes::{OutcomeQueueError, refusal_close_reason};
@@ -68,10 +69,23 @@ impl OrmAiSubscriptionWaitService {
     ) -> Result<AiSubscriptionWaitWorkerOutcome, AiError> {
         let opened = match self.open_claim(claim).await {
             Ok(opened) => opened,
-            Err(error) if refusal_close_reason(&error).is_some() => {
+            // No later claim can read damaged content differently.
+            Err(OpenClaimError::StoredStateInvalid) => {
+                self.close_claim(
+                    claim,
+                    AiRunState::RecoveryRequired,
+                    "subscription_wait_graph_invalid",
+                )
+                .await?;
+                return Ok(AiSubscriptionWaitWorkerOutcome::RecoveryRequired {
+                    waiter_id: claim.waiter_id,
+                    run_id: claim.run_id,
+                });
+            }
+            Err(OpenClaimError::Other(error)) if refusal_close_reason(&error).is_some() => {
                 return self.close_refused(claim, error).await;
             }
-            Err(error) => return Err(error),
+            Err(OpenClaimError::Other(error)) => return Err(error),
         };
         if opened.waiter.expires_at <= self.clock.now().unix_timestamp() {
             return self.queue_timeout(claim, &opened).await;

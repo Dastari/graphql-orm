@@ -68,7 +68,8 @@ retention reset becomes `RecoveryRequired`.
 A claim that finds the waiter's counters invalid, the waiter, run, session and
 tool call in contradiction, or one of them gone, closes the waiter, the run, the
 call and its step together as `RecoveryRequired` with
-`subscription_wait_graph_invalid`. A row that
+`subscription_wait_graph_invalid`. So does stored content of the wait that is
+malformed, fails its protection check or contradicts the linked rows. A row that
 [a policy may be hiding](recovery-and-restore.md#linked-rows-a-worker-cannot-read)
 closes nothing. Archiving or deleting the session closes its wait the same way,
 so retention can purge a deleted session.

@@ -49,12 +49,15 @@ fn row_id(row: &(dyn Any + Send + Sync)) -> Option<Uuid> {
     id_of!(
         AiApprovalRecord,
         AiBudgetReservationRecord,
+        AiEgressEventRecord,
         AiNativeApprovalCandidateRecord,
         AiRunAttemptRecord,
         AiRunCheckpointRecord,
         AiRunRecord,
         AiRunStepRecord,
         AiSessionRecord,
+        AiSubscriptionWaitAdoptionRecord,
+        AiSubscriptionWaiterRecord,
         AiToolCallRecord,
         crate::orm_provider_session::AiProviderSessionBindingRecord,
     );

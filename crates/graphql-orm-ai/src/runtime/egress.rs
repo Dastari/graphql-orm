@@ -98,10 +98,45 @@ impl AiRuntime {
 
     /// Applies deployment hard limits and scope policy to an exact egress
     /// manifest after current-principal rehydration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::ReauthorizationFailed`] when the current principal
+    /// cannot be resolved.
     pub async fn authorize_egress(
         &self,
         principal_reference: &PrincipalReference,
         manifest: &AiEgressManifest,
+    ) -> Result<AiEgressDecision, AiError> {
+        self.decide_egress(
+            principal_reference,
+            manifest,
+            self.resolve_current_principal(principal_reference),
+        )
+        .await
+    }
+
+    /// [`Self::authorize_egress`] for durable work that another attempt can
+    /// continue: an unavailable identity service is
+    /// [`AiError::PersistenceFailed`], not a refusal.
+    pub(crate) async fn authorize_durable_egress(
+        &self,
+        principal_reference: &PrincipalReference,
+        manifest: &AiEgressManifest,
+    ) -> Result<AiEgressDecision, AiError> {
+        self.decide_egress(
+            principal_reference,
+            manifest,
+            self.resolve_durable_principal(principal_reference),
+        )
+        .await
+    }
+
+    async fn decide_egress(
+        &self,
+        principal_reference: &PrincipalReference,
+        manifest: &AiEgressManifest,
+        principal: impl Future<Output = Result<agql_auth::ResolvedPrincipal, AiError>>,
     ) -> Result<AiEgressDecision, AiError> {
         if let Err(reason) = self.deployment_egress.evaluate(manifest) {
             return Ok(AiEgressDecision::deny(
@@ -111,13 +146,10 @@ impl AiRuntime {
                 &principal_reference.subject,
             ));
         }
-        let principal = crate::principal_projection::resolve_current_reference(
-            self.principal_resolver.as_ref(),
-            principal_reference,
-        )
-        .await
-        .map_err(|_| AiError::ReauthorizationFailed)?;
-        Ok(self.egress_policy.authorize(&principal, manifest).await)
+        Ok(self
+            .egress_policy
+            .authorize(&principal.await?, manifest)
+            .await)
     }
 
     pub(crate) async fn authorize_tool_source_egress(

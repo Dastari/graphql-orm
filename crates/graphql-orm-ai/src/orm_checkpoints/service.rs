@@ -3,10 +3,11 @@ use std::sync::Arc;
 use agql_auth::{Clock, CurrentPrincipalResolver, ResolvedPrincipal};
 
 use super::types::AiCoordinatorCheckpointLimits;
+use crate::content_protection::{map_stored_protection_error, stored_envelope};
 use crate::{
     AiAccessPolicy, AiAgentRuleResolver, AiContentProtectionPolicy,
     AiContentProtectionPolicyResolver, AiContentProtector, AiError, AiRunLease, AiScope,
-    AiSessionAction, ContentProtectionContext, OrmAiRunService, ProtectedContentEnvelope,
+    AiSessionAction, ContentProtectionContext, OrmAiRunService,
 };
 
 /// ORM-backed protected checkpoint writer for completed provider turns and
@@ -101,7 +102,10 @@ impl OrmAiCoordinatorCheckpointService {
             .protection_policy
             .resolve(principal.principal(), scope)
             .await?;
-        if !policy.ready || policy.scope != *scope {
+        if policy.scope != *scope {
+            return Err(AiError::Forbidden);
+        }
+        if !policy.ready {
             return Err(AiError::RuntimeNotReady);
         }
         Ok((principal, policy))
@@ -130,14 +134,10 @@ impl OrmAiCoordinatorCheckpointService {
         context: ContentProtectionContext,
         value: &serde_json::Value,
     ) -> Result<serde_json::Value, AiError> {
-        let envelope: ProtectedContentEnvelope =
-            serde_json::from_value(value.clone()).map_err(|_| AiError::PersistenceFailed)?;
+        let envelope = stored_envelope(value)?;
         self.content_protector
             .open(policy, &context, &envelope)
             .await
-            .map_err(|error| match error {
-                crate::ContentProtectionError::PolicyNotReady => AiError::RuntimeNotReady,
-                _ => AiError::PersistenceFailed,
-            })
+            .map_err(|error| map_stored_protection_error("coordinator_checkpoint", error))
     }
 }

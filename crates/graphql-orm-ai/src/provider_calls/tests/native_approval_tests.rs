@@ -878,6 +878,44 @@ async fn native_approval_lifecycle(
         adopted.continuation().input(),
         [ModelInputBlock::Json { .. }]
     ));
+    let service = |run_service| {
+        OrmAiCoordinatorCheckpointService::new(
+            run_service,
+            Arc::new(Resolver(fixture.principal.clone())),
+            Arc::new(AllowAccess),
+            Arc::new(ProtectionPolicy),
+            Arc::new(DatabaseManagedContentProtector),
+            Arc::new(NativeTestRuleResolver),
+            Arc::new(SystemClock),
+            AiCoordinatorCheckpointLimits::new(256 * 1024, Duration::seconds(30)).unwrap(),
+        )
+    };
+    let read = adopt_with_each_row_hidden(
+        &fixture,
+        protected.lease().run_id().0,
+        async |run_service| {
+            crate::AiAgentSupervisedCheckpointControl::adopt_classified(
+                &service(run_service),
+                protected.lease(),
+            )
+            .await
+            .map(|adopted| assert!(adopted.is_some()))
+        },
+    )
+    .await;
+    assert_eq!(
+        read,
+        BTreeSet::from([
+            "AiApprovalRecord",
+            "AiBudgetReservationRecord",
+            "AiEgressEventRecord",
+            "AiNativeApprovalCandidateRecord",
+            "AiRunCheckpointRecord",
+            "AiRunStepRecord",
+            "AiSessionRecord",
+            "AiToolCallRecord",
+        ])
+    );
     let next = checkpoints
         .consume_supervised_before_provider(protected.lease(), &adopted)
         .await
