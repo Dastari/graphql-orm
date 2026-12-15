@@ -10,6 +10,37 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.419.0
+
+No schema, GraphQL or breaking Rust API change. See the
+[migration guide](MIGRATION.md#04180-to-04190-retry-evidence-and-parked-ordinary-approvals-1586-1600-1601).
+
+- **Fixed (#1600): `retryAiRun` refuses a `recovery_required` run that may have
+  changed something.** Such a run was retried when its budget reservations
+  showed no provider call, even after a consequential tool call had run, and
+  also when the handle's row policy hid the reservations. A `recovery_required`
+  run is now retried only when its tool calls also prove that no consequential
+  call ran. Budget reservations prove that no provider was asked only to a
+  reader that no row can be hidden from; with a row policy, active PostgreSQL
+  row-level security, or on SQL Server, a started run counts as having asked a
+  provider. This also applies to the failure codes `provider_budget_denied`,
+  `provider_pre_transport_failed` and the initial-plan codes, which need that
+  proof.
+- **Fixed (#1601): an approval of an ordinary provider turn that parked its
+  provider session is used.** The worker that claimed the approved wait refused
+  to reopen the turn, so the run used up its retries, closed as `failed` with
+  `approval_claim_retry_exhausted`, and the approval expired unused. The claiming
+  worker now reopens the turn through the parked checkpoint, uses the approval
+  once, and continues on the same provider session. Lease recovery hands the
+  saved result of the action to the next attempt as for other approved actions.
+- **Changed (#1586): owners can retry a cancelled run that provably changed
+  nothing, on every database and with filtered handles.** A cancelled run whose
+  `effect_free_generation` covers its current lease generation is decided from
+  that evidence, as failed runs are: retried without a consequential call,
+  refused after one. The cancellation no longer records
+  `owner_cancelled_effect_uncertain` for such a run. A run without current
+  evidence keeps the previous rule.
+
 ## Unreleased - 0.418.0
 
 No schema, GraphQL or breaking Rust API change. See the

@@ -10,6 +10,58 @@ supersedes: []
 
 # Migration Guide
 
+## 0.418.0 to 0.419.0: retry evidence and parked ordinary approvals (#1586, #1600, #1601)
+
+**Action needed if** a host serves `retryAiRun` or runs AI workers through a
+handle with an ORM row policy, under active PostgreSQL row-level security, or on
+SQL Server; if you call `classify_run_retry` yourself; or if workers of several
+versions run side by side. There is no schema, GraphQL or breaking Rust change,
+and `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
+
+**`recovery_required` runs (#1600).** `retryAiRun` now also refuses such a run
+when a consequential (non-read-only) tool call of it may have run, and
+`classify_run_retry` refuses `RecoveryRequired` whenever
+`consequential_tool_dispatch_possible` is `true`. Budget reservations prove that
+no provider was asked only when no row can be hidden from the reader. Through a
+handle with a row policy, under active row-level security, or on SQL Server, a
+started run now counts as having asked a provider, so these retries are refused:
+
+- every started `recovery_required` run;
+- failed runs closed with `provider_budget_denied`,
+  `provider_pre_transport_failed`, or an initial-plan code
+  (`supervised_initial_plan_*`, `initial_plan_*`).
+
+The `admission` of new terminal events follows the same rule. Failed runs with
+other retryable codes are unchanged. Owners can still acknowledge these runs and
+send the message again. To keep the earlier answer for runs on PostgreSQL or
+SQLite, serve `retryAiRun` through a handle without a row policy and a role that
+row-level security does not filter.
+
+**Cancelled runs (#1586).** A cancelled run whose `effect_free_generation`
+equals its `lease_generation` is retried without a consequential call and refused
+after one, on every database and for every handle. Its cancellation records
+`owner_cancelled`, no longer `owner_cancelled_effect_uncertain`, also when a call
+row was missing or rows could be hidden. Runs that an earlier version cancelled
+keep the code they have. A run without current evidence (written by an earlier
+version) keeps the previous rule. A cancellation and the start of a call update
+the run row under its row version, so a call that starts after the cancellation
+read the run cannot start; actions that a native provider only prepared are
+settled as before.
+
+**Parked ordinary approvals (#1601).** `adopt_supervised_provider_turn` (and so
+`execute_approved_claim`) now accepts a claim of an ordinary turn whose provider
+session was parked for the approval, and `execute_approved` runs the approved
+call with the committed budget reservation of the attempt that parked the turn
+after checking the parked checkpoint, its source turn, that attempt's outcome and
+the parked provider session. The batch saved after the action keeps the
+budget reservation of the attempt that parked the turn, and
+`adopt_supervised_tool_batch` and `recover_expired_leases` accept that.
+
+**Several versions side by side.** A worker of an earlier version refuses to
+resume such a claim, as before, and its `recover_expired_leases` quarantines a
+run with such a saved batch instead of continuing it. Nothing runs twice. Upgrade
+all workers together.
+
 ## 0.417.0 to 0.418.0: automatic changes and claimed approvals are continued (#1591, #1592)
 
 **Action needed if** you match on the closing codes of runs, if you implement

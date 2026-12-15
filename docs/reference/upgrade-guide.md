@@ -70,8 +70,17 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.418.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.8.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.419.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.8.
 
+- **Action needed if** a host serves `retryAiRun` or runs AI workers through a
+  handle with a row policy, under active PostgreSQL row-level security, or on SQL
+  Server, calls `classify_run_retry`, or runs AI workers of several versions side
+  by side (AI 0.419.0, #1586, #1600, #1601). A `recovery_required` run that may
+  have changed something is no longer retried, and budget rows that may be hidden
+  no longer prove that no provider was asked. A cancelled run that provably
+  changed nothing can be retried on every database. An approval of an ordinary
+  provider turn that parked its provider session is now used. See
+  [the AI migration guide](../../crates/graphql-orm-ai/MIGRATION.md#04180-to-04190-retry-evidence-and-parked-ordinary-approvals-1586-1600-1601).
 - **Action needed if** you match on the closing codes of runs
   (`approval_claim_retry_exhausted` is new), implement
   `AiAgentSupervisedCheckpointControl`, or run AI workers of several versions side

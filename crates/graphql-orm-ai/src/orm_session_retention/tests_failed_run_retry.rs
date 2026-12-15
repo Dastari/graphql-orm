@@ -41,15 +41,24 @@ const RETRYABLE_CODES: [&str; 17] = [
     "initial_plan_phase_invalid",
 ];
 
+/// Whether a failure code allows a retry only with proof that no provider was
+/// asked during the run.
+fn needs_dispatch_absence(code: &str) -> bool {
+    matches!(
+        code,
+        "provider_budget_denied" | "provider_pre_transport_failed"
+    ) || crate::is_initial_planning_failure_code(code)
+}
+
 impl PurgeFixture {
     /// What earlier versions left: nothing on the run says whether a
     /// consequential call was started.
-    async fn forget_effect_evidence(&self, run_id: Uuid) {
+    pub(super) async fn forget_effect_evidence(&self, run_id: Uuid) {
         self.set_state(RUNS, run_id, "effect_free_generation = NULL")
             .await;
     }
 
-    async fn complete_call(&self, id: AiToolCallId) {
+    pub(super) async fn complete_call(&self, id: AiToolCallId) {
         for (table, finished) in [(CALLS, "completed_at"), (STEPS, "finished_at")] {
             self.set_state(
                 table,
@@ -60,7 +69,7 @@ impl PurgeFixture {
         }
     }
 
-    async fn fail_with(&self, lease: &AiRunLease, code: &str) {
+    pub(super) async fn fail_with(&self, lease: &AiRunLease, code: &str) {
         self.ensure_user_message(lease.session_id().0, lease.run_id().0)
             .await;
         self.run_service
@@ -126,7 +135,7 @@ impl PurgeFixture {
 
     /// Retries through `database` and checks the answer, and leaves nothing
     /// queued behind.
-    async fn assert_retry(
+    pub(super) async fn assert_retry(
         &self,
         database: &Database<AiOrmBackend>,
         lease: &AiRunLease,
@@ -170,7 +179,10 @@ async fn database_parity_no_failure_code_allows_a_retry_after_a_consequential_ca
                 .set_state(BUDGETS, budget_id, "state = 'released'")
                 .await;
             fixture.fail_with(&lease, code).await;
-            let allowed = risk != Some("high_impact");
+            // Proof that no provider was asked needs a reader that no
+            // reservation can be hidden from.
+            let allowed = risk != Some("high_impact")
+                && (FILTERING_CAN_BE_EXCLUDED || !needs_dispatch_absence(code));
             assert_eq!(
                 fixture.announced_admission(&lease).await,
                 if allowed {

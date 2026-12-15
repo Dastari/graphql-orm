@@ -21,8 +21,10 @@ impl OrmAiCoordinatorCheckpointService {
     /// Reopens the exact provider turn behind one approved-wait claim.
     ///
     /// Ordinary turns require one provider-retained supervised mutation. An
-    /// explicit native turn instead requires its distinct complete ordered
-    /// callback proof and exact finalized candidate. The method rehydrates current authority,
+    /// ordinary turn that parked its provider session for the approval is
+    /// reopened through the parked checkpoint's source turn, which an earlier
+    /// attempt wrote. An explicit native turn instead requires its distinct
+    /// complete ordered callback proof and exact finalized candidate. The method rehydrates current authority,
     /// validates the protected checkpoint and committed provider budget,
     /// verifies the exact resume-claimed approval/tool linkage, and reapplies
     /// hierarchical rule limits. It does not consume the approval or execute
@@ -55,7 +57,7 @@ impl OrmAiCoordinatorCheckpointService {
         };
         validate_session_binding(&session, lease, &scope)?;
         let (principal, policy) = self.current_policy(lease, &scope).await?;
-        let checkpoint =
+        let mut checkpoint =
             AiRunCheckpointRecord::find_by_id(self.run_service.custody_database(), &checkpoint_id)
                 .await
                 .map_err(|error| map_orm(OrmPublicError::from(error)))?
@@ -72,6 +74,16 @@ impl OrmAiCoordinatorCheckpointService {
         {
             return self.adopt_native_provider_turn(claim).await;
         }
+        // An ordinary turn that held a provider session parked it for the
+        // approval and released its attempt. The approval claim then started
+        // a later generation, so the provider turn is the parked checkpoint's
+        // source, written by the earlier attempt with its own budget.
+        let parked = checkpoint.checkpoint_kind == "approval_wait_parked";
+        if parked {
+            checkpoint = self
+                .open_parked_approval_source(claim, &scope, &policy)
+                .await?;
+        }
         let provider_response_id = checkpoint
             .provider_response_id
             .as_deref()
@@ -82,9 +94,10 @@ impl OrmAiCoordinatorCheckpointService {
             .protected_state
             .as_ref()
             .ok_or(AiError::Conflict)?;
+        let same_attempt = checkpoint.attempt_id == lease.attempt_id()
+            && checkpoint.lease_generation == lease.lease_generation();
         if checkpoint.run_id != lease.run_id().0
-            || checkpoint.attempt_id != lease.attempt_id()
-            || checkpoint.lease_generation != lease.lease_generation()
+            || same_attempt == parked
             || checkpoint.checkpoint_kind != "provider_turn_persisted"
             || checkpoint.assistant_message_id.is_some()
         {
@@ -130,7 +143,7 @@ impl OrmAiCoordinatorCheckpointService {
                 &policy,
                 ContentProtectionContext {
                     entity: "graphql_orm_ai_run_checkpoints".to_owned(),
-                    row_id: checkpoint_id.to_string(),
+                    row_id: checkpoint.id.to_string(),
                     field: "protected_state".to_owned(),
                     scope: scope.clone(),
                 },
@@ -170,8 +183,8 @@ impl OrmAiCoordinatorCheckpointService {
         if !(1..=2).contains(&provider.format_version)
             || provider.session_id != lease.session_id().0
             || provider.run_id != lease.run_id().0
-            || provider.attempt_id != lease.attempt_id()
-            || provider.lease_generation != lease.lease_generation()
+            || provider.attempt_id != checkpoint.attempt_id
+            || provider.lease_generation != checkpoint.lease_generation
             || provider.provider_kind.as_str() != reservation.provider_kind
             || provider.provider_model != reservation.provider_model
             || provider.reasoning_effort.as_str() != reservation.reasoning_effort

@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.419.0 (**Action needed** if a host serves `retryAiRun` or runs workers
+through a handle that may hide rows, or on SQL Server, calls `classify_run_retry`,
+or runs workers of several versions; `AI_SCHEMA_MODULE_VERSION` remains
+`"0.94.0"`) refuses the retry of a `recovery_required` run that may have changed
+something, also when its budget rows are hidden (#1600), resumes an approval of an
+ordinary provider turn that parked its provider session (#1601), and lets owners
+retry a cancelled run that provably changed nothing on every database (#1586).
+See the
+[migration guide](MIGRATION.md#04180-to-04190-retry-evidence-and-parked-ordinary-approvals-1586-1600-1601).
+
 AI 0.418.0 (**Action needed** if you match on closing codes, implement a
 checkpoint control yourself, or run workers of several versions;
 `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`) continues a run after an automatic
