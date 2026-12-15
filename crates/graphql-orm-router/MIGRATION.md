@@ -10,9 +10,9 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
-## 0.38.3 to 0.38.4: WebSocket result-budget accounting and continuity-watch follow-ups (#1610)
+## 0.38.2 to 0.38.3: WebSocket result-budget accounting and continuity-watch follow-ups (#1610)
 
-**No action.** Refresh the consumer lockfile with `graphql-orm-router` `0.38.4`.
+**No action.** Refresh the consumer lockfile with `graphql-orm-router` `0.38.3`.
 No API, configuration, or dependency change.
 
 - Queued subscription `next` frames carrying a router document refusal are now
@@ -24,9 +24,10 @@ No API, configuration, or dependency change.
 - The WebSocket continuity watch now checks whether the connection is already
   `Closed` before each lost subscription ID and returns early instead of
   encoding frames after a `Close` frame.
-- A `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
+- Clarifies in the `0.38.2` notes below and in `docs/configuration.md` that a
+  `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
   per-connection result budget closes the socket with `1008` instead of being
-  buffered past it.
+  buffered past it (behaviour since `0.38.2`).
 
 ## 0.38.1 to 0.38.2: account for public IDs and held reserves on queued subscription terminal frames (#1603)
 

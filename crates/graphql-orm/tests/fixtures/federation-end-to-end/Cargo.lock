@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.38.4"
+version = "0.38.3"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",

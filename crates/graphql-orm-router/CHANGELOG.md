@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.38.4
+## Unreleased - 0.38.3
 
 - **No action (#1610).** No API, configuration, or dependency change.
   - Queued subscription `next` frames that carry a router document refusal are
@@ -27,8 +27,8 @@ supersedes: []
   - Documents in `MIGRATION.md` and `docs/configuration.md` that a
     `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
     per-connection result budget closes the socket with `1008` instead of being
-    buffered past it.
-  [Migration](MIGRATION.md#0383-to-0384-websocket-result-budget-accounting-and-continuity-watch-follow-ups-1610)
+    buffered past it (behaviour since `0.38.2`).
+  [Migration](MIGRATION.md#0382-to-0383-websocket-result-budget-accounting-and-continuity-watch-follow-ups-1610)
 
 ## Unreleased - 0.38.2
 
