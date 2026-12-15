@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.38.4 completes the WebSocket result-budget accounting follow-ups:
+queued subscription `next` frames carrying a router document refusal are
+restored (and marked when `refusalOutcome` is enabled) before charging, queued
+`error` and `complete` frames always charge their re-serialized length even when
+`refusalOutcome` is off, and the continuity watch returns early when the
+connection is already `Closed` between lost subscription IDs (#1610; **No
+action**). See
+[MIGRATION.md](MIGRATION.md#0383-to-0384-websocket-result-budget-accounting-and-continuity-watch-follow-ups-1610).
+
 Version 0.38.2 fixes per-connection WebSocket result-budget accounting for
 queued subscription `error` and `complete` frames (charging the JSON-escaped
 client-visible operation ID length and any `refusalOutcome` markers) and routes

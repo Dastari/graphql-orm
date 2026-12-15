@@ -10,6 +10,24 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.38.3 to 0.38.4: WebSocket result-budget accounting and continuity-watch follow-ups (#1610)
+
+**No action.** Refresh the consumer lockfile with `graphql-orm-router` `0.38.4`.
+No API, configuration, or dependency change.
+
+- Queued subscription `next` frames carrying a router document refusal are now
+  restored to their `error` frame (and marked with `outcome: "refused"` when
+  `refusalOutcome` is enabled) before charging the per-connection WebSocket
+  result budget, and queued `error` and `complete` frames now always charge
+  their re-serialized JSON length even when `refusalOutcome` is off, so queued
+  reservations match the sent wire frame size.
+- The WebSocket continuity watch now checks whether the connection is already
+  `Closed` before each lost subscription ID and returns early instead of
+  encoding frames after a `Close` frame.
+- A `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
+  per-connection result budget closes the socket with `1008` instead of being
+  buffered past it.
+
 ## 0.38.1 to 0.38.2: account for public IDs and held reserves on queued subscription terminal frames (#1603)
 
 **No action.** Refresh the consumer lockfile with `graphql-orm-router` `0.38.2`.
@@ -24,7 +42,9 @@ No API, configuration, or dependency change.
   `SUBSCRIPTION_CONTINUITY_LOST` sends now both enforce the per-connection
   result budget and include held one-shot `complete` reserves so neither can be
   written into a held one-shot `complete` reserve or push buffered bytes past
-  the per-connection budget (#1603).
+  the per-connection budget; a `SUBSCRIPTION_CONTINUITY_LOST` frame that no
+  longer fits in the per-connection budget now closes the socket with `1008`
+  instead of being buffered past it (#1603).
 - Ordinary small `next` events now skip JSON parsing in the WebSocket
   document-refusal restore path via a cheap byte pre-filter.
 
