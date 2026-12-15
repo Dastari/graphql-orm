@@ -70,7 +70,17 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.419.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.419.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.1**.
+
+- **No action** — router 0.38.1 (#1598). The limit on planning cost counts the
+  object types below a field once for the field as selected, as Hive does, not
+  for each object type's copy of it. Some ordinary operations on interfaces with
+  hundreds of object types that 0.38.0 refused at the default `maxFields` are
+  accepted. Fields under many nested conditional fragments count with the
+  square of their conditions in each place, and returned object types count a
+  step more in each place. The count is the same in every process and
+  after every supergraph reload; the limits are unchanged.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0380-to-0381-count-listed-object-types-once-for-each-selected-field-1598)
 
 - **Action needed** for hosts that run the router on their own ntex runtime, for
   very large operations, for graphs with `@requires` on types with more than

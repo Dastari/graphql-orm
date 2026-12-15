@@ -566,15 +566,20 @@ not measure it exactly.
   interface, for each selection on it. The copies multiply with each level of
   nesting. Planning compares each copy
   with the earlier ones in the same place of the response, so this work grows
-  with the square of their number. Each object type around a copy counts as one
+  with the square of their number. Where a field is planned for each object type,
+  the object types below it count once for the field as selected and once for
+  each merge, not for every copy. Each object type around a copy counts as one
   step, and each `@skip` or `@include` with a variable as ten, or more if the
   variable's name is long. Fragments with such conditions inside each other count
-  for everything in them, once more for each level. So do the copies of a
+  for everything in them, once more for each level, and every field in them
+  counts in each place of the plan with the square of the conditions around it.
+  So do the copies of a
   mutation's root fields, and every field that is merged into the plan for the
   response, for each object type it can return. A field inside a fragment on an
   interface or union also counts for the object types of that fragment, and a
-  field that returns an enum for each of the enum's values. The refusal is the
-  same as for growth.
+  field that returns an enum for each of the enum's values. The same operation
+  always takes the same number of steps, in every process and after every
+  supergraph reload. The refusal is the same as for growth.
 - **Memory.** The router estimates the memory Hive takes to expand the fragments
   of the selected operation and to plan its response, from the same counts, and
   refuses an operation that would need more than 250 MB for either. The
@@ -583,6 +588,8 @@ not measure it exactly.
 - **Raising `maxFields`.** At the highest limit on steps, the slowest operation
   the router accepts can take up to about three times as long to plan as at the
   default. Plan the router's CPU for that before raising `maxFields` above 500.
+  A million steps take up to about four milliseconds on a core that has nothing
+  else to do; other load on the host can make each step take longer.
 - **Mutations.** Hive runs the root fields of a mutation one after another, and
   each waits for the last subgraph requests of the field before. A field that
   needs two requests at the same time doubles the ways through all of them, one

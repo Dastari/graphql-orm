@@ -10,6 +10,24 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.38.1
+
+- **No action (#1598).** The limit on planning cost counted the object types
+  below a field again for every object type's copy of that field. Hive lists
+  them once for each field as selected, and again only where it merges two
+  selections of the field. The router now counts them the same way, so ordinary
+  operations on interfaces with hundreds of object types that select a field for
+  the interface and again for some of its object types take fewer steps. Some
+  that 0.38.0 refused at the default `maxFields` are accepted. Hive stores the
+  nested condition of each field in each place by comparing each part with every
+  part stored before it, so a field now also counts the square of the conditions
+  around it there; fields under many nested conditional fragments take more
+  steps. Each object type that a field returns counts three steps in each place
+  instead of two, for the lookups that Hive repeats there. The same operation
+  now takes the same number of steps in every process and after every supergraph
+  reload. The limits on steps and
+  memory, and the refusal of operations beyond them, are unchanged.
+
 ## Unreleased - 0.38.0
 
 - **Action needed for hosts that run the router on their own ntex runtime, for

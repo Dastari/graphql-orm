@@ -61,9 +61,13 @@ pub(crate) struct ExpandedField {
 
 impl TypeExpansion {
     pub(crate) fn new(supergraph: &SupergraphState) -> Self {
-        let indexes = supergraph
-            .definitions
-            .iter()
+        // Hive keeps the definitions in a hash map. Numbered in the order of their names, the
+        // object types are in the same order in every process and after every reload, so the same
+        // operation takes the same steps.
+        let mut definitions = supergraph.definitions.iter().collect::<Vec<_>>();
+        definitions.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        let indexes = definitions
+            .into_iter()
             .filter(|(_, definition)| {
                 matches!(
                     definition,
@@ -351,8 +355,9 @@ const STEPS_PER_READ: u64 = 8;
 const STEPS_PER_OUTPUT: u64 = 20;
 
 /// Steps that each object type of an interface or union takes for each place in the plan where a
-/// field returns them. The planner looks them up again there.
-const STEPS_PER_PLANNED_OUTPUT: u64 = 2;
+/// field returns them. The planner looks up the name of each again there, and compares the list
+/// with the lists it stored before.
+const STEPS_PER_PLANNED_OUTPUT: u64 = 3;
 
 /// Steps that each object type of a selection set takes for each fragment on that type around a
 /// field, when the planner reads the field into the plan. It lists and sorts them for the fragment,
@@ -365,12 +370,19 @@ const STEPS_PER_SCOPED: u64 = 24;
 const STEPS_PER_LISTED_SCOPE: u64 = 32;
 
 /// Steps that count for each object type of a place, whenever the planner merges a selection set
-/// there of which some is for one object type only. It lists and sorts them.
+/// there of which some is for one object type only. It lists and sorts them. It does that once for
+/// the selections of each field before it copies the field for each object type, and again each
+/// time it merges two of them, but not for each copy.
 const STEPS_PER_LISTED: u64 = 12;
 
 /// How often the plan that shapes the response may merge one field in one place. Hive joins the
 /// conditions of each into one nested condition, whose depth this bounds.
 const MAX_MERGED: u64 = 1_000;
+
+/// Parts of a condition that the planner compares in one step while it stores the condition of a
+/// field in each place. It stores each part of the nested condition once and finds it again by
+/// comparing it with every part stored before it, so this grows with the square of the parts.
+const CONDITIONS_COMPARED_PER_STEP: u64 = 4;
 
 /// Steps that a value of an enum takes for each field that returns it, when the planner reads that
 /// field into the plan. It lists and sorts them.
@@ -476,6 +488,9 @@ struct Planned {
     above: Option<usize>,
     /// Selected fields that were merged into it.
     merged: u64,
+    /// Those of them that are read here for the first time. Each other place that has one of them
+    /// gets a copy of it, with what is below it already merged.
+    first: u64,
     /// Object types that the planner lists each time it merges the selection set below it.
     listed: u64,
 }
@@ -637,7 +652,7 @@ struct Joins {
 
 /// What the planner compares before it merges two fields, next to where they
 /// are.
-#[derive(Eq, Hash, PartialEq)]
+#[derive(Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct FieldKey<'d> {
     place: Option<usize>,
     response_name: &'d str,
@@ -1114,7 +1129,7 @@ impl<'d> Walk<'d> {
             {
                 let above: &mut Planned = &mut planned[above];
                 above.listed = objects.len() as u64;
-                let listed = above.merged.saturating_mul(above.listed);
+                let listed = above.first.saturating_mul(above.listed);
                 self.spend_steps(listed.saturating_mul(STEPS_PER_LISTED))?;
             }
             let mut names = HashMap::<&str, Vec<usize>>::new();
@@ -1175,13 +1190,18 @@ impl<'d> Walk<'d> {
                         is_narrowed,
                         is_merged: fields.len() > 1,
                     };
+                    let mut first = 0_u64;
                     for &field in &fields {
                         let is_first = !std::mem::replace(&mut is_read[field], true);
+                        if is_first {
+                            first = first.saturating_add(selected[field].copied);
+                        }
                         self.plan_field(&selected[field], place, is_first)?;
                     }
                     planned.push(Planned {
                         above,
                         merged,
+                        first,
                         listed: 0,
                     });
                     let below = fields
@@ -1225,10 +1245,16 @@ impl<'d> Walk<'d> {
     ) -> Result<(), DocumentRefusal> {
         let outputs = if place.outputs > 1 { place.outputs } else { 0 };
         let enum_values = place.enum_values;
+        // Its condition joins these, and the object types and enum values that it returns.
+        let conditions = field.conditions
+            + field.narrowing
+            + u64::from(outputs > 0)
+            + u64::from(enum_values > 0);
         let mut steps = field.steps
             + STEPS_PER_PLANNED
             + outputs * STEPS_PER_PLANNED_OUTPUT
-            + enum_values * STEPS_PER_PLANNED_ENUM_VALUE;
+            + enum_values * STEPS_PER_PLANNED_ENUM_VALUE
+            + conditions.saturating_mul(conditions) / (2 * CONDITIONS_COMPARED_PER_STEP);
         if is_first {
             steps += outputs * STEPS_PER_OUTPUT
                 + enum_values * STEPS_PER_ENUM_VALUE
@@ -1237,11 +1263,6 @@ impl<'d> Walk<'d> {
                     * place.objects;
         }
         self.spend_steps(steps.saturating_mul(field.copied))?;
-        // Its condition joins these, and the object types and enum values that it returns.
-        let conditions = field.conditions
-            + field.narrowing
-            + u64::from(outputs > 0)
-            + u64::from(enum_values > 0);
         let joined = conditions * BYTES_PER_CONDITION;
         let mut bytes = BYTES_PER_LISTED;
         if place.is_narrowed {
@@ -1410,6 +1431,15 @@ impl<'d> Walk<'d> {
         let (inherited, is_scoped) = around.selected.map_or((0, false), |around| {
             let around = &self.selected[around];
             (around.conditions, around.is_scoped)
+        });
+        // Each copy is compared with those before it in the same place of the response, so the order
+        // counts. Take them in one order, so that an operation takes the same steps every time, with
+        // those that take more steps to compare after the others.
+        let mut fields = fields.into_iter().collect::<Vec<_>>();
+        fields.sort_by(|(left, _), (right, _)| {
+            steps_of(left)
+                .cmp(&steps_of(right))
+                .then_with(|| left.cmp(right))
         });
         let mut copies = HashMap::new();
         for (key, merged) in fields {
@@ -2512,6 +2542,141 @@ mod tests {
     }
 
     #[test]
+    fn object_types_are_listed_once_for_each_field_and_not_for_each_copy() {
+        let graph_of = |types: usize| {
+            let objects = (0..types)
+                .map(|index| {
+                    format!("type Item{index} implements Item & Node {{ id: ID! related: Item }} ")
+                })
+                .collect::<String>();
+            graph(&[&format!(
+                "type Query {{ item: Item }} type Mutation {{ item: Item }} \
+                 interface Node {{ id: ID! }} interface Item {{ id: ID! related: Item }} {objects}"
+            )])
+        };
+        let graphs = [100, 200, 400].map(graph_of);
+        let steps = |graph: usize, query: &str| planning_work(&graphs[graph], query)[0];
+        let below = "related { ... on Item @include(if: $c) { id } }";
+        // `related` for every object type and again for two of them. The plan copies it for each
+        // object type, but lists the object types below it only for the fields that were selected
+        // and for the two copies that merge two of them, not for every copy.
+        let copied = format!(
+            "query($c: Boolean!) {{ item {{ {below} \
+             ... on Item0 {{ {below} }} ... on Item1 {{ {below} }} }} }}"
+        );
+        let growth = [
+            steps(1, &copied) - steps(0, &copied),
+            steps(2, &copied) - steps(1, &copied),
+        ];
+        assert_eq!(growth, [141_000, 462_000]);
+        // Each of the two copies of each conditional root field of a mutation lists them.
+        let mutation = format!(
+            "mutation($a: Boolean!, $c: Boolean!) {{ item @include(if: $a) {{ {below} }} \
+             item {{ {below} }} }}"
+        );
+        let growth = steps(1, &mutation) - steps(0, &mutation);
+        assert_eq!(growth, 60_800);
+    }
+
+    #[test]
+    fn steps_do_not_depend_on_the_order_of_the_graph() {
+        let fields = "id: ID! title: String related: Item other: Item";
+        let objects = |order: &[usize]| {
+            order
+                .iter()
+                .map(|index| format!("type O{index} implements Item & Node {{ {fields} }} "))
+                .collect::<String>()
+        };
+        let sdl = |order: &[usize]| {
+            format!(
+                "type Query {{ item: Item }} interface Node {{ id: ID! }} \
+                 interface Item {{ {fields} }} {}",
+                objects(order)
+            )
+        };
+        // A field of one object type, and the same field of the interface under a condition.
+        let queries = [
+            "query Q($a: Boolean!) { item { ... on O0 { related { id } } related @include(if: $a) { title } } }",
+            "query Q($a: Boolean!) { item { ... on O1 { related { id } } related @include(if: $a) { title } } }",
+        ];
+        for query in queries {
+            // Hive keeps the types of a graph in a hash map, so each graph lists them in another
+            // order, and so does the same graph written in another order.
+            let steps = [[0, 1], [1, 0]]
+                .iter()
+                .flat_map(|order| std::iter::repeat_n(sdl(order), 8))
+                .map(|sdl| planning_work(&graph(&[&sdl]), query)[0])
+                .collect::<BTreeSet<_>>();
+            assert_eq!(steps.len(), 1, "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn panels_on_an_interface_with_hundreds_of_object_types_are_planned() {
+        // Lists of an interface, each with a shared card, a conditional part, a related item that
+        // may be skipped, and more fields for a few of the object types.
+        let values = (0..250)
+            .map(|index| format!("S{index} "))
+            .collect::<String>();
+        let fields = "id: ID! title: String status: Status related: Item owner: Node";
+        let objects = (0..400)
+            .map(|index| format!("type Item{index} implements Item & Node {{ {fields} }} "))
+            .collect::<String>();
+        let graph = graph(&[&format!(
+            "type Query {{ items: [Item] }} enum Status {{ {values} }} \
+             interface Node {{ id: ID! }} interface Item {{ {fields} }} {objects}"
+        )]);
+        let panels = |panels: usize, types: usize, fields: &str| {
+            let narrowed = (0..types)
+                .map(|index| format!("... on Item{index} {{ id title status {fields} }} "))
+                .collect::<String>();
+            let selected = (0..panels)
+                .map(|panel| {
+                    format!(
+                        "panel{panel}: items {{ ...Card related @skip(if: $compact) \
+                         {{ ...Card }} {narrowed} }} "
+                    )
+                })
+                .collect::<String>();
+            format!(
+                "query Panels($details: Boolean!, $compact: Boolean!) {{ {selected} }} \
+                 fragment Card on Item {{ id title status ...Details @include(if: $details) \
+                 ... on Item0 {{ related {{ ...Summary }} }} }} \
+                 fragment Details on Item {{ title status owner {{ id }} }} \
+                 fragment Summary on Item {{ __typename id title }}"
+            )
+        };
+        for query in [panels(6, 5, "related { ...Summary }"), panels(10, 3, "")] {
+            let cost = planned_cost(&graph, &query);
+            assert!(cost < 500, "{cost}");
+            let work = planning_work(&graph, &query);
+            assert!(check(&graph, &query, None, 500).is_ok(), "{work:?}");
+        }
+    }
+
+    #[test]
+    fn the_conditions_of_a_field_count_with_their_square_in_each_place() {
+        let graph = graph(&["type Query { item: Item } type Item { id: ID! title: String }"]);
+        let steps = |depth: usize, fields: &str| {
+            let mut selection = fields.to_owned();
+            for level in 0..depth {
+                let directive = ["include", "skip"][level % 2];
+                selection = format!("... @{directive}(if: $v{}) {{ {selection} }}", level % 3);
+            }
+            let query = format!(
+                "query($v0: Boolean!, $v1: Boolean!, $v2: Boolean!) {{ item {{ {selection} }} }}"
+            );
+            planning_work(&graph, &query)[0]
+        };
+        let squared = |fields: &str| steps(40, fields) - 2 * steps(20, fields) + steps(0, fields);
+        // Storing the nested condition of a field compares each part with every part stored
+        // before it: (40 * 40 - 2 * 20 * 20) / 8 steps for each field. The rest is what moving the
+        // conditions of the fragments onto what is in them takes.
+        assert_eq!(squared("id"), 65_956 + 100);
+        assert_eq!(squared("id title"), 65_924 + 2 * 100);
+    }
+
+    #[test]
     fn enum_values_count_for_each_planned_field() {
         let work = |values: usize| {
             let values = (0..values)
@@ -2536,7 +2701,7 @@ mod tests {
         // fields, and their place in the plan of the response, where
         // `item` has two object types. They are sorted when `item` is read, and
         // looked up again where it is planned.
-        let planned = 2 * 40 + 2 * (20 + 2);
+        let planned = 2 * 40 + 2 * (20 + 3);
         // Both object types are listed for `item` and for each field in it.
         let listed = |fields: u64| 2 * 8 * (fields + 1);
         assert_eq!(steps("{ item { id } }"), 32 + 32 * 2 + planned + listed(1));
@@ -2558,13 +2723,14 @@ mod tests {
             )),
             32 * (12 + 1) + 32 * (12 + 2) + 12 + 12 + planned + listed(1)
         );
-        // Two copies of `id`, in either order. The second one is compared with
-        // the first one, and merging it in the plan reads the field again.
+        // Two copies of `id`. The one with the condition comes second and is
+        // compared with the first one, and merging it in the plan reads the
+        // field again.
         let copies = steps("query($v: Boolean!) { item { id id @include(if: $v) } }");
         let recorded = 32 + 32 * 2 + 32 * (10 + 2);
-        let planned = 3 * 40 + 2 * (20 + 2) + 10 + 8;
+        let planned = 3 * 40 + 2 * (20 + 3) + 10 + 8;
         let compared = copies - recorded - planned - listed(2);
-        assert!([1, 10 + 1].contains(&compared), "{compared}");
+        assert_eq!(compared, 10 + 1);
     }
 
     /// The fields of the plan that Hive shapes the response with.
