@@ -10,6 +10,31 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.38.3 to 0.38.4: count comparing returned type lists (#1608)
+
+**No action.** No API, configuration or message-format change. Refresh the
+consumer lockfile with `graphql-orm-router` `0.38.4`.
+
+Hive stores the list of object types that a field returns, and the list of
+values of an enum, once in a table for the whole plan of the response, and finds
+it again in each place by comparing it with every stored list of the same
+length, member by member until one differs. The limit on planning cost now
+counts those comparisons. The router works them out once for each interface,
+union and enum when it builds the graph, as if every other list of the same
+length in the schema were stored, and counts them in each place where a field
+returns that type. Where an object type narrows the type that a field of an
+interface returns, the field counts the narrower type's list when it is selected
+on that object type.
+
+Graphs in which many interfaces, unions or enums of the same size list nearly
+the same members, such as many interfaces that the same object types implement,
+take more steps for operations that return those types in many places. Some
+such operations that earlier 0.38 releases accepted can be refused with
+`OPERATION_LIMIT_EXCEEDED`, at the default `requestLimits.maxFields` as well as
+at a raised one. On other graphs operations take the
+same number of steps as before. The steps are still the same in every process
+and after every supergraph reload, and the limits are unchanged.
+
 ## 0.38.2 to 0.38.3: WebSocket result-budget accounting and continuity-watch follow-ups (#1610)
 
 **No action.** Refresh the consumer lockfile with `graphql-orm-router` `0.38.3`.

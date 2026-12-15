@@ -14,6 +14,7 @@ use std::{
 };
 
 use hive_router::{
+    executor::introspection::schema::SchemaMetadata,
     graphql_tools::{
         ast::{OperationVisitor, OperationVisitorContext},
         parser::query::{
@@ -154,9 +155,9 @@ pub(crate) struct DocumentSchema {
 }
 
 impl DocumentSchema {
-    pub(crate) fn new(planner: &Planner) -> Self {
+    pub(crate) fn new(planner: &Planner, schema: &SchemaMetadata) -> Self {
         Self {
-            expansion: TypeExpansion::new(planner.supergraph()),
+            expansion: TypeExpansion::new(planner.supergraph(), schema),
             validation: ValidationSchema::new(&planner.consumer_schema.document),
             checked: Mutex::default(),
         }

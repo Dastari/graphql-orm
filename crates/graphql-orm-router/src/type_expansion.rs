@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, hash_map::Entry};
 
+use hive_router::executor::introspection::schema::SchemaMetadata;
 use hive_router::graphql_tools::parser::query::{
     Directive, Field, OperationDefinition, Selection, SelectionSet, TypeCondition, Value,
 };
@@ -57,10 +58,14 @@ pub(crate) struct ExpandedField {
     pub(crate) copied: bool,
     /// Values of the enum that it returns.
     pub(crate) enum_values: u64,
+    /// Steps that finding the list of what it returns among the stored lists takes in each place.
+    pub(crate) stored_list_steps: u64,
 }
 
 impl TypeExpansion {
-    pub(crate) fn new(supergraph: &SupergraphState) -> Self {
+    /// Reads the supergraph, and the schema that Hive plans the response with.
+    pub(crate) fn new(supergraph: &SupergraphState, schema: &SchemaMetadata) -> Self {
+        let compared = compared_members(schema);
         // Hive keeps the definitions in a hash map. Numbered in the order of their names, the
         // object types are in the same order in every process and after every reload, so the same
         // operation takes the same steps.
@@ -139,10 +144,13 @@ impl TypeExpansion {
                         implementors.get(name.as_str()).map_or(&[], Vec::as_slice),
                         field,
                     ));
+                    let stored_list_steps =
+                        compared.get(returned).copied().unwrap_or(0) / MEMBERS_COMPARED_PER_STEP;
                     let field_of_type = ExpandedField {
                         output,
                         copied,
                         enum_values,
+                        stored_list_steps,
                     };
                     (copied || output.is_some() || enum_values > 0)
                         .then(|| (field.clone(), field_of_type))
@@ -260,6 +268,99 @@ impl TypeExpansion {
             .copied()
             .filter(|object| long.binary_search(object).is_ok())
     }
+}
+
+/// Members of other lists that the planner compares, at most, each time it stores the list of what a
+/// field returns or finds it again, for each interface, union and enum of `schema` whose list it
+/// stores.
+///
+/// The planner of the response keeps the lists of object types that fields return, and of the
+/// values of enums, in one table. For each list it compares every stored list of the same length,
+/// member by member, until one differs. A list of an interface or union is its object types and its
+/// own name, sorted, and one of an enum is its values, sorted. The planner stores only the lists that
+/// it meets, so counting every list of the same length in the schema is an upper bound.
+fn compared_members(schema: &SchemaMetadata) -> HashMap<&str, u64> {
+    let mut lists = Vec::new();
+    for name in schema.interface_types.iter().chain(&schema.union_types) {
+        let mut members = schema
+            .get_possible_types(name)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        members.push(name.as_str());
+        members.sort_unstable();
+        members.dedup();
+        // A list of one type is not stored with the others.
+        if members.len() > 1 {
+            lists.push((members, name.as_str()));
+        }
+    }
+    for (name, values) in &schema.enum_values {
+        let mut members = values.iter().map(String::as_str).collect::<Vec<_>>();
+        members.sort_unstable();
+        lists.push((members, name.as_str()));
+    }
+    // In order of length, and each length in the order of the members.
+    lists.sort_unstable_by(|left, right| {
+        (left.0.len(), &left.0, left.1).cmp(&(right.0.len(), &right.0, right.1))
+    });
+    let mut compared = HashMap::with_capacity(lists.len());
+    for same_length in lists.chunk_by(|left, right| left.0.len() == right.0.len()) {
+        // Members that each list shares with the next one from the start. A list shares as many
+        // with a later one as the fewest of these between them.
+        let shared = same_length
+            .windows(2)
+            .map(|pair| {
+                let (left, right) = (&pair[0].0, &pair[1].0);
+                left.iter().zip(right).take_while(|(l, r)| l == r).count() as u64
+            })
+            .collect::<Vec<_>>();
+        let later = shared_with_later(&shared);
+        let reversed = shared.iter().rev().copied().collect::<Vec<_>>();
+        let earlier = shared_with_later(&reversed);
+        let others = same_length.len() as u64 - 1;
+        let mut index = 0;
+        for equal in same_length.chunk_by(|left, right| left.0 == right.0) {
+            // A comparison reads the shared members and the first that differs. One with an equal
+            // list reads all of them and finds it.
+            let equal_others = equal.len() as u64 - 1;
+            for (_, name) in equal {
+                let members = later[index]
+                    .saturating_add(earlier[same_length.len() - 1 - index])
+                    .saturating_add(others - equal_others);
+                compared.insert(*name, members);
+                index += 1;
+            }
+        }
+    }
+    compared
+}
+
+/// For each list, the members that it shares from the start with each later list, added up, given
+/// those that each list shares with the next one.
+fn shared_with_later(shared: &[u64]) -> Vec<u64> {
+    let lists = shared.len() + 1;
+    let mut later = vec![0_u64; lists];
+    // Indexes of lists after the current one, each sharing fewer with its next than the one below.
+    let mut fewer = Vec::<usize>::new();
+    for index in (0..shared.len()).rev() {
+        while fewer
+            .last()
+            .is_some_and(|&next| shared[next] >= shared[index])
+        {
+            fewer.pop();
+        }
+        // Up to the first list after one that shares fewer, it shares `shared[index]` with each.
+        later[index] = match fewer.last() {
+            Some(&next) => shared[index]
+                .saturating_mul((next - index) as u64)
+                .saturating_add(later[next]),
+            None => shared[index].saturating_mul((lists - 1 - index) as u64),
+        };
+        fewer.push(index);
+    }
+    later
 }
 
 /// Whether Hive rewrites `field` of `interface` into one copy for each object
@@ -384,6 +485,10 @@ const MAX_MERGED: u64 = 1_000;
 /// comparing it with every part stored before it, so this grows with the square of the parts.
 const CONDITIONS_COMPARED_PER_STEP: u64 = 4;
 
+/// Members of stored lists that the planner compares in one step, while it finds the list of what a
+/// field returns among them in each place.
+const MEMBERS_COMPARED_PER_STEP: u64 = 8;
+
 /// Steps that a value of an enum takes for each field that returns it, when the planner reads that
 /// field into the plan. It lists and sorts them.
 const STEPS_PER_ENUM_VALUE: u64 = 20;
@@ -465,6 +570,10 @@ struct Selected<'d> {
     /// Whether there is a fragment around it or around any field above. The planner then lists the
     /// object types that it applies to.
     is_scoped: bool,
+    /// Steps that finding the list of what it returns among the stored lists takes, on the type
+    /// that it is selected on. An object type can narrow what a field of an interface returns, and
+    /// the narrower type's list can be compared with more lists.
+    stored_list_steps: u64,
     /// Indexes in [`Walk::selected`].
     fields: Vec<usize>,
 }
@@ -478,6 +587,8 @@ struct PlannedPlace {
     outputs: u64,
     /// Values of the enum that it returns.
     enum_values: u64,
+    /// Steps that finding the list of what it returns among the stored lists takes.
+    stored_list_steps: u64,
     /// Whether this is the copy for one object type.
     is_narrowed: bool,
     is_merged: bool,
@@ -670,6 +781,8 @@ struct Merged<'d> {
     leaf: bool,
     selections: u64,
     sets: Vec<Member<'d>>,
+    /// Steps that finding the list of what it returns takes, on the type it is selected on.
+    stored_list_steps: u64,
 }
 
 impl Merged<'_> {
@@ -678,6 +791,7 @@ impl Merged<'_> {
         self.counted |= other.counted;
         self.leaf |= other.leaf;
         self.selections += other.selections;
+        self.stored_list_steps = self.stored_list_steps.max(other.stored_list_steps);
         self.sets.append(&mut other.sets);
     }
 }
@@ -1183,10 +1297,13 @@ impl<'d> Walk<'d> {
                     let output = definition.and_then(|definition| definition.output);
                     let outputs = output.map_or(0, |of_type| types[of_type].objects.len() as u64);
                     let enum_values = definition.map_or(0, |definition| definition.enum_values);
+                    let stored_list_steps =
+                        definition.map_or(0, |definition| definition.stored_list_steps);
                     let place = PlannedPlace {
                         objects: objects.len() as u64,
                         outputs,
                         enum_values,
+                        stored_list_steps,
                         is_narrowed,
                         is_merged: fields.len() > 1,
                     };
@@ -1254,6 +1371,9 @@ impl<'d> Walk<'d> {
             + STEPS_PER_PLANNED
             + outputs * STEPS_PER_PLANNED_OUTPUT
             + enum_values * STEPS_PER_PLANNED_ENUM_VALUE
+            // The place reads the type that the plan is made for, the field the one it was selected
+            // on, which can return a narrower type.
+            + place.stored_list_steps.max(field.stored_list_steps)
             + conditions.saturating_mul(conditions) / (2 * CONDITIONS_COMPARED_PER_STEP);
         if is_first {
             steps += outputs * STEPS_PER_OUTPUT
@@ -1473,6 +1593,7 @@ impl<'d> Walk<'d> {
                 is_listed: narrowing == 0 && (widening > 0 || (fragments == 0 && is_scoped)),
                 conditions: inherited + conditions + own,
                 is_scoped: is_scoped || fragments > 0,
+                stored_list_steps: merged.stored_list_steps,
                 fields: Vec::new(),
             });
             match around.selected {
@@ -1583,13 +1704,25 @@ impl<'d> Walk<'d> {
             }
             _ => (&[][..], false),
         };
+        let stored_list_steps = |definition: Option<&ExpandedField>| {
+            definition.map_or(0, |definition| definition.stored_list_steps)
+        };
         let copies = objects
             .iter()
             .map(|&copy| {
                 let on_copy = definition_on(Some(copy));
-                (Some(copy), on_copy.map_or(output, |on_copy| on_copy.output))
+                let output = on_copy.map_or(output, |on_copy| on_copy.output);
+                (
+                    Some(copy),
+                    output,
+                    stored_list_steps(on_copy.or(definition)),
+                )
             })
-            .chain((!is_copied).then_some((position.object, output)));
+            .chain((!is_copied).then_some((
+                position.object,
+                output,
+                stored_list_steps(definition),
+            )));
         let conditions = level.conditions(&field.directives, !member.is_nested);
         if is_typename && let Some(place) = position.place {
             level.inlined.remove(&place);
@@ -1601,7 +1734,7 @@ impl<'d> Walk<'d> {
                 arguments.sort_unstable();
             }
         }
-        for (object, expanded) in copies {
+        for (object, expanded, list_steps) in copies {
             // Each copy gets a fragment of its own.
             self.spend_in(
                 level,
@@ -1627,6 +1760,7 @@ impl<'d> Walk<'d> {
             merged.counted |= counted;
             merged.leaf |= leaf;
             merged.selections += 1;
+            merged.stored_list_steps = merged.stored_list_steps.max(list_steps);
             if !field.selection_set.items.is_empty() {
                 self.sets += 1;
                 merged.sets.push(Member {
@@ -2691,6 +2825,236 @@ mod tests {
         // Sorted once, and looked up again in the one place where `kind` is planned.
         assert_eq!(many - one, 999 * (20 + 4));
         assert_eq!(many_bytes - one_byte, 999 * 16);
+    }
+
+    /// Interfaces `{prefix}0`, `{prefix}1`, ... that the same object types implement, each
+    /// returned by a field of every object type.
+    fn shared_interfaces(prefix: char, interfaces: usize, objects: usize) -> Arc<ActiveGraph> {
+        let returned = (0..interfaces)
+            .map(|index| format!("r{index}: {prefix}{index} "))
+            .collect::<String>();
+        let implemented = (0..interfaces)
+            .map(|index| format!(" & {prefix}{index}"))
+            .collect::<String>();
+        let declared = (0..interfaces)
+            .map(|index| format!("interface {prefix}{index} {{ id: ID! }} "))
+            .collect::<String>();
+        let objects = (0..objects)
+            .map(|index| {
+                format!("type O{index} implements Item{implemented} {{ id: ID! {returned}}} ")
+            })
+            .collect::<String>();
+        graph(&[&format!(
+            "type Query {{ item: Item }} interface Item {{ id: ID! {returned}}} {declared}{objects}"
+        )])
+    }
+
+    #[test]
+    fn returned_lists_count_the_lists_of_the_same_length_they_are_compared_with() {
+        let (interfaces, objects) = (8, 64);
+        // Each field is selected for the interface and for one object type, so the plan has a
+        // copy of it for each object type, and each copy stores the list of what it returns.
+        let query = (0..interfaces)
+            .map(|index| {
+                format!("a{index}: r{index} {{ id }} ... on O0 {{ a{index}: r{index} {{ id }} }} ")
+            })
+            .collect::<String>();
+        let query = format!("{{ item {{ {query}}} }}");
+        let steps =
+            |prefix| planning_work(&shared_interfaces(prefix, interfaces, objects), &query)[0];
+        // The planner stores each list once and finds it again by comparing it with the lists
+        // stored before it, member by member while they agree. With names that sort after the
+        // object types, the lists of the interfaces agree on every object type, so finding one
+        // compares it with each other of the same length up to its last member: 7 * 65 members,
+        // and one more with the list of `Item`, which differs in its first. With names that sort
+        // first, each of the 8 comparisons stops at the first member.
+        let (after, first) = (steps('Z'), steps('A'));
+        let compared = [(7 * 65 + 1) / 8, 8 / 8];
+        assert_eq!(compared, [57, 1]);
+        // In each copy, and twice in the copy for `O0`, where two selections of the field merge.
+        assert_eq!(after - first, (8 * 64 + 8) * (compared[0] - compared[1]));
+    }
+
+    /// Interfaces `Single`, implemented by `implementors`, whose fields return `Wide`; the first
+    /// implementor narrows each to `{prefix}{index}`, an interface that implements `Wide`. The
+    /// same 64 object types implement all of them.
+    fn narrowed_returns(prefix: char, implementors: &[&str]) -> Arc<ActiveGraph> {
+        let (interfaces, objects) = (8, 64);
+        let fields = |narrowed: bool| {
+            (0..interfaces)
+                .map(|index| match narrowed {
+                    true => format!("r{index}: {prefix}{index} "),
+                    false => format!("r{index}: Wide "),
+                })
+                .collect::<String>()
+        };
+        let declared = (0..interfaces)
+            .map(|index| format!("interface {prefix}{index} implements Wide {{ id: ID! }} "))
+            .collect::<String>();
+        let implemented = (0..interfaces)
+            .map(|index| format!(" & {prefix}{index}"))
+            .collect::<String>();
+        let objects = (0..objects)
+            .map(|index| format!("type P{index} implements Wide{implemented} {{ id: ID! }} "))
+            .collect::<String>();
+        let implementors = implementors
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                format!(
+                    "type {name} implements Single {{ id: ID! {}}} ",
+                    fields(index == 0)
+                )
+            })
+            .collect::<String>();
+        graph(&[&format!(
+            "type Query {{ single: Single }} interface Wide {{ id: ID! }} \
+             interface Single {{ id: ID! {}}} {implementors}{declared}{objects}",
+            fields(false)
+        )])
+    }
+
+    #[test]
+    fn narrowed_returns_count_the_lists_of_the_types_they_narrow_to() {
+        // Each of the 8 lists of `Z0`... is compared with the 7 others up to its last member, and
+        // each of `A0`... only up to its first: (7 * 65) / 8 and 7 / 8 steps in each place.
+        let compared = [(7 * 65) / 8, 7 / 8];
+        assert_eq!(compared, [56, 0]);
+        let narrowed = (0..8)
+            .map(|index| format!("r{index} {{ id }} "))
+            .collect::<String>();
+        // The only object type of `Single` returns the narrower types. Hive plans the fields
+        // for it, with the lists of what they return there.
+        let only = format!("{{ single {{ ... on OnlyObj {{ {narrowed}}} }} }}");
+        let steps = |prefix| planning_work(&narrowed_returns(prefix, &["OnlyObj"]), &only)[0];
+        assert_eq!(steps('Z') - steps('A'), 8 * (compared[0] - compared[1]));
+        // A field selected for `Single` and again under a condition for the object type that
+        // narrows it: the copy for that object type stores both lists.
+        let overlapping = (0..8)
+            .map(|index| {
+                format!(
+                    "r{index} {{ id }} ... on OnlyObj {{ r{index} @include(if: $v) {{ id }} }} "
+                )
+            })
+            .collect::<String>();
+        let overlapping = format!("query($v: Boolean!) {{ single {{ {overlapping}}} }}");
+        let steps = |prefix| {
+            planning_work(
+                &narrowed_returns(prefix, &["OnlyObj", "OtherObj"]),
+                &overlapping,
+            )[0]
+        };
+        assert_eq!(steps('Z') - steps('A'), 8 * (compared[0] - compared[1]));
+    }
+
+    #[test]
+    fn compared_members_add_up_each_comparison_with_a_list_of_the_same_length() {
+        // `Item`, `Named` and `Found` list four types each, `Pair` three and `Only` two, and two of
+        // the enums list the same values.
+        let graph = graph(&[r#"
+            type Query { item: Item, found: Found, pair: Pair, only: Only, size: Size }
+            interface Item { id: ID! }
+            interface Named { id: ID! }
+            interface Lonely { id: ID! }
+            union Found = Book | Film | Person
+            union Pair = Book | Film
+            union Only = Book
+            enum Size { LARGE SMALL }
+            enum Fit { LARGE SMALL }
+            enum Mode { LARGE MEDIUM }
+            enum Level { HIGH }
+            type Book implements Item & Named { id: ID! }
+            type Film implements Item & Named { id: ID! }
+            type Song implements Item { id: ID! }
+            type Person implements Named { id: ID! }
+        "#]);
+        let compared = compared_members(&graph.hive.metadata);
+        let expected = [
+            // [Book, Film, Item, Song] shares two with each of the other two lists of four.
+            ("Item", 3 + 3),
+            // [Book, Film, Named, Person] shares two with [Book, Film, Found, Person].
+            ("Named", 3 + 3),
+            ("Found", 3 + 3),
+            // [Book, Only] is compared with the lists of two enum values up to their first.
+            ("Only", 1 + 1 + 1),
+            // No other list has three members, and `Lonely` lists only itself.
+            ("Pair", 0),
+            // [LARGE, SMALL] reads all of the other one, and both share `LARGE` with `Mode`.
+            ("Size", 2 + 2 + 1),
+            ("Fit", 2 + 2 + 1),
+            ("Mode", 2 + 2 + 1),
+            ("Level", 0),
+        ];
+        let mut found = compared
+            .iter()
+            .filter(|(name, _)| !name.starts_with("__"))
+            .map(|(name, members)| (*name, *members))
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn compared_members_match_comparing_each_pair() {
+        // Lists of the same length, each without another object type, whose names make them share
+        // more or less with the others.
+        let interfaces = ["A", "C", "M", "P", "Q", "X", "Z"];
+        let objects = ["B", "D", "N", "O", "Y", "E", "F"];
+        let sdl = format!(
+            "type Query {{ id: ID }} {} {}",
+            interfaces
+                .iter()
+                .map(|name| format!("interface {name} {{ id: ID! }} "))
+                .collect::<String>(),
+            objects
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let mut implemented = interfaces.to_vec();
+                    implemented.remove(index);
+                    let implemented = implemented.join(" & ");
+                    format!("type {name} implements {implemented} {{ id: ID! }} ")
+                })
+                .collect::<String>()
+        );
+        let graph = graph(&[&sdl]);
+        let metadata = &graph.hive.metadata;
+        let list = |name: &'static str| {
+            let mut members = metadata
+                .get_possible_types(name)
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .chain([name])
+                .collect::<Vec<_>>();
+            members.sort_unstable();
+            members
+        };
+        let compared = compared_members(metadata);
+        for name in interfaces {
+            let members = list(name);
+            let expected = interfaces
+                .iter()
+                .filter(|other| **other != name)
+                .map(|other| list(other))
+                .filter(|other| other.len() == members.len())
+                .map(|other| {
+                    let shared = members
+                        .iter()
+                        .zip(&other)
+                        .take_while(|(l, r)| l == r)
+                        .count();
+                    (shared + 1).min(members.len()) as u64
+                })
+                .sum::<u64>();
+            assert_eq!(compared.get(name).copied().unwrap_or(0), expected, "{name}");
+        }
+        assert!(
+            compared.values().any(|members| *members > 4),
+            "{compared:?}"
+        );
     }
 
     #[test]

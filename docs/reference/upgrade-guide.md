@@ -70,7 +70,16 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.419.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.3**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.419.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
+
+- **No action** — router 0.38.4 (#1608). The limit on planning cost counts how
+  Hive compares the list of object types or enum values that a field returns
+  with the other stored lists of the same length. On graphs where many
+  interfaces, unions or enums of the same size list nearly the same members,
+  operations that return them in many places take more steps, and some can be
+  refused at the default `maxFields`; other graphs are unchanged. The limits
+  are unchanged.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0383-to-0384-count-comparing-returned-type-lists-1608)
 
 - **No action** (router 0.38.3, #1610). Queued subscription `next` frames
   carrying a router document refusal are now restored to `error` (and marked
