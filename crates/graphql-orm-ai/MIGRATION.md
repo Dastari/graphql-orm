@@ -56,17 +56,20 @@ on `0.415.0` and `0.416.0` can run together (do not mix `0.414.0` with
   **not** visited or repaired automatically by the retention scan.
 - **Auditing already-`deleted` sessions and orphaned attachment artifacts from
   earlier versions:** if retention previously ran on a filtered handle, run all
-  11 read-only SQL queries in
+  18 read-only SQL queries in
   [bounded session retention](docs/session-retention.md#auditing-leftovers-of-sessions-already-finalized-to-deleted)
   on an unfiltered handle to detect leftovers on already-`deleted` sessions
   (proposals and items with content, unpurged tool calls, approvals, native
   approval candidates, subscription wait adoptions, attachments and artifacts,
-  run checkpoints, and context checkpoints) as well as orphaned
-  `graphql_orm_ai_attachment_artifacts` rows whose parent `AiAttachmentRecord`
-  was already deleted. Follow the documented guidance on what can be cleaned
-  after confirmed external deletion versus what cannot safely be edited by hand
-  (such as append-only `graphql_orm_ai_run_checkpoints` or re-entering
-  `'deleting'`).
+  run and context checkpoints, messages with unpurged content, message blocks,
+  session events, inbox events with unpurged payloads, subscription waiters,
+  provider-session bindings, and unreleased stored provider responses) as well
+  as orphaned `graphql_orm_ai_attachment_artifacts` rows whose parent
+  `AiAttachmentRecord` was already deleted. Follow the documented guidance on
+  treating Queries 7–9 as sensitive, keeping provider-session binding and
+  stored-response rows until external deletion is confirmed, and avoiding
+  ad-hoc manual SQL writes on rows that cannot safely be edited by hand (such
+  as append-only `graphql_orm_ai_run_checkpoints` or re-entering `'deleting'`).
 - **Higher retention limits without SQLite parameter-limit errors (#1577):**
   bounded whole-session retention scans now page by primary key inside the
   transaction and chunk parent-ID lookups in fixed batches of 200, so limits

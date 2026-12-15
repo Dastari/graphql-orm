@@ -83,9 +83,9 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   pass-level `WARN` naming `orm_row_policy` or `database_row_security`. Once on
   an unfiltered handle, retention automatically repairs damaged proposals and
   orphaned subscription wait adoptions only for sessions still in `deleting`;
-  if retention previously ran on a filtered handle, run the documented read-only
-  queries to check for leftovers of sessions already `deleted` and for orphaned
-  `graphql_orm_ai_attachment_artifacts` rows. Bounded whole-session retention
+  if retention previously ran on a filtered handle, run all 18 documented
+  read-only SQL audit queries to check for leftovers on sessions already
+  `deleted` and for orphaned `graphql_orm_ai_attachment_artifacts` rows. Bounded whole-session retention
   scans now page by primary key in constant-size queries instead of growing
   `not_in` lists. `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04150-to-04160-session-retention-under-row-filtering-and-constant-size-paging-1568-1577)

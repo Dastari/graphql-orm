@@ -34,13 +34,15 @@ API change (requires `graphql-orm` `0.333.6`). See the
   (including when hidden rows fail a session, report `sessions_not_ready`, or
   fail the pass with `Forbidden`).
 - **Fixed (#1568): unfiltered passes repair damaged proposals and orphaned
-  subscription wait adoptions.** On a dedicated unfiltered handle, retention now
-  scrubs unpurged `AiProposalItemRecord` rows left on a proposal already marked
+  subscription wait adoptions for sessions still in `deleting`.** On a dedicated
+  unfiltered handle, retention automatically scrubs unpurged
+  `AiProposalItemRecord` rows left on a proposal already marked
   `payload_purged_at`, and settles and removes orphaned
   `AiSubscriptionWaitAdoptionRecord` rows whose parent waiter was already
-  deleted by an earlier pass. `docs/session-retention.md` documents the
-  read-only SQL query and confirmed cleanup steps for any orphaned
-  `graphql_orm_ai_attachment_artifacts` rows left by earlier versions.
+  deleted by an earlier pass, only for sessions still in `deleting`.
+  `docs/session-retention.md` documents 18 read-only SQL audit queries and
+  follow-up guidance for leftovers on already-`deleted` sessions and any
+  orphaned `graphql_orm_ai_attachment_artifacts` rows left by earlier versions.
 - **Fixed (#1568): active-session and tool-graph row-filtering refinements.**
   In active sessions under row filtering, a `native_approval_candidate_missing`
   or `native_approval_abandoned` call with an unreadable candidate is skipped

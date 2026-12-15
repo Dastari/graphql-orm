@@ -20,7 +20,8 @@ excluded, emits a pass-level `WARN` naming `orm_row_policy` or
 `database_row_security` on every filtered pass (including failed or `Forbidden`
 passes), counts active sessions in `raw_checkpoint_purges_blocked` only when
 expired checkpoint candidates exist, repairs damaged proposals and orphaned
-subscription wait adoptions automatically on an unfiltered handle, and replaces
+subscription wait adoptions automatically on an unfiltered handle only for
+sessions still in `deleting`, and replaces
 growing `not_in` retention loops with constant-size primary-key paging so every
 configured limit up to its documented maximum works cleanly on SQLite and
 PostgreSQL (#1568, #1577). See the

@@ -130,13 +130,14 @@ When retention moves to a dedicated unfiltered handle, sessions still in
 
 #### Auditing leftovers of sessions already finalized to `deleted`
 
-If retention ever ran on a filtered handle under an earlier release, run all of
-the read-only queries below on a dedicated **unfiltered** database handle (no
-ORM row policy, PostgreSQL RLS inactive on every AI table) to verify whether any
-already-`deleted` session still has unpurged protected data or leftover rows,
-and whether any attachment artifact was orphaned by parent deletion. Every query
-returns only operational identifiers and metadata (never protected content
-columns) and runs on both SQLite and PostgreSQL.
+If retention ever ran on a filtered handle under an earlier release, run all 18
+read-only queries below on a dedicated **unfiltered** database handle (no ORM
+row policy, PostgreSQL RLS inactive on every AI table) to verify whether any
+already-`deleted` session still has unpurged protected content, leftover
+content/waiter rows, or unreleased provider-session bindings or stored provider
+responses, and whether any attachment artifact was orphaned by parent deletion.
+Every query avoids `protected_*` content columns and runs on both SQLite and
+PostgreSQL (handle Queries 7–9 as sensitive per the note below).
 
 1. **Proposals with unpurged content on `deleted` sessions:**
 
@@ -229,6 +230,14 @@ columns) and runs on both SQLite and PostgreSQL.
    ORDER BY ad.queued_at ASC, ad.id ASC;
    ```
 
+> **Sensitivity note for Queries 7–9:** Queries 7–9 select
+> `quarantine_blob_reference` and `provider_reference` alongside
+> `blob_reference` because the operator needs them to confirm external storage
+> and provider deletion. Portable backups redact `quarantine_blob_reference`
+> and `provider_reference` (`#[backup(redact)]`), and `quarantine_blob_reference`
+> is never exposed to clients or models. Treat the output of Queries 7–9 as
+> sensitive, and copy only `session_id` and `id` into incident records.
+
 7. **Attachments left on `deleted` sessions:**
 
    ```sql
@@ -299,12 +308,105 @@ columns) and runs on both SQLite and PostgreSQL.
     ORDER BY cc.created_at ASC, cc.id ASC;
     ```
 
+12. **Messages with unpurged content on `deleted` sessions:**
+
+    ```sql
+    SELECT m.id, m.session_id, m.sequence, m.message_role, m.block_count,
+           m.content_purged_at
+    FROM graphql_orm_ai_messages AS m
+    JOIN graphql_orm_ai_sessions AS s ON s.id = m.session_id
+    WHERE s.state = 'deleted'
+      AND (
+          m.content_purged_at IS NULL
+          OR m.protected_preview IS NOT NULL
+          OR m.block_count <> 0
+      )
+    ORDER BY m.session_id ASC, m.sequence ASC, m.id ASC;
+    ```
+
+13. **Message blocks left on `deleted` sessions:**
+
+    ```sql
+    SELECT mb.id, mb.message_id, m.session_id, mb.block_index, mb.block_kind,
+           mb.created_at
+    FROM graphql_orm_ai_message_blocks AS mb
+    JOIN graphql_orm_ai_messages AS m ON m.id = mb.message_id
+    JOIN graphql_orm_ai_sessions AS s ON s.id = m.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY m.session_id ASC, mb.message_id ASC, mb.block_index ASC, mb.id ASC;
+    ```
+
+14. **Session events left on `deleted` sessions** (every row holds a non-null
+    `protected_payload`):
+
+    ```sql
+    SELECT se.id, se.session_id, se.sequence, se.event_type, se.created_at
+    FROM graphql_orm_ai_session_events AS se
+    JOIN graphql_orm_ai_sessions AS s ON s.id = se.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY se.session_id ASC, se.sequence ASC, se.id ASC;
+    ```
+
+15. **Inbox events with unpurged payloads on `deleted` sessions:**
+
+    ```sql
+    SELECT ie.id, ie.session_id, ie.sequence, ie.event_type,
+           ie.payload_purged_at, ie.created_at
+    FROM graphql_orm_ai_inbox_events AS ie
+    JOIN graphql_orm_ai_sessions AS s ON s.id = ie.session_id
+    WHERE s.state = 'deleted'
+      AND (
+          ie.payload_purged_at IS NULL
+          OR ie.protected_payload IS NOT NULL
+      )
+    ORDER BY ie.session_id ASC, ie.sequence ASC, ie.id ASC;
+    ```
+
+16. **Subscription waiters left on `deleted` sessions:**
+
+    ```sql
+    SELECT w.id, w.session_id, w.run_id, w.tool_call_id, w.state, w.updated_at
+    FROM graphql_orm_ai_subscription_waiters AS w
+    JOIN graphql_orm_ai_sessions AS s ON s.id = w.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY w.updated_at ASC, w.id ASC;
+    ```
+
+17. **Provider-session bindings left on `deleted` sessions:**
+
+    ```sql
+    SELECT b.id, b.session_id, b.provider_kind, b.provider_profile_id,
+           b.provider_model, b.state, b.provider_absence_observed_at,
+           b.updated_at
+    FROM graphql_orm_ai_provider_session_bindings AS b
+    JOIN graphql_orm_ai_sessions AS s ON s.id = b.session_id
+    WHERE s.state = 'deleted'
+    ORDER BY b.updated_at ASC, b.id ASC;
+    ```
+
+18. **Stored provider responses not yet released on `deleted` sessions** (rows
+    already released to `delete_required`, `cleanup_in_progress`,
+    `cleanup_backoff`, or `cleanup_unconfirmed` are owned by the stored-response
+    cleanup worker and are excluded):
+
+    ```sql
+    SELECT spr.id, spr.session_id, spr.provider_kind, spr.provider_profile_id,
+           spr.provider_response_id, spr.cleanup_state, spr.created_at
+    FROM graphql_orm_ai_stored_provider_responses AS spr
+    JOIN graphql_orm_ai_sessions AS s ON s.id = spr.session_id
+    WHERE s.state = 'deleted'
+      AND spr.cleanup_state = 'retained'
+    ORDER BY spr.created_at ASC, spr.id ASC;
+    ```
+
 #### What to do with the audit results
 
 - **First, switch the retention worker to a dedicated unfiltered handle** so no
   additional sessions can finalize around hidden rows.
-- **If all 11 queries return zero rows:** no already-`deleted` session has
-  leftover rows of these kinds, and no orphaned attachment artifact exists.
+- **If all 18 queries return zero rows:** no already-`deleted` session has
+  unpurged protected content, leftover content or waiter rows, or unreleased
+  provider-session bindings or stored provider responses, and no orphaned
+  attachment artifact exists.
 - **If Query 9 returns orphaned attachment artifacts:** confirm external cleanup
   first—delete any non-null `blob_reference` from the attachment blob store and
   confirm absence, and delete any non-null `provider_reference` from the named
@@ -312,12 +414,32 @@ columns) and runs on both SQLite and PostgreSQL.
   delete the database row while external cleanup is unconfirmed. Only after
   every external object is confirmed absent, delete the orphaned row from
   `graphql_orm_ai_attachment_artifacts` by exact `id` on an unfiltered handle.
+  Handle the query output as sensitive and record only `id` (and `attachment_id`)
+  in incident records.
 - **If Queries 7 or 8 return attachments or artifacts on an already-`deleted`
   session:** confirm deletion and absence of every non-null `blob_reference`,
   `quarantine_blob_reference`, and `provider_reference` in external storage and
   at the named provider first. Never delete attachment or artifact rows while
-  any external object deletion is unconfirmed.
-- **If Queries 1–6, 10, or 11 return rows on already-`deleted` sessions:** do
+  any external object deletion is unconfirmed. Handle the query output as
+  sensitive and record only `session_id` and `id` in incident records.
+- **If Queries 17 or 18 return provider-session bindings or unreleased stored
+  provider responses on already-`deleted` sessions:** each row must stay until
+  the external provider thread or stored response is confirmed deleted/absent at
+  the named `(provider_kind, provider_profile_id)` provider. **Never** delete a
+  binding or stored-response row by hand before external deletion is confirmed.
+  - For Query 17 (`graphql_orm_ai_provider_session_bindings`), the provider
+    thread identifier is stored inside the encrypted `protected_cursor` (never
+    selected by the audit query), so do not delete the database row by hand;
+    record `session_id` and `id` in the incident record and escalate for an
+    audited provider-session cleanup that confirms provider absence before
+    removing the row.
+  - For Query 18 (`graphql_orm_ai_stored_provider_responses` still in
+    `cleanup_state = 'retained'`), do not delete the row by hand while the
+    named `provider_response_id` may still exist at
+    `(provider_kind, provider_profile_id)`. Record `session_id` and `id` in the
+    incident record and escalate for audited release through the stored-response
+    cleanup path (or confirm provider absence first before removing the row).
+- **If Queries 1–6 or 10–16 return rows on already-`deleted` sessions:** do
   **not** attempt ad-hoc manual SQL repair on these rows.
   - `graphql_orm_ai_run_checkpoints` is protected by append-only database
     triggers (`graphql_orm_ai.run_checkpoint.retention_purge`); ordinary SQL
@@ -331,9 +453,12 @@ columns) and runs on both SQLite and PostgreSQL.
   - Hand-editing `graphql_orm_ai_proposals`, `graphql_orm_ai_proposal_items`,
     `graphql_orm_ai_tool_calls`, `graphql_orm_ai_approvals`,
     `graphql_orm_ai_native_approval_candidates`,
-    `graphql_orm_ai_subscription_wait_adoptions`, or
-    `graphql_orm_ai_context_checkpoints` bypasses optimistic concurrency
-    (`row_version`), run-closure verification, and redacted audit recording.
+    `graphql_orm_ai_subscription_wait_adoptions`,
+    `graphql_orm_ai_context_checkpoints`, `graphql_orm_ai_messages`,
+    `graphql_orm_ai_message_blocks`, `graphql_orm_ai_session_events`,
+    `graphql_orm_ai_inbox_events`, or `graphql_orm_ai_subscription_waiters`
+    bypasses optimistic concurrency (`row_version`), `block_count` / run-closure
+    verification, and redacted audit recording.
   - Record the affected `session_id` and row `id` inventory, escalate it as a
     retention-integrity incident, and wait for a dedicated audited repair tool
     (tracked separately from automatic `deleting`-session repair) rather than
