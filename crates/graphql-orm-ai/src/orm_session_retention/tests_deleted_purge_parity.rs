@@ -48,6 +48,8 @@ use crate::{
 #[cfg(not(feature = "_mssql"))]
 mod active_leftovers;
 #[cfg(not(feature = "_mssql"))]
+mod active_message_filtering;
+#[cfg(not(feature = "_mssql"))]
 mod earlier_attempts;
 #[cfg(not(feature = "_mssql"))]
 mod leftovers;

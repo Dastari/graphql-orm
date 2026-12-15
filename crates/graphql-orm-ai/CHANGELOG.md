@@ -3,17 +3,17 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
 
-## Unreleased - 0.419.0
+## Unreleased - 0.420.0
 
 No schema, GraphQL or breaking Rust API change. See the
-[migration guide](MIGRATION.md#04180-to-04190-retry-evidence-and-parked-ordinary-approvals-1586-1600-1601).
+[migration guide](MIGRATION.md#04190-to-04200-retry-evidence-and-parked-ordinary-approvals-1586-1600-1601).
 
 - **Fixed (#1600): `retryAiRun` refuses a `recovery_required` run that may have
   changed something.** Such a run was retried when its budget reservations
@@ -40,6 +40,38 @@ No schema, GraphQL or breaking Rust API change. See the
   refused after one. The cancellation no longer records
   `owner_cancelled_effect_uncertain` for such a run. A run without current
   evidence keeps the previous rule.
+
+## Unreleased - 0.419.0
+
+**Action needed if** the retention worker's database handle has an ORM row
+policy, or its PostgreSQL role is subject to row-level security on an AI table,
+and `message_retention_seconds` is enabled. No schema, GraphQL, or breaking
+Rust API change (`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`). See the
+[migration guide](MIGRATION.md#04180-to-04190-active-session-message-retention-under-row-filtering-1593).
+
+- **Fixed (#1593): active-session message retention waits while row filtering
+  cannot be excluded.** When `OrmAiSessionRetentionService` runs on a database
+  handle with an ORM row policy or a PostgreSQL role subject to active
+  row-level security on any AI table (`recovery_filtering_excluded` is false)—
+  even when the policy hides nothing—active, archived, and pre-cutoff deleting
+  sessions no longer purge expired messages without settling covering
+  context-checkpoint summaries, provider-session bindings, and linked
+  attachments. Eligible expired or unfinalized messages are counted in
+  `messages_blocked`, every message, block, context checkpoint, and provider
+  binding stays untouched, sessions with no messages or only fresh messages are
+  not counted as blocked, and the pass emits the same pass-level `WARN` naming
+  `orm_row_policy` or `database_row_security`.
+- **Fixed (#1593): unfiltered passes repair leftover context checkpoints over
+  already-purged messages.** On a dedicated unfiltered handle, active,
+  archived, and pre-cutoff deleting sessions find the earliest already-purged
+  message (`content_purged_at IS NOT NULL`), inspect checkpoints in descending
+  `through_sequence` order (stopping after one bounded read when none cover
+  the purged message), and delete up to `maximum_context_checkpoints_per_session`
+  covering `AiContextCheckpointRecord` rows per pass in constant-size pages,
+  reporting the deleted rows in `context_checkpoints_invalidated` (even when
+  `message_retention_seconds` is later disabled) without incrementing
+  `messages_blocked`, while keeping checkpoints strictly before the earliest
+  purged message intact.
 
 ## Unreleased - 0.418.0
 
