@@ -20,7 +20,11 @@ impl OrmAiSessionRetentionService {
         &self,
         session_id: Uuid,
         now: i64,
+        filtering_excluded: bool,
     ) -> Result<bool, AiError> {
+        if !filtering_excluded {
+            return Ok(false);
+        }
         let limits = FinalizeLimits::from_service(&self.database, &self.limits)?;
         let result = self
             .database

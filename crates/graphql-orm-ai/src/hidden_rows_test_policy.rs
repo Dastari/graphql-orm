@@ -48,6 +48,17 @@ fn row_id(row: &(dyn Any + Send + Sync)) -> Option<Uuid> {
     }
     id_of!(
         AiApprovalRecord,
+        AiAttachmentArtifactRecord,
+        AiAttachmentRecord,
+        AiContextCheckpointRecord,
+        AiMessageBlockRecord,
+        AiMessageRecord,
+        AiProposalItemRecord,
+        AiProposalRecord,
+        AiRetentionPolicyRecord,
+        AiSubscriptionWaitAdoptionRecord,
+        AiSubscriptionWaiterRecord,
+        AiSessionEventRecord,
         AiBudgetReservationRecord,
         AiEgressEventRecord,
         AiNativeApprovalCandidateRecord,

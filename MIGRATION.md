@@ -3,12 +3,31 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.333.6: primary-key paging for in-transaction mutation queries (#1577)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- `graphql-orm` (`0.333.6`) adds `MutationQuery::after_primary_key(&[SqlValue])`
+  so callers paging inside a `MutationContext` transaction can restrict reads to
+  rows strictly after a previous primary key in ascending primary-key order with
+  constant query size instead of growing `not_in` lists, while preserving
+  entity, row, and field read policies and scan-budget limits.
+- Value binding and collation handling reuse the keyset cursor machinery so the
+  predicate and `ORDER BY` agree across SQLite, PostgreSQL, and SQL Server
+  (including PostgreSQL `CITEXT`/`CHAR`/ICU and SQL Server `VARCHAR`/`NVARCHAR`
+  collations). Supported primary-key columns are non-null integers, UUIDs (in
+  canonical lowercase text form on SQLite as written by the ORM), and
+  non-temporal, non-decimal text columns; unsupported key types, mismatched
+  `SqlValue` variants, nulls, wrong arity, and explicit ordering (`order_by`,
+  `order_by_fields`, `default_order`) fail closed with `INVALID_INPUT`.
+- `graphql-orm-macros` (`0.333.6`) moves in lockstep with no macro code changes.
 
 ## 0.333.5: enum columns typed in generated inputs (#1588)
 

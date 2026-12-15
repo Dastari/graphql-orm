@@ -3,12 +3,16 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.333.6 aligns the proc-macro crate version with `graphql-orm` 0.333.6
+(#1577; no macro code changes). See
+[ORM 0.333.6](../../MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577).
 
 Version 0.333.5 adds the field option `#[graphql_orm(enum_text)]` for closed
 enum columns (#1588; **No action**). See

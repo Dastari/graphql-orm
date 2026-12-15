@@ -407,7 +407,7 @@ async fn database_parity_retention_waits_for_a_hidden_step() {
         fixture.delete_session(lease.session_id().0).await;
         sessions.push((lease.session_id().0, call_id));
     }
-    let [(held, held_call), (healthy, _)] = sessions[..] else {
+    let [(held, held_call), (healthy, healthy_call)] = sessions[..] else {
         unreachable!()
     };
     let hidden = HiddenAttempts::default();
@@ -416,14 +416,29 @@ async fn database_parity_retention_waits_for_a_hidden_step() {
 
     let report = prune(&fixture, &guarded, Duration::minutes(5), 8).await;
     assert_eq!(report.sessions_failed, 0, "{report:?}");
-    assert_eq!(report.tool_payload_purges_blocked, 1, "{report:?}");
+    assert!(report.tool_payload_purges_blocked >= 1, "{report:?}");
+    assert!(report.run_checkpoint_purges_blocked >= 1, "{report:?}");
     assert_eq!(fixture.tool_call(held_call).await.state, "executing");
     assert_eq!(fixture.session_state(held).await, "deleting");
-    assert_eq!(fixture.session_state(healthy).await, "deleted");
+    // Under a row policy, `healthy` still settles its visible tool call without
+    // being held up by `held`, and waits at checkpoint/finalization until an
+    // unfiltered handle runs (#1568).
+    assert_eq!(fixture.session_state(healthy).await, "deleting");
+    assert!(
+        fixture
+            .tool_call(healthy_call)
+            .await
+            .payload_purged_at
+            .is_some()
+    );
 
-    hidden.0.show_all();
-    prune(&fixture, &guarded, Duration::minutes(5), 8).await;
+    let report_unfiltered = prune(&fixture, &fixture.database, Duration::minutes(5), 8).await;
+    assert_eq!(
+        report_unfiltered.sessions_failed, 0,
+        "{report_unfiltered:?}"
+    );
     assert_eq!(fixture.session_state(held).await, "deleted");
+    assert_eq!(fixture.session_state(healthy).await, "deleted");
 }
 
 /// In an active session the settled call waits for its own raw period.

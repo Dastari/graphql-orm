@@ -5,7 +5,7 @@ use super::super::context::{PruneLimits, SessionPruneTarget};
 use super::apply::apply_tool_and_approval_purges;
 use super::collect::collect_tool_payload_candidates;
 use super::graph::validate_eligible_tool_graph;
-use super::reconcile_leftovers::reconcile_leftover_open_rows;
+use super::reconcile_leftovers::{LeftoverReconcileOutcome, reconcile_leftover_open_rows};
 use crate::AiOrmBackend;
 use crate::orm_session_retention::support::ToolPayloadRetentionMode;
 use crate::orm_session_retention::tool_cleanup::purge_terminal_subscription_waits;
@@ -16,6 +16,7 @@ pub(in crate::orm_session_retention::prune) struct ToolPayloadPurgeOutcome {
     pub(in crate::orm_session_retention::prune) deleting_approval_payloads_purged: usize,
     pub(in crate::orm_session_retention::prune) expired_tool_payloads_purged: usize,
     pub(in crate::orm_session_retention::prune) expired_approval_payloads_purged: usize,
+    pub(in crate::orm_session_retention::prune) candidate_payloads_purged: usize,
     pub(in crate::orm_session_retention::prune) tool_payload_purge_blocked: bool,
     pub(in crate::orm_session_retention::prune) raw_payload_purge_blocked: bool,
 }
@@ -36,7 +37,7 @@ pub(in crate::orm_session_retention::prune) async fn purge_tool_and_approval_pay
             collect_tool_payload_candidates(tx, target, limits, now, tool_payload_retention_mode)
                 .await?
         {
-            if !reconcile_leftover_open_rows(
+            match reconcile_leftover_open_rows(
                 tx,
                 target.session.id,
                 tool_payload_retention_mode,
@@ -47,30 +48,38 @@ pub(in crate::orm_session_retention::prune) async fn purge_tool_and_approval_pay
             )
             .await?
             {
-                phase_blocked = true;
-            } else if let Some(eligible_approval_ids) = validate_eligible_tool_graph(
-                tx,
-                target.session.id,
-                tool_payload_retention_mode,
-                filtering_excluded,
-                &collected.calls,
-                &collected.approvals,
-                &collected.eligible_call_ids,
-            )
-            .await?
-            {
-                apply_tool_and_approval_purges(
-                    tx,
-                    target.session.id,
-                    tool_payload_retention_mode,
-                    collected,
-                    &eligible_approval_ids,
-                    now,
-                    &mut outcome,
-                )
-                .await?;
-            } else {
-                phase_blocked = true;
+                LeftoverReconcileOutcome::Blocked => {
+                    phase_blocked = true;
+                }
+                LeftoverReconcileOutcome::Ready { partial_blocked } => {
+                    if partial_blocked {
+                        phase_blocked = true;
+                    }
+                    if let Some(eligible_approval_ids) = validate_eligible_tool_graph(
+                        tx,
+                        target.session.id,
+                        tool_payload_retention_mode,
+                        filtering_excluded,
+                        &collected.calls,
+                        &collected.approvals,
+                        &collected.eligible_call_ids,
+                    )
+                    .await?
+                    {
+                        apply_tool_and_approval_purges(
+                            tx,
+                            target.session.id,
+                            tool_payload_retention_mode,
+                            collected,
+                            &eligible_approval_ids,
+                            now,
+                            &mut outcome,
+                        )
+                        .await?;
+                    } else {
+                        phase_blocked = true;
+                    }
+                }
             }
         } else {
             phase_blocked = true;
@@ -80,7 +89,7 @@ pub(in crate::orm_session_retention::prune) async fn purge_tool_and_approval_pay
         }
     }
 
-    finish_subscription_waits(tx, target, limits, now, outcome).await
+    finish_subscription_waits(tx, target, limits, now, filtering_excluded, outcome).await
 }
 
 fn record_phase_blocked(outcome: &mut ToolPayloadPurgeOutcome, mode: ToolPayloadRetentionMode) {
@@ -99,6 +108,7 @@ async fn finish_subscription_waits(
     target: &SessionPruneTarget,
     limits: &PruneLimits,
     now: i64,
+    filtering_excluded: bool,
     mut outcome: ToolPayloadPurgeOutcome,
 ) -> Result<ToolPayloadPurgeOutcome, OrmPublicError> {
     if target.deletion_cutoff_reached
@@ -106,8 +116,10 @@ async fn finish_subscription_waits(
         && !purge_terminal_subscription_waits(
             tx,
             target.session.id,
+            limits.run_limit,
             limits.retention_query_page_size,
             now,
+            filtering_excluded,
         )
         .await?
     {
