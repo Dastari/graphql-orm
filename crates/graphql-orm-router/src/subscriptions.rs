@@ -23,8 +23,12 @@ use hive_router::ntex::{
 };
 use serde_json::{Value, json};
 
+mod internal_frame;
 mod recovery;
 
+use internal_frame::{
+    InternalFrame, InternalWsCodec, ParsedEnvelope, extract_prefix_id, scan_envelope,
+};
 use recovery::{
     PrivateSink, Recovery, VANISHED_OPERATION_CHECK, abandon_private_connection,
     answer_vanished_operations, forward_subscribe_contained, private_connection_ended,
@@ -50,18 +54,38 @@ const MAX_AUTHORIZATION_VARIABLE_BYTES: usize = 4 * 1024;
 const MIN_BRIDGE_QUEUE_CAPACITY: usize = 32;
 /// Upper bound on the per-connection loopback subscription bridge queue.
 const MAX_BRIDGE_QUEUE_CAPACITY: usize = 4_096;
-/// Maximum GraphQL response body size delivered over the private engine-to-gateway
-/// WebSocket connection. Matches the pinned engine's 16 MiB upstream WebSocket
-/// response frame bound (`hive-router` `websocket_client`) rather than
-/// `max_client_message_bytes`, which bounds client-to-router frames only.
-pub(crate) const INTERNAL_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
-/// Headroom above [`INTERNAL_RESPONSE_BODY_BYTES`] for the `graphql-transport-ws`
-/// `next` message envelope (`{"id":"...","type":"next","payload":...}`).
-const INTERNAL_RESPONSE_ENVELOPE_BYTES: usize = 1024;
-/// Maximum frame size accepted by the gateway's loopback WebSocket client from
-/// the private engine endpoint.
-pub(crate) const INTERNAL_RESPONSE_FRAME_BYTES: usize =
-    INTERNAL_RESPONSE_BODY_BYTES + INTERNAL_RESPONSE_ENVELOPE_BYTES;
+/// Maximum GraphQL result `payload` size delivered over the WebSocket gateway
+/// (both one-shot operations and subscription events). Derived from the pinned
+/// engine's 16 MiB upstream WebSocket response frame bound (`hive-router`
+/// `websocket_client`) rather than `max_client_message_bytes`, which bounds
+/// client-to-router frames only. HTTP responses have no byte bound of their
+/// own.
+pub(crate) const WEBSOCKET_RESULT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Approximate pre-projection early refusal cut-off in `on_execute` for
+/// one-shot WebSocket operations. Sits 1 MiB above [`WEBSOCKET_RESULT_MAX_BYTES`]
+/// so responses under 16 MiB carrying unprojected federation keys or
+/// `@requires` fields are not falsely refused before projection, while huge
+/// responses are rejected before projection allocates. The gateway enforces the
+/// exact 16 MiB bound on the projected payload.
+pub(crate) const WEBSOCKET_EARLY_REFUSAL_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 1024 * 1024;
+/// Normal buffering ceiling for the private engine-to-gateway WebSocket client
+/// codec, clearly above both [`WEBSOCKET_RESULT_MAX_BYTES`] and
+/// [`WEBSOCKET_EARLY_REFUSAL_BYTES`]. Any text frame from the engine larger
+/// than this ceiling is drained on the fly without buffering its payload and
+/// without resetting the private connection.
+const INTERNAL_FRAME_MAX_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 2 * 1024 * 1024;
+/// Per-connection byte budget covering queued subscription frames in the bridge
+/// queue plus unsent bytes in the public socket write buffer. Sized to deliver
+/// one full-size 16 MiB WebSocket gateway result plus 64 KiB of framing and
+/// control headroom, regardless of `broadcast_capacity` or
+/// `max_operations_per_connection`.
+pub(crate) const CONNECTION_RESULT_BUFFER_BYTES: usize = WEBSOCKET_RESULT_MAX_BYTES + 64 * 1024;
+const RESPONSE_TOO_LARGE_MESSAGE: &str =
+    "GraphQL WebSocket response exceeds the maximum frame size";
+const RESPONSE_TOO_LARGE_CODE: &str = "RESPONSE_TOO_LARGE";
+const RESPONSE_BUFFER_EXCEEDED_MESSAGE: &str =
+    "WebSocket connection response buffer limit exceeded";
+const RESPONSE_BUFFER_EXCEEDED_CODE: &str = "RESPONSE_BUFFER_EXCEEDED";
 const MAX_AUTHORIZATION_VARIABLE_VALUE_BYTES: usize = 1024;
 /// Grace period after a server-initiated WebSocket `Close` frame for the
 /// client to complete the closing handshake before the router shuts down the
@@ -579,6 +603,41 @@ enum ConnectionPhase {
     Closed,
 }
 
+/// Shared byte counter for frames currently queued in one connection's
+/// subscription bridge channel.
+#[derive(Clone, Default)]
+struct BridgeQueueBytes(Rc<std::cell::Cell<usize>>);
+
+impl BridgeQueueBytes {
+    fn get(&self) -> usize {
+        self.0.get()
+    }
+
+    fn try_reserve(&self, bytes: usize, unsent: usize, budget: usize) -> Option<QueuedBytesGuard> {
+        let used = self.0.get().saturating_add(unsent);
+        if used.saturating_add(bytes) > budget {
+            return None;
+        }
+        self.0.set(self.0.get().saturating_add(bytes));
+        Some(QueuedBytesGuard {
+            counter: self.0.clone(),
+            bytes,
+        })
+    }
+}
+
+struct QueuedBytesGuard {
+    counter: Rc<std::cell::Cell<usize>>,
+    bytes: usize,
+}
+
+impl Drop for QueuedBytesGuard {
+    fn drop(&mut self) {
+        self.counter
+            .set(self.counter.get().saturating_sub(self.bytes));
+    }
+}
+
 struct ConnectionState {
     gateway: Arc<SubscriptionGateway>,
     phase: ConnectionPhase,
@@ -600,6 +659,7 @@ struct ConnectionState {
     internal_to_public: HashMap<String, String>,
     next_operation: u64,
     local_loss: hive_router::tokio::sync::watch::Sender<u64>,
+    queue_bytes: BridgeQueueBytes,
     permit: Option<ConnectionPermit>,
     /// Present when the connection's scopes or verification key set can change
     /// while the socket stays open.
@@ -627,6 +687,13 @@ impl PublicWsSink {
 
     fn io(&self) -> &IoRef {
         &self.io
+    }
+
+    /// Exact unsent bytes currently buffered in this public socket's write
+    /// buffer(s), without double-counting when source and destination share
+    /// one unfiltered buffer.
+    fn unsent_bytes(&self) -> usize {
+        self.io.with_write_dst_buf(|buf| buf.len())
     }
 
     async fn send(&self, item: ws::Message) -> Result<(), ntex_ws::error::ProtocolError> {
@@ -1088,6 +1155,7 @@ async fn create_connection_service(
         internal_to_public: HashMap::new(),
         next_operation: 0,
         local_loss: hive_router::tokio::sync::watch::channel(0).0,
+        queue_bytes: BridgeQueueBytes::default(),
         permit: Some(permit),
         authority: None,
         public_sink: None,
@@ -1481,41 +1549,125 @@ fn selected_subscription(
     Ok(matches!(operation, OperationDefinition::Subscription(_)))
 }
 
-/// One frame from the private Hive endpoint. A text frame is JSON-parsed once,
-/// on arrival, and the parsed message travels through the bridge queue.
+/// One frame from the private Hive endpoint.
+///
+/// `next` frames keep their GraphQL `payload` as raw UTF-8 [`Bytes`] so large
+/// results are never inflated into a `serde_json::Value` tree. Non-`next`
+/// frames (`error`, `complete`, `connection_ack`, `pong`) are small control
+/// messages parsed once into JSON.
 enum BridgeFrame {
-    Message(Value),
+    Next {
+        internal_id: String,
+        payload: hive_router::ntex::util::Bytes,
+        _queued: Option<QueuedBytesGuard>,
+    },
+    Message {
+        message: Value,
+        raw_bytes: usize,
+        _queued: Option<QueuedBytesGuard>,
+    },
+    OversizedResult {
+        internal_id: Option<String>,
+    },
     Control(ws::Frame),
 }
 
 impl BridgeFrame {
     /// Unparseable text is dropped here, exactly as the public translation
-    /// would drop it later.
-    fn parse(frame: ws::Frame) -> Option<Self> {
+    /// would drop it later. Any result whose payload exceeds
+    /// [`WEBSOCKET_RESULT_MAX_BYTES`] is turned into [`Self::OversizedResult`]
+    /// immediately so its buffer is released and only that operation fails.
+    fn parse(frame: InternalFrame) -> Option<Self> {
         match frame {
-            ws::Frame::Text(bytes) => serde_json::from_slice(&bytes)
-                .inspect_err(|_| {
-                    tracing::warn!("private subscription endpoint sent malformed JSON")
-                })
-                .ok()
-                .map(Self::Message),
-            frame => Some(Self::Control(frame)),
+            InternalFrame::OversizedText { prefix } => Some(Self::OversizedResult {
+                internal_id: extract_prefix_id(&prefix),
+            }),
+            InternalFrame::Frame(ws::Frame::Text(bytes)) => match scan_envelope(&bytes) {
+                Some(ParsedEnvelope::Next(envelope)) => {
+                    if envelope.payload_range.len() > WEBSOCKET_RESULT_MAX_BYTES {
+                        return Some(Self::OversizedResult {
+                            internal_id: Some(envelope.internal_id),
+                        });
+                    }
+                    let payload = bytes.slice(envelope.payload_range);
+                    Some(Self::Next {
+                        internal_id: envelope.internal_id,
+                        payload,
+                        _queued: None,
+                    })
+                }
+                Some(ParsedEnvelope::Other { internal_id }) => {
+                    if bytes.len() > WEBSOCKET_RESULT_MAX_BYTES {
+                        return Some(Self::OversizedResult { internal_id });
+                    }
+                    let raw_bytes = bytes.len();
+                    serde_json::from_slice(&bytes)
+                        .inspect_err(|_| {
+                            tracing::warn!("private subscription endpoint sent malformed JSON")
+                        })
+                        .ok()
+                        .map(|message| Self::Message {
+                            message,
+                            raw_bytes,
+                            _queued: None,
+                        })
+                }
+                None => {
+                    tracing::warn!("private subscription endpoint sent malformed JSON");
+                    None
+                }
+            },
+            InternalFrame::Frame(frame) => Some(Self::Control(frame)),
+        }
+    }
+
+    fn internal_id(&self) -> Option<&str> {
+        match self {
+            Self::Next { internal_id, .. } => Some(internal_id.as_str()),
+            Self::Message { message, .. } => message.get("id").and_then(Value::as_str),
+            Self::OversizedResult { internal_id } => internal_id.as_deref(),
+            Self::Control(_) => None,
+        }
+    }
+
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Next {
+                internal_id,
+                payload,
+                ..
+            } => payload
+                .len()
+                .saturating_add(internal_id.len())
+                .saturating_add(48),
+            Self::Message { raw_bytes, .. } => *raw_bytes,
+            Self::OversizedResult { .. } | Self::Control(_) => 0,
+        }
+    }
+
+    fn set_guard(&mut self, guard: QueuedBytesGuard) {
+        match self {
+            Self::Next { _queued, .. } | Self::Message { _queued, .. } => {
+                *_queued = Some(guard);
+            }
+            Self::OversizedResult { .. } | Self::Control(_) => {}
         }
     }
 }
 
 fn enqueue_subscription_frame(
     tx: &hive_router::tokio::sync::mpsc::Sender<BridgeFrame>,
-    frame: ws::Frame,
+    frame: InternalFrame,
+    external_sink: Option<&PublicWsSink>,
     state: &SharedConnectionState,
 ) -> Option<BridgeFrame> {
-    let frame = BridgeFrame::parse(frame)?;
-    let id = match &frame {
-        BridgeFrame::Message(message) => message.get("id").and_then(Value::as_str),
-        BridgeFrame::Control(_) => None,
-    };
+    let mut frame = BridgeFrame::parse(frame)?;
+    if matches!(frame, BridgeFrame::OversizedResult { .. }) {
+        return Some(frame);
+    }
+    let id = frame.internal_id().map(str::to_owned);
     let mut state = state.borrow_mut();
-    if let Some(id) = id
+    if let Some(id) = id.as_deref()
         && state
             .pending_early_reply
             .as_ref()
@@ -1524,7 +1676,8 @@ fn enqueue_subscription_frame(
     {
         let _ = tx.send(());
     }
-    let Some(operation) = id.and_then(|id| {
+    let queue_bytes = state.queue_bytes.clone();
+    let Some(operation) = id.as_deref().and_then(|id| {
         state
             .operation_by_internal_id_mut(id)
             .filter(|operation| operation.subscription)
@@ -1534,6 +1687,17 @@ fn enqueue_subscription_frame(
     if operation.lost {
         return None;
     }
+    let unsent = external_sink.map_or(0, PublicWsSink::unsent_bytes);
+    let Some(guard) =
+        queue_bytes.try_reserve(frame.byte_len(), unsent, CONNECTION_RESULT_BUFFER_BYTES)
+    else {
+        operation.lost = true;
+        state
+            .local_loss
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        return None;
+    };
+    frame.set_guard(guard);
     if matches!(
         tx.try_send(frame),
         Err(hive_router::tokio::sync::mpsc::error::TrySendError::Full(_))
@@ -1544,6 +1708,149 @@ fn enqueue_subscription_frame(
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
     None
+}
+
+fn response_too_large_subscription_error(id: &str) -> Value {
+    json!({
+        "id": id,
+        "type": "error",
+        "payload": [{
+            "message": RESPONSE_TOO_LARGE_MESSAGE,
+            "extensions": {"code": RESPONSE_TOO_LARGE_CODE}
+        }]
+    })
+}
+
+fn operation_result_error_next(id: &str, message: &str, code: &str) -> Value {
+    json!({
+        "id": id,
+        "type": "next",
+        "payload": {
+            "errors": [{
+                "message": message,
+                "extensions": {"code": code}
+            }]
+        }
+    })
+}
+
+/// Sends a small protocol/error/completion frame on `sink` while keeping the
+/// unsent write buffer within [`CONNECTION_RESULT_BUFFER_BYTES`]. If a stalled
+/// peer has already filled the socket to the hard budget, terminates the
+/// connection instead of growing the buffer further.
+async fn send_bounded_control_or_terminate(
+    sink: &PublicWsSink,
+    state: &SharedConnectionState,
+    text: String,
+) -> bool {
+    if sink
+        .unsent_bytes()
+        .saturating_add(text.len())
+        .saturating_add(16)
+        > CONNECTION_RESULT_BUFFER_BYTES
+    {
+        state.borrow_mut().terminate_and_close_internal();
+        sink.io().terminate();
+        return false;
+    }
+    if sink.send(ws::Message::Text(text.into())).await.is_err() {
+        state.borrow_mut().terminate_and_close_internal();
+        return false;
+    }
+    true
+}
+
+/// Refuses one operation whose engine result exceeded
+/// [`WEBSOCKET_RESULT_MAX_BYTES`] without resetting the private transport or
+/// affecting sibling operations.
+async fn handle_oversized_result(
+    internal_id: Option<&str>,
+    internal_sink: &ws::WsSink,
+    external_sink: &PublicWsSink,
+    state: &SharedConnectionState,
+) {
+    let Some(internal_id) = internal_id else {
+        tracing::warn!("private subscription endpoint sent an oversized frame without an id");
+        return;
+    };
+    let target = {
+        let mut state = state.borrow_mut();
+        if state
+            .pending_early_reply
+            .as_ref()
+            .is_some_and(|(pending_id, _)| pending_id == internal_id)
+            && let Some((_, tx)) = state.pending_early_reply.take()
+        {
+            let _ = tx.send(());
+        }
+        let Some(public_id) = state.public_id_for_internal(internal_id).map(str::to_owned) else {
+            return;
+        };
+        let is_subscription = state
+            .operations
+            .get(&public_id)
+            .is_some_and(|operation| operation.subscription);
+        state.remove_operation(&public_id);
+        let metrics = state.gateway.metrics.clone();
+        metrics.graphql_error();
+        (public_id, is_subscription, metrics)
+    };
+    let (public_id, is_subscription, metrics) = target;
+    if is_subscription {
+        send_bounded_control_or_terminate(
+            external_sink,
+            state,
+            response_too_large_subscription_error(&public_id).to_string(),
+        )
+        .await;
+        let complete = json!({"id": internal_id, "type": "complete"});
+        send_best_effort(
+            internal_sink,
+            ws::Message::Text(complete.to_string().into()),
+            &metrics,
+        )
+        .await;
+    } else {
+        let next = operation_result_error_next(
+            &public_id,
+            RESPONSE_TOO_LARGE_MESSAGE,
+            RESPONSE_TOO_LARGE_CODE,
+        )
+        .to_string();
+        if send_bounded_control_or_terminate(external_sink, state, next).await {
+            let complete = json!({"id": public_id, "type": "complete"}).to_string();
+            send_bounded_control_or_terminate(external_sink, state, complete).await;
+        }
+    }
+}
+
+/// Refuses one one-shot result when the public socket is under write
+/// backpressure or buffering the result would exceed
+/// [`CONNECTION_RESULT_BUFFER_BYTES`].
+async fn handle_one_shot_buffer_exceeded(
+    internal_id: &str,
+    external_sink: &PublicWsSink,
+    state: &SharedConnectionState,
+) {
+    let public_id = {
+        let mut state = state.borrow_mut();
+        let Some(public_id) = state.public_id_for_internal(internal_id).map(str::to_owned) else {
+            return;
+        };
+        state.remove_operation(&public_id);
+        state.gateway.metrics.graphql_error();
+        public_id
+    };
+    let next = operation_result_error_next(
+        &public_id,
+        RESPONSE_BUFFER_EXCEEDED_MESSAGE,
+        RESPONSE_BUFFER_EXCEEDED_CODE,
+    )
+    .to_string();
+    if send_bounded_control_or_terminate(external_sink, state, next).await {
+        let complete = json!({"id": public_id, "type": "complete"}).to_string();
+        send_bounded_control_or_terminate(external_sink, state, complete).await;
+    }
 }
 
 async fn connect_internal(
@@ -1558,9 +1865,7 @@ async fn connect_internal(
     builder
         .address(gateway.connect_address)
         .protocols([GRAPHQL_TRANSPORT_WS])
-        // `max_frame_size` bounds incoming engine-to-gateway result frames, not
-        // client-to-router frames (`max_client_message_bytes`).
-        .max_frame_size(INTERNAL_RESPONSE_FRAME_BYTES)
+        .max_frame_size(INTERNAL_FRAME_MAX_BYTES)
         .timeout(gateway.config.connection_init_timeout)
         .set_header(
             INTERNAL_SUBSCRIPTION_HEADER,
@@ -1574,6 +1879,7 @@ async fn connect_internal(
     let client = builder.build(SharedCfg::default()).await.map_err(|_| ())?;
     let connection = client.connect().await.map_err(|_| ())?;
     let internal_sink = connection.sink();
+    let (internal_io, _, _) = connection.into_inner();
     // The public connection may have ended during the connect, when there was
     // no private sink for its termination to close. Nothing below awaits before
     // the sink is stored, so a later termination finds it.
@@ -1586,32 +1892,105 @@ async fn connect_internal(
         .await;
         return Err(());
     }
-    // ntex's receiver() uses an unbounded queue. Keep the bridge bounded and
-    // attribute a full queue to the subscription named by the dropped frame.
+    // ntex's receiver() uses an unbounded queue. Keep the bridge bounded by
+    // both frame count and the per-connection byte budget, attributing drops
+    // to the subscription named by the dropped frame.
     let (tx, receiver) = hive_router::tokio::sync::mpsc::channel(gateway.bridge_queue_capacity());
     let (internal_closed_tx, internal_closed_rx) = hive_router::tokio::sync::watch::channel(false);
     let bridge_state = state.clone();
     let bridge_external = external_sink.clone();
+    let bridge_internal_sink = internal_sink.clone();
     rt::spawn(async move {
-        let ended = connection
-            .seal()
-            .start(fn_service(move |frame| {
+        let internal_codec = InternalWsCodec::new(INTERNAL_FRAME_MAX_BYTES);
+        let ended = Dispatcher::new(
+            internal_io.seal(),
+            internal_codec,
+            fn_service(move |item: DispatchItem<InternalWsCodec>| {
                 let state = bridge_state.clone();
                 let sink = bridge_external.clone();
-                let queued = enqueue_subscription_frame(&tx, frame, &state);
+                let internal_sink = bridge_internal_sink.clone();
+                let queued = match item {
+                    DispatchItem::Item(frame) => {
+                        Ok(enqueue_subscription_frame(&tx, frame, Some(&sink), &state))
+                    }
+                    DispatchItem::Control(_) => Ok(None),
+                    DispatchItem::Stop(Reason::KeepAliveTimeout) => {
+                        Err(ntex_ws::error::WsError::KeepAlive)
+                    }
+                    DispatchItem::Stop(Reason::ReadTimeout) => {
+                        Err(ntex_ws::error::WsError::ReadTimeout)
+                    }
+                    DispatchItem::Stop(Reason::Decoder(error) | Reason::Encoder(error)) => {
+                        Err(ntex_ws::error::WsError::Protocol(error))
+                    }
+                    DispatchItem::Stop(Reason::Io(error)) => {
+                        Err(ntex_ws::error::WsError::Disconnected(error))
+                    }
+                };
                 async move {
-                    // One-shot results and connection controls never enter the
-                    // lossy subscription queue, even when it is saturated.
+                    let queued = queued?;
+                    // One-shot results, oversized refusals, and connection
+                    // controls never enter the lossy subscription queue, even
+                    // when it is saturated.
                     match queued {
-                        Some(BridgeFrame::Message(message)) => {
-                            if let Some(text) = public_server_message(message, &state)
-                                && sink.send(ws::Message::Text(text.into())).await.is_err()
+                        Some(BridgeFrame::OversizedResult { internal_id }) => {
+                            handle_oversized_result(
+                                internal_id.as_deref(),
+                                &internal_sink,
+                                &sink,
+                                &state,
+                            )
+                            .await;
+                        }
+                        Some(BridgeFrame::Next {
+                            internal_id,
+                            payload,
+                            ..
+                        }) => {
+                            let (queued_bytes, public_id_len) = {
+                                let state = state.borrow();
+                                let id_len = state
+                                    .public_id_for_internal(&internal_id)
+                                    .map_or(internal_id.len(), str::len);
+                                (state.queue_bytes.get(), id_len)
+                            };
+                            let frame_bytes = payload
+                                .len()
+                                .saturating_add(public_id_len)
+                                .saturating_add(64);
+                            let unsent = sink.unsent_bytes();
+                            let over_budget = unsent
+                                .saturating_add(queued_bytes)
+                                .saturating_add(frame_bytes)
+                                > CONNECTION_RESULT_BUFFER_BYTES;
+                            if sink.io().is_wr_backpressure() || over_budget {
+                                handle_one_shot_buffer_exceeded(&internal_id, &sink, &state).await;
+                            } else if let Some(text) =
+                                public_next_message(&internal_id, &payload, &state)
                             {
-                                state.borrow_mut().terminate_and_close_internal();
+                                if sink
+                                    .unsent_bytes()
+                                    .saturating_add(state.borrow().queue_bytes.get())
+                                    .saturating_add(text.len())
+                                    .saturating_add(16)
+                                    > CONNECTION_RESULT_BUFFER_BYTES
+                                {
+                                    handle_one_shot_buffer_exceeded(&internal_id, &sink, &state)
+                                        .await;
+                                } else if sink.send(ws::Message::Text(text.into())).await.is_err() {
+                                    state.borrow_mut().terminate_and_close_internal();
+                                }
+                            }
+                        }
+                        Some(BridgeFrame::Message { message, .. }) => {
+                            if let Some(text) = public_server_message(message, &state) {
+                                send_bounded_control_or_terminate(&sink, &state, text).await;
                             }
                         }
                         Some(BridgeFrame::Control(ws::Frame::Ping(bytes))) => {
-                            return Ok::<_, ()>(Some(ws::Message::Pong(bytes)));
+                            return Ok::<_, ntex_ws::error::WsError<()>>(Some(ws::Message::Pong(
+                                bytes,
+                            )));
                         }
                         Some(BridgeFrame::Control(ws::Frame::Close(reason))) => {
                             state.borrow_mut().terminate_and_close_internal();
@@ -1632,10 +2011,11 @@ async fn connect_internal(
                         }
                         _ => {}
                     }
-                    Ok::<_, ()>(None)
+                    Ok::<_, ntex_ws::error::WsError<()>>(None)
                 }
-            }))
-            .await;
+            }),
+        )
+        .await;
         internal_closed_tx.send_replace(true);
         // The bridge's own state handling already terminated the connection;
         // record only that the private transport ended abnormally.
@@ -1682,8 +2062,9 @@ async fn forward_internal_messages(
     }
 
     let mut end = ForwardEnd::InternalFailure;
-    // Only subscription messages enter this queue; connection controls are
-    // answered inline by the bridge service. The control arms stay exhaustive.
+    // Only subscription messages enter this queue; connection controls and
+    // oversized refusals are answered inline by the bridge service. The
+    // control arms stay exhaustive.
     loop {
         let frame = hive_router::tokio::select! {
             biased;
@@ -1697,13 +2078,44 @@ async fn forward_internal_messages(
             break;
         };
         match frame {
-            BridgeFrame::Message(message) => {
-                if external_sink.io().is_wr_backpressure() {
+            BridgeFrame::Next {
+                internal_id,
+                payload,
+                _queued,
+            } => {
+                drop(_queued);
+                let (queued_bytes, public_id_len) = {
+                    let state = state.borrow();
+                    let id_len = state
+                        .public_id_for_internal(&internal_id)
+                        .map_or(internal_id.len(), str::len);
+                    (state.queue_bytes.get(), id_len)
+                };
+                let frame_bytes = payload
+                    .len()
+                    .saturating_add(public_id_len)
+                    .saturating_add(64);
+                let over_budget = external_sink
+                    .unsent_bytes()
+                    .saturating_add(queued_bytes)
+                    .saturating_add(frame_bytes)
+                    > CONNECTION_RESULT_BUFFER_BYTES;
+                if external_sink.io().is_wr_backpressure() || over_budget {
                     state.borrow_mut().lose_connection_subscriptions();
                 }
-                let Some(text) = public_server_message(message, &state) else {
+                let Some(text) = public_next_message(&internal_id, &payload, &state) else {
                     continue;
                 };
+                if external_sink
+                    .unsent_bytes()
+                    .saturating_add(text.len())
+                    .saturating_add(16)
+                    > CONNECTION_RESULT_BUFFER_BYTES
+                {
+                    end = ForwardEnd::ExternalFailure;
+                    external_sink.io().terminate();
+                    break;
+                }
                 if external_sink
                     .send(ws::Message::Text(text.into()))
                     .await
@@ -1712,6 +2124,44 @@ async fn forward_internal_messages(
                     end = ForwardEnd::ExternalFailure;
                     break;
                 }
+            }
+            BridgeFrame::Message {
+                message, _queued, ..
+            } => {
+                drop(_queued);
+                if external_sink.io().is_wr_backpressure() {
+                    state.borrow_mut().lose_connection_subscriptions();
+                }
+                let Some(text) = public_server_message(message, &state) else {
+                    continue;
+                };
+                if external_sink
+                    .unsent_bytes()
+                    .saturating_add(text.len())
+                    .saturating_add(16)
+                    > CONNECTION_RESULT_BUFFER_BYTES
+                {
+                    end = ForwardEnd::ExternalFailure;
+                    external_sink.io().terminate();
+                    break;
+                }
+                if external_sink
+                    .send(ws::Message::Text(text.into()))
+                    .await
+                    .is_err()
+                {
+                    end = ForwardEnd::ExternalFailure;
+                    break;
+                }
+            }
+            BridgeFrame::OversizedResult { internal_id } => {
+                handle_oversized_result(
+                    internal_id.as_deref(),
+                    &internal_sink,
+                    &external_sink,
+                    &state,
+                )
+                .await;
             }
             BridgeFrame::Control(ws::Frame::Ping(bytes)) => {
                 if internal_sink.send(ws::Message::Pong(bytes)).await.is_err() {
@@ -1760,6 +2210,42 @@ async fn forward_internal_messages(
             }
         }
     }
+}
+
+/// Translates a `next` frame from its internal operation ID to its public ID
+/// without parsing the raw `payload` JSON bytes.
+fn public_next_message(
+    internal_id: &str,
+    payload: &[u8],
+    state: &SharedConnectionState,
+) -> Option<String> {
+    let mut state = state.borrow_mut();
+    let id = state.public_id_for_internal(internal_id)?.to_owned();
+    if state.operation_lost(&state.operations[&id]) {
+        if let Some(internal) = state.internal_sink.clone() {
+            let complete = json!({"id": internal_id, "type": "complete"});
+            let metrics = state.gateway.metrics.clone();
+            rt::spawn(async move {
+                send_best_effort(
+                    &internal,
+                    ws::Message::Text(complete.to_string().into()),
+                    &metrics,
+                )
+                .await;
+            });
+        }
+        state.remove_operation(&id);
+        return Some(continuity_error(&id).to_string());
+    }
+    let payload_str = std::str::from_utf8(payload).ok()?;
+    let encoded_id = serde_json::to_string(&id).ok()?;
+    let mut out = String::with_capacity(encoded_id.len() + payload_str.len() + 34);
+    out.push_str(r#"{"id":"#);
+    out.push_str(&encoded_id);
+    out.push_str(r#","type":"next","payload":"#);
+    out.push_str(payload_str);
+    out.push('}');
+    Some(out)
 }
 
 // Hive can emit complete after an error. Translate each bridge generation back to
@@ -2896,6 +3382,7 @@ mod tests {
             authority: None,
             public_sink: None,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
+            queue_bytes: BridgeQueueBytes::default(),
             last_activity: Instant::now(),
             recovery: Recovery::default(),
         }))
@@ -3287,8 +3774,10 @@ mod tests {
         let other = operation_test_state(gateway.clone());
         let (tx, mut rx) = hive_router::tokio::sync::mpsc::channel(1);
         for _ in 0..2 {
-            let frame = ws::Frame::Text(json!({"id": "sub", "type": "next"}).to_string().into());
-            assert!(enqueue_subscription_frame(&tx, frame, &state).is_none());
+            let frame = InternalFrame::Frame(ws::Frame::Text(
+                json!({"id": "sub", "type": "next"}).to_string().into(),
+            ));
+            assert!(enqueue_subscription_frame(&tx, frame, None, &state).is_none());
         }
         assert!(state.borrow().operations["sub"].lost);
         assert_eq!(
@@ -3304,9 +3793,11 @@ mod tests {
             assert_eq!(next_message(id, &other)["type"], "next");
         }
         for id in ["query", "mutation"] {
-            let frame = ws::Frame::Text(json!({"id": id, "type": "next"}).to_string().into());
+            let frame = InternalFrame::Frame(ws::Frame::Text(
+                json!({"id": id, "type": "next"}).to_string().into(),
+            ));
             assert!(
-                enqueue_subscription_frame(&tx, frame, &state).is_some(),
+                enqueue_subscription_frame(&tx, frame, None, &state).is_some(),
                 "one-shot results bypass a full subscription queue"
             );
         }
@@ -3479,6 +3970,7 @@ mod tests {
             internal_to_public: HashMap::from([("1".into(), "client".into())]),
             next_operation: 1,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
+            queue_bytes: BridgeQueueBytes::default(),
             permit: None,
             authority: None,
             public_sink: None,
@@ -4193,6 +4685,7 @@ mod tests {
             internal_to_public: HashMap::new(),
             next_operation: 0,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
+            queue_bytes: BridgeQueueBytes::default(),
             permit: None,
             authority: None,
             public_sink: Some(external_sink.clone()),
@@ -4299,6 +4792,7 @@ mod tests {
             internal_to_public: HashMap::new(),
             next_operation: 0,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
+            queue_bytes: BridgeQueueBytes::default(),
             permit: None,
             authority: None,
             public_sink: None,
@@ -4355,6 +4849,7 @@ mod tests {
             internal_to_public: HashMap::new(),
             next_operation: 0,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
+            queue_bytes: BridgeQueueBytes::default(),
             permit: None,
             authority: None,
             public_sink: None,
@@ -5260,6 +5755,7 @@ mod tests {
             authority: None,
             public_sink: None,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
+            queue_bytes: BridgeQueueBytes::default(),
             last_activity: Instant::now(),
             recovery: Recovery::default(),
         }));
@@ -5281,6 +5777,207 @@ mod tests {
         assert_eq!(
             reason.description.as_deref(),
             Some("Client message is too large")
+        );
+        assert_eq!(state.borrow().phase, ConnectionPhase::Closed);
+    }
+
+    #[ntex::test]
+    async fn connection_result_buffer_budget_bounds_subscription_queue_and_reclaims_on_drop() {
+        let state = operation_test_state(test_gateway());
+        {
+            let mut s = state.borrow_mut();
+            s.insert_operation(
+                "pub-a".to_owned(),
+                Operation {
+                    internal_id: "1".to_owned(),
+                    epoch: 0,
+                    subscription: true,
+                    lost: false,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                "pub-b".to_owned(),
+                Operation {
+                    internal_id: "2".to_owned(),
+                    epoch: 0,
+                    subscription: true,
+                    lost: false,
+                    continuity: None,
+                    life: None,
+                },
+            );
+        }
+
+        let (tx, mut rx) = hive_router::tokio::sync::mpsc::channel(32);
+        let one_mib_text = format!(
+            r#"{{"type":"next","id":"1","payload":{{"data":{{"v":"{}"}}}}}}"#,
+            "a".repeat(1024 * 1024)
+        );
+        let one_mib_bytes = hive_router::ntex::util::Bytes::from(one_mib_text);
+
+        // 15 x 1 MiB frames fit comfortably inside the 16 MiB + 64 KiB budget.
+        for _ in 0..15 {
+            let leftover = enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(one_mib_bytes.clone())),
+                None,
+                &state,
+            );
+            assert!(leftover.is_none());
+        }
+        let queued = state.borrow().queue_bytes.get();
+        assert!(queued >= 15 * 1024 * 1024);
+        assert!(queued <= CONNECTION_RESULT_BUFFER_BYTES);
+        assert!(!state.borrow().operations["pub-a"].lost);
+        assert!(!state.borrow().operations["pub-b"].lost);
+
+        // Two more 1 MiB frames push past 16 MiB + 64 KiB: only pub-a is marked lost,
+        // pub-b stays intact, and queued bytes never exceed the budget.
+        let _ = enqueue_subscription_frame(
+            &tx,
+            InternalFrame::Frame(ws::Frame::Text(one_mib_bytes.clone())),
+            None,
+            &state,
+        );
+        let _ = enqueue_subscription_frame(
+            &tx,
+            InternalFrame::Frame(ws::Frame::Text(one_mib_bytes.clone())),
+            None,
+            &state,
+        );
+        assert!(
+            state.borrow().queue_bytes.get() <= CONNECTION_RESULT_BUFFER_BYTES,
+            "queued bytes must stay within the per-connection budget"
+        );
+        assert!(state.borrow().operations["pub-a"].lost);
+        assert!(
+            !state.borrow().operations["pub-b"].lost,
+            "sibling subscription must not be marked lost by pub-a's overflow"
+        );
+
+        // Draining the receiver releases every QueuedBytesGuard back to zero.
+        while rx.try_recv().is_ok() {}
+        assert_eq!(state.borrow().queue_bytes.get(), 0);
+
+        // pub-b can immediately enqueue again once the budget is reclaimed.
+        let small_b = hive_router::ntex::util::Bytes::from_static(
+            br#"{"type":"next","id":"2","payload":{"data":{"v":"ok"}}}"#,
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(small_b)),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        assert!(!state.borrow().operations["pub-b"].lost);
+        assert!(state.borrow().queue_bytes.get() > 0);
+        while rx.try_recv().is_ok() {}
+        assert_eq!(state.borrow().queue_bytes.get(), 0);
+    }
+
+    #[ntex::test]
+    async fn stalled_public_socket_bounds_buffered_bytes_for_one_shots_and_subscriptions() {
+        let state = operation_test_state(test_gateway());
+        let (_client, server) = hive_router::ntex::io::testing::IoTest::create();
+        // Zero remote buffer capacity simulates a client that never reads.
+        server.remote_buffer_cap(0);
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+        assert_eq!(sink.unsent_bytes(), 0);
+
+        // One large 1 MiB write fills the local write buffer and triggers write backpressure.
+        let one_mib_frame = format!(
+            r#"{{"id":"q0","type":"next","payload":{{"data":{{"v":"{}"}}}}}}"#,
+            "b".repeat(1024 * 1024)
+        );
+        sink.send(ws::Message::Text(one_mib_frame.into()))
+            .await
+            .expect("initial write within budget should buffer");
+        assert!(sink.unsent_bytes() >= 1024 * 1024);
+        assert!(sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES);
+        assert!(
+            sink.io().is_wr_backpressure(),
+            "a non-reading peer must trigger write backpressure"
+        );
+
+        // Under write backpressure, a one-shot refusal emits only the tiny
+        // RESPONSE_BUFFER_EXCEEDED error + complete and never buffers the large payload.
+        let unsent_before = sink.unsent_bytes();
+        state.borrow_mut().insert_operation(
+            "q1".to_owned(),
+            Operation {
+                internal_id: "1".to_owned(),
+                epoch: 0,
+                subscription: false,
+                lost: false,
+                continuity: None,
+                life: None,
+            },
+        );
+        handle_one_shot_buffer_exceeded("1", &sink, &state).await;
+        assert!(
+            !state.borrow().operations.contains_key("q1"),
+            "refused one-shot must be removed from active operations"
+        );
+        let growth = sink.unsent_bytes().saturating_sub(unsent_before);
+        assert!(
+            growth < 1024,
+            "RESPONSE_BUFFER_EXCEEDED refusal must write only small control frames, grew by {growth}"
+        );
+
+        // Subscription queuing accounts for existing unsent bytes on the stalled socket.
+        state.borrow_mut().insert_operation(
+            "sub1".to_owned(),
+            Operation {
+                internal_id: "2".to_owned(),
+                epoch: 0,
+                subscription: true,
+                lost: false,
+                continuity: None,
+                life: None,
+            },
+        );
+        let (tx, _rx) = hive_router::tokio::sync::mpsc::channel(32);
+        let huge_sub = hive_router::ntex::util::Bytes::from(format!(
+            r#"{{"type":"next","id":"2","payload":{{"data":{{"v":"{}"}}}}}}"#,
+            "c".repeat(16 * 1024 * 1024 - 1024)
+        ));
+        let _ = enqueue_subscription_frame(
+            &tx,
+            InternalFrame::Frame(ws::Frame::Text(huge_sub)),
+            Some(&sink),
+            &state,
+        );
+        assert!(
+            state.borrow().operations["sub1"].lost,
+            "combined unsent + queued bytes exceeding budget must mark the subscription lost"
+        );
+        assert_eq!(state.borrow().queue_bytes.get(), 0);
+        assert!(sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES);
+
+        // Filling the write buffer right up to the hard budget causes
+        // send_bounded_control_or_terminate to close the stalled socket instead of
+        // exceeding CONNECTION_RESULT_BUFFER_BYTES.
+        let remaining = CONNECTION_RESULT_BUFFER_BYTES
+            .saturating_sub(sink.unsent_bytes())
+            .saturating_sub(128);
+        sink.send(ws::Message::Text("d".repeat(remaining).into()))
+            .await
+            .expect("buffer up to hard budget");
+        assert!(sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES);
+        let sent = send_bounded_control_or_terminate(&sink, &state, "x".repeat(256)).await;
+        assert!(
+            !sent,
+            "stalled socket at the hard budget must terminate instead of growing past it"
+        );
+        assert!(
+            sink.unsent_bytes() <= CONNECTION_RESULT_BUFFER_BYTES,
+            "unsent bytes must never exceed CONNECTION_RESULT_BUFFER_BYTES"
         );
         assert_eq!(state.borrow().phase, ConnectionPhase::Closed);
     }

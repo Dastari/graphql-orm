@@ -36,13 +36,24 @@ Client-visible behavior changes:
   `subscriptions.maxClientMessageBytes` (at most 64 KiB), causing any WebSocket
   result of 64 KiB or more (such as full introspection of a large schema) to
   fail with `INTERNAL_SERVER_ERROR` and terminate sibling subscriptions on the
-  same connection with `SUBSCRIPTION_CONTINUITY_LOST`. The internal connection
-  now uses its own 16 MiB response bound (derived from the engine's upstream
-  WebSocket response frame bound) rather than `maxClientMessageBytes`. Results
-  up to 16 MiB are delivered without disrupting other subscriptions on the
-  connection; one-shot WebSocket responses over 16 MiB fail for that operation
-  with `RESPONSE_TOO_LARGE` while sibling subscriptions continue receiving
-  events. `subscriptions.maxClientMessageBytes` continues to limit incoming
+  same connection with `SUBSCRIPTION_CONTINUITY_LOST`. The WebSocket gateway
+  now enforces an independent 16 MiB WebSocket gateway result bound (HTTP
+  GraphQL responses have no byte bound of their own). An approximate 17 MiB
+  pre-projection check refuses oversized one-shot responses early, the gateway
+  enforces the exact 16 MiB bound on every received frame for both one-shot
+  results and subscription events, and engine frames above the 18 MiB internal
+  buffer ceiling are drained without resetting the internal connection. Results
+  up to 16 MiB are delivered without disrupting other subscriptions; any
+  one-shot result or subscription event over 16 MiB fails for that operation
+  only with `RESPONSE_TOO_LARGE` (one-shot `next` + `complete`, or terminal
+  subscription `error`) while sibling subscriptions keep running.
+  Per-connection gateway result buffering (queued raw-byte subscription frames
+  plus unsent public-socket bytes) is capped at 16 MiB + 64 KiB
+  (`maxConnections × (16 MiB + 64 KiB)` per router, about 16.06 GiB at default
+  `maxConnections = 1024`), with one-shot write-backpressure checks refusing
+  over-budget one-shots with `RESPONSE_BUFFER_EXCEEDED`, subscriptions with
+  `SUBSCRIPTION_CONTINUITY_LOST`, and stalled sockets terminated at the hard
+  budget. `subscriptions.maxClientMessageBytes` continues to limit incoming
   client messages unchanged.
 
 See [request limits](docs/configuration.md#request-and-websocket-limits) and

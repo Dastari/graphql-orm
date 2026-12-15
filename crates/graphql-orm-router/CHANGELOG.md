@@ -21,15 +21,26 @@ supersedes: []
     of panicking in the engine and returning 500 `INTERNAL_SERVER_ERROR`
     (#1596). Valid introspection queries, including typed inline fragments and
     named fragments, remain allowed.
-  - Gives the internal engine-to-gateway WebSocket connection its own 16 MiB
-    response bound (matching the engine's upstream WebSocket response frame
-    limit, plus framing headroom) instead of `subscriptions.maxClientMessageBytes`
-    (#1597). WebSocket gateway results of 64 KiB or more up to 16 MiB now
-    succeed without interrupting sibling subscriptions on the same connection;
-    one-shot WebSocket responses over 16 MiB fail for that operation with
-    `RESPONSE_TOO_LARGE` without disrupting other subscriptions.
-    `maxClientMessageBytes` still limits incoming client messages exactly as
-    before.
+  - Decouples the internal engine-to-gateway WebSocket result bound from
+    `subscriptions.maxClientMessageBytes` and enforces a 16 MiB WebSocket
+    gateway result bound (HTTP responses have no byte bound of their own)
+    (#1597). WebSocket gateway results of 64 KiB or more up to 16 MiB succeed
+    without interrupting sibling subscriptions on the same connection. An
+    approximate 17 MiB pre-projection check refuses oversized one-shot
+    responses early, the gateway enforces the exact 16 MiB bound on every
+    received frame for both one-shot results and subscription events, and
+    engine frames above the 18 MiB internal buffer ceiling are drained on the
+    fly without resetting the internal transport: any oversized one-shot result
+    or subscription event fails for that operation only with
+    `RESPONSE_TOO_LARGE` while sibling subscriptions keep running.
+  - Bounds per-connection gateway result memory (queued raw-byte subscription
+    frames plus unsent public-socket write-buffer bytes) at 16 MiB + 64 KiB
+    (`maxConnections × (16 MiB + 64 KiB)` per router, about 16.06 GiB at
+    default `maxConnections = 1024`) and enforces write-backpressure and budget
+    checks on one-shot results as well as subscriptions
+    (`RESPONSE_BUFFER_EXCEEDED` for one-shots, `SUBSCRIPTION_CONTINUITY_LOST`
+    for subscriptions, terminating a stalled connection at the hard budget).
+    `maxClientMessageBytes` still limits incoming client messages unchanged.
   [Migration](MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597)
 
 ## Unreleased - 0.37.8

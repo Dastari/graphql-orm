@@ -832,6 +832,12 @@ impl SubscriptionConfig {
     /// sockets can never occupy it. A connection that authenticates while the
     /// limit is reached closes with code `1013`. When the limit is already
     /// reached, new upgrades are refused with `503` before any budget is used.
+    ///
+    /// Each authenticated connection has a 16 MiB + 64 KiB budget for queued
+    /// subscription frames plus unsent public-socket response bytes, so
+    /// worst-case gateway result buffering scales linearly with
+    /// `max_connections` (up to ~16 GiB at the default `1024`). Lower
+    /// `max_connections` in tighter memory environments.
     #[must_use]
     pub fn with_max_connections(mut self, value: usize) -> Self {
         self.max_connections = value;
@@ -903,10 +909,11 @@ impl SubscriptionConfig {
     /// `32`).
     ///
     /// Also scales the bounded per-connection loopback subscription bridge
-    /// queue clamped to `32..=4096` frames. Under the default setting (`32`),
-    /// each connection's bridge queue stays bounded to 32 frames; raising
-    /// `broadcast_capacity` raises that per-connection bound proportionally up
-    /// to 4096 frames.
+    /// queue frame cap clamped to `32..=4096` frames. Regardless of
+    /// `broadcast_capacity`, total queued subscription frames plus unsent
+    /// public-socket response bytes for one connection stay bounded to
+    /// 16 MiB + 64 KiB (the tightest budget that can deliver one full-size
+    /// 16 MiB WebSocket gateway result with framing headroom).
     #[must_use]
     pub fn with_broadcast_capacity(mut self, value: usize) -> Self {
         self.broadcast_capacity = value;

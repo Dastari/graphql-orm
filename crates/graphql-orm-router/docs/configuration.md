@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -695,12 +695,31 @@ of them.
 The client message limit (`maxClientMessageBytes`, default and ceiling 64 KiB)
 applies only to incoming client `graphql-transport-ws` messages, including
 variables and base64 expansion. Bulk uploads belong on a bounded HTTP endpoint
-or an application chunk protocol, not in one WebSocket operation. Server-to-client
-GraphQL results over the WebSocket gateway are bounded independently at 16 MiB
-(matching the engine's upstream WebSocket response frame limit): results up to
-16 MiB are delivered without affecting sibling subscriptions, and one-shot
-WebSocket responses over 16 MiB fail for that operation with
-`RESPONSE_TOO_LARGE` while other subscriptions on the connection keep running.
+or an application chunk protocol, not in one WebSocket operation.
+
+Server-to-client GraphQL results over the WebSocket gateway are bounded
+independently at 16 MiB (the WebSocket gateway result bound; HTTP GraphQL
+responses have no byte bound of their own). An approximate pre-projection check
+at 17 MiB refuses oversized one-shot responses early before projection, and the
+WebSocket gateway enforces the exact 16 MiB bound on every received frame for
+both one-shot results and subscription events. Engine frames above the 18 MiB
+internal frame buffer ceiling are drained on the fly without buffering or
+resetting the internal transport. Any one-shot result or subscription event
+above 16 MiB fails for that operation only with `RESPONSE_TOO_LARGE` (one-shot
+`next` + `complete`, or terminal subscription `error`), while sibling
+subscriptions and the connection keep running.
+
+Per-connection result buffering in the gateway is capped at 16 MiB + 64 KiB,
+shared across queued subscription frames (stored as raw UTF-8 `next` payloads)
+and unsent public-socket write-buffer bytes, regardless of `broadcastCapacity`
+or `maxOperationsPerConnection`. Under write backpressure or when buffering a
+result would exceed the 16 MiB + 64 KiB budget, one-shot results fail for that
+operation with `RESPONSE_BUFFER_EXCEEDED`, subscriptions fail with
+`SUBSCRIPTION_CONTINUITY_LOST`, and a stalled client that reaches the hard
+budget is terminated. Across a router, worst-case gateway result buffering is
+`maxConnections × (16 MiB + 64 KiB)` (about 16.06 GiB at the default
+`maxConnections` of 1,024); lower `maxConnections` in tighter memory
+environments.
 
 ## Byte routes
 

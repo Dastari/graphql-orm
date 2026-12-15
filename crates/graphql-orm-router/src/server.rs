@@ -1597,11 +1597,16 @@ impl RouterPlugin for StaticGraphPlugin {
                 return payload.proceed();
             }
             payload.on_end(move |end_payload| {
+                // Approximate pre-projection early refusal for huge one-shot
+                // WebSocket responses (1 MiB above the 16 MiB gateway bound so
+                // responses under 16 MiB that carry unprojected federation keys
+                // or `@requires` fields are not refused early). The gateway
+                // enforces the exact 16 MiB bound on every projected result.
                 if !graphql_response_within_bytes(
                     &end_payload.data,
                     &end_payload.errors,
                     &end_payload.extensions,
-                    crate::subscriptions::INTERNAL_RESPONSE_BODY_BYTES,
+                    crate::subscriptions::WEBSOCKET_EARLY_REFUSAL_BYTES,
                 ) {
                     metrics.graphql_error();
                     return end_payload.end_with_graphql_error(

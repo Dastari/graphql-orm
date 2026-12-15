@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.9**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.415.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
 
 - **No action** (router 0.37.9, #1596, #1597): Refuses untyped inline fragments
   inside GraphQL introspection selections (`__schema` and `__type`, including
@@ -79,10 +79,15 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   normalization instead of panicking with 500 `INTERNAL_SERVER_ERROR`, while
   leaving valid introspection (including typed inline fragments and named
   fragments) untouched. Also decouples the internal engine-to-gateway WebSocket
-  result limit from `subscriptions.maxClientMessageBytes`, raising it to the
-  16 MiB response bound so WebSocket results of 64 KiB or more succeed without
-  disrupting sibling subscriptions (`RESPONSE_TOO_LARGE` per operation above
-  16 MiB; `maxClientMessageBytes` still limits client messages unchanged).
+  result bound from `subscriptions.maxClientMessageBytes` and enforces a 16 MiB
+  WebSocket gateway result bound (HTTP responses have no byte bound of their
+  own): results up to 16 MiB succeed without disrupting sibling subscriptions,
+  any one-shot result or subscription event above 16 MiB fails for that
+  operation only with `RESPONSE_TOO_LARGE` without resetting the internal
+  connection, a 16 MiB + 64 KiB per-connection result buffer budget and
+  one-shot backpressure check bound gateway memory (`RESPONSE_BUFFER_EXCEEDED`
+  / `SUBSCRIPTION_CONTINUITY_LOST`), and `maxClientMessageBytes` still limits
+  incoming client messages unchanged.
   [Migration](../../crates/graphql-orm-router/MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597).
 
 - **No action** (ORM/macros 0.333.5, #1588): New option

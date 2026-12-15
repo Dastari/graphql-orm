@@ -3,7 +3,7 @@ title: graphql-orm-router operations runbook
 kind: runbook
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -77,7 +77,8 @@ than merely raising defaults.
 | Operations per WebSocket | 32 | operation limit errors |
 | Subscription fan-out / upstream buffers | 32 / 1024 | Hive lagged/dropped counters |
 | Client WebSocket message | 64 KiB | enforced in the frame codec before payload buffering; close code 4400 |
-| WebSocket gateway result | 16 MiB | `RESPONSE_TOO_LARGE` for oversized one-shot results or operation-scoped `error` for oversized subscription frames; sibling subscriptions keep running |
+| WebSocket gateway result | 16 MiB | `RESPONSE_TOO_LARGE` for that operation only (one-shot `next` + `complete`, or terminal subscription `error`); sibling subscriptions keep running. HTTP responses have no byte bound of their own. |
+| WebSocket per-connection result buffer | 16 MiB + 64 KiB (`maxConnections × (16 MiB + 64 KiB)` per router, ~16.06 GiB at default 1,024) | `RESPONSE_BUFFER_EXCEEDED` for one-shots under backpressure or over budget; `SUBSCRIPTION_CONTINUITY_LOST` for subscriptions; stalled socket terminated at hard budget |
 | Connection-init deadline | 3 s | close code 4408 |
 | WebSocket idle / ping watchdog | 60 s idle / 30 s ping | server `Ping`; close code 4408 when unresponsive |
 | Graceful drain | 10 s | shutdown duration and listener release |
@@ -133,8 +134,10 @@ GET-mutation, and batching behaviour.
 - `GET` serves queries only. A mutation over `GET` fails with
   `MUTATION_NOT_ALLOWED_OVER_HTTP_GET`. A JSON array body (request batching) is
   refused.
-- Subgraph responses have no byte limit of their own; `subgraphRequestTimeoutMs`
-  bounds them. Subgraph URLs are deployment-owned or trusted registrations.
+- Public HTTP GraphQL responses and subgraph responses have no byte limit of
+  their own; `publicRequestTimeoutMs` and `subgraphRequestTimeoutMs` bound them.
+  Only the WebSocket gateway enforces the 16 MiB result bound. Subgraph URLs are
+  deployment-owned or trusted registrations.
 
 ## Reload and recovery
 
@@ -187,6 +190,15 @@ is not supported; requests without the supported subprotocol close with 4406.
 - `UNAUTHENTICATED` on a role-bearing connection: the role-scope catalogue is
   past its maximum staleness. Subscriptions end; retry operations after backoff
   on the same connection once the catalogue recovers.
+- `RESPONSE_TOO_LARGE`: the projected result exceeded the 16 MiB WebSocket
+  gateway result bound (HTTP responses have no byte bound of their own). A
+  one-shot operation receives a `next` frame with this error followed by
+  `complete`; a subscription receives a terminal `error` frame and ends. The
+  internal transport is not reset, and sibling operations and the connection
+  remain usable.
+- `RESPONSE_BUFFER_EXCEEDED`: the public socket was under write backpressure or
+  buffering the one-shot result would exceed the 16 MiB + 64 KiB per-connection
+  result buffer budget. Drain reads from the socket and retry the operation.
 - `INTERNAL_SERVER_ERROR`: the operation failed unexpectedly. The connection
   remains usable unless it closes with `1011`. Do not repeat a mutation before
   you have checked its effect.
@@ -205,13 +217,23 @@ bridge is connection-scoped and closes the public socket with 1011. The first
 terminal cause wins, so a client frame/protocol failure is not replaced by a
 secondary bridge close.
 
-Router-owned loss is local. The bounded 32-frame bridge queues subscription
-frames only: an overflow retires the operation identified by that frame.
-One-shot query/mutation results and connection controls bypass this queue.
-Public socket write backpressure retires only that connection's subscriptions.
-Neither path publishes a runtime loss signal or terminates sibling one-shot work.
-Operation classification uses the executable AST and `operationName`; requests
-without an explicit, unambiguous operation fail before execution.
+Router-owned loss is local. The bridge queue holds subscription frames only
+(stored as raw UTF-8 `next` payloads) and is bounded by both frame count
+(`broadcastCapacity.clamp(32, 4096)`) and a shared 16 MiB + 64 KiB
+per-connection byte budget covering queued subscription frames plus unsent
+public-socket write-buffer bytes: a frame-count or byte-budget overflow retires
+only the subscription identified by that frame with
+`SUBSCRIPTION_CONTINUITY_LOST`. One-shot query/mutation results and connection
+controls bypass the subscription queue, but one-shot results still check both
+public-socket write backpressure and the 16 MiB + 64 KiB per-connection byte
+budget before buffering, refusing only that operation with
+`RESPONSE_BUFFER_EXCEEDED` (`next` + `complete`). Public-socket write
+backpressure retires that connection's subscriptions; if a stalled client fills
+the socket write buffer to the 16 MiB + 64 KiB hard budget, the gateway
+terminates that connection rather than growing its buffer further. Neither path
+publishes a runtime loss signal or affects other connections. Operation
+classification uses the executable AST and `operationName`; requests without an
+explicit, unambiguous operation fail before execution.
 
 Hive 0.2.19's synchronous dropped/lagged metric calls are observed directly,
 independently of exporters, sampling, or polling intervals. Exported metrics are

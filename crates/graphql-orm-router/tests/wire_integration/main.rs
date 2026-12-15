@@ -70,6 +70,8 @@ const AUTHORITY_CONTROL_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_AUTHORITY_CONTROL";
 const ROLE_AUTHORITY_LIFETIME: Duration = Duration::from_millis(300);
 const SUBGRAPH_ERROR_SETTINGS_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_SUBGRAPH_ERROR_SETTINGS";
 const WS_MAX_CLIENT_MESSAGE_BYTES_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_CLIENT_MESSAGE_BYTES";
+const WS_MAX_OPERATIONS_PER_CONNECTION_ENV: &str =
+    "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_OPERATIONS_PER_CONNECTION";
 const WS_IDLE_TIMEOUT_MS_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_IDLE_TIMEOUT_MS";
 const WS_SUBGRAPH_BUFFER_CAPACITY_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_SUBGRAPH_BUFFER_CAPACITY";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -316,6 +318,11 @@ fn router_child_entrypoint() {
                     if let Ok(limit) = env::var(WS_MAX_CLIENT_MESSAGE_BYTES_ENV) {
                         sub_config = sub_config.with_max_client_message_bytes(
                             limit.parse().expect("valid max_client_message_bytes"),
+                        );
+                    }
+                    if let Ok(limit) = env::var(WS_MAX_OPERATIONS_PER_CONNECTION_ENV) {
+                        sub_config = sub_config.with_max_operations_per_connection(
+                            limit.parse().expect("valid max_operations_per_connection"),
                         );
                     }
                     if let Ok(idle_ms) = env::var(WS_IDLE_TIMEOUT_MS_ENV) {
@@ -7059,6 +7066,7 @@ impl Drop for QuietSubscription {
 struct LoopbackSubgraph {
     address: SocketAddr,
     opens: Arc<AtomicUsize>,
+    review_body_len: Arc<AtomicUsize>,
     saw_approved_header: Arc<AtomicBool>,
     saw_blocked_header: Arc<AtomicBool>,
     saw_bearer_header: Arc<AtomicBool>,
@@ -7072,6 +7080,7 @@ struct LoopbackSubgraph {
 #[derive(Clone)]
 struct SubgraphHandlerState {
     opens: Arc<AtomicUsize>,
+    review_body_len: Arc<AtomicUsize>,
     saw_approved_header: Arc<AtomicBool>,
     saw_blocked_header: Arc<AtomicBool>,
     saw_bearer_header: Arc<AtomicBool>,
@@ -7086,6 +7095,7 @@ impl LoopbackSubgraph {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback subgraph bind");
         let address = listener.local_addr().expect("subgraph address");
         let opens = Arc::new(AtomicUsize::new(0));
+        let review_body_len = Arc::new(AtomicUsize::new(0));
         let saw_approved_header = Arc::new(AtomicBool::new(false));
         let saw_blocked_header = Arc::new(AtomicBool::new(false));
         let saw_bearer_header = Arc::new(AtomicBool::new(false));
@@ -7095,6 +7105,7 @@ impl LoopbackSubgraph {
         let stopping = Arc::new(AtomicBool::new(false));
         let thread_state = SubgraphHandlerState {
             opens: opens.clone(),
+            review_body_len: review_body_len.clone(),
             saw_approved_header: saw_approved_header.clone(),
             saw_blocked_header: saw_blocked_header.clone(),
             saw_bearer_header: saw_bearer_header.clone(),
@@ -7116,6 +7127,7 @@ impl LoopbackSubgraph {
         Self {
             address,
             opens,
+            review_body_len,
             saw_approved_header,
             saw_blocked_header,
             saw_bearer_header,
@@ -7133,6 +7145,10 @@ impl LoopbackSubgraph {
 
     fn opens(&self) -> usize {
         self.opens.load(Ordering::Acquire)
+    }
+
+    fn set_review_body_len(&self, len: usize) {
+        self.review_body_len.store(len, Ordering::Release);
     }
 
     fn saw_approved_header(&self) -> bool {
@@ -7783,6 +7799,17 @@ fn handle_subgraph(stream: TcpStream, kind: SubgraphKind, state: SubgraphHandler
             }]
         }),
         SubgraphKind::Reviews => {
+            let body_len = state.review_body_len.load(Ordering::Acquire);
+            if body_len > 0 {
+                let body = "r".repeat(body_len);
+                let response = json!({"data": {"_entities": [{"reviews": [{"body": body}]}]}});
+                let _ = write_http_response(
+                    request.stream,
+                    200,
+                    &serde_json::to_vec(&response).expect("sized review JSON"),
+                );
+                return;
+            }
             json!({"data": {"_entities": [{"reviews": [{"body": "excellent"}]}]}})
         }
     };
@@ -7872,6 +7899,15 @@ fn handle_subgraph_websocket(
                 if state.quiet.enabled.load(Ordering::Acquire) {
                     quiet_operations
                         .insert(id.to_owned(), QuietSubscription::new(state.quiet.clone()));
+                    if query.contains("__typename") {
+                        let event = json!({
+                            "type": "next",
+                            "id": id,
+                            "payload": {"data": {"productChanged": {"__typename": "Product", "id": "p1", "name": "event"}}}
+                        });
+                        write_server_websocket_json(&mut request.stream, &event)?;
+                        continue;
+                    }
                     if query.contains("productChanged") {
                         let mut writer = request.stream.try_clone()?;
                         let quiet = state.quiet.clone();
@@ -8684,6 +8720,262 @@ fn websocket_gateway_delivers_large_results_up_to_response_bound_without_disrupt
     assert!(bytes.len() > 16_384);
     let _ = write_websocket_frame(&mut oversized_client.stream, 0x1, &bytes);
     assert_eq!(oversized_client.wait_for_close(), 4400);
+
+    router.stop();
+}
+
+#[test]
+fn websocket_oversized_subscription_event_and_projected_oneshot_preserve_sibling_subscriptions() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    products.quiet.enabled.store(true, Ordering::Release);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_subscriptions(
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+    );
+    router.wait_until_ready();
+
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init();
+    socket.subscribe(
+        "sibling",
+        "subscription { productChanged(id: \"p1\") { id name } }",
+    );
+    wait_until("sibling subscription to start", || {
+        products.quiet.active_ordinals() == [1]
+    });
+    products.quiet.push_live_event("baseline");
+    let baseline = socket.wait_for_operation_message("sibling", "next");
+    assert_eq!(
+        baseline["payload"]["data"]["productChanged"]["name"],
+        "baseline"
+    );
+
+    // 1. Subscription event over the 16 MiB WebSocket gateway result bound (between 16 MiB and
+    //    the 18 MiB internal frame buffer ceiling): only that subscription fails with
+    //    RESPONSE_TOO_LARGE, and the sibling subscription keeps receiving events.
+    reviews.set_review_body_len(17_000_000);
+    socket.subscribe(
+        "sub-over-16m",
+        "subscription { productChanged(id: \"p1\") { id name reviews { body } } }",
+    );
+    let sub_err = socket.next_message();
+    assert_eq!(sub_err["id"], "sub-over-16m", "unexpected reply: {sub_err}");
+    assert_eq!(
+        sub_err["type"], "error",
+        "oversized subscription event must end with protocol error: {sub_err}"
+    );
+    assert_eq!(
+        sub_err["payload"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
+        "oversized subscription event must fail with RESPONSE_TOO_LARGE: {sub_err}"
+    );
+    products.quiet.push_live_event("after-sub-over-16m");
+    let after_16m = socket.next_message();
+    assert_eq!(after_16m["id"], "sibling", "{after_16m}");
+    assert_eq!(after_16m["type"], "next", "{after_16m}");
+    assert_eq!(
+        after_16m["payload"]["data"]["productChanged"]["name"],
+        "after-sub-over-16m"
+    );
+
+    // 2. Subscription event above the 18 MiB internal frame buffer ceiling: drained on the fly
+    //    without resetting the internal connection, answered with RESPONSE_TOO_LARGE for that
+    //    subscription only, and the sibling subscription keeps receiving events.
+    reviews.set_review_body_len(19_000_000);
+    socket.subscribe(
+        "sub-over-18m",
+        "subscription { productChanged(id: \"p1\") { id name reviews { body } } }",
+    );
+    let sub_drain_err = socket.next_message();
+    assert_eq!(
+        sub_drain_err["id"], "sub-over-18m",
+        "unexpected reply: {sub_drain_err}"
+    );
+    assert_eq!(
+        sub_drain_err["type"], "error",
+        "subscription event above internal ceiling must end with protocol error: {sub_drain_err}"
+    );
+    assert_eq!(
+        sub_drain_err["payload"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
+        "subscription event above internal frame ceiling must fail with RESPONSE_TOO_LARGE: {sub_drain_err}"
+    );
+    products.quiet.push_live_event("after-sub-over-18m");
+    let after_18m = socket.next_message();
+    assert_eq!(after_18m["id"], "sibling", "{after_18m}");
+    assert_eq!(after_18m["type"], "next", "{after_18m}");
+    assert_eq!(
+        after_18m["payload"]["data"]["productChanged"]["name"],
+        "after-sub-over-18m"
+    );
+
+    // 3. One-shot whose raw subgraph data is below 16 MiB (passing the approximate pre-projection
+    //    early refusal) while projection adds __typename aliases pushing the real response over
+    //    16 MiB: answered with RESPONSE_TOO_LARGE + complete, and the sibling subscription keeps
+    //    receiving events without closing the socket with 1011.
+    let pad = "a".repeat(220);
+    let mut aliases = String::new();
+    for idx in 0..40 {
+        use std::fmt::Write as _;
+        let _ = write!(aliases, " projected_typename_{pad}_{idx:02}: __typename");
+    }
+    let projected_query =
+        format!("query {{ product(id: \"sized-16770000\") {{ id name{aliases} }} }}");
+    socket.subscribe("oneshot-projected", &projected_query);
+    let oneshot_next = socket.next_message();
+    assert_eq!(
+        oneshot_next["id"], "oneshot-projected",
+        "unexpected reply: {oneshot_next}"
+    );
+    assert_eq!(
+        oneshot_next["type"], "next",
+        "projected one-shot over 16 MiB must return next error: {oneshot_next}"
+    );
+    assert_eq!(
+        oneshot_next["payload"]["errors"][0]["extensions"]["code"], "RESPONSE_TOO_LARGE",
+        "projected one-shot over 16 MiB must fail with RESPONSE_TOO_LARGE: {oneshot_next}"
+    );
+    let oneshot_complete = socket.next_message();
+    assert_eq!(oneshot_complete["id"], "oneshot-projected");
+    assert_eq!(oneshot_complete["type"], "complete");
+
+    products.quiet.push_live_event("after-projected-oneshot");
+    let after_oneshot = socket.next_message();
+    assert_eq!(after_oneshot["id"], "sibling", "{after_oneshot}");
+    assert_eq!(after_oneshot["type"], "next", "{after_oneshot}");
+    assert_eq!(
+        after_oneshot["payload"]["data"]["productChanged"]["name"],
+        "after-projected-oneshot"
+    );
+
+    socket.close();
+    router.stop();
+}
+
+#[test]
+fn websocket_non_reading_client_cannot_buffer_past_connection_budget() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    products.quiet.enabled.store(true, Ordering::Release);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_mode_with_env(
+        "auth-subscriptions",
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+        &[(WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32")],
+    );
+    router.wait_until_ready();
+
+    // 1. A non-reading client subscribed to a burst of 24 x 1 MiB events (24 MiB total, bounded
+    //    in test memory) hits write backpressure and the 16 MiB + 64 KiB per-connection budget,
+    //    receiving SUBSCRIPTION_CONTINUITY_LOST (or connection close) rather than buffering all
+    //    24 MiB in the gateway.
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init();
+    socket.subscribe(
+        "stalled-sub",
+        "subscription { productChanged(id: \"p1\") { id name } }",
+    );
+    wait_until("stalled subscription to start", || {
+        products.quiet.active_ordinals() == [1]
+    });
+
+    const TOTAL_EVENTS: usize = 24;
+    const EVENT_BYTES: usize = 1024 * 1024;
+    let payload = "m".repeat(EVENT_BYTES);
+    for _ in 0..TOTAL_EVENTS {
+        products.quiet.push_live_event(payload.clone());
+    }
+    wait_until("upstream subgraph to push or cancel stalled burst", || {
+        products.quiet.live_events.lock().unwrap().is_empty()
+            || products.quiet.active_ordinals().is_empty()
+    });
+    // Kept: short settle so frames in loopback reach the gateway before the client drains.
+    thread::sleep(Duration::from_millis(250));
+
+    socket
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set drain read timeout");
+    let mut delivered_events = 0_usize;
+    let mut continuity_lost = false;
+    let mut closed = false;
+    while delivered_events < TOTAL_EVENTS {
+        match read_websocket_frame(&mut socket.stream) {
+            Ok((0x1, frame)) => {
+                let message: Value = serde_json::from_slice(&frame).expect("WS JSON frame");
+                match message["type"].as_str() {
+                    Some("next") => delivered_events += 1,
+                    Some("error")
+                        if message["payload"][0]["extensions"]["code"]
+                            == "SUBSCRIPTION_CONTINUITY_LOST" =>
+                    {
+                        continuity_lost = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Ok((0x8, _)) | Err(_) => {
+                closed = true;
+                break;
+            }
+            Ok((0x9, ping)) => {
+                let _ = write_websocket_frame(&mut socket.stream, 0xA, &ping);
+            }
+            Ok(_) => {}
+        }
+    }
+
+    assert!(
+        continuity_lost || closed,
+        "non-reading client must receive SUBSCRIPTION_CONTINUITY_LOST or close (delivered={delivered_events})"
+    );
+    assert!(
+        delivered_events < TOTAL_EVENTS,
+        "gateway must not buffer all {TOTAL_EVENTS} MiB for a non-reading client (delivered={delivered_events}, continuity_lost={continuity_lost}, closed={closed})"
+    );
+    // Router remains healthy for other callers.
+    let healthy = router.graphql_at(
+        "/api/graphql",
+        json!({"query": "query { product(id: \"p1\") { id } }"}),
+        &[("authorization", "Bearer product-events")],
+    );
+    assert_eq!(healthy["data"]["product"]["id"], "p1");
 
     router.stop();
 }
