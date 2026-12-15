@@ -165,6 +165,12 @@ impl AiRuntime {
         self.providers.resolve_selection(selection)
     }
 
+    /// Number of adapters registered for `kind`. With more than one, a turn
+    /// and a tool call must match the adapter that their selection routes to.
+    pub(crate) fn provider_adapter_count(&self, kind: &ProviderKind) -> usize {
+        self.providers.adapters.count_of_kind(kind)
+    }
+
     /// Refuses a tool call that came from another adapter than the one its
     /// session selected.
     ///

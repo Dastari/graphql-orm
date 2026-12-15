@@ -250,6 +250,13 @@ impl AiRuntimeBuilder {
     /// [`Self::build`] refuses a route to an unregistered adapter and a route
     /// whose name is the profile of a different adapter.
     ///
+    /// Context compaction does not use routes. It resolves the selection's
+    /// profile ID as a provider profile, so a routed selection whose name is
+    /// not the profile of a registered adapter cannot compact, and compaction
+    /// fails closed with [`AiError::SessionExecutionUnavailable`]. A turn of a
+    /// kind with several adapters must go to the routed adapter; see
+    /// [`crate::AiProviderCallExecutor::with_context_compaction_selection_reader`].
+    ///
     /// # Errors
     ///
     /// Returns an error for a malformed profile ID or a second route for the

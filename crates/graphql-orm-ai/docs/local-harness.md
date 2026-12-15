@@ -242,9 +242,17 @@ is no default, no order of preference and no second try:
   one of the same kind, are refused when they are registered.
 - The profile of an `AiSessionExecutionSelection` is a host routing name. When it
   differs from the provider profile and several harnesses are registered, give it
-  a route with `execution_route`. A tool call whose turn came from another adapter
-  than the one that its session selected is refused with `AiError::Conflict`.
-  `AiRuntime::provider_adapter_for_selection` returns the adapter of a selection.
+  a route with `execution_route`. `AiRuntime::provider_adapter_for_selection`
+  returns the adapter of a selection.
+- With several adapters of one kind, a turn of that kind must go to the adapter
+  that the run's selection routes to. The executor reads the selection through
+  `with_context_compaction_selection_reader` (the ORM reader is
+  `OrmAiRunExecutionSelectionReader`) and refuses a mismatch, or a missing
+  reader, before a budget is reserved. A run without a selection is not compared.
+  A tool call whose turn came from another adapter than the one that its session
+  selected is refused with `AiError::Conflict`.
+- Context compaction does not use routes. A routed selection whose name is not
+  itself a provider profile cannot compact and fails closed.
 
 **A retained session stays with its adapter.** The binding row holds the profile
 of the adapter that created the session. After a restart the same profile resolves
@@ -277,23 +285,34 @@ they do not know:
    too. (For Grok this is the strict broker contract, for Codex `item/tool/call`.)
 2. **An unknown field of a known message is dropped when its name is
    informational**, for example `displayLabel` or `emittedBy`. It is refused when
-   its name, a name nested in it, or the value of a nested `type`, `status` or
-   similar field has a word for an effect, a permission, a tool, model input or
-   output, a destination, a model or configuration change, accounting, or a failed
-   outcome. A field that names a thread or session, such as `threadId`, is refused
-   as well. `null` counts as absent.
+   its name, a name nested in it, the value of a nested `type`, `status`, `phase`
+   or similar field, or any short value without white space has a word for an
+   effect, a permission or approval, a tool, model input or output, a
+   destination, a model or configuration change, accounting, or an outcome. Words
+   of four letters or more count inside other words, so `inputtokens` and
+   `totalcost` are refused as well as `inputTokens`. A field that names a thread,
+   session, conversation or chat, such as `threadId` or `parentConversation`, is
+   refused, and so is any other reference such as `fooId`, `fooKey` or `fooRef`.
+   `null` counts as absent. Unknown fields have no limit of their own: they are
+   bounded by the frame limit of the adapter.
 3. **An unknown notification is dropped under the same rule**, when it is at most
    8 KiB, has an object payload, names no other thread or session, and its name
-   says nothing about a turn, an item, or the start or end of an activity. At most
-   256 are dropped in one turn; the next one ends it.
+   says nothing about a turn, an item, or the start or end of an activity. A
+   notification that names a session while the adapter has none to compare it
+   with, as during Grok session setup, is refused. At most 256 unknown
+   notifications are dropped in one turn (for Grok, in one prompt or setup call);
+   the next one ends it. A JSON Lines event whose type is a known type in another
+   spelling, such as `TextDelta` for `text_delta`, is malformed, not unknown.
 4. **Everything that is known keeps its reviewed rule.** Unknown item types,
    unknown values of a known status, notifications that the adapter opted out of,
    and Codex thread deletion and absence proofs are refused as before. The read
    marker of Codex still needs its
    [own opt-in](provider-sessions-and-hosted-activity.md#optional-read-marker-notification-policy).
 
-An added token counter in Codex usage is dropped only while the reported total
-still equals input plus output. Otherwise tokens would be lost to accounting, and
+An added token counter in Codex usage is dropped only when its name says that it
+is part of the input or output (for example a cache or reasoning counter), and
+only while the reported total still equals input plus output. A counter of
+something else, such as `searchTokens`, could be charged apart and is refused. Otherwise tokens would be lost to accounting, and
 the turn is refused.
 
 The word lists are deliberately broad: a false refusal costs one turn, a false
@@ -303,8 +322,8 @@ version admission, isolation or the tool and egress checks, all of which are
 unchanged.
 
 Dropped content goes nowhere. Events, errors, logs and stored rows contain neither
-the name nor the value. At debug level a fixed line says that a notification was
-dropped.
+the name nor the value. The Codex and Grok adapters log a fixed line at debug
+level when they drop a notification; the JSON Lines adapter logs nothing.
 
 ## Deterministic conformance
 

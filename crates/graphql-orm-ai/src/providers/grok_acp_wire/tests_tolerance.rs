@@ -112,3 +112,49 @@ fn dropped_notifications_are_limited() {
         AiGrokAcpWireProcess::notification(&frame, Some("session-1"), false, &mut state).is_err()
     );
 }
+
+#[test]
+fn without_a_known_session_an_unknown_notification_naming_one_is_refused() {
+    let label = |session: &str| {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "_x.ai/label/update",
+            "params": {"sessionId": session, "label": "x"},
+        })
+    };
+    let display = |session: &str| {
+        let mut frame = update(
+            "session/update",
+            json!({"sessionUpdate": "display_label", "label": "x"}),
+        );
+        frame["params"]["sessionId"] = json!(session);
+        frame
+    };
+    let during_setup = |frame: &Value, session: Option<&str>| {
+        AiGrokAcpWireProcess::notification(frame, session, true, &mut ToolNotifications::default())
+    };
+    // A call without a session, such as `session/new`, has nothing to
+    // compare a session with.
+    for frame in [label("another-session"), display("another-session")] {
+        assert!(during_setup(&frame, None).is_err(), "{frame}");
+    }
+    // A session-scoped call, such as `session/resume`, compares it.
+    for frame in [label("another-session"), display("another-session")] {
+        assert!(
+            matches!(
+                during_setup(&frame, Some("session-1")),
+                Err(ProviderError::Classified(Failure::ProtocolSessionMismatch))
+            ),
+            "{frame}"
+        );
+    }
+    for frame in [label("session-1"), display("session-1")] {
+        assert!(
+            matches!(during_setup(&frame, Some("session-1")), Ok(None)),
+            "{frame}"
+        );
+    }
+    // Without a session field, nothing binds the notification.
+    let unbound = json!({"jsonrpc": "2.0", "method": "_x.ai/label/update", "params": {"label": "x"}});
+    assert!(matches!(during_setup(&unbound, None), Ok(None)));
+}

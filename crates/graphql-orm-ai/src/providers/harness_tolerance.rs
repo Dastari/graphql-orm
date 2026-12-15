@@ -13,12 +13,15 @@
 //!    about names the adapter does not know. Unknown values of a known
 //!    discriminator, such as a new item type, stay refused.
 //! 3. **An unknown field is dropped when its name is informational.** It is
-//!    refused when the name, a nested name, or a nested discriminator value
-//!    contains a word for an effect, a permission, a tool, model input or
-//!    output, a destination, a model or configuration change, accounting, or a
-//!    failed outcome. It is also refused when it names a thread or session,
-//!    because that binds the message. An explicit `null` is the same as an
-//!    absent optional field.
+//!    refused when the name, a nested name, a nested discriminator value, or a
+//!    short value without white space contains a word for an effect, a
+//!    permission or approval, a tool, model input or output, a destination, a
+//!    model or configuration change, accounting, or an outcome. Words of four
+//!    letters or more are found inside other words, so `inputtokens` counts. It
+//!    is also refused when it names a thread, session, conversation or chat, or
+//!    is any other reference such as `fooId`, `fooKey` or `fooRef`, because that
+//!    binds the message. An explicit `null` is the same as an absent optional
+//!    field.
 //! 4. **An unknown notification is dropped under the same rule**, and only
 //!    when it is small, has an object payload, and its name describes neither
 //!    a turn or item nor the start or end of an activity. The adapter limits
@@ -52,7 +55,9 @@ const EFFECT_STEMS: &[&str] = &[
     "consent",
     "credential",
     "download",
+    "elevat",
     "elicit",
+    "escalat",
     "exec",
     "hook",
     "install",
@@ -63,6 +68,7 @@ const EFFECT_STEMS: &[&str] = &[
     "password",
     "permiss",
     "plugin",
+    "privilege",
     "sandbox",
     "secret",
     "shell",
@@ -73,39 +79,39 @@ const EFFECT_STEMS: &[&str] = &[
     "upload",
 ];
 
-/// Matched as complete words of a name.
+/// Matched anywhere in a name when four letters or longer, so the one-word
+/// spellings `inputtokens` and `totalcost` are found. Shorter words would
+/// match inside unrelated words, and are matched as complete words only.
 #[rustfmt::skip]
 const EFFECT_WORDS: &[&str] = &[
     // Effects on the machine or the session.
-    "action", "actions", "argument", "arguments", "background", "call", "called", "calls", "create", "created", "cwd",
-    "delete", "deleted", "diff", "directory", "edit", "edited", "edits", "effect", "effects", "file", "files", "fork",
-    "forked", "function", "functions", "job", "jobs", "patch", "patches", "path", "paths",
-    "process", "processes", "remove", "removed", "run", "runs", "script", "scripts", "task",
-    "tasks", "worker", "workers", "write", "writes", "written",
+    "action", "argument", "background", "call", "create", "cwd", "delete", "diff", "directory",
+    "edit", "effect", "exit", "file", "fork", "function", "job", "jobs", "patch", "path", "process",
+    "remove", "run", "runs", "script", "task", "worker", "write", "written",
     // Permissions, identity and questions to the user.
-    "access", "account", "answer", "auth", "authorization", "authorize", "authorized", "control",
-    "grant", "granted", "login", "logout", "prompt", "question", "questions", "remote", "reply",
-    "request", "requested", "requests", "token", "tokens",
+    "access", "account", "allow", "auth", "auto", "block", "bypass", "control", "danger",
+    "decision", "deny", "grant", "login", "logout", "prompt", "question", "remote", "reply",
+    "request", "token", "trust", "unsafe", "verdict", "yolo",
     // Model input and output, which must not be lost unseen.
-    "citation", "citations", "content", "contents", "input", "inputs", "output", "outputs",
-    "payload", "reasoning", "response", "responses", "result", "results", "thinking", "thought",
-    "thoughts",
+    "answer", "artifact", "assistant", "attachment", "audio", "chunk", "citation",
+    "completion", "content", "delta", "image", "input", "media", "message", "output",
+    "payload", "plan", "reasoning", "response", "result", "summary", "text", "thinking",
+    "thought", "transcript",
     // Destinations.
-    "destination", "domain", "domains", "endpoint", "host", "hosts", "network", "proxy", "uri",
-    "uris", "url", "urls",
+    "destination", "domain", "endpoint", "host", "network", "proxy", "uri", "uris", "url",
+    "urls",
     // What executes, and under which settings.
-    "disable", "disabled", "effort", "enable", "enabled", "fallback", "mode", "model", "models", "override", "overrides", "policy", "reroute",
-    "rerouted", "setting", "settings",
+    "disable", "effort", "enable", "fallback", "mode", "override", "policy", "reroute",
+    "setting",
     // Accounting.
-    "billing", "cost", "credits", "limit", "limits", "quota", "usage",
+    "balance", "bill", "charge", "cost", "credit", "fee", "invoice", "limit", "payment",
+    "price", "pricing", "quota", "spend", "spent", "usage",
     // Outcomes that change how a known message must be read.
-    "abort", "aborted", "cancel", "canceled", "cancelled", "denied", "error", "errors", "fail",
-    "failed", "failure", "incomplete", "interrupt", "interrupted", "partial", "refusal",
-    "refused", "reject", "rejected", "replace", "replaced", "reset", "retries", "retry",
-    "retrying", "rewrite", "rewritten", "rollback", "supersede", "superseded", "supersedes",
-    "truncated", "truncation", "undo",
+    "abort", "cancel", "denied", "error", "fail", "incomplete", "interrupt", "outcome",
+    "partial", "refusal", "refused", "reject", "replace", "reset", "retries", "retry",
+    "rewrite", "rewritten", "rollback", "supersede", "truncat", "undo",
     // Bound lifecycles.
-    "item", "items", "turn", "turns",
+    "item", "turn",
 ];
 
 /// Words that make an unknown *message* the lifecycle of an activity. They
@@ -118,23 +124,43 @@ const LIFECYCLE_WORDS: &[&str] = &[
 ];
 
 /// Last word of a key whose string value names a kind rather than free text.
+#[rustfmt::skip]
 const DISCRIMINATOR_WORDS: &[&str] = &[
-    "event", "flag", "flags", "kind", "method", "reason", "state", "status", "type", "update",
+    "category", "code", "disposition", "event", "flag", "flags", "kind", "level", "method",
+    "phase", "reason", "severity", "stage", "state", "status", "type", "update",
 ];
 
-/// Words for what a message is bound to.
-const BINDING_WORDS: &[&str] = &["session", "sessions", "thread", "threads"];
+/// Longest string without white space that is read as a code rather than as
+/// free text, whatever its key.
+const MAXIMUM_CODE_VALUE_BYTES: usize = 64;
 
-/// Whether a field such as `threadId` says what its message belongs to. A
-/// display field such as `threadName` does not.
+/// Words for what a message is bound to, matched anywhere in a name.
+const BINDING_WORDS: &[&str] = &["chat", "conversation", "parent", "session", "thread"];
+
+/// Last words of a key whose value refers to another object.
+#[rustfmt::skip]
+const REFERENCE_WORDS: &[&str] = &[
+    "handle", "id", "ids", "key", "keys", "ref", "reference", "references", "refs", "uuid",
+    "uuids",
+];
+
+/// Whether a field such as `threadId`, `chatId` or `sessionKey` says what its
+/// message belongs to. A display field such as `threadName` does not. Every
+/// unknown reference such as `fooId` is treated as one, because the adapter
+/// cannot tell what it refers to.
 fn names_binding(name: &str) -> bool {
     let words = words(name);
+    let joined = words.concat();
     words
-        .iter()
-        .any(|word| BINDING_WORDS.contains(&word.as_str()))
-        && words.last().is_some_and(|word| {
-            BINDING_WORDS.contains(&word.as_str()) || matches!(word.as_str(), "id" | "ids")
-        })
+        .last()
+        .is_some_and(|word| REFERENCE_WORDS.contains(&word.as_str()))
+        || (BINDING_WORDS.iter().any(|word| joined.contains(word))
+            && BINDING_WORDS.iter().chain(REFERENCE_WORDS).any(|suffix| {
+                joined
+                    .strip_suffix('s')
+                    .unwrap_or(&joined)
+                    .ends_with(suffix)
+            }))
 }
 
 fn informational_field_name(name: &str) -> bool {
@@ -167,9 +193,13 @@ fn informational_words(text: &str) -> bool {
     let words = words(text);
     let joined = words.concat();
     !EFFECT_STEMS.iter().any(|stem| joined.contains(stem))
-        && !words
-            .iter()
-            .any(|word| EFFECT_WORDS.contains(&word.as_str()))
+        && !EFFECT_WORDS.iter().any(|word| {
+            if word.len() >= 4 {
+                joined.contains(word)
+            } else {
+                words.iter().any(|part| part == word)
+            }
+        })
 }
 
 /// Splits a name at separators and at camel-case boundaries, in lower case.
@@ -197,6 +227,14 @@ fn words(text: &str) -> Vec<String> {
     words
 }
 
+/// Whether `name` is one of `known` spelled with another case or other
+/// separators, such as `TextDelta` or `text-delta` for `text_delta`. Such a
+/// name is a malformed known message, never an unknown one.
+pub(crate) fn names_known(name: &str, known: &[&str]) -> bool {
+    let name = words(name).concat();
+    known.iter().any(|known| words(known).concat() == name)
+}
+
 fn informational_field(name: &str, value: &Value) -> bool {
     valid_name(name)
         && (value.is_null()
@@ -209,13 +247,16 @@ fn informational_value(name: &str, value: &Value, depth: usize) -> bool {
     }
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => true,
-        // Free text can contain any word. Only the value of a discriminator
-        // says what the field means.
+        // Free text can contain any word. The value of a discriminator, and a
+        // short value without white space under any key, is a code that says
+        // what the field means.
         Value::String(text) => {
-            !words(name)
+            let is_code = words(name)
                 .last()
                 .is_some_and(|word| DISCRIMINATOR_WORDS.contains(&word.as_str()))
-                || informational_words(text)
+                || (text.len() <= MAXIMUM_CODE_VALUE_BYTES
+                    && !text.chars().any(char::is_whitespace));
+            !is_code || informational_words(text)
         }
         Value::Array(values) => values
             .iter()
@@ -281,13 +322,27 @@ impl DroppedUsageFields {
 impl<'de> Deserialize<'de> for DroppedUsageFields {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         read_unknown_fields(deserializer, |name, value| {
-            informational_field(name, value)
-                || (valid_name(name)
-                    && value.is_u64()
-                    && words(name).last().is_some_and(|word| word == "tokens"))
+            informational_field(name, value) || usage_counter(name, value)
         })
         .map(|any| Self { any })
     }
+}
+
+/// Whether an added token counter is a part of the known input or output,
+/// such as `cacheWriteLongInputTokens`. A counter of something else, such as
+/// `searchTokens`, may be charged apart from the total and is refused.
+fn usage_counter(name: &str, value: &Value) -> bool {
+    let words = words(name);
+    valid_name(name)
+        && value.is_u64()
+        && words.last().is_some_and(|word| word == "tokens")
+        && words.iter().any(|word| {
+            matches!(
+                word.as_str(),
+                "input" | "output" | "cache" | "cached" | "reasoning"
+            )
+        })
+        && !names_binding(name)
 }
 
 fn read_unknown_fields<'de, D: Deserializer<'de>>(
@@ -444,6 +499,104 @@ mod tests {
     }
 
     #[test]
+    fn model_output_outcomes_accounting_and_references_are_refused() {
+        for value in [
+            json!({"message": "the model's answer"}),
+            json!({"text": "the model's answer"}),
+            json!({"delta": "partial answer"}),
+            json!({"summary": "x"}),
+            json!({"transcript": "x"}),
+            json!({"completion": "x"}),
+            json!({"chunk": "x"}),
+            json!({"image": "x"}),
+            json!({"attachments": [{"name": "a"}]}),
+            json!({"outcome": "failed"}),
+            json!({"phase": "aborted"}),
+            json!({"severity": "error"}),
+            json!({"note": "denied"}),
+            json!({"exitCode": 1}),
+            json!({"decision": "approved"}),
+            json!({"allow": true}),
+            json!({"allowAll": true}),
+            json!({"deny": true}),
+            json!({"bypass": true}),
+            json!({"yolo": true}),
+            json!({"trusted": true}),
+            json!({"elevated": true}),
+            json!({"price": 3}),
+            json!({"priceUsd": 3}),
+            json!({"costs": 3}),
+            json!({"credit": 3}),
+            json!({"charged": 3}),
+            json!({"spend": 3}),
+            json!({"balance": 3}),
+            json!({"INPUTTOKENS": 5}),
+            json!({"inputtokens": 5}),
+            json!({"errormessage": "x"}),
+            json!({"ERROR_MESSAGE": "x"}),
+            json!({"Error": "x"}),
+            json!({"ratelimit": 1}),
+            json!({"totalcost": 1}),
+            json!({"conversationId": "other"}),
+            json!({"chatId": "other"}),
+            json!({"parentConversation": "other"}),
+            json!({"sessionKey": "other"}),
+            json!({"threadRef": "other"}),
+            json!({"threadid": "other"}),
+            json!({"conversations": ["other"]}),
+            json!({"widgetUuid": "x"}),
+            json!({"detail": [{"kind": "toolCall"}]}),
+            json!({"detail": {"nested": {"Tool": 1}}}),
+            json!({"detail": {"nested": {"chatRef": "x"}}}),
+        ] {
+            assert!(
+                !tolerates_unknown_fields(&fields(value.clone()), &[]),
+                "{value}"
+            );
+        }
+        // Free text with white space stays free text.
+        assert!(tolerates_unknown_fields(
+            &fields(json!({"title": "Fix the failing test", "threadName": "x"})),
+            &[]
+        ));
+    }
+
+    #[test]
+    fn unknown_notifications_with_output_outcomes_or_references_are_refused() {
+        for (name, payload) in [
+            ("message/delta", json!({"threadId": "t", "delta": "answer"})),
+            ("assistant/delta", json!({"threadId": "t"})),
+            ("message/text", json!({"threadId": "t"})),
+            ("assistant/text", json!({"text": "answer"})),
+            ("TextDelta", json!({})),
+            ("plan/updated", json!({})),
+            ("summary/delta", json!({})),
+            ("conversation/renamed", json!({"conversationId": "other"})),
+            ("display/label", json!({"conversationId": "other", "label": "x"})),
+            ("account/rateLimits/updated", json!({})),
+            ("x/outcome", json!({})),
+            ("x/decision", json!({})),
+        ] {
+            let bytes = serde_json::to_vec(&payload).expect("payload").len();
+            assert!(
+                !tolerates_unknown_notification(name, &fields(payload), &["threadId"], bytes),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_known_name_in_another_spelling_is_known() {
+        let known = ["text_delta", "tool_call_started"];
+        for name in ["TextDelta", "textDelta", "text-delta", "TEXT_DELTA", "toolCallStarted"] {
+            assert!(names_known(name, &known), "{name}");
+        }
+        for name in ["text_delta_v2", "display_label", "text"] {
+            assert!(!names_known(name, &known), "{name}");
+        }
+    }
+
+    #[test]
     fn a_refusal_carries_no_peer_content() {
         let error = serde_json::from_value::<DroppedFields>(json!({"toolSensitive": "sensitive"}))
             .expect_err("an unknown tool field is refused");
@@ -461,5 +614,10 @@ mod tests {
         );
         assert!(usage(json!({"cacheWriteLongInputTokens": -3})).is_err());
         assert!(usage(json!({"costUsd": 3})).is_err());
+        assert!(usage(json!({"priceUsd": 3})).is_err());
+        assert!(usage(json!({"searchTokens": 900})).is_err());
+        assert!(usage(json!({"billableUnits": 3})).is_err());
+        assert!(usage(json!({"inputtokens": 5})).is_err());
+        assert!(usage(json!({"reasoningOutputTokens": 5})).is_ok());
     }
 }

@@ -686,6 +686,32 @@ async fn unknown_informational_events_are_dropped_within_a_limit() {
 }
 
 #[tokio::test]
+async fn model_output_outcomes_and_references_under_unknown_types_are_refused() {
+    let mut dropped = Vec::new();
+    for frame in [
+        // Casing/alias of the known `text_delta`: model output.
+        r#"{"type":"TextDelta","text":"peer-canary answer"}"#,
+        r#"{"type":"textDelta","text":"peer-canary answer"}"#,
+        r#"{"type":"text-delta","text":"peer-canary answer"}"#,
+        r#"{"type":"message_delta","delta":"peer-canary answer"}"#,
+        r#"{"type":"assistant_message","message":"peer-canary answer"}"#,
+        // Outcome, approval and accounting under words outside the lists.
+        r#"{"type":"display_label","outcome":"failed"}"#,
+        r#"{"type":"display_label","decision":"approved"}"#,
+        r#"{"type":"display_label","price":3}"#,
+        r#"{"type":"display_label","inputtokens":5}"#,
+        // Another conversation.
+        r#"{"type":"display_label","conversationId":"other"}"#,
+    ] {
+        let (events, _) = run_with_extra_frames(format!("{frame}\n").as_bytes()).await;
+        if events.is_ok() {
+            dropped.push(frame);
+        }
+    }
+    assert!(dropped.is_empty(), "silently dropped: {dropped:#?}");
+}
+
+#[tokio::test]
 async fn unknown_events_with_a_possible_effect_terminate_the_process() {
     for frame in [
         r#"{"type":"tool_progress"}"#,

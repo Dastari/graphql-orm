@@ -130,7 +130,7 @@ When you add a second harness, also check the following:
 Err(ProviderError::CodexVersionRefused(readiness)) => alert(readiness.reason_code()),
 
 // After
-Err(ProviderError::LaunchRefused(refusal)) => alert(refusal.reason_code()),
+Err(ProviderError::LaunchRefused(refusal)) => alert(refusal.as_str()),
 ```
 
 These diagnostic codes changed. They appear in the text of the error and in what an

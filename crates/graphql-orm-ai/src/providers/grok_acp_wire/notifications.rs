@@ -168,7 +168,7 @@ impl AiGrokAcpWireProcess {
                         }
                         Ok(None)
                     }
-                    kind => Self::ignore_unknown_update(value, kind, tool_ids),
+                    kind => Self::ignore_unknown_update(value, kind, session, tool_ids),
                 }
             }
             "_x.ai/session_notification" => {
@@ -210,7 +210,7 @@ impl AiGrokAcpWireProcess {
                     }
                     // Known status updates with their own place in the turn.
                     Some("retry_state") => Err(classified(Failure::ProtocolUnknownNotification)),
-                    kind => Self::ignore_unknown_update(value, kind, tool_ids),
+                    kind => Self::ignore_unknown_update(value, kind, session, tool_ids),
                 }
             }
             "_x.ai/mcp/servers_updated"
@@ -224,26 +224,35 @@ impl AiGrokAcpWireProcess {
             | "_x.ai/settings/update"
             | "_x.ai/announcements/update"
             | "_x.ai/session/prompt_complete" => Ok(None),
+            // The session field was compared above only when the caller
+            // knows its session.
             _ => Self::ignore_unknown(
                 value,
                 method,
                 value["params"].as_object(),
-                &["sessionId"],
+                if session.is_some() { &["sessionId"] } else { &[] },
                 tool_ids,
             ),
         }
     }
 
     /// Drops an unknown session update when its kind and fields are
-    /// informational.
+    /// informational. `session` is the session that the caller compared the
+    /// envelope with; without one, a `sessionId` in the envelope is refused.
     fn ignore_unknown_update(
         value: &Value,
         kind: Option<&str>,
+        session: Option<&str>,
         notifications: &mut ToolNotifications,
     ) -> Result<Option<String>, ProviderError> {
+        let known: &[&str] = if session.is_some() {
+            &["sessionId", "update"]
+        } else {
+            &["update"]
+        };
         let envelope_is_informational = value["params"]
             .as_object()
-            .is_some_and(|params| tolerates_unknown_fields(params, &["sessionId", "update"]));
+            .is_some_and(|params| tolerates_unknown_fields(params, known));
         match kind {
             Some(kind) if envelope_is_informational => Self::ignore_unknown(
                 value,

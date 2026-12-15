@@ -256,6 +256,10 @@ impl AiGrokAcpWireProcess {
         params: Value,
     ) -> Result<Value, ProviderError> {
         let id = Self::next_id(state)?;
+        // A session-scoped call names its session. Notifications that arrive
+        // meanwhile are compared with it; without one, an unknown
+        // notification that names a session is refused.
+        let session = params["sessionId"].as_str().map(str::to_owned);
         Self::send(
             self.transport.as_ref(),
             json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
@@ -291,7 +295,7 @@ impl AiGrokAcpWireProcess {
                 if value.get("id").is_some() {
                     return Err(rejected());
                 }
-                Self::notification(&value, None, true, &mut notifications)?;
+                Self::notification(&value, session.as_deref(), true, &mut notifications)?;
             }
         }
     }

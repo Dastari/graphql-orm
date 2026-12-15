@@ -228,3 +228,35 @@ fn nothing_unknown_is_dropped_before_initialization() {
             .is_err()
     );
 }
+
+#[test]
+fn output_outcome_and_reference_names_are_refused() {
+    let mut dropped = Vec::new();
+    for frame in [
+        // Model output under a notification name outside the word lists.
+        json!({"method":"assistant/delta","params":{"threadId":"thread-1","delta":CANARY}}),
+        json!({"method":"message/text","params":{"threadId":"thread-1","text":CANARY}}),
+        // Another conversation under a binding name outside the list.
+        json!({"method":"display/label","params":{"conversationId":"other-thread","label":"x"}}),
+    ] {
+        let bytes = serde_json::to_vec(&frame).expect("frame");
+        if active_protocol_actor().accept(&bytes).is_ok() {
+            dropped.push(frame.to_string());
+        }
+    }
+    // Unknown fields of a known notification.
+    for (name, value) in [
+        ("outcome", json!("failed")),
+        ("decision", json!("approved")),
+        ("priceUsd", json!(3)),
+        ("conversationId", json!("other-thread")),
+    ] {
+        if active_protocol_actor()
+            .accept(&with_field(&usage(), "/params", name, value.clone()))
+            .is_ok()
+        {
+            dropped.push(format!("usage.params.{name}={value}"));
+        }
+    }
+    assert!(dropped.is_empty(), "silently dropped: {dropped:#?}");
+}

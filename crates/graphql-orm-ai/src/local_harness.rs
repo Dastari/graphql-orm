@@ -1091,7 +1091,8 @@ impl HarnessEventState {
     /// Drops one event of an unknown type when it is informational, by the
     /// shared rule of `providers::harness_tolerance`. An event with an `id`
     /// expects an answer and is refused. A known type that did not parse is
-    /// malformed and is refused too.
+    /// malformed and is refused too, and so is a type that differs from a known
+    /// one only in case or separators.
     fn drop_unknown_event(&mut self, frame: &[u8]) -> bool {
         use crate::providers::harness_tolerance as tolerance;
         let Ok(serde_json::Value::Object(mut event)) = serde_json::from_slice(frame) else {
@@ -1103,7 +1104,7 @@ impl HarnessEventState {
         if self.completed
             || self.unknown_events >= tolerance::MAXIMUM_UNKNOWN_NOTIFICATIONS
             || event.contains_key("id")
-            || ProviderEvent::WIRE_TYPES.contains(&event_type.as_str())
+            || tolerance::names_known(&event_type, &ProviderEvent::WIRE_TYPES)
             || !tolerance::tolerates_unknown_notification(&event_type, &event, &[], frame.len())
         {
             return false;

@@ -75,7 +75,30 @@ async fn start_runtime(fixture: &Fixture, adapters: &[&MockProvider]) -> Arc<AiR
     Arc::new(runtime)
 }
 
-fn executor(fixture: &Fixture, runtime: Arc<AiRuntime>) -> AiProviderCallExecutor {
+/// The run's frozen selection, or none for a run that predates selections.
+struct RunSelection(Option<AiSessionExecutionSelection>);
+
+#[async_trait]
+impl crate::AiRunExecutionSelectionReader for RunSelection {
+    async fn selection_for_run(
+        &self,
+        _: &AiRunLease,
+    ) -> Result<AiSessionExecutionSelection, AiError> {
+        self.0.clone().ok_or(AiError::SessionExecutionUnbound)
+    }
+}
+
+fn selection(profile_id: &str) -> AiSessionExecutionSelection {
+    AiSessionExecutionSelection::new(
+        ProviderKind::LocalHarness,
+        profile_id,
+        "mock-model",
+        ModelReasoningEffort::Low,
+    )
+    .expect("selection should validate")
+}
+
+fn bare_executor(fixture: &Fixture, runtime: Arc<AiRuntime>) -> AiProviderCallExecutor {
     AiProviderCallExecutor::new(
         runtime,
         fixture.budget_service.clone(),
@@ -84,6 +107,12 @@ fn executor(fixture: &Fixture, runtime: Arc<AiRuntime>) -> AiProviderCallExecuto
         Arc::new(SystemClock),
         AiProviderCallLimits::new(64, 8_192, 64 * 1_024).expect("provider limits should validate"),
     )
+}
+
+/// An executor for runs without a selection, which are not compared.
+fn executor(fixture: &Fixture, runtime: Arc<AiRuntime>) -> AiProviderCallExecutor {
+    bare_executor(fixture, runtime)
+        .with_context_compaction_selection_reader(Arc::new(RunSelection(None)))
 }
 
 /// The ordinary test plan, addressed to one local-harness profile.
@@ -406,14 +435,9 @@ async fn tool_calls_need_the_harness_that_the_session_selected() {
         .await
         .expect("harness turn should succeed");
     let selection = |profile_id: &str| {
-        AiSessionExecutionSelection::new(
-            ProviderKind::LocalHarness,
-            profile_id,
-            "mock-model",
-            ModelReasoningEffort::Low,
-        )
-        .and_then(|selection| selection.encode())
-        .expect("selection should encode")
+        selection(profile_id)
+            .encode()
+            .expect("selection should encode")
     };
     for profile_id in [SECOND, "fast"] {
         both.require_selected_adapter(Some(&selection(profile_id)), &result)
@@ -433,6 +457,68 @@ async fn tool_calls_need_the_harness_that_the_session_selected() {
         .expect("one harness should build")
         .require_selected_adapter(Some(&selection("unrouted")), &result)
         .expect("there is no second harness");
+}
+
+#[tokio::test]
+async fn turns_need_the_harness_that_the_run_selected() {
+    let fixture = fixture(Vec::new()).await;
+    let first = harness(FIRST);
+    let second = harness(SECOND);
+    let runtime = base_builder(&fixture)
+        .provider(Arc::new(first.clone()))
+        .and_then(|builder| builder.provider(Arc::new(second.clone())))
+        .and_then(|builder| builder.execution_route("fast", harness_id(SECOND)))
+        .and_then(AiRuntimeBuilder::build)
+        .expect("explicit route should build");
+    runtime
+        .start_gate()
+        .open(&crate::orm_runtime_recovery::open_test_epoch(&fixture.database).await)
+        .expect("test runtime should open");
+    let runtime = Arc::new(runtime);
+    let pinned = |profile_id: &str| {
+        bare_executor(&fixture, runtime.clone()).with_context_compaction_selection_reader(
+            Arc::new(RunSelection(Some(selection(profile_id)))),
+        )
+    };
+    // The run is pinned to `fast`, which routes to the second harness. A plan
+    // for the first one, from a stale route or a planner fault, is refused
+    // before anything is reserved or sent.
+    for (executor, plan_profile) in [
+        (pinned("fast"), FIRST),
+        (pinned(SECOND), FIRST),
+        (pinned(FIRST), SECOND),
+        (pinned("unrouted"), SECOND),
+    ] {
+        let error = executor
+            .execute(&fixture.lease, harness_plan(&fixture, plan_profile, 1))
+            .await
+            .expect_err("a turn for another harness than the selected one is refused");
+        assert!(matches!(error, AiError::PreTransportProviderFailed));
+    }
+    // Without a reader the selection is unknown, so the turn is refused too.
+    let error = bare_executor(&fixture, runtime.clone())
+        .execute(&fixture.lease, harness_plan(&fixture, SECOND, 1))
+        .await
+        .expect_err("the selection must be readable with several harnesses");
+    assert!(matches!(error, AiError::SessionExecutionUnavailable));
+    assert_eq!([first.request_count(), second.request_count()], [0, 0]);
+    assert_eq!(reservation_count(&fixture.database).await, 0);
+
+    let result = pinned("fast")
+        .execute(&fixture.lease, harness_plan(&fixture, SECOND, 1))
+        .await
+        .expect("the selected harness runs the turn");
+    assert_answer_of(&result, SECOND);
+    assert_eq!([first.request_count(), second.request_count()], [0, 1]);
+
+    // With one harness of the kind there is nothing to confuse, and no reader
+    // is needed.
+    let single = start_runtime(&fixture, &[&first]).await;
+    let result = bare_executor(&fixture, single)
+        .execute(&fixture.lease, harness_plan(&fixture, FIRST, 2))
+        .await
+        .expect("one harness needs no selection");
+    assert_answer_of(&result, FIRST);
 }
 
 #[tokio::test]
