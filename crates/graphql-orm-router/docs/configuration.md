@@ -576,8 +576,8 @@ not measure it exactly.
   mutation's root fields, and every field that is merged into the plan for the
   response, for each object type it can return. A field inside a fragment on an
   interface or union also counts for the object types of that fragment, and a
-  field that returns an enum for each of the enum's values. The refusal is the
-  same as for growth.
+  field that returns an enum for each of the enum's values. The same operation
+  always takes the same number of steps. The refusal is the same as for growth.
 - **Memory.** The router estimates the memory Hive takes to expand the fragments
   of the selected operation and to plan its response, from the same counts, and
   refuses an operation that would need more than 250 MB for either. The

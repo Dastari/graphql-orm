@@ -22,8 +22,10 @@ supersedes: []
   nested condition of each field in each place by comparing each part with every
   part stored before it, so a field now also counts the square of the conditions
   around it there; fields under many nested conditional fragments take more
-  steps. The limits on steps and memory, and the refusal of operations beyond
-  them, are unchanged.
+  steps. Each object type that a field returns counts three steps in each place
+  instead of two, for the lookups that Hive repeats there. The same operation
+  now takes the same number of steps in every process. The limits on steps and
+  memory, and the refusal of operations beyond them, are unchanged.
 
 ## Unreleased - 0.38.0
 

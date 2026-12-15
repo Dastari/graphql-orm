@@ -28,7 +28,14 @@ Hive stores the nested `@skip` and `@include` condition of each field in each
 place of the plan by comparing each part with every part stored before it. The
 router now counts that with the square of the conditions around the field, so
 fields under many nested conditional fragments take more steps than in 0.38.0.
-The limits themselves, and the refusal of operations beyond them, are
+Each object type that a field returns counts three steps in each place where
+the field is planned instead of two, for the lookups Hive repeats there.
+Operations whose fields return interfaces with hundreds of object types in many
+places can take more steps than in 0.38.0.
+
+The steps no longer depend on the order in which the router reads the fields of
+a selection set, so the same operation takes the same number of steps in every
+process. The limits themselves, and the refusal of operations beyond them, are
 unchanged.
 
 ## 0.37.8 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)

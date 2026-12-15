@@ -351,8 +351,9 @@ const STEPS_PER_READ: u64 = 8;
 const STEPS_PER_OUTPUT: u64 = 20;
 
 /// Steps that each object type of an interface or union takes for each place in the plan where a
-/// field returns them. The planner looks them up again there.
-const STEPS_PER_PLANNED_OUTPUT: u64 = 2;
+/// field returns them. The planner looks up the name of each again there, and compares the list
+/// with the lists it stored before.
+const STEPS_PER_PLANNED_OUTPUT: u64 = 3;
 
 /// Steps that each object type of a selection set takes for each fragment on that type around a
 /// field, when the planner reads the field into the plan. It lists and sorts them for the fragment,
@@ -647,7 +648,7 @@ struct Joins {
 
 /// What the planner compares before it merges two fields, next to where they
 /// are.
-#[derive(Eq, Hash, PartialEq)]
+#[derive(Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct FieldKey<'d> {
     place: Option<usize>,
     response_name: &'d str,
@@ -1426,6 +1427,15 @@ impl<'d> Walk<'d> {
         let (inherited, is_scoped) = around.selected.map_or((0, false), |around| {
             let around = &self.selected[around];
             (around.conditions, around.is_scoped)
+        });
+        // Each copy is compared with those before it in the same place of the response, so the order
+        // counts. Take them in one order, so that an operation takes the same steps every time, with
+        // those that take more steps to compare after the others.
+        let mut fields = fields.into_iter().collect::<Vec<_>>();
+        fields.sort_by(|(left, _), (right, _)| {
+            steps_of(left)
+                .cmp(&steps_of(right))
+                .then_with(|| left.cmp(right))
         });
         let mut copies = HashMap::new();
         for (key, merged) in fields {
@@ -2554,15 +2564,14 @@ mod tests {
             steps(1, &copied) - steps(0, &copied),
             steps(2, &copied) - steps(1, &copied),
         ];
-        assert_eq!(growth, [110_700, 341_400]);
+        assert_eq!(growth, [141_000, 462_000]);
         // Each of the two copies of each conditional root field of a mutation lists them.
         let mutation = format!(
             "mutation($a: Boolean!, $c: Boolean!) {{ item @include(if: $a) {{ {below} }} \
              item {{ {below} }} }}"
         );
         let growth = steps(1, &mutation) - steps(0, &mutation);
-        // Comparing the copies of the root fields takes a few steps more or less in some orders.
-        assert!((59_900..=60_100).contains(&growth), "{growth}");
+        assert_eq!(growth, 60_800);
     }
 
     #[test]
@@ -2655,7 +2664,7 @@ mod tests {
         // fields, and their place in the plan of the response, where
         // `item` has two object types. They are sorted when `item` is read, and
         // looked up again where it is planned.
-        let planned = 2 * 40 + 2 * (20 + 2);
+        let planned = 2 * 40 + 2 * (20 + 3);
         // Both object types are listed for `item` and for each field in it.
         let listed = |fields: u64| 2 * 8 * (fields + 1);
         assert_eq!(steps("{ item { id } }"), 32 + 32 * 2 + planned + listed(1));
@@ -2677,13 +2686,14 @@ mod tests {
             )),
             32 * (12 + 1) + 32 * (12 + 2) + 12 + 12 + planned + listed(1)
         );
-        // Two copies of `id`, in either order. The second one is compared with
-        // the first one, and merging it in the plan reads the field again.
+        // Two copies of `id`. The one with the condition comes second and is
+        // compared with the first one, and merging it in the plan reads the
+        // field again.
         let copies = steps("query($v: Boolean!) { item { id id @include(if: $v) } }");
         let recorded = 32 + 32 * 2 + 32 * (10 + 2);
-        let planned = 3 * 40 + 2 * (20 + 2) + 10 + 8;
+        let planned = 3 * 40 + 2 * (20 + 3) + 10 + 8;
         let compared = copies - recorded - planned - listed(2);
-        assert!([1, 10 + 1].contains(&compared), "{compared}");
+        assert_eq!(compared, 10 + 1);
     }
 
     /// The fields of the plan that Hive shapes the response with.
