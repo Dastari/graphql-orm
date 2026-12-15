@@ -46,7 +46,10 @@ impl OrmAiRunService {
                                 )
                         }
                         "tool_batch_persisted" => !checkpoint.completed_tools.is_empty(),
-                        "supervised_tool_batch_persisted" => checkpoint.completed_tools.len() == 1,
+                        "supervised_tool_batch_persisted"
+                        | "automatic_mutation_batch_persisted" => {
+                            checkpoint.completed_tools.len() == 1
+                        }
                         native_checkpoints::SOURCE_KIND => matches!(
                             checkpoint.native_binding,
                             Some(PreparedNativeCheckpointBinding::Source { .. })
@@ -227,6 +230,14 @@ impl OrmAiRunService {
                             "tool_batch_persisted" => {
                                 call.risk == "read_only" && call.approval_id.is_none()
                             }
+                            // The one automatic mutation of the turn ran
+                            // without an approval, so none may be linked.
+                            "automatic_mutation_batch_persisted" => {
+                                matches!(
+                                    call.risk.as_str(),
+                                    "low_risk_write" | "non_idempotent_write"
+                                ) && call.approval_id.is_none()
+                            }
                             native_checkpoints::COMPLETED_KIND => {
                                 matches!(
                                     call.risk.as_str(),
@@ -301,6 +312,7 @@ impl OrmAiRunService {
                         checkpoint.checkpoint_kind.as_str(),
                         "tool_batch_persisted"
                             | "supervised_tool_batch_persisted"
+                            | "automatic_mutation_batch_persisted"
                             | native_checkpoints::COMPLETED_KIND
                     ) {
                         let expected_ids = checkpoint

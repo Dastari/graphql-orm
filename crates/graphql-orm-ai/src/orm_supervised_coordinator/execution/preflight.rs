@@ -81,10 +81,11 @@ impl AiSupervisedAgentCoordinator {
             Ok(resolution) if resolution.rules().fingerprint() == planned_rules.fingerprint() => {
                 resolution
             }
-            // The checkpoint is still linked here. The result of an automatic
-            // mutation is not taken over by another attempt, so it closes.
+            // The checkpoint is still linked here.
             Err(error)
-                if (adopted.is_some() || adopted_subscription.is_some())
+                if (adopted.is_some()
+                    || adopted_automatic.is_some()
+                    || adopted_subscription.is_some())
                     && is_operational_failure(&error) =>
             {
                 return (crate::orm_support::heap_future(|| {
@@ -189,6 +190,19 @@ impl AiSupervisedAgentCoordinator {
             .await
             {
                 Ok(renewed) => renewed,
+                Err(error) if is_operational_failure(&error) => {
+                    return (crate::orm_support::heap_future(|| {
+                        self.leave_to_next_attempt(
+                            &lease,
+                            "automatic_checkpoint_consumption_failed",
+                            error,
+                            guard.provider_turns(),
+                            guard.total_tool_calls(),
+                        )
+                    })
+                    .await)
+                        .map(PreflightOutcome::Finished);
+                }
                 Err(_) => {
                     return (crate::orm_support::heap_future(|| {
                         self.finish_recovery(

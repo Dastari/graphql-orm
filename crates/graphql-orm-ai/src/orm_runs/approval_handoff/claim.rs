@@ -8,6 +8,7 @@ use graphql_orm::graphql::orm::{
 };
 use time::OffsetDateTime;
 
+use super::release::{APPROVAL_CLAIMED_CODE, latest_claim_was_released};
 use crate::orm_provider_session::AiProviderSessionBindingRecord;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::dependents::expire_unclaimable_approval;
@@ -37,7 +38,9 @@ impl OrmAiRunService {
     /// Legacy stateless waits preserve their existing in-attempt handoff.
     /// Retained-provider waits require an exactly confirmed parked-session
     /// graph and atomically create a fresh attempt/generation while refencing
-    /// the staged call and step. The completed source attempt and parked
+    /// the staged call and step. A claim whose lease ends before the approval
+    /// is used is given back by [`Self::recover_expired_leases`], so this can
+    /// return the same approval again. The completed source attempt and parked
     /// checkpoint remain immutable evidence; an unconfirmed graph stays
     /// unclaimed so maintenance can repair confirmation without replay.
     /// Expired approved rows encountered in the bounded window are atomically
@@ -308,7 +311,6 @@ impl OrmAiRunService {
                             || call.risk == "read_only"
                             || persisted_state(&run)? != AiRunState::WaitingApproval
                             || run.lease_generation <= 0
-                            || call.lease_generation != run.lease_generation
                         {
                             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
                         }
@@ -365,6 +367,22 @@ impl OrmAiRunService {
                         if !legacy_wait && !parked_wait {
                             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
                         }
+                        // The staged call belongs to the generation that
+                        // requested the approval. The run of a parked wait has
+                        // a later one only after claims that were given back.
+                        let wait_generation = parked_checkpoint
+                            .as_ref()
+                            .map_or(run.lease_generation, |parked| parked.lease_generation);
+                        if call.lease_generation != wait_generation
+                            || wait_generation > run.lease_generation
+                        {
+                            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                        }
+                        if wait_generation < run.lease_generation
+                            && !latest_claim_was_released(tx, &run).await?
+                        {
+                            return Err(missing());
+                        }
                         if let Some(checkpoint) = parked_checkpoint.as_ref() {
                             let protected_state = checkpoint
                                 .protected_state
@@ -406,7 +424,6 @@ impl OrmAiRunService {
                                 .map_err(OrmPublicError::from)?
                                 .ok_or_else(missing)?;
                             if checkpoint.run_id != run.id
-                                || checkpoint.lease_generation != run.lease_generation
                                 || checkpoint.checkpoint_kind != "approval_wait_parked"
                                 || checkpoint.assistant_message_id.is_some()
                                 || checkpoint.provider_response_id != call.provider_response_id
@@ -484,7 +501,7 @@ impl OrmAiRunService {
                                 .await.map_err(OrmPublicError::from)?.ok_or_else(missing)?;
                             let source = native_checkpoints::source(tx, &candidate, &reservation,
                                 call.provider_response_id.as_deref()).await.map_err(native_error)?;
-                            if source.lease_generation != run.lease_generation || source.run_id != run.id
+                            if source.lease_generation != wait_generation || source.run_id != run.id
                                 || reservation.session_id != run.session_id
                             { return Err(OrmPublicError::new(OrmErrorCode::Conflict)); }
                             native_checkpoints::cohort(tx, native_checkpoints::NativeTurn {
@@ -500,7 +517,7 @@ impl OrmAiRunService {
                                 .map_err(OrmPublicError::from)?
                                 .ok_or_else(missing)?;
                             if step.run_id != run.id
-                                || step.lease_generation != run.lease_generation
+                                || step.lease_generation != wait_generation
                                 || step.state != "running"
                                 || step.finished_at.is_some()
                             {
@@ -660,7 +677,7 @@ impl OrmAiRunService {
                                     recovery_epoch_id: Some(Some(epoch)),
                                     lease_expires_at: Some(Some(expiry.unix_timestamp())),
                                     lease_heartbeat_at: Some(Some(now.unix_timestamp())),
-                                    error_code: Some(Some("approval_resume_claimed".to_owned())),
+                                    error_code: Some(Some(APPROVAL_CLAIMED_CODE.to_owned())),
                                     ..Default::default()
                                 },
                             )

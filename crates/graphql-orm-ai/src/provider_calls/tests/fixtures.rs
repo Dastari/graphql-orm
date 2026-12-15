@@ -346,24 +346,7 @@ pub(super) fn fixture_with_tools_and_egress(
     // not repeat its unoptimized poll frame across the 1 MiB stack guard.
     crate::orm_support::heap_future(move || async move {
         let include_static_tools = generated_mutation_policy.is_none() || automatic_static;
-        let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
-            .await
-            .expect("in-memory SQLite should open");
-        let module = AiSchemaModule;
-        let migration = database
-            .schema()
-            .plan_migration_to_entities(
-                "provider-call-test-v1",
-                "Provider call executor test",
-                module.entities(),
-            )
-            .await
-            .expect("AI schema should plan");
-        database
-            .schema()
-            .apply_migration(&migration, ApplyOptions::default())
-            .await
-            .expect("AI schema should apply");
+        let (database, server) = crate::migrated_test_database::migrated_test_database().await;
         crate::orm_runtime_recovery::open_test_epoch(&database).await;
 
         // The supervised fixture tool is HighImpact, so its approvals always
@@ -858,6 +841,7 @@ pub(super) fn fixture_with_tools_and_egress(
             .expect("test runtime should open");
 
         Fixture {
+            _server: server,
             database,
             runtime: Arc::new(runtime),
             run_service,
@@ -1084,7 +1068,7 @@ pub(super) async fn stage_approved_supervised_call(
     (service, requested)
 }
 
-pub(super) async fn reservation_state(database: &Database<SqliteBackend>) -> String {
+pub(super) async fn reservation_state(database: &Database<AiOrmBackend>) -> String {
     database
         .transaction(TransactionMode::Default, |tx| {
             Box::pin(async move {
@@ -1106,7 +1090,7 @@ pub(super) async fn reservation_state(database: &Database<SqliteBackend>) -> Str
         .expect("reservation state should query")
 }
 
-pub(super) async fn reservation_count(database: &Database<SqliteBackend>) -> i64 {
+pub(super) async fn reservation_count(database: &Database<AiOrmBackend>) -> i64 {
     database
         .transaction(TransactionMode::Default, |tx| {
             Box::pin(async move {

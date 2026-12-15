@@ -132,7 +132,7 @@ pub(super) async fn verify_candidate_lifecycle(
                     || approval.consumed_at.is_none()
                     || approval.decided_at.is_none()
                     || approval.approver_subject.is_none()
-                    || source.lease_generation.checked_add(1) != Some(outcome.lease_generation)
+                    || source.lease_generation >= outcome.lease_generation
                     || outcome.attempt_id == source.attempt_id
                     || outcome.created_at < source.created_at
                     || pending.lease_generation != outcome.lease_generation
@@ -163,8 +163,7 @@ pub(super) async fn verify_candidate_lifecycle(
                 || approval.consumed_uses != 0
                 || approval.consumed_at.is_some()
                 || outcome.is_some()
-                || (pending.lease_generation != source.lease_generation
-                    && source.lease_generation.checked_add(1) != Some(pending.lease_generation))
+                || pending.lease_generation < source.lease_generation
             {
                 return Ok(false);
             }

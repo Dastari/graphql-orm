@@ -6,6 +6,7 @@ mod filtering;
 mod lease_recovery;
 mod progress;
 
+pub(super) use filtering::recovery_state_invalid;
 #[cfg(all(test, feature = "sqlite"))]
 pub(super) use filtering::{BackendRowSecurity, filtering_excluded_decision};
 pub(crate) use filtering::{

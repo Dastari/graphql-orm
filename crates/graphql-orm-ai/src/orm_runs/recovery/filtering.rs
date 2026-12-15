@@ -71,7 +71,7 @@ const RECOVERY_STATE_INVALID: &str = "AI run recovery state is invalid";
 
 /// A durable validation failure of the run's own stored state. Only this
 /// error quarantines an expired run.
-pub(super) fn recovery_state_invalid() -> OrmPublicError {
+pub(in crate::orm_runs) fn recovery_state_invalid() -> OrmPublicError {
     OrmPublicError::with_message(OrmErrorCode::InternalError, RECOVERY_STATE_INVALID)
 }
 

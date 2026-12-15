@@ -1017,7 +1017,7 @@ impl OrmAiCoordinatorCheckpointService {
             || parked_row.lease_generation != checkpoint.lease_generation
             || parked_row.provider_response_id != checkpoint.provider_response_id
             || parked_row.budget_reservation_id != checkpoint.budget_reservation_id
-            || checkpoint.lease_generation.checked_add(1) != Some(lease.lease_generation())
+            || checkpoint.lease_generation >= lease.lease_generation()
             || checkpoint.attempt_id == lease.attempt_id()
         {
             return Err(AiError::Conflict);
