@@ -219,7 +219,7 @@ impl RouterFileConfig {
             config = config.with_request_limits(limits.build());
         }
         if let Some(subscriptions) = self.subscriptions {
-            config = config.with_subscriptions(subscriptions.build());
+            config = config.with_subscriptions(subscriptions.build()?);
         }
         if let Some(telemetry) = self.telemetry {
             config = config.with_telemetry(telemetry.build());
@@ -761,13 +761,14 @@ struct FileSubscriptions {
     broadcast_capacity: Option<usize>,
     subgraph_buffer_capacity: Option<usize>,
     max_client_message_bytes: Option<usize>,
+    max_result_bytes: Option<usize>,
     connection_init_timeout_ms: Option<u64>,
     idle_timeout_ms: Option<u64>,
     ping_interval_ms: Option<u64>,
 }
 
 impl FileSubscriptions {
-    fn build(self) -> SubscriptionConfig {
+    fn build(self) -> Result<SubscriptionConfig, RouterError> {
         let mut value = SubscriptionConfig::new();
         if let Some(limit) = self.max_connections {
             value = value.with_max_connections(limit);
@@ -790,6 +791,9 @@ impl FileSubscriptions {
         if let Some(limit) = self.max_client_message_bytes {
             value = value.with_max_client_message_bytes(limit);
         }
+        if let Some(limit) = self.max_result_bytes {
+            value = value.with_max_result_bytes(limit);
+        }
         if let Some(milliseconds) = self.connection_init_timeout_ms {
             value = value.with_connection_init_timeout(Duration::from_millis(milliseconds));
         }
@@ -799,7 +803,8 @@ impl FileSubscriptions {
         if let Some(milliseconds) = self.ping_interval_ms {
             value = value.with_ping_interval(Duration::from_millis(milliseconds));
         }
-        value
+        value.validate()?;
+        Ok(value)
     }
 }
 
@@ -1227,6 +1232,47 @@ mod tests {
                 .pending_connection_limit(),
             7
         );
+        assert_eq!(
+            config.subscriptions.as_ref().unwrap().max_result_bytes(),
+            1024 * 1024,
+            "file configuration defaults subscriptions.maxResultBytes to 1 MiB"
+        );
+        let configured_result = RouterFileConfig::from_json(&FILE.replace(
+            "\"maxPendingConnections\": 7",
+            "\"maxPendingConnections\": 7, \"maxResultBytes\": 2097152",
+        ))
+        .unwrap()
+        .into_router_config_with(|name| {
+            Ok((name == "PRODUCTS_SCHEMA_TOKEN").then(|| "Bearer schema-secret".to_owned()))
+        })
+        .unwrap();
+        assert_eq!(
+            configured_result
+                .subscriptions
+                .as_ref()
+                .unwrap()
+                .max_result_bytes(),
+            2 * 1024 * 1024
+        );
+        for invalid in [0_usize, 65_535, 16_777_217] {
+            let invalid_json = FILE.replace(
+                "\"maxPendingConnections\": 7",
+                &format!("\"maxPendingConnections\": 7, \"maxResultBytes\": {invalid}"),
+            );
+            let err =
+                RouterFileConfig::from_json(&invalid_json)
+                    .unwrap()
+                    .into_router_config_with(|name| {
+                        Ok((name == "PRODUCTS_SCHEMA_TOKEN")
+                            .then(|| "Bearer schema-secret".to_owned()))
+                    })
+                    .expect_err("out-of-range subscriptions.maxResultBytes must fail config load");
+            assert_eq!(err.kind(), RouterErrorKind::InvalidConfiguration);
+            assert!(
+                err.to_string().contains("maximum WebSocket result size"),
+                "unexpected error for {invalid}: {err}"
+            );
+        }
         assert!(config.introspection);
         assert!(
             !RouterFileConfig::from_json(&FILE.replace("\"introspection\": true,", ""))
