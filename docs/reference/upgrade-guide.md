@@ -70,7 +70,25 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.418.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.9**.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.333.6; `graphql-orm-macros` 0.333.6; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.419.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.9.
+
+- **Action needed if** the retention worker's database handle has an ORM row
+  policy, or its PostgreSQL role is subject to row-level security on an AI
+  table, and `message_retention_seconds` is enabled (AI 0.419.0, #1593).
+  Age-based message retention on active, archived, and pre-cutoff deleting
+  sessions now waits (`messages_blocked` plus the pass-level `WARN` naming
+  `orm_row_policy` or `database_row_security`) while row filtering cannot be
+  excluded so covering context-checkpoint summaries and provider-session
+  bindings are not left behind, and a later unfiltered pass automatically
+  deletes leftover context checkpoints covering already-purged messages. No
+  schema, GraphQL, or breaking Rust API change. See
+  [AI 0.418.0 to 0.419.0](../../crates/graphql-orm-ai/MIGRATION.md#04180-to-04190-active-session-message-retention-under-row-filtering-1593).
+
+### workspace-2026.12.15.1
+
+Commit `32790989baf7` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.15.1)
+
+Packages (changed in bold): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.418.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.9**.
 
 - **Action needed if** you match on the closing codes of runs
   (`approval_claim_retry_exhausted` is new), implement
