@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.419.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.8.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.419.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.9**.
 
 - **Action needed if** a host serves `retryAiRun` or runs AI workers through a
   handle with a row policy, under active PostgreSQL row-level security, or on SQL
@@ -125,6 +125,31 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   preserving entity, row, and field read policies and refusing unsupported key
   types or explicit ordering with `INVALID_INPUT`.
   [Migration](../../MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577)
+- **Action needed if** WebSocket clients pipeline more than about 1 MiB of
+  query or mutation results per connection over slow links, or need single
+  WebSocket results above 1 MiB: raise `subscriptions.maxResultBytes` (up to
+  16 MiB), and make clients retry on `RESPONSE_BUFFER_EXCEEDED` and reconnect
+  on close code `1008`. **No action** otherwise (router 0.37.9, #1596, #1597):
+  Refuses untyped inline fragments inside GraphQL introspection selections
+  (`__schema` and `__type`, including aliases, nested fields, and fragment
+  spreads) with 400 `GRAPHQL_VALIDATION_FAILED` over HTTP or a WebSocket
+  `error` frame before normalization instead of panicking with 500
+  `INTERNAL_SERVER_ERROR`, while leaving valid introspection (including typed
+  inline fragments and named fragments) untouched. Also decouples the internal
+  engine-to-gateway WebSocket result bound from
+  `subscriptions.maxClientMessageBytes` and adds
+  `subscriptions.maxResultBytes` (default 1 MiB, range 64 KiB–16 MiB; HTTP
+  responses are unchanged and have no byte bound of their own): results up to
+  `maxResultBytes` succeed without disrupting sibling subscriptions, any
+  one-shot result or subscription event above `maxResultBytes` fails for that
+  operation only with `RESPONSE_TOO_LARGE` without resetting the internal
+  connection, a shared `maxResultBytes + 64 KiB` per-connection result buffer
+  budget gates both one-shots (`RESPONSE_BUFFER_EXCEEDED`) and subscriptions
+  (`SUBSCRIPTION_CONTINUITY_LOST`, replacing the ~16 KiB socket write-watermark
+  cutoff so brief read pauses during large results preserve subscriptions;
+  stalled sockets hitting the hard budget close with `1008`), and
+  `maxClientMessageBytes` still limits incoming client messages unchanged.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597).
 - **No action** (ORM/macros 0.333.5, #1588): New option
   `#[graphql_orm(enum_text)]` stores an async-graphql enum as its GraphQL value
   names in a text column, with the enum type in generated inputs, outputs and a

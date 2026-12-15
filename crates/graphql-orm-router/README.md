@@ -3,12 +3,35 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.37.9 refuses untyped inline fragments inside GraphQL introspection
+selections (`__schema` and `__type`, including through aliases, nested
+introspection fields, and fragment spreads) with 400 `GRAPHQL_VALIDATION_FAILED`
+over HTTP or an `error` message over WebSocket before normalization, leaving
+typed inline fragments and named fragments untouched (#1596). It also decouples
+the internal engine-to-gateway WebSocket result bound from
+`subscriptions.maxClientMessageBytes` and adds `subscriptions.maxResultBytes`
+(default 1 MiB, range 64 KiB–16 MiB; reported by `--check`; HTTP responses have
+no byte bound of their own): results up to `maxResultBytes` succeed without
+disrupting sibling subscriptions, any one-shot result or subscription event
+above `maxResultBytes` fails for that operation only with `RESPONSE_TOO_LARGE`
+without resetting the internal connection, a shared `maxResultBytes + 64 KiB`
+per-connection result buffer budget gates both one-shots
+(`RESPONSE_BUFFER_EXCEEDED`) and subscriptions (`SUBSCRIPTION_CONTINUITY_LOST`,
+replacing the ~16 KiB socket write-watermark cutoff; stalled sockets close with
+`1008`), and `maxClientMessageBytes` remains unchanged for incoming client
+messages (#1597). **Action needed if** WebSocket clients pipeline more than
+about 1 MiB of results per connection over slow links, or need single results
+above 1 MiB: raise `subscriptions.maxResultBytes` and make clients retry on
+`RESPONSE_BUFFER_EXCEEDED` and reconnect on close code `1008`. **No action**
+otherwise.
+See [MIGRATION.md](MIGRATION.md#0378-to-0379-refuse-untyped-inline-fragments-in-introspection-and-raise-the-internal-websocket-result-limit-1596-1597).
 
 Version 0.37.8 counts the cost of fragments on interfaces and unions before
 planning, and refuses an operation beyond the limit like one that expands too

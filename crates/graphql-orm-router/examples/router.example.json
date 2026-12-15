@@ -49,6 +49,7 @@
     "broadcastCapacity": 32,
     "subgraphBufferCapacity": 1024,
     "maxClientMessageBytes": 65536,
+    "maxResultBytes": 1048576,
     "connectionInitTimeoutMs": 5000
   },
   "telemetry": {

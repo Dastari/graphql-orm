@@ -3,7 +3,7 @@ title: graphql-orm-router operations runbook
 kind: runbook
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -77,6 +77,8 @@ than merely raising defaults.
 | Operations per WebSocket | 32 | operation limit errors |
 | Subscription fan-out / upstream buffers | 32 / 1024 | Hive lagged/dropped counters |
 | Client WebSocket message | 64 KiB | enforced in the frame codec before payload buffering; close code 4400 |
+| WebSocket gateway result | 1 MiB (`subscriptions.maxResultBytes`, range 64 KiB–16 MiB) | `RESPONSE_TOO_LARGE` for that operation only (one-shot `next` + `complete`, or terminal subscription `error`); sibling subscriptions keep running. HTTP responses have no byte bound of their own. |
+| WebSocket per-connection gateway result buffers | `maxResultBytes + 64 KiB` result buffer budget + `maxResultBytes + 64 KiB` private read buffer ceiling (approximate steady-state result buffers: **2 MiB + 128 KiB** per connection / **2.125 GiB** at default 1 MiB and 1,024 connections; **32 MiB + 128 KiB** / **32.125 GiB** at the 16 MiB maximum; excludes the public read buffer and transport read-buffer growth slack, small unbudgeted control frames, pending pre-init sockets, transient peak copies while rewriting a `next` frame or draining queued frames from a prior read buffer, and engine-side execution memory as for HTTP) | `RESPONSE_BUFFER_EXCEEDED` for over-budget one-shots; `SUBSCRIPTION_CONTINUITY_LOST` for over-budget subscriptions; stalled socket closed with close code `1008` at the hard budget |
 | Connection-init deadline | 3 s | close code 4408 |
 | WebSocket idle / ping watchdog | 60 s idle / 30 s ping | server `Ping`; close code 4408 when unresponsive |
 | Graceful drain | 10 s | shutdown duration and listener release |
@@ -132,8 +134,11 @@ GET-mutation, and batching behaviour.
 - `GET` serves queries only. A mutation over `GET` fails with
   `MUTATION_NOT_ALLOWED_OVER_HTTP_GET`. A JSON array body (request batching) is
   refused.
-- Subgraph responses have no byte limit of their own; `subgraphRequestTimeoutMs`
-  bounds them. Subgraph URLs are deployment-owned or trusted registrations.
+- Public HTTP GraphQL responses and subgraph responses have no byte limit of
+  their own; `publicRequestTimeoutMs` and `subgraphRequestTimeoutMs` bound them.
+  Only the WebSocket gateway enforces `subscriptions.maxResultBytes` (default
+  1 MiB, up to 16 MiB). Subgraph URLs are deployment-owned or trusted
+  registrations.
 
 ## Reload and recovery
 
@@ -165,6 +170,11 @@ Clients use `graphql-transport-ws` and place one bearer in
 in-place token replacement. Legacy `subscriptions-transport-ws` (`graphql-ws`)
 is not supported; requests without the supported subprotocol close with 4406.
 
+- `1008`: the connection filled its `maxResultBytes + 64 KiB` result buffer
+  budget while stalled (`"Response buffer exceeded"`). The router encodes the
+  `Close` frame into reserved budget headroom and forcibly tears down the
+  transport after the 1-second close grace period if the peer does not read.
+  Drain reads faster and reconnect.
 - `4401`: credential expired, invalid, or revoked after key rotation; obtain a
   valid token and open a new connection.
 - `4408`: `connection_init` deadline or idle watchdog elapsed; send
@@ -186,6 +196,19 @@ is not supported; requests without the supported subprotocol close with 4406.
 - `UNAUTHENTICATED` on a role-bearing connection: the role-scope catalogue is
   past its maximum staleness. Subscriptions end; retry operations after backoff
   on the same connection once the catalogue recovers.
+- `RESPONSE_TOO_LARGE`: the projected result exceeded the configured
+  `subscriptions.maxResultBytes` WebSocket gateway result bound (default 1 MiB,
+  up to 16 MiB; HTTP responses have no byte bound of their own). A one-shot
+  operation receives a `next` frame with this error followed by `complete`; a
+  subscription receives a terminal `error` frame and ends (earlier queued valid
+  events for that subscription are delivered in order before the error unless
+  the queue is already full, in which case the error is sent immediately and
+  queued frames for that subscription are dropped). The internal transport is
+  not reset, and sibling operations and the connection remain usable.
+- `RESPONSE_BUFFER_EXCEEDED`: buffering the one-shot result would exceed the
+  `maxResultBytes + 64 KiB` per-connection result buffer budget (queued
+  subscription frames plus unsent public-socket write-buffer bytes). Drain
+  reads from the socket and retry the operation.
 - `INTERNAL_SERVER_ERROR`: the operation failed unexpectedly. The connection
   remains usable unless it closes with `1011`. Do not repeat a mutation before
   you have checked its effect.
@@ -204,11 +227,26 @@ bridge is connection-scoped and closes the public socket with 1011. The first
 terminal cause wins, so a client frame/protocol failure is not replaced by a
 secondary bridge close.
 
-Router-owned loss is local. The bounded 32-frame bridge queues subscription
-frames only: an overflow retires the operation identified by that frame.
-One-shot query/mutation results and connection controls bypass this queue.
-Public socket write backpressure retires only that connection's subscriptions.
-Neither path publishes a runtime loss signal or terminates sibling one-shot work.
+Router-owned loss is local. The bridge queue holds subscription frames only
+(stored as raw UTF-8 `next` payloads) and is bounded by both frame count
+(`broadcastCapacity.clamp(32, 4096)`) and a shared `maxResultBytes + 64 KiB`
+per-connection result buffer budget covering queued subscription frames plus
+unsent public-socket write-buffer bytes (excluding the separate
+`maxResultBytes + 64 KiB` private engine-to-gateway read buffer ceiling). A
+frame-count or byte-budget overflow when enqueueing a subscription frame
+retires only the subscription identified by that frame with
+`SUBSCRIPTION_CONTINUITY_LOST`. When dequeuing a subscription frame to write to
+the public socket, a byte-budget overflow retires all active subscriptions on
+that connection with `SUBSCRIPTION_CONTINUITY_LOST`. One-shot query/mutation
+results and connection controls bypass the subscription queue, and one-shot
+results check the same `maxResultBytes + 64 KiB` per-connection byte budget
+before buffering, refusing only that operation with `RESPONSE_BUFFER_EXCEEDED`
+(`next` + `complete`). Brief read pauses that stay within the budget do not
+retire subscriptions or refuse one-shots. If a stalled client reaches the hard
+budget (leaving only the 64-byte close-frame headroom), the gateway closes that
+connection with WebSocket close code `1008` (`"Response buffer exceeded"`) and
+forcibly tears down the transport after 1 second if the peer never reads.
+Neither path publishes a runtime loss signal or affects other connections.
 Operation classification uses the executable AST and `operationName`; requests
 without an explicit, unambiguous operation fail before execution.
 
