@@ -119,9 +119,12 @@ process can use `OrmAiRunService::claim_next_approved`. That atomic handoff
 changes the approval to `resume_claimed`, moves the run to `WaitingTool`, and
 creates a fresh attempt/generation while refencing the exact call and step.
 Stateless waits retain the earlier in-attempt rotation. Neither path grants
-consumption, resolver, rule, or egress authority. An unconsumed resumed lease
-that expires is conservatively `RecoveryRequired`; the runtime never
-reconstructs mutation replay authority.
+consumption, resolver, rule, or egress authority. When a resumed lease expires
+before the approval was consumed, nothing has run: lease recovery returns the
+approval to `approved` and the run to `WaitingApproval`, and another worker can
+claim it, within the run's retry limit. After consumption an expired lease without
+a stored result is `RecoveryRequired`; the runtime never reconstructs mutation
+replay authority.
 
 ## Human decision
 

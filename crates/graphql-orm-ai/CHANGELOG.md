@@ -10,6 +10,28 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.418.0
+
+No schema, GraphQL or breaking Rust API change. See the
+[migration guide](MIGRATION.md#04170-to-04180-automatic-changes-and-claimed-approvals-are-continued-1591-1592).
+
+- **Fixed (#1591): a run continues after an automatic mutation.** With the ORM
+  checkpoint service, the checkpoint that holds the result of the mutation was
+  refused when it was saved. The mutation ran, and the run closed as
+  `recovery_required` with `automatic_mutation_checkpoint_uncertain`. The
+  checkpoint is now saved, adopted and consumed, also for a mutation with the risk
+  `low_risk_write`. If the worker stops in between, another attempt continues from
+  the stored result, up to the run's retry limit. The mutation never runs again.
+  Session retention purges these checkpoints like the ones of approved mutations.
+- **Fixed (#1592): an approval survives a worker that claimed it and did not use
+  it.** When the lease of such a claim ran out, lease recovery closed the run as
+  `recovery_required`, although nothing had run, and the approval was lost. The
+  run now waits for a claim again, at most `maximum_run_retries` times. Then it
+  closes as `failed` with `approval_claim_retry_exhausted`. The approval is still
+  used at most once, each claim checks the principal and the policies again, and
+  the former worker cannot use it any more. New audit action:
+  `ai.run.approval_claim_released`.
+
 ## Unreleased - 0.417.0
 
 No schema, GraphQL or breaking Rust API change. See the

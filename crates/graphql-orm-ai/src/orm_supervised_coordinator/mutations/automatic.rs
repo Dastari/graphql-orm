@@ -3,6 +3,7 @@
 
 use super::super::coordinator::AiSupervisedAgentCoordinator;
 use super::super::types::AiSupervisedAgentRunOutcome;
+use crate::run_state::is_operational_failure;
 use crate::{
     AiAgentLoopGuard, AiAgentRecoveryPhase, AiApplicationToolCallContext, AiError,
     AiResolvedRuleSet, AiRuleRunUsage, AiRunLease, AiScope, AiToolResultEgressRoute,
@@ -170,6 +171,20 @@ impl AiSupervisedAgentCoordinator {
         .await
         {
             Ok(Some(adopted)) => adopted,
+            // The mutation has run and its result is protected in this
+            // checkpoint, so another attempt can continue from it.
+            Err(error) if is_operational_failure(&error) => {
+                return crate::orm_support::heap_future(|| {
+                    self.leave_to_next_attempt(
+                        &lease,
+                        "automatic_mutation_checkpoint_adoption_failed",
+                        error,
+                        guard.provider_turns(),
+                        guard.total_tool_calls(),
+                    )
+                })
+                .await;
+            }
             Ok(None) | Err(_) => {
                 crate::orm_support::heap_future(|| {
                     self.invalidate_result_provider_session(

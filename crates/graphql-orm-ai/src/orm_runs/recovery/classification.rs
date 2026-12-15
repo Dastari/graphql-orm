@@ -26,6 +26,9 @@ use crate::{AiOrmBackend, AiRunState};
 /// queued run.
 const WAIT_OUTCOME_KIND: &str = "subscription_wait_adopted";
 
+/// The checkpoint that holds the stored result of one automatic mutation.
+const AUTOMATIC_MUTATION_KIND: &str = "automatic_mutation_batch_persisted";
+
 /// Exact transition chosen for one expired active lease.
 pub(super) struct ExpiredLeaseTransition {
     pub(super) next_state: AiRunState,
@@ -81,6 +84,7 @@ pub(super) async fn classify_expired_lease(
                         checkpoint.checkpoint_kind.as_str(),
                         "tool_batch_persisted"
                             | "supervised_tool_batch_persisted"
+                            | AUTOMATIC_MUTATION_KIND
                             | WAIT_OUTCOME_KIND
                             | native_checkpoints::OUTCOME_KIND
                     ))
@@ -172,11 +176,13 @@ pub(super) async fn classify_expired_lease(
                 checkpoint.checkpoint_kind.as_str(),
                 "tool_batch_persisted"
                     | "supervised_tool_batch_persisted"
+                    | AUTOMATIC_MUTATION_KIND
                     | native_checkpoints::OUTCOME_KIND
             ) {
                 let native_outcome = checkpoint.checkpoint_kind == native_checkpoints::OUTCOME_KIND;
                 let supervised = native_outcome
                     || checkpoint.checkpoint_kind == "supervised_tool_batch_persisted";
+                let automatic = checkpoint.checkpoint_kind == AUTOMATIC_MUTATION_KIND;
                 let provider_response_id = checkpoint.provider_response_id.as_deref();
                 if provider_response_id.is_some_and(|value| !valid_provider_reference(value)) {
                     return Err(recovery_state_invalid());
@@ -253,7 +259,7 @@ pub(super) async fn classify_expired_lease(
                 // Completeness: counts derived from enumerating the batch.
                 if relevant.is_empty()
                     || relevant.len() > 4_096
-                    || (supervised && relevant.len() != 1)
+                    || ((supervised || automatic) && relevant.len() != 1)
                 {
                     return Err(missing_linked_row(filtering_excluded));
                 }
@@ -315,6 +321,13 @@ pub(super) async fn classify_expired_lease(
                                 == Some(approval.policy_version.as_str())
                             && call.authorization_state_digest.as_deref()
                                 == Some(approval.authorization_state_digest.as_str())
+                    } else if automatic {
+                        // The mutation ran. Its stored result continues the
+                        // run, so it never runs again.
+                        matches!(
+                            call.risk.as_str(),
+                            "low_risk_write" | "non_idempotent_write"
+                        ) && call.approval_id.is_none()
                     } else {
                         call.risk == "read_only" && call.approval_id.is_none()
                     };
@@ -333,8 +346,8 @@ pub(super) async fn classify_expired_lease(
                     }
                 }
                 // Read-only provider-retained/stateless batches
-                // and the narrow supervised provider-retained
-                // batch have complete durable
+                // and the narrow supervised and automatic
+                // provider-retained batches have complete durable
                 // tool/approval/step/budget proof here. The
                 // adopter still opens and validates every
                 // protected row under current authority before

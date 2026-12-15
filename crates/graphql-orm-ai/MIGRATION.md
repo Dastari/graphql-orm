@@ -10,6 +10,47 @@ supersedes: []
 
 # Migration Guide
 
+## 0.417.0 to 0.418.0: automatic changes and claimed approvals are continued (#1591, #1592)
+
+**Action needed if** you match on the closing codes of runs, if you implement
+`AiAgentSupervisedCheckpointControl` yourself, or if workers of several versions
+run side by side. There is no schema, GraphQL or breaking Rust change, and
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
+
+**Automatic mutations.** A run that makes an automatic mutation with the ORM
+checkpoint service now goes on to the next provider turn. Before, it always ended
+as `recovery_required` with `automatic_mutation_checkpoint_uncertain`. Expect more
+provider turns, and their cost, for such runs. The code is still written when the
+checkpoint really cannot be saved. Runs that an earlier version closed stay
+closed.
+
+**Claimed approvals.** `recover_expired_leases` returns a run to
+`waiting_approval`, and its approval to `approved`, when the worker that claimed
+it stopped, or failed, before it used the approval.
+
+- `AiRunRecoveryReport::requeued` counts these runs too.
+- `claim_next_approved` offers the same approval again. The returned lease has a
+  higher generation when the provider session of the wait was parked.
+- `execute_approved_claim` may return an error before the approval is used, as
+  before. Do not close the run then: let the lease run out. Keep calling
+  `recover_expired_leases`.
+- Each return uses one of the run's retries. After the last one the run closes as
+  `failed` with the new code `approval_claim_retry_exhausted`, and its approval
+  expires. `retryAiRun` allows a retry if the run had changed nothing before.
+- To stop the action in the meantime, cancel the run, as before. An approval
+  that a worker holds cannot be revoked; it can be once the claim is returned.
+
+**Own checkpoint implementations.** The coordinator now reads `PersistenceFailed`
+and `RuntimeNotReady` from `adopt_automatic` after the save, and from
+`consume_automatic`, as temporary, like those of the other methods.
+
+**Several versions side by side.** Nothing runs twice. But a worker of an earlier
+version closes the work that this version keeps: its `recover_expired_leases`
+closes a run with a stored automatic result or an unused claim as
+`recovery_required`, and its `claim_next_approved` expires a parked approval that
+was returned once (`approval_handoff_invalid`). Upgrade all workers together, or
+accept that.
+
 ## 0.415.0 to 0.417.0: temporary failures do not close waiting work (#1527)
 
 **Action needed if** your worker closes a run or wait itself after an error, if

@@ -27,7 +27,8 @@ uncertain budget, or reopen a restored runtime.
 | Pre-provider expired lease | Requeue under a new attempt/generation |
 | Exact final-output checkpoint | Finalize the already durable output |
 | Exact complete read-only batch | Requeue only for current-authority adoption |
-| Exact complete single supervised retained-result batch | Requeue only for current-authority adoption |
+| Exact complete single supervised or automatic retained-result batch | Requeue only for current-authority adoption |
+| Claimed approval that was not used | Wait for a claim again, within the retry limit; never used twice |
 | Accepted OpenAI background response | Bounded exact terminal reconciliation |
 | Ambiguous provider/resolver/mutation transport | `RecoveryRequired`; never replay |
 | Uncertain budget without authoritative usage | Full reservation remains held |
@@ -139,6 +140,7 @@ run again.
 |---|---|---|---|
 | Run with a checkpoint to adopt (coordinators) | The lease lapses; `recover_expired_leases` queues the run | `maximum_run_retries` of the run service, shared with other retries of the run | `checkpoint_adoption_retry_exhausted` |
 | The same run, while `recover_expired_leases` cannot read a linked row | The run stays as it is. A recovery pass counts as a retry at most once in 15 minutes | The same limit | The same code |
+| Approved run that a worker claimed and did not continue | The lease lapses; `recover_expired_leases` returns the run to `waiting_approval` and the approval to `approved` | `maximum_run_retries`, shared with other retries of the run | `approval_claim_retry_exhausted`; the run ends as `failed`, because the approved action never started |
 | Subscription wait | The claim lapses (`claim_ttl`) | One hour after the wait's own timeout. The first failure after that closes the wait, its run, call and step | `subscription_wait_overdue`, audited as `ai.subscription_wait.overdue_closed` |
 
 The worker does no other work for the run or wait in between, and other runs and
@@ -154,13 +156,20 @@ that it could not read a linked row, with the run ID. Nothing runs in that time.
 After the last retry the run closes, and `retryAiRun` refuses it, because what it
 did is unknown.
 
-Four limits remain. The result of an automatic mutation batch is not taken over
-by another attempt, so its run ends as `recovery_required` after any failure. A
-subscription wait whose run or session is the hidden row cannot close, because
-neither could be told; it stays open and moves behind the others. A run whose session is hidden does not close for the same reason, however
+Between the claim of an approval and its use, a refusal counts like a temporary
+failure: the resume service reports both as an error and closes nothing. The next
+claim checks the principal, the policies and the rules again. The owner can
+cancel the run at any time, and revoke the approval while no worker holds it. The use of the approval and the start of the
+action are one transaction, so a lapsed lease shows reliably which side of it the
+worker had reached. After it, only a stored result continues the run.
+
+Three limits remain. A subscription wait whose run or session is the hidden row
+cannot close, because neither could be told; it stays open and moves behind the
+others. A run whose session is hidden does not close for the same reason, however
 many retries it used: each counted pass logs a warning, and the run ends normally
-once the session can be read. And a run whose checkpoint was consumed already closes as before when a
-later step before the provider call fails: there is nothing left to adopt.
+once the session can be read. And a run whose checkpoint was consumed already
+closes as before when a later step before the provider call fails: there is
+nothing left to adopt.
 
 ### Retry of a failed run
 

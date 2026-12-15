@@ -70,8 +70,16 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.417.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.1**; **`graphql-orm-macros` 0.333.1**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.418.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
 
+- **Action needed if** you match on the closing codes of runs
+  (`approval_claim_retry_exhausted` is new), implement
+  `AiAgentSupervisedCheckpointControl`, or run AI workers of several versions side
+  by side (AI 0.418.0, #1591, #1592). A run with the ORM checkpoint service now
+  continues after an automatic mutation instead of closing as `recovery_required`,
+  and a claimed approval that its worker did not use is offered to another worker,
+  within the run's retry limit. Nothing is used or run twice. See
+  [the AI migration guide](../../crates/graphql-orm-ai/MIGRATION.md#04170-to-04180-automatic-changes-and-claimed-approvals-are-continued-1591-1592).
 - **Action needed if** your worker closes a run itself when `execute_claimed` or
   `execute_approved_claim` returns `PersistenceFailed` or `RuntimeNotReady`, you
   match on the closing codes `subscription_claim_deadline_exceeded` (no longer

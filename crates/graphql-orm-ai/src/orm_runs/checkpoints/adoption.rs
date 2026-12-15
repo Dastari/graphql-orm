@@ -28,6 +28,7 @@ impl OrmAiRunService {
             expected_kind,
             "tool_batch_persisted"
                 | "supervised_tool_batch_persisted"
+                | "automatic_mutation_batch_persisted"
                 | native_checkpoints::OUTCOME_KIND
         ) {
             return Err(AiError::Conflict);

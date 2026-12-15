@@ -107,13 +107,48 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
     if delay_outcome {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
+    // A claim that was given back leaves its attempt behind.
+    let resumed_generation = if kind == "consumed_after_release" {
+        let released = AiRunAttemptRecord::insert(
+            &database,
+            CreateAiRunAttemptRecordInput {
+                run_id: run,
+                lease_generation: 2,
+                worker_id: "native-released".to_owned(),
+                claimed_at: source.created_at,
+                finished_at: None,
+                provider_response_id: None,
+                outcome_code: None,
+            },
+        )
+        .await
+        .unwrap();
+        AiRunAttemptOutcomeRecord::insert(
+            &database,
+            CreateAiRunAttemptOutcomeRecordInput {
+                attempt_id: released.id,
+                run_id: run,
+                lease_generation: 2,
+                worker_id: released.worker_id,
+                final_state: "waiting_approval".to_owned(),
+                outcome_code: "approval_claim_released".to_owned(),
+                provider_response_id: None,
+                finished_at: source.created_at,
+            },
+        )
+        .await
+        .unwrap();
+        3
+    } else {
+        2
+    };
     let resumed = if kind.starts_with("consumed") {
         Some(
             AiRunAttemptRecord::insert(
                 &database,
                 CreateAiRunAttemptRecordInput {
                     run_id: run,
-                    lease_generation: 2,
+                    lease_generation: resumed_generation,
                     worker_id: "native-approved".to_owned(),
                     claimed_at: source.created_at,
                     finished_at: None,
@@ -135,7 +170,7 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
                     id: Uuid::new_v4(),
                     run_id: run,
                     attempt_id: resumed.id,
-                    lease_generation: 2,
+                    lease_generation: resumed_generation,
                     checkpoint_kind: native_checkpoints::OUTCOME.to_owned(),
                     provider_response_id: source.provider_response_id.clone(),
                     budget_reservation_id: Some(budget.id),
@@ -181,7 +216,7 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
             CreateAiRunAttemptOutcomeRecordInput {
                 attempt_id: resumed.id,
                 run_id: run,
-                lease_generation: 2,
+                lease_generation: resumed_generation,
                 worker_id: resumed.worker_id.clone(),
                 final_state: match kind {
                     "consumed_before_retry" => "retry_scheduled",
@@ -232,7 +267,11 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
     let source_time = source.created_at;
     let end_time = outcome.as_ref().map_or(source_time, |row| row.created_at);
     let end_attempt = resumed.as_ref().map_or(original.id, |row| row.id);
-    let end_generation = if resumed.is_some() { 2 } else { 1 };
+    let end_generation = if resumed.is_some() {
+        resumed_generation
+    } else {
+        1
+    };
     database
         .transaction(TransactionMode::StateMachine, move |tx| {
             Box::pin(async move {
@@ -240,7 +279,7 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
                     &run,
                     UpdateAiRunRecordInput {
                         state: Some(
-                            if approval.is_some() && end_generation == 2 {
+                            if approval.is_some() && end_generation > 1 {
                                 "completed"
                             } else {
                                 "cancelled"
@@ -312,7 +351,7 @@ async fn native_raw_fixture(kind: &str, delay_outcome: bool) -> NativeRawFixture
                             protected_action_preview: Some(None),
                             payload_purged_at: Some(Some(now().unix_timestamp())),
                             decided_at: Some(Some(source_time)),
-                            consumed_at: Some((end_generation == 2).then_some(end_time)),
+                            consumed_at: Some((end_generation > 1).then_some(end_time)),
                             ..Default::default()
                         },
                     )
@@ -374,6 +413,20 @@ fn native_raw_service(fixture: &NativeRawFixture, cap: usize) -> OrmAiSessionRet
         Arc::new(FixedClock::new(now())),
         limits,
     )
+}
+
+/// A claim that was given back leaves a gap between the generation of the
+/// parked turn and that of the attempt that used the approval.
+#[tokio::test]
+async fn native_raw_checkpoints_purge_after_a_claim_was_given_back() {
+    let fixture = native_raw_fixture("consumed_after_release", false).await;
+    assert!(matches!(
+        native_raw_service(&fixture, 2)
+            .purge_expired_run_checkpoints(fixture.session, now().unix_timestamp(), true)
+            .await
+            .unwrap(),
+        RawCheckpointPurgeOutcome::Deleted(2)
+    ));
 }
 
 #[tokio::test]

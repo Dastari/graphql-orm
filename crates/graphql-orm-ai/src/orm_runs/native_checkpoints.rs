@@ -426,7 +426,7 @@ pub(crate) async fn outcome(
     let source = source(tx, &candidate, budget, response_id).await?;
     if source.run_id != run_id
         || expected_source.is_some_and(|id| id != source.id)
-        || source.lease_generation.checked_add(1) != Some(generation)
+        || source.lease_generation >= generation
     {
         return Err(conflict());
     }
@@ -588,8 +588,7 @@ impl OrmAiRunService {
                         )
                         .await?;
                         if source.run_id != run.id
-                            || source.lease_generation.checked_add(1)
-                                != Some(lease.lease_generation)
+                            || source.lease_generation >= lease.lease_generation
                             || source.attempt_id == lease.attempt_id
                             || budget.session_id != run.session_id
                             || candidate.final_approval_id != Some(approval.id)

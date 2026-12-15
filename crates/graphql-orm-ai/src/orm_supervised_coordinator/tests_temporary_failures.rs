@@ -106,6 +106,7 @@ impl AiAgentSupervisedCheckpointControl for FailingControl {
         &self,
         lease: &AiRunLease,
     ) -> Result<Option<AiAdoptedAutomaticMutationBatch>, AiError> {
+        self.check(Step::Adoption)?;
         self.inner.adopt_automatic(lease).await
     }
 
@@ -257,7 +258,12 @@ async fn attempt(kind: Kind, step: Step, error: fn() -> AiError) -> Attempt {
 
 #[tokio::test]
 async fn a_temporary_failure_before_the_provider_leaves_the_run_to_another_attempt() {
-    for kind in [Kind::Supervised, Kind::Resumed, Kind::Subscription] {
+    for kind in [
+        Kind::Supervised,
+        Kind::Resumed,
+        Kind::Subscription,
+        Kind::Automatic,
+    ] {
         for step in [Step::Adoption, Step::Rules, Step::Consumption] {
             for error in TEMPORARY {
                 let attempt = attempt(kind, step, error).await;
@@ -274,31 +280,6 @@ async fn a_temporary_failure_before_the_provider_leaves_the_run_to_another_attem
                     "{case}"
                 );
             }
-        }
-    }
-}
-
-/// The result of an automatic change is never taken over by another attempt,
-/// so leaving the run open would only delay the same end.
-#[tokio::test]
-async fn an_automatic_change_is_closed_at_once() {
-    for (step, state, code) in [
-        (
-            Step::Rules,
-            AiRunState::Failed,
-            "supervised_rule_plan_stale",
-        ),
-        (
-            Step::Consumption,
-            AiRunState::RecoveryRequired,
-            "automatic_checkpoint_consumption_failed",
-        ),
-    ] {
-        for error in TEMPORARY {
-            let attempt = attempt(Kind::Automatic, step, error).await;
-            assert!(attempt.outcome.is_ok(), "{step:?}");
-            assert_eq!(attempt.run.final_states(), vec![state], "{step:?}");
-            assert_eq!(attempt.run.final_codes()[0].0, code, "{step:?}");
         }
     }
 }
@@ -330,6 +311,24 @@ async fn a_refusal_before_the_provider_closes_the_run_at_once() {
             Step::Consumption,
             RecoveryRequired,
             "supervised_checkpoint_consumption_failed",
+        ),
+        (
+            Kind::Automatic,
+            Step::Adoption,
+            RecoveryRequired,
+            "classified_mutation_checkpoint_adoption_failed",
+        ),
+        (
+            Kind::Automatic,
+            Step::Rules,
+            Failed,
+            "supervised_rule_plan_stale",
+        ),
+        (
+            Kind::Automatic,
+            Step::Consumption,
+            RecoveryRequired,
+            "automatic_checkpoint_consumption_failed",
         ),
         (
             Kind::Subscription,

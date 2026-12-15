@@ -197,7 +197,8 @@ impl MockProvider {
         self.request_count.load(Ordering::Acquire)
     }
 
-    #[cfg(all(test, feature = "sqlite"))]
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     pub(crate) fn with_event_batches(
         mut self,
         batches: impl IntoIterator<Item = Vec<ProviderEvent>>,

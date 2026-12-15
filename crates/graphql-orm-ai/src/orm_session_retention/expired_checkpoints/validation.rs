@@ -208,9 +208,9 @@ async fn validate_standard_checkpoint(
 
 /// Whether the call carries the provider response and the generation of the turn
 /// that requested it. An approved call that another worker resumed moves on to
-/// the next generation. The adopted outcome of a subscription is no provider
-/// response, so its checkpoint names none. It exists only for an attempt that
-/// ended in that wait.
+/// a later generation: the next one, unless earlier claims were given back. The
+/// adopted outcome of a subscription is no provider response, so its checkpoint
+/// names none. It exists only for an attempt that ended in that wait.
 fn call_belongs_to_turn(
     call: &AiToolCallRecord,
     checkpoint: &AiRunCheckpointRetentionProjection,
@@ -225,7 +225,7 @@ fn call_belongs_to_turn(
         && (call.lease_generation == checkpoint.lease_generation
             || (call.approval_id.is_some()
                 && outcome.final_state == AiRunState::WaitingApproval.as_str()
-                && checkpoint.lease_generation.checked_add(1) == Some(call.lease_generation)
+                && checkpoint.lease_generation < call.lease_generation
                 && call.lease_generation <= run.lease_generation))
 }
 

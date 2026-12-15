@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.418.0 (**Action needed** if you match on closing codes, implement a
+checkpoint control yourself, or run workers of several versions;
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`) continues a run after an automatic
+mutation (#1591), and offers a claimed approval to another worker when the first
+one stopped before it used it (#1592). Neither change nor approval is used twice.
+See the
+[migration guide](MIGRATION.md#04170-to-04180-automatic-changes-and-claimed-approvals-are-continued-1591-1592).
+
 AI 0.417.0 (**Action needed** if your worker closes a run itself after an error,
 or you match on closing codes; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`) keeps runs and
 subscription waits open when the database or the identity service cannot answer,
