@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.421.0
+
+**Action needed:** apply AI schema module `0.95.0`, which adds one nullable
+column to `graphql_orm_ai_runs`. No GraphQL or Rust API change. See the
+[migration guide](MIGRATION.md#04200-to-04210-answers-recorded-on-the-run-row-1606).
+
+- **Fixed (#1606): `retryAiRun` no longer repeats an answer that a handle
+  cannot see.** A run that stored its assistant answer and then stopped before
+  it completed could be retried through a handle that hides message and
+  checkpoint rows (an ORM row policy, active PostgreSQL row-level security), and
+  the new run asked the provider again and stored a second answer. The
+  transaction that stores the answer now records it on the run row
+  (`assistant_output_generation`), and the retry decision, the `admission` of
+  terminal events, and owner cancellation read it there: such a run is refused
+  as already answered, and cannot be cancelled, through every handle. Runs
+  without the record (answered before the upgrade) keep the earlier rule.
+
 ## Unreleased - 0.420.0
 
 No schema, GraphQL or breaking Rust API change. See the

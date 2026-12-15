@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.421.0 (**Action needed:** apply AI schema module `0.95.0`, which adds one
+nullable column to `graphql_orm_ai_runs`) records a stored assistant answer on the
+run row, so `retryAiRun` refuses, and owner cancellation leaves alone, a run that
+already answered, also through a handle that hides its message rows (#1606). See
+the
+[migration guide](MIGRATION.md#04200-to-04210-answers-recorded-on-the-run-row-1606).
+
 AI 0.420.0 (**Action needed** if a host serves `retryAiRun` or runs workers
 through a handle that may hide rows, or on SQL Server, calls `classify_run_retry`,
 or runs workers of several versions; `AI_SCHEMA_MODULE_VERSION` remains

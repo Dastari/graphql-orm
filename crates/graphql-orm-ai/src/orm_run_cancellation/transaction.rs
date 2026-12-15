@@ -127,6 +127,14 @@ pub(super) async fn commit_cancellation(
     {
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
+    // A run that stored its answer is closing as completed. The run row
+    // records the answer in the transaction that stores it, and both that
+    // transaction and this one update the run under its row version, so a
+    // handle that hides the answer's message and checkpoint rows cannot cancel
+    // it either.
+    if run.assistant_output_generation.is_some() {
+        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+    }
     let mut missing_rows = Vec::new();
     if let Some(checkpoint_id) = run.latest_checkpoint_id {
         if let Some(checkpoint) = crate::orm_support::heap_future(|| {
@@ -150,7 +158,7 @@ pub(super) async fn commit_cancellation(
                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
             }
         } else {
-            if crate::orm_runs::run_produced_assistant_output(tx, session.id, run.id).await? {
+            if crate::orm_runs::run_produced_assistant_output(tx, &run).await? {
                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
             }
             missing_rows.push(MissingLinkedRow {

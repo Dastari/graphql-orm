@@ -70,8 +70,14 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.333.6; `graphql-orm-macros` 0.333.6; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.420.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.9.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.333.6; `graphql-orm-macros` 0.333.6; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.421.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.9.
 
+- **Action needed** (AI 0.421.0, #1606). Apply AI schema module `0.95.0`, which
+  adds one nullable column to `graphql_orm_ai_runs`, with the AI workers and
+  hosts stopped. A run that stored its assistant answer and then stopped before
+  it completed is no longer retried, or cancelled, through a handle that hides
+  its message rows. Runs answered before the upgrade keep the earlier rule. See
+  [the AI migration guide](../../crates/graphql-orm-ai/MIGRATION.md#04200-to-04210-answers-recorded-on-the-run-row-1606).
 - **Action needed if** a host serves `retryAiRun` or runs AI workers through a
   handle with a row policy, under active PostgreSQL row-level security, or on SQL
   Server, calls `classify_run_retry`, or runs AI workers of several versions side
