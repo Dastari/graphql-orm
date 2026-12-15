@@ -19,9 +19,12 @@ supersedes: []
   comparisons. When the graph is built, the router now works out for each
   interface, union and enum how many members finding its list compares at most
   with the other lists of the same length in the schema, and counts that in each
-  place where a field returns it. Graphs where many interfaces or enums list
-  nearly the same members take more steps for operations that return them in
-  many places; other graphs take the same steps as before. The count stays the
+  place where a field returns it, using the type that the field returns on the
+  type it is selected on. Graphs where many interfaces or enums list nearly the
+  same members take more steps for operations that return them in many places,
+  and some such operations that earlier 0.38 releases accepted are refused, at
+  the default `maxFields` as well as at a raised one; other graphs take the same
+  steps as before. The count stays the
   same in every process and after every supergraph reload, and the limits are
   unchanged.
 

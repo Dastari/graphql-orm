@@ -570,6 +570,10 @@ struct Selected<'d> {
     /// Whether there is a fragment around it or around any field above. The planner then lists the
     /// object types that it applies to.
     is_scoped: bool,
+    /// Steps that finding the list of what it returns among the stored lists takes, on the type
+    /// that it is selected on. An object type can narrow what a field of an interface returns, and
+    /// the narrower type's list can be compared with more lists.
+    stored_list_steps: u64,
     /// Indexes in [`Walk::selected`].
     fields: Vec<usize>,
 }
@@ -777,6 +781,8 @@ struct Merged<'d> {
     leaf: bool,
     selections: u64,
     sets: Vec<Member<'d>>,
+    /// Steps that finding the list of what it returns takes, on the type it is selected on.
+    stored_list_steps: u64,
 }
 
 impl Merged<'_> {
@@ -785,6 +791,7 @@ impl Merged<'_> {
         self.counted |= other.counted;
         self.leaf |= other.leaf;
         self.selections += other.selections;
+        self.stored_list_steps = self.stored_list_steps.max(other.stored_list_steps);
         self.sets.append(&mut other.sets);
     }
 }
@@ -1364,7 +1371,9 @@ impl<'d> Walk<'d> {
             + STEPS_PER_PLANNED
             + outputs * STEPS_PER_PLANNED_OUTPUT
             + enum_values * STEPS_PER_PLANNED_ENUM_VALUE
-            + place.stored_list_steps
+            // The place reads the type that the plan is made for, the field the one it was selected
+            // on, which can return a narrower type.
+            + place.stored_list_steps.max(field.stored_list_steps)
             + conditions.saturating_mul(conditions) / (2 * CONDITIONS_COMPARED_PER_STEP);
         if is_first {
             steps += outputs * STEPS_PER_OUTPUT
@@ -1584,6 +1593,7 @@ impl<'d> Walk<'d> {
                 is_listed: narrowing == 0 && (widening > 0 || (fragments == 0 && is_scoped)),
                 conditions: inherited + conditions + own,
                 is_scoped: is_scoped || fragments > 0,
+                stored_list_steps: merged.stored_list_steps,
                 fields: Vec::new(),
             });
             match around.selected {
@@ -1694,13 +1704,25 @@ impl<'d> Walk<'d> {
             }
             _ => (&[][..], false),
         };
+        let stored_list_steps = |definition: Option<&ExpandedField>| {
+            definition.map_or(0, |definition| definition.stored_list_steps)
+        };
         let copies = objects
             .iter()
             .map(|&copy| {
                 let on_copy = definition_on(Some(copy));
-                (Some(copy), on_copy.map_or(output, |on_copy| on_copy.output))
+                let output = on_copy.map_or(output, |on_copy| on_copy.output);
+                (
+                    Some(copy),
+                    output,
+                    stored_list_steps(on_copy.or(definition)),
+                )
             })
-            .chain((!is_copied).then_some((position.object, output)));
+            .chain((!is_copied).then_some((
+                position.object,
+                output,
+                stored_list_steps(definition),
+            )));
         let conditions = level.conditions(&field.directives, !member.is_nested);
         if is_typename && let Some(place) = position.place {
             level.inlined.remove(&place);
@@ -1712,7 +1734,7 @@ impl<'d> Walk<'d> {
                 arguments.sort_unstable();
             }
         }
-        for (object, expanded) in copies {
+        for (object, expanded, list_steps) in copies {
             // Each copy gets a fragment of its own.
             self.spend_in(
                 level,
@@ -1738,6 +1760,7 @@ impl<'d> Walk<'d> {
             merged.counted |= counted;
             merged.leaf |= leaf;
             merged.selections += 1;
+            merged.stored_list_steps = merged.stored_list_steps.max(list_steps);
             if !field.selection_set.items.is_empty() {
                 self.sets += 1;
                 merged.sets.push(Member {
@@ -2850,6 +2873,78 @@ mod tests {
         assert_eq!(compared, [57, 1]);
         // In each copy, and twice in the copy for `O0`, where two selections of the field merge.
         assert_eq!(after - first, (8 * 64 + 8) * (compared[0] - compared[1]));
+    }
+
+    /// Interfaces `Single`, implemented by `implementors`, whose fields return `Wide`; the first
+    /// implementor narrows each to `{prefix}{index}`, an interface that implements `Wide`. The
+    /// same 64 object types implement all of them.
+    fn narrowed_returns(prefix: char, implementors: &[&str]) -> Arc<ActiveGraph> {
+        let (interfaces, objects) = (8, 64);
+        let fields = |narrowed: bool| {
+            (0..interfaces)
+                .map(|index| match narrowed {
+                    true => format!("r{index}: {prefix}{index} "),
+                    false => format!("r{index}: Wide "),
+                })
+                .collect::<String>()
+        };
+        let declared = (0..interfaces)
+            .map(|index| format!("interface {prefix}{index} implements Wide {{ id: ID! }} "))
+            .collect::<String>();
+        let implemented = (0..interfaces)
+            .map(|index| format!(" & {prefix}{index}"))
+            .collect::<String>();
+        let objects = (0..objects)
+            .map(|index| format!("type P{index} implements Wide{implemented} {{ id: ID! }} "))
+            .collect::<String>();
+        let implementors = implementors
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                format!(
+                    "type {name} implements Single {{ id: ID! {}}} ",
+                    fields(index == 0)
+                )
+            })
+            .collect::<String>();
+        graph(&[&format!(
+            "type Query {{ single: Single }} interface Wide {{ id: ID! }} \
+             interface Single {{ id: ID! {}}} {implementors}{declared}{objects}",
+            fields(false)
+        )])
+    }
+
+    #[test]
+    fn narrowed_returns_count_the_lists_of_the_types_they_narrow_to() {
+        // Each of the 8 lists of `Z0`... is compared with the 7 others up to its last member, and
+        // each of `A0`... only up to its first: (7 * 65) / 8 and 7 / 8 steps in each place.
+        let compared = [(7 * 65) / 8, 7 / 8];
+        assert_eq!(compared, [56, 0]);
+        let narrowed = (0..8)
+            .map(|index| format!("r{index} {{ id }} "))
+            .collect::<String>();
+        // The only object type of `Single` returns the narrower types. Hive plans the fields
+        // for it, with the lists of what they return there.
+        let only = format!("{{ single {{ ... on OnlyObj {{ {narrowed}}} }} }}");
+        let steps = |prefix| planning_work(&narrowed_returns(prefix, &["OnlyObj"]), &only)[0];
+        assert_eq!(steps('Z') - steps('A'), 8 * (compared[0] - compared[1]));
+        // A field selected for `Single` and again under a condition for the object type that
+        // narrows it: the copy for that object type stores both lists.
+        let overlapping = (0..8)
+            .map(|index| {
+                format!(
+                    "r{index} {{ id }} ... on OnlyObj {{ r{index} @include(if: $v) {{ id }} }} "
+                )
+            })
+            .collect::<String>();
+        let overlapping = format!("query($v: Boolean!) {{ single {{ {overlapping}}} }}");
+        let steps = |prefix| {
+            planning_work(
+                &narrowed_returns(prefix, &["OnlyObj", "OtherObj"]),
+                &overlapping,
+            )[0]
+        };
+        assert_eq!(steps('Z') - steps('A'), 8 * (compared[0] - compared[1]));
     }
 
     #[test]
