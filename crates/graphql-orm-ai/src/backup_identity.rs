@@ -762,7 +762,7 @@ mod tests {
         #[cfg(not(feature = "_mssql"))]
         const PINNED_AI_SCHEMA_MODULE_FINGERPRINT: &str = "8cde270738e0225a";
         #[cfg(feature = "_mssql")]
-        const PINNED_AI_SCHEMA_MODULE_FINGERPRINT: &str = "7c81d4937246ab8b";
+        const PINNED_AI_SCHEMA_MODULE_FINGERPRINT: &str = "7139ec89da180aed";
 
         let current = AiBackupSchemaModuleIdentity::current().expect("current identity");
         assert_eq!(
