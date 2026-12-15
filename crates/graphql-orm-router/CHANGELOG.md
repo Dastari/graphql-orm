@@ -53,7 +53,11 @@ supersedes: []
     covering queued raw-byte subscription frames plus unsent public-socket
     write-buffer bytes, so a client that reads normally or pauses briefly while
     a large result drains keeps its subscriptions and follow-up one-shots as
-    long as the budget is not exceeded. Exceeding the budget refuses
+    long as the budget is not exceeded. Admitted one-shot operations hold a
+    budget reservation for their trailing `complete` frame (released on
+    completion, error, cancellation, or close), and queued subscription frames
+    account for the JSON-escaped client-visible operation ID length. Exceeding
+    the budget refuses
     over-budget one-shots with `RESPONSE_BUFFER_EXCEEDED`, retires
     subscriptions with `SUBSCRIPTION_CONTINUITY_LOST`, and closes a stalled
     socket at the hard budget with WebSocket close code `1008` (`"Response

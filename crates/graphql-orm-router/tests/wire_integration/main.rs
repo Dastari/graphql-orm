@@ -71,6 +71,7 @@ const ROLE_AUTHORITY_LIFETIME: Duration = Duration::from_millis(300);
 const SUBGRAPH_ERROR_SETTINGS_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_SUBGRAPH_ERROR_SETTINGS";
 const WS_MAX_CLIENT_MESSAGE_BYTES_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_CLIENT_MESSAGE_BYTES";
 const WS_MAX_RESULT_BYTES_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_RESULT_BYTES";
+const WS_ENABLE_ADMIN_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_ENABLE_ADMIN";
 const WS_MAX_OPERATIONS_PER_CONNECTION_ENV: &str =
     "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_OPERATIONS_PER_CONNECTION";
 const WS_IDLE_TIMEOUT_MS_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_IDLE_TIMEOUT_MS";
@@ -420,6 +421,18 @@ fn router_child_entrypoint() {
                             ),
                     );
                 }
+                let admin_reserved = if env::var_os(WS_ENABLE_ADMIN_ENV).is_some() {
+                    let (address, reservation) = reserve_admin_port();
+                    config = config.with_admin(
+                        AdminConfig::new(address, NetworkPolicy::new())
+                            .with_authentication_provider(Arc::new(TestAuthenticationProvider))
+                            .allow_unverified_audience_separation(true),
+                    );
+                    Some((address, reservation))
+                } else {
+                    None
+                };
+                let admin_address = admin_reserved.as_ref().map(|(address, _)| *address);
                 // Fixture defaults apply when this override is unavailable.
                 let control = env::var("PERSISTED_CONTROL").ok();
                 if control.is_some() {
@@ -450,6 +463,9 @@ fn router_child_entrypoint() {
                     .unwrap();
                 }
                 report_bound_listener("public", public_address);
+                if let Some(admin_address) = admin_address {
+                    report_bound_listener("admin", admin_address);
+                }
                 if let Some(control) = control {
                     let handle = prepared.handle();
                     prepared
@@ -6843,6 +6859,40 @@ impl TestRouter {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn spawn_authenticated_mode_with_env_and_admin(
+        mode: &str,
+        products_endpoint: String,
+        reviews_endpoint: String,
+        products_sdl_endpoint: String,
+        reviews_sdl_endpoint: String,
+        products_protocol_endpoint: String,
+        reviews_protocol_endpoint: String,
+        extra_env: &[(&str, &str)],
+    ) -> (Self, SocketAddr) {
+        let child = Command::new(env::current_exe().expect("test executable path"))
+            .envs(extra_env.iter().copied())
+            .env(WS_ENABLE_ADMIN_ENV, "1")
+            .arg("--exact")
+            .arg("router_child_entrypoint")
+            .arg("--nocapture")
+            .env(CHILD_ENV, mode)
+            .env(PRODUCTS_ENDPOINT_ENV, products_endpoint)
+            .env(REVIEWS_ENDPOINT_ENV, reviews_endpoint)
+            .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl_endpoint)
+            .env(REVIEWS_SDL_ENDPOINT_ENV, reviews_sdl_endpoint)
+            .env(PRODUCTS_PROTOCOL_ENDPOINT_ENV, products_protocol_endpoint)
+            .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol_endpoint)
+            .env("RUST_TEST_THREADS", "1")
+            .env("RUST_LOG", "error")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("authenticated router child should start");
+        let (router, admin) = Self::from_child(child, true);
+        (router, admin.expect("admin address should be reported"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn spawn_authenticated_mode_with_env(
         mode: &str,
         products_endpoint: String,
@@ -9130,12 +9180,13 @@ fn websocket_non_reading_client_cannot_buffer_past_connection_budget() {
     router.wait_until_ready();
 
     // A non-reading client subscribed to a burst of 80 x 255 KiB events (~20 MiB total, bounded
-    // in test memory; 80 < 128 frame cap so frame-count limits cannot fire) far exceeds even
-    // Linux's maximum loopback TCP buffers (tcp_rmem + tcp_wmem) plus the configured
-    // 256 KiB + 64 KiB per-connection byte budget. Waiting on upstream subscription cancellation
-    // confirms deterministically that the gateway tripped SUBSCRIPTION_CONTINUITY_LOST (or close
-    // code 1008) before the client drains. Because subscriptions gate on the byte budget alone
-    // (not the 16 KiB socket watermark), this test fails if the byte budget is removed.
+    // in test memory; 80 < 128 frame cap so frame-count limits cannot fire) exceeds default Linux
+    // loopback TCP buffer limits plus the configured 256 KiB + 64 KiB per-connection byte budget
+    // (a host tuned with larger kernel buffers would need a bigger burst). Waiting on upstream
+    // subscription cancellation confirms deterministically that the gateway tripped
+    // SUBSCRIPTION_CONTINUITY_LOST (or close code 1008) before the client drains. Because
+    // subscriptions gate on the byte budget alone (not the 16 KiB socket watermark), this test
+    // fails if the byte budget is removed.
     let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
     socket.connection_init();
     socket.subscribe(
@@ -9509,7 +9560,7 @@ fn websocket_oneshot_exceeding_remaining_connection_budget_gets_buffer_exceeded(
         reviews_sdl.endpoint(),
         Vec::new(),
     ));
-    let mut router = TestRouter::spawn_authenticated_mode_with_env(
+    let (mut router, admin_address) = TestRouter::spawn_authenticated_mode_with_env_and_admin(
         "auth-subscriptions",
         products.endpoint(),
         reviews.endpoint(),
@@ -9521,10 +9572,26 @@ fn websocket_oneshot_exceeding_remaining_connection_budget_gets_buffer_exceeded(
             (WS_MAX_OPERATIONS_PER_CONNECTION_ENV, "32"),
             (WS_BROADCAST_CAPACITY_ENV, "32"),
             (WS_SUBGRAPH_BUFFER_CAPACITY_ENV, "32"),
-            (WS_MAX_RESULT_BYTES_ENV, "8388608"),
+            (WS_MAX_RESULT_BYTES_ENV, "12582912"),
         ],
     );
     router.wait_until_ready();
+
+    let graphql_errors_total = || -> u64 {
+        let response = raw_http(
+            admin_address,
+            "GET",
+            "/_router/metrics",
+            &[("authorization", "Bearer admin")],
+            None,
+        )
+        .expect("admin metrics endpoint should respond");
+        assert_eq!(response.status, 200);
+        let metrics: Value = serde_json::from_slice(&response.body).expect("metrics JSON");
+        metrics["router_graphql_errors_total"]
+            .as_u64()
+            .expect("router_graphql_errors_total counter")
+    };
 
     let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
     socket.connection_init();
@@ -9543,28 +9610,31 @@ fn websocket_oneshot_exceeding_remaining_connection_budget_gets_buffer_exceeded(
         "baseline"
     );
 
-    // Start a 7 MiB one-shot (valid under the configured 8 MiB result bound) and hold it at the
-    // subgraph while pushing one 7 MiB subscription event to this non-reading client. Waiting on
-    // `TcpStream::peek` confirms deterministically that the gateway has already written the 7 MiB
-    // frame into the public socket (~4 MiB in kernel TCP buffers, ~3 MiB unsent in the gateway).
-    // Releasing the 7 MiB one-shot then pushes combined buffered bytes (~10 MiB) past the
-    // 8 MiB + 64 KiB budget, so the one-shot budget gate refuses it with RESPONSE_BUFFER_EXCEEDED.
-    // Removing the one-shot budget gate causes this test to fail because the 7 MiB payload is
-    // delivered instead.
-    const ONESHOT_BYTES: usize = 7 * 1024 * 1024;
+    // Start an 11 MiB one-shot (valid under the configured 12 MiB result bound) and hold it at
+    // the subgraph while pushing an 11.5 MiB subscription fill event to this non-reading client.
+    // The 11.5 MiB fill event exceeds default Linux loopback TCP buffer limits (a host tuned with
+    // larger kernel buffers would need a bigger fill), leaving >= 1.5 MiB unsent in the gateway
+    // write buffer. Waiting on `TcpStream::peek` confirms deterministically that the gateway has
+    // already written the fill frame into the public socket. Releasing the 11 MiB one-shot then
+    // pushes combined buffered bytes past the 12 MiB + 64 KiB budget, and polling
+    // `/_router/metrics` for `router_graphql_errors_total` waits deterministically until the
+    // gateway records the `RESPONSE_BUFFER_EXCEEDED` refusal before the client drains. Removing
+    // the one-shot budget gate causes this test to fail because the error counter never increments
+    // and the 11 MiB payload is delivered instead.
+    const ONESHOT_BYTES: usize = 11 * 1024 * 1024;
     socket.subscribe(
         "over-budget-oneshot",
         &format!("query {{ product(id: \"slow-sized-{ONESHOT_BYTES}\") {{ id name }} }}"),
     );
     products.slow_gate.wait_for_started();
 
-    const FILL_EVENT_BYTES: usize = 7 * 1024 * 1024;
+    const FILL_EVENT_BYTES: usize = 11 * 1024 * 1024 + 512 * 1024;
     products.quiet.push_live_event("f".repeat(FILL_EVENT_BYTES));
     socket
         .stream
         .set_nonblocking(true)
         .expect("set nonblocking for peek");
-    wait_until("7 MiB fill event to reach public socket buffer", || {
+    wait_until("11.5 MiB fill event to reach public socket buffer", || {
         let mut probe = [0_u8; 1];
         matches!(socket.stream.peek(&mut probe), Ok(1))
     });
@@ -9573,10 +9643,12 @@ fn websocket_oneshot_exceeding_remaining_connection_budget_gets_buffer_exceeded(
         .set_nonblocking(false)
         .expect("restore blocking mode");
 
+    let errors_before = graphql_errors_total();
     products.release_slow_request();
-    // Kept: allow the released 7 MiB one-shot to reach the gateway while the client still
-    // holds the 7 MiB event unread in the socket buffer.
-    thread::sleep(Duration::from_millis(800));
+    wait_until(
+        "gateway to record RESPONSE_BUFFER_EXCEEDED for over-budget one-shot",
+        || graphql_errors_total() > errors_before,
+    );
 
     socket
         .stream

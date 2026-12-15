@@ -655,6 +655,10 @@ struct ConnectionState {
     next_operation: u64,
     local_loss: hive_router::tokio::sync::watch::Sender<u64>,
     queue_bytes: BridgeQueueBytes,
+    /// Bytes reserved inside the connection result buffer budget for trailing
+    /// `complete` frames of admitted one-shot operations until each operation
+    /// completes, fails, is cancelled, or the connection closes.
+    reserved_complete_bytes: usize,
     permit: Option<ConnectionPermit>,
     /// Present when the connection's scopes or verification key set can change
     /// while the socket stays open.
@@ -787,6 +791,9 @@ struct Operation {
     /// Set once an oversized subscription frame has been queued behind earlier
     /// events so trailing frames are dropped while earlier events drain in order.
     oversized_queued: bool,
+    /// Trailing `complete` reserve held in `ConnectionState::reserved_complete_bytes`
+    /// while an admitted one-shot waits for its engine `complete` frame.
+    complete_reserve_bytes: usize,
     continuity: Option<crate::subscription_continuity::OperationContinuityHandle>,
     /// Whether Hive still works on the operation, once it has accepted it.
     life: Option<recovery::OperationLife>,
@@ -889,12 +896,28 @@ impl ConnectionState {
 
     fn insert_operation(&mut self, public_id: String, operation: Operation) {
         let internal_id = operation.internal_id.clone();
+        let added_reserve = operation.complete_reserve_bytes;
         if let Some(previous) = self.operations.insert(public_id.clone(), operation) {
+            self.reserved_complete_bytes = self
+                .reserved_complete_bytes
+                .saturating_sub(previous.complete_reserve_bytes);
             self.internal_to_public.remove(&previous.internal_id);
         } else {
             self.gateway.add_operation();
         }
+        self.reserved_complete_bytes = self.reserved_complete_bytes.saturating_add(added_reserve);
         self.internal_to_public.insert(internal_id, public_id);
+    }
+
+    fn hold_complete_reserve(&mut self, internal_id: &str, reserve: usize) {
+        let Some(operation) = self.operation_by_internal_id_mut(internal_id) else {
+            return;
+        };
+        let previous = std::mem::replace(&mut operation.complete_reserve_bytes, reserve);
+        self.reserved_complete_bytes = self
+            .reserved_complete_bytes
+            .saturating_sub(previous)
+            .saturating_add(reserve);
     }
 
     fn operation_by_internal_id_mut(&mut self, internal_id: &str) -> Option<&mut Operation> {
@@ -908,6 +931,9 @@ impl ConnectionState {
 
     fn remove_operation(&mut self, id: &str) {
         if let Some(operation) = self.operations.remove(id) {
+            self.reserved_complete_bytes = self
+                .reserved_complete_bytes
+                .saturating_sub(operation.complete_reserve_bytes);
             self.internal_to_public.remove(&operation.internal_id);
             self.gateway.remove_operations(1);
         }
@@ -923,6 +949,7 @@ impl ConnectionState {
         self.phase = ConnectionPhase::Closed;
         self.pending_subscribes.clear();
         self.recovery = Recovery::default();
+        self.reserved_complete_bytes = 0;
         self.gateway.remove_operations(self.operations.len());
         self.operations.clear();
         let open = self.internal_to_public.drain().map(|(id, _)| id).collect();
@@ -964,6 +991,7 @@ impl ConnectionState {
 
 impl Drop for ConnectionState {
     fn drop(&mut self) {
+        self.reserved_complete_bytes = 0;
         self.gateway.remove_operations(self.operations.len());
         self.operations.clear();
         self.internal_to_public.clear();
@@ -1154,6 +1182,7 @@ async fn create_connection_service(
         next_operation: 0,
         local_loss: hive_router::tokio::sync::watch::channel(0).0,
         queue_bytes: BridgeQueueBytes::default(),
+        reserved_complete_bytes: 0,
         permit: Some(permit),
         authority: None,
         public_sink: None,
@@ -1628,15 +1657,11 @@ impl BridgeFrame {
         }
     }
 
-    fn byte_len(&self) -> usize {
+    fn byte_len(&self, public_id_json_len: usize) -> usize {
         match self {
-            Self::Next {
-                internal_id,
-                payload,
-                ..
-            } => payload
+            Self::Next { payload, .. } => payload
                 .len()
-                .saturating_add(internal_id.len())
+                .saturating_add(public_id_json_len)
                 .saturating_add(48),
             Self::Message { raw_bytes, .. } => *raw_bytes,
             Self::OversizedResult { .. } | Self::Control(_) => 0,
@@ -1679,6 +1704,11 @@ fn enqueue_subscription_frame(
         let _ = tx.send(());
     }
     let queue_bytes = state.queue_bytes.clone();
+    let reserved_complete_bytes = state.reserved_complete_bytes;
+    let public_id_json_len = id
+        .as_deref()
+        .and_then(|id| state.public_id_for_internal(id))
+        .map_or(0, json_string_encoded_len);
     let Some(operation) = id.as_deref().and_then(|id| {
         state
             .operation_by_internal_id_mut(id)
@@ -1701,8 +1731,12 @@ fn enqueue_subscription_frame(
             Err(hive_router::tokio::sync::mpsc::error::TrySendError::Closed(_)) => None,
         };
     }
-    let unsent = external_sink.map_or(0, PublicWsSink::unsent_bytes);
-    let Some(guard) = queue_bytes.try_reserve(frame.byte_len(), unsent, text_limit_bytes) else {
+    let unsent = external_sink
+        .map_or(0, PublicWsSink::unsent_bytes)
+        .saturating_add(reserved_complete_bytes);
+    let Some(guard) =
+        queue_bytes.try_reserve(frame.byte_len(public_id_json_len), unsent, text_limit_bytes)
+    else {
         operation.lost = true;
         state
             .local_loss
@@ -1783,9 +1817,16 @@ async fn send_bounded_control_or_terminate(
     state: &SharedConnectionState,
     text: String,
 ) -> bool {
-    let text_limit_bytes = state.borrow().gateway.connection_result_text_limit_bytes();
+    let (text_limit_bytes, reserved_complete_bytes) = {
+        let state = state.borrow();
+        (
+            state.gateway.connection_result_text_limit_bytes(),
+            state.reserved_complete_bytes,
+        )
+    };
     if sink
         .unsent_bytes()
+        .saturating_add(reserved_complete_bytes)
         .saturating_add(text.len())
         .saturating_add(16)
         > text_limit_bytes
@@ -1892,12 +1933,16 @@ async fn handle_one_shot_buffer_exceeded(
     }
 }
 
+/// Returns the JSON-escaped UTF-8 byte length of `value` (including quotes).
+fn json_string_encoded_len(value: &str) -> usize {
+    serde_json::to_string(value).map_or(value.len().saturating_add(2), |encoded| encoded.len())
+}
+
 /// Returns the JSON-escaped byte length of `id` (including surrounding quotes)
 /// and the budget bytes to reserve for the trailing `{"id":…,"type":"complete"}`
 /// frame sent through [`send_bounded_control_or_terminate`].
 fn one_shot_complete_reserve(public_id: &str) -> (usize, usize) {
-    let json_id_len = serde_json::to_string(public_id)
-        .map_or(public_id.len().saturating_add(2), |encoded| encoded.len());
+    let json_id_len = json_string_encoded_len(public_id);
     // `{"id":` (6) + `,"type":"complete"}` (19) = 25 bytes, plus the 16-byte
     // frame-header margin checked by `send_bounded_control_or_terminate`.
     let complete_reserve = json_id_len.saturating_add(25).saturating_add(16);
@@ -1905,9 +1950,11 @@ fn one_shot_complete_reserve(public_id: &str) -> (usize, usize) {
 }
 
 /// Forwards a one-shot `next` frame if both it and its trailing `complete`
-/// frame fit inside the connection's shared result buffer budget, refusing it
-/// with `RESPONSE_BUFFER_EXCEEDED` otherwise so an admitted one-shot never
-/// trips the stalled-client `Close(1008)` cutoff on its own `complete`.
+/// frame fit inside the connection's shared result buffer budget (accounting
+/// for any trailing `complete` reserves already held by earlier admitted
+/// one-shots), refusing it with `RESPONSE_BUFFER_EXCEEDED` otherwise so an
+/// admitted one-shot never trips the stalled-client `Close(1008)` cutoff on
+/// its own `complete`.
 async fn forward_one_shot_next(
     internal_id: &str,
     payload: hive_router::ntex::util::Bytes,
@@ -1915,13 +1962,18 @@ async fn forward_one_shot_next(
     state: &SharedConnectionState,
     text_limit_bytes: usize,
 ) {
-    let (queued_bytes, json_id_len, complete_reserve) = {
+    let (queued_bytes, reserved_complete_bytes, json_id_len, complete_reserve) = {
         let state = state.borrow();
         let public_id = state
             .public_id_for_internal(internal_id)
             .unwrap_or(internal_id);
         let (json_id_len, complete_reserve) = one_shot_complete_reserve(public_id);
-        (state.queue_bytes.get(), json_id_len, complete_reserve)
+        (
+            state.queue_bytes.get(),
+            state.reserved_complete_bytes,
+            json_id_len,
+            complete_reserve,
+        )
     };
     // `{"id":,"type":"next","payload":}` (31) + up to 10-byte WS header <= 48.
     let frame_bytes = payload
@@ -1932,6 +1984,7 @@ async fn forward_one_shot_next(
     let unsent = sink.unsent_bytes();
     let over_budget = unsent
         .saturating_add(queued_bytes)
+        .saturating_add(reserved_complete_bytes)
         .saturating_add(frame_bytes)
         > text_limit_bytes;
     if over_budget {
@@ -1939,17 +1992,27 @@ async fn forward_one_shot_next(
         handle_one_shot_buffer_exceeded(internal_id, sink, state).await;
     } else if let Some(text) = public_next_message(internal_id, &payload, state) {
         drop(payload);
+        let (queued_bytes, reserved_complete_bytes) = {
+            let state = state.borrow();
+            (state.queue_bytes.get(), state.reserved_complete_bytes)
+        };
         if sink
             .unsent_bytes()
-            .saturating_add(state.borrow().queue_bytes.get())
+            .saturating_add(queued_bytes)
+            .saturating_add(reserved_complete_bytes)
             .saturating_add(text.len())
             .saturating_add(16)
             .saturating_add(complete_reserve)
             > text_limit_bytes
         {
             handle_one_shot_buffer_exceeded(internal_id, sink, state).await;
-        } else if sink.send(ws::Message::Text(text.into())).await.is_err() {
-            state.borrow_mut().terminate_and_close_internal();
+        } else {
+            state
+                .borrow_mut()
+                .hold_complete_reserve(internal_id, complete_reserve);
+            if sink.send(ws::Message::Text(text.into())).await.is_err() {
+                state.borrow_mut().terminate_and_close_internal();
+            }
         }
     }
 }
@@ -2162,20 +2225,23 @@ async fn forward_internal_messages(
                 _queued,
             } => {
                 drop(_queued);
-                let (queued_bytes, public_id_len) = {
+                let (queued_bytes, reserved_complete_bytes, json_id_len) = {
                     let state = state.borrow();
-                    let id_len = state
-                        .public_id_for_internal(&internal_id)
-                        .map_or(internal_id.len(), str::len);
-                    (state.queue_bytes.get(), id_len)
+                    let id_len = state.public_id_for_internal(&internal_id).map_or_else(
+                        || json_string_encoded_len(&internal_id),
+                        json_string_encoded_len,
+                    );
+                    (
+                        state.queue_bytes.get(),
+                        state.reserved_complete_bytes,
+                        id_len,
+                    )
                 };
-                let frame_bytes = payload
-                    .len()
-                    .saturating_add(public_id_len)
-                    .saturating_add(64);
+                let frame_bytes = payload.len().saturating_add(json_id_len).saturating_add(48);
                 let over_budget = external_sink
                     .unsent_bytes()
                     .saturating_add(queued_bytes)
+                    .saturating_add(reserved_complete_bytes)
                     .saturating_add(frame_bytes)
                     > text_limit_bytes;
                 if over_budget {
@@ -2187,6 +2253,7 @@ async fn forward_internal_messages(
                 drop(payload);
                 if external_sink
                     .unsent_bytes()
+                    .saturating_add(state.borrow().reserved_complete_bytes)
                     .saturating_add(text.len())
                     .saturating_add(16)
                     > text_limit_bytes
@@ -2210,10 +2277,14 @@ async fn forward_internal_messages(
                 _queued,
             } => {
                 drop(_queued);
-                let queued_bytes = state.borrow().queue_bytes.get();
+                let (queued_bytes, reserved_complete_bytes) = {
+                    let state = state.borrow();
+                    (state.queue_bytes.get(), state.reserved_complete_bytes)
+                };
                 let over_budget = external_sink
                     .unsent_bytes()
                     .saturating_add(queued_bytes)
+                    .saturating_add(reserved_complete_bytes)
                     .saturating_add(raw_bytes)
                     .saturating_add(16)
                     > text_limit_bytes;
@@ -2535,6 +2606,7 @@ async fn forward_subscribe(
                 subscription,
                 lost: false,
                 oversized_queued: false,
+                complete_reserve_bytes: 0,
                 continuity,
                 life: None,
             },
@@ -3450,6 +3522,7 @@ mod tests {
                     .unwrap(),
                     lost: false,
                     oversized_queued: false,
+                    complete_reserve_bytes: 0,
                     continuity: None,
                     life: None,
                 },
@@ -3473,6 +3546,7 @@ mod tests {
             public_sink: None,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
             queue_bytes: BridgeQueueBytes::default(),
+            reserved_complete_bytes: 0,
             last_activity: Instant::now(),
             recovery: Recovery::default(),
         }))
@@ -4054,6 +4128,7 @@ mod tests {
                     subscription: true,
                     lost: false,
                     oversized_queued: false,
+                    complete_reserve_bytes: 0,
                     continuity: None,
                     life: None,
                 },
@@ -4062,6 +4137,7 @@ mod tests {
             next_operation: 1,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
             queue_bytes: BridgeQueueBytes::default(),
+            reserved_complete_bytes: 0,
             permit: None,
             authority: None,
             public_sink: None,
@@ -4098,6 +4174,7 @@ mod tests {
                 subscription: true,
                 lost: false,
                 oversized_queued: false,
+                complete_reserve_bytes: 0,
                 continuity: None,
                 life: None,
             },
@@ -4778,6 +4855,7 @@ mod tests {
             next_operation: 0,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
             queue_bytes: BridgeQueueBytes::default(),
+            reserved_complete_bytes: 0,
             permit: None,
             authority: None,
             public_sink: Some(external_sink.clone()),
@@ -4885,6 +4963,7 @@ mod tests {
             next_operation: 0,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
             queue_bytes: BridgeQueueBytes::default(),
+            reserved_complete_bytes: 0,
             permit: None,
             authority: None,
             public_sink: None,
@@ -4942,6 +5021,7 @@ mod tests {
             next_operation: 0,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
             queue_bytes: BridgeQueueBytes::default(),
+            reserved_complete_bytes: 0,
             permit: None,
             authority: None,
             public_sink: None,
@@ -5709,6 +5789,7 @@ mod tests {
                     subscription: true,
                     lost: false,
                     oversized_queued: false,
+                    complete_reserve_bytes: 0,
                     continuity: None,
                     life: None,
                 },
@@ -5849,6 +5930,7 @@ mod tests {
             public_sink: None,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
             queue_bytes: BridgeQueueBytes::default(),
+            reserved_complete_bytes: 0,
             last_activity: Instant::now(),
             recovery: Recovery::default(),
         }));
@@ -5887,6 +5969,7 @@ mod tests {
                     subscription: true,
                     lost: false,
                     oversized_queued: false,
+                    complete_reserve_bytes: 0,
                     continuity: None,
                     life: None,
                 },
@@ -5899,6 +5982,7 @@ mod tests {
                     subscription: true,
                     lost: false,
                     oversized_queued: false,
+                    complete_reserve_bytes: 0,
                     continuity: None,
                     life: None,
                 },
@@ -6018,6 +6102,7 @@ mod tests {
                 subscription: false,
                 lost: false,
                 oversized_queued: false,
+                complete_reserve_bytes: 0,
                 continuity: None,
                 life: None,
             },
@@ -6042,6 +6127,7 @@ mod tests {
                 subscription: true,
                 lost: false,
                 oversized_queued: false,
+                complete_reserve_bytes: 0,
                 continuity: None,
                 life: None,
             },
@@ -6102,6 +6188,7 @@ mod tests {
                 subscription: true,
                 lost: false,
                 oversized_queued: false,
+                complete_reserve_bytes: 0,
                 continuity: None,
                 life: None,
             },
@@ -6195,6 +6282,87 @@ mod tests {
             f3,
             BridgeFrame::OversizedResult { internal_id } if internal_id.as_deref() == Some("7")
         ));
+
+        // Also cover the exact-bound path (InternalFrame::Frame whose payload
+        // exceeds max_result_bytes without crossing the internal frame ceiling):
+        // enqueue_subscription_frame must still return None (queued behind
+        // earlier events rather than returned inline) and drop trailing frames.
+        state.borrow_mut().insert_operation(
+            "pub-sub-exact".to_owned(),
+            Operation {
+                internal_id: "8".to_owned(),
+                epoch: 0,
+                subscription: true,
+                lost: false,
+                oversized_queued: false,
+                complete_reserve_bytes: 0,
+                continuity: None,
+                life: None,
+            },
+        );
+        let exact_first = hive_router::ntex::util::Bytes::from_static(
+            br#"{"type":"next","id":"8","payload":{"data":{"n":10}}}"#,
+        );
+        let exact_second = hive_router::ntex::util::Bytes::from_static(
+            br#"{"type":"next","id":"8","payload":{"data":{"n":20}}}"#,
+        );
+        let max_result = state.borrow().gateway.max_result_bytes();
+        let exact_oversized = hive_router::ntex::util::Bytes::from(format!(
+            r#"{{"type":"next","id":"8","payload":{{"data":{{"v":"{}"}}}}}}"#,
+            "o".repeat(max_result + 1024)
+        ));
+        let exact_trailing = hive_router::ntex::util::Bytes::from_static(
+            br#"{"type":"next","id":"8","payload":{"data":{"n":30}}}"#,
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(exact_first)),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(exact_second)),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(exact_oversized)),
+                None,
+                &state,
+            )
+            .is_none(),
+            "exact-bound oversized subscription frame must queue behind earlier events, not return inline"
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(exact_trailing)),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        let e1 = rx.try_recv().expect("first valid event must stay queued");
+        let e2 = rx.try_recv().expect("second valid event must stay queued");
+        let e3 = rx
+            .try_recv()
+            .expect("exact-bound oversized refusal must follow earlier valid events");
+        assert!(rx.try_recv().is_err(), "trailing event must be dropped");
+        assert!(matches!(e1, BridgeFrame::Next { internal_id, .. } if internal_id == "8"));
+        assert!(matches!(e2, BridgeFrame::Next { internal_id, .. } if internal_id == "8"));
+        assert!(matches!(
+            e3,
+            BridgeFrame::OversizedResult { internal_id } if internal_id.as_deref() == Some("8")
+        ));
     }
 
     #[ntex::test]
@@ -6217,6 +6385,7 @@ mod tests {
                     subscription: true,
                     lost: false,
                     oversized_queued: false,
+                    complete_reserve_bytes: 0,
                     continuity: None,
                     life: None,
                 },
@@ -6229,6 +6398,7 @@ mod tests {
                     subscription: false,
                     lost: false,
                     oversized_queued: false,
+                    complete_reserve_bytes: 0,
                     continuity: None,
                     life: None,
                 },
@@ -6264,16 +6434,19 @@ mod tests {
         forward_one_shot_next("2", payload, &sink, &state, text_limit).await;
 
         // If the one-shot was admitted (still registered as active), Hive's
-        // trailing `complete` frame arrives immediately in the same batch and
-        // goes through `send_bounded_control_or_terminate`.
-        if state.borrow().operations.contains_key(&public_id) {
-            let complete = json!({"id": public_id, "type": "complete"}).to_string();
+        // trailing `complete` frame arrives immediately in the same batch,
+        // releases the held reserve in `public_server_message`, and goes
+        // through `send_bounded_control_or_terminate`.
+        if let Some(complete) =
+            super::public_server_message(json!({"id": "2", "type": "complete"}), &state)
+        {
             let sent = send_bounded_control_or_terminate(&sink, &state, complete).await;
             assert!(
                 sent,
                 "an admitted one-shot must leave room for its trailing complete frame without closing the connection"
             );
         }
+        assert_eq!(state.borrow().reserved_complete_bytes, 0);
 
         assert_ne!(
             state.borrow().phase,
@@ -6284,6 +6457,211 @@ mod tests {
             state.borrow().operations.contains_key("sibling-sub"),
             "sibling subscription must survive a tight-budget one-shot"
         );
+    }
+
+    #[ntex::test]
+    async fn interleaved_one_shots_near_budget_hold_complete_reserves_without_closing_1008() {
+        let state = operation_test_state(test_gateway());
+        let text_limit = state.borrow().gateway.connection_result_text_limit_bytes();
+        let (_client, server) = hive_router::ntex::io::testing::IoTest::create();
+        server.remote_buffer_cap(0);
+        let server_io = hive_router::ntex::io::Io::new(server, SharedCfg::default());
+        let sink = PublicWsSink::new(server_io.get_ref(), ntex_ws::Codec::new());
+
+        let id_a = format!("oneshot-a-{}", "a".repeat(200));
+        let id_b = format!("oneshot-b-{}", "b".repeat(200));
+        {
+            let mut s = state.borrow_mut();
+            s.insert_operation(
+                "sibling-sub".to_owned(),
+                Operation {
+                    internal_id: "1".to_owned(),
+                    epoch: 0,
+                    subscription: true,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                id_a.clone(),
+                Operation {
+                    internal_id: "2".to_owned(),
+                    epoch: 0,
+                    subscription: false,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                id_b.clone(),
+                Operation {
+                    internal_id: "3".to_owned(),
+                    epoch: 0,
+                    subscription: false,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+        }
+
+        let payload_a = hive_router::ntex::util::Bytes::from(format!(
+            r#"{{"data":{{"v":"{}"}}}}"#,
+            "p".repeat(32 * 1024)
+        ));
+        let payload_b = hive_router::ntex::util::Bytes::from(format!(
+            r#"{{"data":{{"v":"{}"}}}}"#,
+            "q".repeat(32 * 1024)
+        ));
+        let next_a_len = public_next_message("2", &payload_a, &state)
+            .expect("op A active")
+            .len();
+        let next_b_len = public_next_message("3", &payload_b, &state)
+            .expect("op B active")
+            .len();
+        let (_, reserve_b) = one_shot_complete_reserve(&id_b);
+
+        // Leave room for next(A) + next(B) + one complete reserve (+32 bytes),
+        // but NOT both complete reserves. Without held reserves, B steals A's
+        // reserve and interleaved complete(A), complete(B) closes with 1008.
+        let target_slack = next_a_len + 10 + next_b_len + 16 + reserve_b + 32;
+        let prefill_len = text_limit.saturating_sub(target_slack);
+        sink.send(ws::Message::Text(
+            "f".repeat(prefill_len.saturating_sub(10)).into(),
+        ))
+        .await
+        .expect("prefill write buffer");
+
+        // Interleaved engine frame order: next(A), next(B), complete(A), complete(B).
+        forward_one_shot_next("2", payload_a, &sink, &state, text_limit).await;
+        forward_one_shot_next("3", payload_b, &sink, &state, text_limit).await;
+
+        for internal_id in ["2", "3"] {
+            if let Some(text) =
+                super::public_server_message(json!({"id": internal_id, "type": "complete"}), &state)
+            {
+                let sent = send_bounded_control_or_terminate(&sink, &state, text).await;
+                assert!(
+                    sent,
+                    "interleaved complete for internal id {internal_id} must not close connection with 1008"
+                );
+            }
+        }
+
+        assert_ne!(
+            state.borrow().phase,
+            ConnectionPhase::Closed,
+            "interleaved one-shots near budget must not close connection with 1008"
+        );
+        assert!(
+            state.borrow().operations.contains_key("sibling-sub"),
+            "sibling subscription must survive interleaved one-shots near budget"
+        );
+        assert_eq!(
+            state.borrow().reserved_complete_bytes,
+            0,
+            "held complete reserves must be fully released once operations finish"
+        );
+
+        // Verify held reserves also release cleanly on error, cancel (remove),
+        // and connection termination, and that queued sibling subscription
+        // frames account for the client-visible JSON-escaped public id length.
+        let cancel_id = format!("cancel-{}", "c".repeat(64));
+        let error_id = format!("error-{}", "e".repeat(64));
+        let long_sub_id = format!("sub-{}", "s".repeat(256));
+        {
+            let mut s = state.borrow_mut();
+            s.insert_operation(
+                cancel_id.clone(),
+                Operation {
+                    internal_id: "10".to_owned(),
+                    epoch: 0,
+                    subscription: false,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                error_id.clone(),
+                Operation {
+                    internal_id: "11".to_owned(),
+                    epoch: 0,
+                    subscription: false,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.insert_operation(
+                long_sub_id.clone(),
+                Operation {
+                    internal_id: "12".to_owned(),
+                    epoch: 0,
+                    subscription: true,
+                    lost: false,
+                    oversized_queued: false,
+                    complete_reserve_bytes: 0,
+                    continuity: None,
+                    life: None,
+                },
+            );
+            s.hold_complete_reserve("10", 120);
+            s.hold_complete_reserve("11", 140);
+            assert_eq!(s.reserved_complete_bytes, 260);
+            // Client cancel removes the operation and releases its reserve.
+            s.remove_operation(&cancel_id);
+            assert_eq!(s.reserved_complete_bytes, 140);
+        }
+        // Engine error releases the operation's reserve through public_server_message.
+        let _ = super::public_server_message(
+            json!({"id": "11", "type": "error", "payload": [{"message": "err"}]}),
+            &state,
+        );
+        assert_eq!(state.borrow().reserved_complete_bytes, 0);
+
+        // Queued sibling subscription frame counts client-visible public id length
+        // (260+ bytes), not the 2-byte internal id "12".
+        let (tx, mut rx) = hive_router::tokio::sync::mpsc::channel(8);
+        let tiny_event = hive_router::ntex::util::Bytes::from_static(
+            br#"{"type":"next","id":"12","payload":{"data":{"ok":true}}}"#,
+        );
+        assert!(
+            enqueue_subscription_frame(
+                &tx,
+                InternalFrame::Frame(ws::Frame::Text(tiny_event)),
+                None,
+                &state,
+            )
+            .is_none()
+        );
+        assert!(
+            state.borrow().queue_bytes.get() >= long_sub_id.len() + 48,
+            "queued subscription frame must account for client-visible public id length"
+        );
+        let _ = rx.try_recv();
+        assert_eq!(state.borrow().queue_bytes.get(), 0);
+
+        // Connection termination releases any still-held reserve.
+        {
+            let mut s = state.borrow_mut();
+            s.hold_complete_reserve("12", 200);
+            assert_eq!(s.reserved_complete_bytes, 200);
+            s.terminate();
+            assert_eq!(s.reserved_complete_bytes, 0);
+        }
     }
 
     #[test]
