@@ -33,7 +33,8 @@ provider methods of `AiRuntime`, or with a `match` on the Codex-named variants o
   provider_adapter_for_selection}` show the result. With several adapters of one
   kind, a turn must go to the adapter that its run selected: the executor reads
   the selection with `with_context_compaction_selection_reader` and refuses a
-  mismatch, or a missing reader, before a budget is reserved.
+  mismatch, or a missing reader, as not started, before a budget is reserved or
+  a retained session is created.
 - **Added (#1036):** `AiProviderSessionDeletionRouter` sends each session deletion
   to the adapter that owns the session.
   `AiLocalHarnessProvider::with_provider_profile` binds a JSON Lines harness to one
@@ -50,8 +51,10 @@ provider methods of `AiRuntime`, or with a `match` on the Codex-named variants o
   name. Unknown requests, and everything that could report an effect, a permission
   or approval, a tool, model output, another destination or model, accounting, an
   outcome, or a reference to another session, conversation or object, are refused
-  as before. Grok refuses an unknown notification that names a session during a
-  call that has no session to compare it with. Dropped content is in no event, error, log or row. See
+  as before. Names are compared token by token, values only under discriminator
+  keys. Unknown token counters are refused, and unknown fields of known JSON Lines
+  events now follow the rule. Grok refuses an unknown notification that names a
+  session during a call that has no session to compare it with. Dropped content is in no event, error, log or row. See
   [the rule](docs/local-harness.md#unknown-protocol-content).
 
 ## Unreleased - 0.419.0

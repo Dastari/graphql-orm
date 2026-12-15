@@ -103,8 +103,9 @@ When you add a second harness, also check the following:
   harnesses are registered.
 - **Run selection reader.** With two adapters of one kind, every turn of that kind
   is checked against the adapter that the run's selection routes to, before a
-  budget is reserved. Install the reader on the executor; without it those turns
-  are refused with `AiError::SessionExecutionUnavailable`:
+  budget is reserved and before a retained session is created or bound. Install
+  the reader on the executor; without it those turns are refused as not started,
+  with `AiError::PreTransportProviderFailed`:
 
   ```rust
   let executor = AiProviderCallExecutor::new(/* as before */)
@@ -171,11 +172,17 @@ and shown to clients, are unchanged.
 ### 5. Unknown protocol content of a harness
 
 The Codex, Grok and JSON Lines adapters now drop unknown fields and notifications
-that are informational by name, where they ended the turn before. Everything that
+that are informational by name, where they ended the turn before. Names are compared
+token by token, so `createdAt` or `contextWindow` is dropped. Everything whose name
 could report an effect, model output, an outcome, accounting or a reference to
-another object is still refused, and so is a JSON Lines event whose type is a known
-type in another spelling. Read
+another object is still refused, as is an outcome such as `timeout` under a
+discriminator key, an unknown token counter, and a JSON Lines event whose type is a
+known type in another spelling. Unknown fields of known JSON Lines events now follow
+the rule too; before, they were ignored without a check. Read
 [the rule](docs/local-harness.md#unknown-protocol-content).
+
+The rule is a heuristic on names and discriminator values, not a proof. Keep
+admitting only reviewed harness versions: that remains the primary guard.
 
 If you drive `AiCodexAppServerProtocolActor` yourself, it can now return
 `AiCodexAppServerInbound::IgnoredNotification` without

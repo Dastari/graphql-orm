@@ -95,7 +95,7 @@ fn unknown_fields_with_an_effect_or_a_meaning_are_refused_without_their_content(
 }
 
 #[test]
-fn an_added_usage_counter_is_dropped_only_inside_the_known_total() {
+fn an_added_usage_counter_is_refused_even_inside_the_known_total() {
     let counter = |total: i64| {
         let frame = [
             "/params/tokenUsage/last/totalTokens",
@@ -121,9 +121,10 @@ fn an_added_usage_counter_is_dropped_only_inside_the_known_total() {
         );
         active_protocol_actor().accept(&serde_json::to_vec(&frame).expect("usage should encode"))
     };
-    let inbound = counter(0).expect("a breakdown counter adds nothing");
-    assert!(!format!("{inbound:?}").contains("longCacheTokens"));
-    assert!(counter(1).is_err(), "unaccounted tokens must not be lost");
+    // Nothing proves that the total holds an unknown counter, so it is never
+    // dropped, whatever the total says.
+    assert!(counter(0).is_err());
+    assert!(counter(1).is_err());
 }
 
 #[test]

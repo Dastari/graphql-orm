@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::constants::MAXIMUM_TEXT_BYTES;
 use super::validation::{direct_reference, valid_reference};
 use crate::ProviderError;
-use crate::providers::harness_tolerance::{DroppedFields, DroppedUsageFields};
+use crate::providers::harness_tolerance::DroppedFields;
 
 #[derive(Deserialize)]
 pub(super) struct CodexAppServerNotificationEnvelope {
@@ -160,8 +160,9 @@ struct TokenUsageBreakdown {
     output_tokens: i64,
     reasoning_output_tokens: i64,
     total_tokens: i64,
+    /// An unknown counter is refused: nothing proves that the total holds it.
     #[serde(flatten)]
-    dropped: DroppedUsageFields,
+    _dropped: DroppedFields,
 }
 
 impl TokenUsageBreakdown {
@@ -176,13 +177,6 @@ impl TokenUsageBreakdown {
         ]
         .into_iter()
         .any(|value| value < 0)
-        {
-            return Err(ProviderError::Rejected);
-        }
-        // An added counter is dropped only when it is a breakdown of the known
-        // input and output. Tokens outside both would be lost to accounting.
-        if self.dropped.any()
-            && self.input_tokens.checked_add(self.output_tokens) != Some(self.total_tokens)
         {
             return Err(ProviderError::Rejected);
         }

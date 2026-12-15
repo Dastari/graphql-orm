@@ -159,3 +159,43 @@ fn without_a_known_session_an_unknown_notification_naming_one_is_refused() {
         json!({"jsonrpc": "2.0", "method": "_x.ai/label/update", "params": {"label": "x"}});
     assert!(matches!(during_setup(&unbound, None), Ok(None)));
 }
+
+/// The same rule through `rpc`, which takes the session from the call's own
+/// `sessionId` parameter.
+#[tokio::test]
+async fn setup_calls_compare_the_session_they_were_called_for() {
+    use super::tests_support::{config, fixture, initialization, response};
+    use crate::AiProviderSessionCursor;
+    use crate::providers::grok_acp_provider::AiGrokAcpRunProcess;
+
+    let label = |session: &str| {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "_x.ai/label/update",
+            "params": {"sessionId": session, "label": "x"},
+        })
+    };
+    let resume = |notification: Value| async move {
+        let mut reads = initialization();
+        reads.extend([notification, response(3, config())]);
+        let (process, _wire) = fixture(reads);
+        let cursor =
+            AiProviderSessionCursor::new(process.registration.cursor_kind(), "session-1").unwrap();
+        process.resume_session(&cursor).await
+    };
+    // `session/resume` names `session-1`: its own informational notification
+    // is dropped, another session's is refused.
+    assert!(resume(label("session-1")).await.is_ok());
+    assert!(matches!(
+        resume(label("another-session")).await,
+        Err(ProviderError::Classified(Failure::ProtocolSessionMismatch))
+    ));
+    // `initialize` names no session, so a notification that names one is
+    // refused.
+    let mut reads = initialization();
+    reads.insert(0, label("session-1"));
+    let (process, _wire) = fixture(reads);
+    let cursor =
+        AiProviderSessionCursor::new(process.registration.cursor_kind(), "session-1").unwrap();
+    assert!(process.resume_session(&cursor).await.is_err());
+}

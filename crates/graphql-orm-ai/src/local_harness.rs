@@ -1025,10 +1025,10 @@ fn normalized_process_stream(
                             stop_process(process.as_mut(), limits.shutdown_timeout()).await;
                             Err(ProviderError::Rejected)?;
                         }
-                        let event: ProviderEvent = match serde_json::from_slice(&frame) {
-                            Ok(event) => event,
-                            Err(_) if state.drop_unknown_event(&frame) => continue,
-                            Err(_) => {
+                        let event: ProviderEvent = match known_event(&frame) {
+                            Ok(Some(event)) => event,
+                            Ok(None) if state.drop_unknown_event(&frame) => continue,
+                            Ok(None) | Err(()) => {
                                 stop_process(process.as_mut(), limits.shutdown_timeout()).await;
                                 Err(ProviderError::Rejected)?
                             }
@@ -1068,6 +1068,42 @@ struct HarnessEventState {
     offered_tool_ids: BTreeSet<String>,
     tool_calls: BTreeMap<String, bool>,
     unknown_events: u16,
+}
+
+/// Parses an event of a known type. `Ok(None)` is an event of an unknown type.
+/// An unknown field of a known event, or of its citation, follows the shared
+/// rule of `providers::harness_tolerance`; one that may not be dropped, or a
+/// known event that does not parse, is refused.
+fn known_event(frame: &[u8]) -> Result<Option<ProviderEvent>, ()> {
+    use crate::providers::harness_tolerance::tolerates_unknown_fields;
+    let Ok(serde_json::Value::Object(event)) = serde_json::from_slice(frame) else {
+        return Err(());
+    };
+    let Some(serde_json::Value::String(event_type)) = event.get("type") else {
+        return Err(());
+    };
+    let Some(index) = ProviderEvent::WIRE_TYPES
+        .iter()
+        .position(|known| known == event_type)
+    else {
+        return Ok(None);
+    };
+    let known = ["type"]
+        .into_iter()
+        .chain(ProviderEvent::WIRE_FIELDS[index].iter().copied())
+        .collect::<Vec<_>>();
+    if !tolerates_unknown_fields(&event, &known)
+        || event.get("citation").is_some_and(|citation| {
+            citation.as_object().is_some_and(|citation| {
+                !tolerates_unknown_fields(citation, &ProviderEvent::CITATION_FIELDS)
+            })
+        })
+    {
+        return Err(());
+    }
+    serde_json::from_value(serde_json::Value::Object(event))
+        .map(Some)
+        .map_err(|_| ())
 }
 
 impl HarnessEventState {

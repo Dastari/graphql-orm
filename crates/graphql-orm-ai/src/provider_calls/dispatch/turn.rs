@@ -25,6 +25,37 @@ use crate::{
 };
 
 impl AiProviderCallExecutor {
+    /// With several adapters of the plan's kind, a turn must go to the one
+    /// that the run's frozen selection routes to. It is checked before a
+    /// retained session is created or bound and before anything is reserved.
+    /// A run without a selection has nothing to compare, as for tool calls.
+    /// Without a reader the selection is unknown, and the turn is refused as
+    /// not started.
+    pub(in crate::provider_calls) async fn require_run_selected_adapter(
+        &self,
+        lease: &AiRunLease,
+        adapter: &crate::ProviderAdapterId,
+    ) -> Result<(), AiError> {
+        if self.runtime.provider_adapter_count(adapter.kind()) <= 1 {
+            return Ok(());
+        }
+        let reader = self
+            .compaction_selection
+            .as_ref()
+            .ok_or(AiError::SessionExecutionUnavailable)
+            .map_err(classify_unstarted_provider_error)?;
+        match reader.selection_for_run(lease).await {
+            Ok(selection)
+                if self.runtime.provider_adapter_for_selection(&selection) == Some(adapter) =>
+            {
+                Ok(())
+            }
+            Ok(_) => Err(classify_unstarted_provider_error(AiError::Conflict)),
+            Err(AiError::SessionExecutionUnbound) => Ok(()),
+            Err(error) => Err(classify_unstarted_provider_error(error)),
+        }
+    }
+
     pub(in crate::provider_calls) async fn execute_inner(
         &self,
         lease_state: Arc<Mutex<AiRunLease>>,
@@ -113,25 +144,7 @@ impl AiProviderCallExecutor {
             self.record_provider_error(&ProviderError::UnknownAdapter);
             return Err(AiError::PreTransportProviderFailed);
         };
-        // With several adapters of this kind, the turn must go to the one
-        // that the run's frozen selection routes to, before anything is
-        // reserved. A run without a selection has nothing to compare, as for
-        // tool calls. Without a reader the selection is unknown: refused.
-        if self.runtime.provider_adapter_count(&plan.provider_kind) > 1 {
-            let reader = self
-                .compaction_selection
-                .as_ref()
-                .ok_or(AiError::SessionExecutionUnavailable)
-                .map_err(classify_unstarted_provider_error)?;
-            match reader.selection_for_run(&lease).await {
-                Ok(selection)
-                    if self.runtime.provider_adapter_for_selection(&selection)
-                        == Some(&adapter) => {}
-                Ok(_) => return Err(classify_unstarted_provider_error(AiError::Conflict)),
-                Err(AiError::SessionExecutionUnbound) => {}
-                Err(error) => return Err(classify_unstarted_provider_error(error)),
-            }
-        }
+        self.require_run_selected_adapter(&lease, &adapter).await?;
 
         let reservation = match crate::orm_support::heap_future(|| {
             self.budget_service.reserve(&principal, plan.budget.clone())

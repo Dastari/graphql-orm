@@ -352,6 +352,7 @@ pub(super) fn classify_unstarted_provider_error(error: AiError) -> AiError {
         | AiError::EgressDenied
         | AiError::ReauthorizationFailed
         | AiError::RuntimeNotReady
+        | AiError::SessionExecutionUnavailable
         | AiError::PersistenceFailed => AiError::PreTransportProviderFailed,
         // An unknown callback error is not proof of a clean refusal. In
         // particular, a generic provider/tool failure may describe an effect.

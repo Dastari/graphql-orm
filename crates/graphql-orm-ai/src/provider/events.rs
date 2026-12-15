@@ -212,6 +212,34 @@ impl ProviderEvent {
         "response_completed",
         "unknown",
     ];
+
+    /// Fields of every event besides `type`, in the order of `WIRE_TYPES`. An
+    /// unknown field of a known event follows the shared tolerance rule.
+    pub(crate) const WIRE_FIELDS: [&'static [&'static str]; 12] = [
+        &["response_id"],
+        &["text"],
+        &["text"],
+        &["call_id", "tool_id"],
+        &["call_id", "delta"],
+        &["call_id", "arguments"],
+        &["call_id", "kind"],
+        &["call_id", "result"],
+        &["citation"],
+        &["input_tokens", "output_tokens", "cached_input_tokens"],
+        &["response_id"],
+        &["event_type"],
+    ];
+
+    /// Fields of a [`ProviderCitation`].
+    pub(crate) const CITATION_FIELDS: [&'static str; 7] = [
+        "source_url",
+        "title",
+        "output_item_id",
+        "output_index",
+        "content_index",
+        "start_index",
+        "end_index",
+    ];
 }
 
 /// Provider event stream.
@@ -311,6 +339,33 @@ mod tests {
             }))
             .unwrap_or_else(|error| panic!("{wire_type}: {error}"));
             assert_eq!(position(&event), index, "{wire_type}");
+            // The field lists name exactly what each event carries.
+            let serde_json::Value::Object(mut fields) =
+                serde_json::to_value(&event).expect("event should encode")
+            else {
+                panic!("{wire_type} is an object");
+            };
+            fields.remove("type");
+            let mut expected = ProviderEvent::WIRE_FIELDS[index].to_vec();
+            expected.sort_unstable();
+            assert_eq!(
+                fields.keys().map(String::as_str).collect::<Vec<_>>(),
+                expected,
+                "{wire_type}"
+            );
+            if let Some(citation) = fields.get("citation") {
+                let mut expected = ProviderEvent::CITATION_FIELDS.to_vec();
+                expected.sort_unstable();
+                assert_eq!(
+                    citation
+                        .as_object()
+                        .expect("citation is an object")
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
         }
     }
 }

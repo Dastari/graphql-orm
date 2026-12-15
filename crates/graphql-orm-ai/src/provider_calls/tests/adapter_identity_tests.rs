@@ -500,7 +500,8 @@ async fn turns_need_the_harness_that_the_run_selected() {
         .execute(&fixture.lease, harness_plan(&fixture, SECOND, 1))
         .await
         .expect_err("the selection must be readable with several harnesses");
-    assert!(matches!(error, AiError::SessionExecutionUnavailable));
+    // Refused as not started, never as an uncertain turn.
+    assert!(matches!(error, AiError::PreTransportProviderFailed));
     assert_eq!([first.request_count(), second.request_count()], [0, 0]);
     assert_eq!(reservation_count(&fixture.database).await, 0);
 
@@ -519,6 +520,73 @@ async fn turns_need_the_harness_that_the_run_selected() {
         .await
         .expect("one harness needs no selection");
     assert_answer_of(&result, FIRST);
+}
+
+async fn binding_count(fixture: &Fixture) -> usize {
+    fixture
+        .database
+        .transaction(TransactionMode::Default, |tx| {
+            Box::pin(async move {
+                tx.query::<crate::orm_provider_session::AiProviderSessionBindingRecord>()
+                    .limit(2)
+                    .fetch_all()
+                    .await
+                    .map_err(OrmPublicError::from)
+            })
+        })
+        .await
+        .expect("provider-session binding query should succeed")
+        .len()
+}
+
+#[tokio::test]
+async fn a_retained_turn_for_another_harness_creates_no_session() {
+    let fixture = fixture(Vec::new()).await;
+    insert_input_message(&fixture).await;
+    let first = harness(FIRST);
+    let second = harness(SECOND);
+    let runtime = base_builder(&fixture)
+        .provider(Arc::new(first.clone()))
+        .and_then(|builder| builder.provider(Arc::new(second.clone())))
+        .and_then(|builder| builder.execution_route("fast", harness_id(SECOND)))
+        .and_then(AiRuntimeBuilder::build)
+        .expect("explicit route should build");
+    runtime
+        .start_gate()
+        .open(&crate::orm_runtime_recovery::open_test_epoch(&fixture.database).await)
+        .expect("test runtime should open");
+    let runtime = Arc::new(runtime);
+    // The run is pinned to `fast`, the second harness; the plan names the
+    // first. And a runtime without a reader cannot know the selection.
+    for (executor, profile_id) in [
+        (
+            bare_executor(&fixture, runtime.clone()).with_context_compaction_selection_reader(
+                Arc::new(RunSelection(Some(selection("fast")))),
+            ),
+            FIRST,
+        ),
+        (bare_executor(&fixture, runtime.clone()), SECOND),
+    ] {
+        let error = executor
+            .execute_with_provider_session(
+                Arc::new(Mutex::new(fixture.lease.clone())),
+                harness_plan(&fixture, profile_id, 1),
+                session_plan(profile_id),
+                session_service(&fixture),
+                None,
+            )
+            .await
+            .expect_err("the turn is refused before a session exists");
+        assert!(
+            matches!(error, AiError::PreTransportProviderFailed),
+            "{error:?}"
+        );
+    }
+    assert_eq!(binding_count(&fixture).await, 0);
+    assert!(first.provider_session_activations().is_empty());
+    assert!(second.provider_session_activations().is_empty());
+    assert_eq!([first.request_count(), second.request_count()], [0, 0]);
+    assert_eq!(reservation_count(&fixture.database).await, 0);
 }
 
 #[tokio::test]

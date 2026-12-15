@@ -712,6 +712,35 @@ async fn model_output_outcomes_and_references_under_unknown_types_are_refused() 
 }
 
 #[tokio::test]
+async fn unknown_fields_of_known_events_follow_the_same_rule() {
+    let mut dropped = Vec::new();
+    for frame in [
+        r#"{"type":"text_delta","text":"x","toolCall":{"name":"sh"},"approvalRequired":true,"outcome":"failed","priceUsd":50,"conversationId":"other","id":7}"#,
+        r#"{"type":"text_delta","text":"x","toolCall":{"name":"sh"}}"#,
+        r#"{"type":"text_delta","text":"x","approvalRequired":true}"#,
+        r#"{"type":"text_delta","text":"x","outcome":"failed"}"#,
+        r#"{"type":"text_delta","text":"x","priceUsd":50}"#,
+        r#"{"type":"text_delta","text":"x","conversationId":"other"}"#,
+        r#"{"type":"text_delta","text":"x","id":7}"#,
+        r#"{"type":"text_delta","text":"x","stopReason":"timeout"}"#,
+    ] {
+        let (events, _) = run_with_extra_frames(format!("{frame}\n").as_bytes()).await;
+        if events.is_ok() {
+            dropped.push(frame);
+        }
+    }
+    assert!(dropped.is_empty(), "silently dropped: {dropped:#?}");
+
+    let labelled =
+        br#"{"type":"text_delta","text":"answer","createdAt":1,"displayLabel":"Thinking"}"#;
+    let (events, _) = run_with_extra_frames(&[labelled.as_slice(), b"\n"].concat()).await;
+    let events = events.expect("informational fields of a known event are dropped");
+    assert!(events.contains(&ProviderEvent::TextDelta {
+        text: "answer".to_owned()
+    }));
+}
+
+#[tokio::test]
 async fn unknown_events_with_a_possible_effect_terminate_the_process() {
     for frame in [
         r#"{"type":"tool_progress"}"#,

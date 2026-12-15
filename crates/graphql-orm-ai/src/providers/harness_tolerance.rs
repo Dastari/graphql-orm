@@ -12,23 +12,32 @@
 //! 2. **A reviewed message keeps its own rule.** This module is asked only
 //!    about names the adapter does not know. Unknown values of a known
 //!    discriminator, such as a new item type, stay refused.
-//! 3. **An unknown field is dropped when its name is informational.** It is
-//!    refused when the name, a nested name, a nested discriminator value, or a
-//!    short value without white space contains a word for an effect, a
-//!    permission or approval, a tool, model input or output, a destination, a
-//!    model or configuration change, accounting, or an outcome. Words of four
-//!    letters or more are found inside other words, so `inputtokens` counts. It
-//!    is also refused when it names a thread, session, conversation or chat, or
-//!    is any other reference such as `fooId`, `fooKey` or `fooRef`, because that
-//!    binds the message. An explicit `null` is the same as an absent optional
+//! 3. **An unknown field is dropped when its name is informational.** A name
+//!    is split into tokens at case changes, separators and digits, and each
+//!    token is compared whole: `createdAt` is `created` and `at`, and
+//!    `contextWindow` contains no `text`. A short list of known one-word
+//!    compounds, such as `inputtokens` or `threadid`, is split as well. The
+//!    field is refused when a token of its name, or of a nested name, is a
+//!    word for an effect, a permission or approval, a tool, model input or
+//!    output, a destination, a model or configuration change, accounting, an
+//!    outcome, or a turn or item; or when the name is a reference (`fooId`,
+//!    `fooKey`, `fooRef`, `threadIdV2`) or names a thread, session,
+//!    conversation or chat. Values are free text, except under a
+//!    discriminator key such as `type`, `status`, `phase` or `stopReason`,
+//!    whose value is compared with the same words except those for model
+//!    input and output. An explicit `null` is the same as an absent optional
 //!    field.
 //! 4. **An unknown notification is dropped under the same rule**, and only
 //!    when it is small, has an object payload, and its name describes neither
 //!    a turn or item nor the start or end of an activity. The adapter limits
 //!    how many it drops and checks the session that the message names.
+//! 5. **An unknown token counter is refused.** Its name has the token
+//!    `tokens`. The adapter cannot prove that the reported total contains it.
 //!
-//! An unrecognized word is informational. The lists are therefore deliberately
-//! broad: a false refusal costs one run, and a false acceptance hides an event.
+//! This is a heuristic on names and discriminator values. It cannot read
+//! meaning into a name such as `widget` that is not on its lists; the pinned
+//! and admitted harness version is the primary guard. An unrecognized token is
+//! informational.
 //!
 //! Nothing that this module looks at leaves it. The result is accept or
 //! refuse, without the name or the value.
@@ -44,140 +53,261 @@ pub(crate) const MAXIMUM_UNKNOWN_NOTIFICATIONS: u16 = 256;
 const MAXIMUM_NAME_BYTES: usize = 128;
 const MAXIMUM_DEPTH: usize = 8;
 
-/// Matched anywhere in a name, so `toolcall` and `autoApproved` are found too.
-const EFFECT_STEMS: &[&str] = &[
-    "agent",
-    "approv",
-    "callback",
-    "command",
-    "compact",
-    "config",
-    "consent",
-    "credential",
-    "download",
-    "elevat",
-    "elicit",
-    "escalat",
-    "exec",
-    "hook",
-    "install",
-    "instruct",
-    "invoc",
-    "invok",
-    "mcp",
-    "password",
-    "permiss",
-    "plugin",
-    "privilege",
-    "sandbox",
-    "secret",
-    "shell",
-    "skill",
-    "spawn",
-    "terminal",
-    "tool",
-    "upload",
-];
-
-/// Matched anywhere in a name when four letters or longer, so the one-word
-/// spellings `inputtokens` and `totalcost` are found. Shorter words would
-/// match inside unrelated words, and are matched as complete words only.
+/// Tokens for effects on the machine or the session, tools, and what
+/// executes under which settings.
 #[rustfmt::skip]
-const EFFECT_WORDS: &[&str] = &[
-    // Effects on the machine or the session.
-    "action", "argument", "background", "call", "create", "cwd", "delete", "diff", "directory",
-    "edit", "effect", "exit", "file", "fork", "function", "job", "jobs", "patch", "path", "process",
-    "remove", "run", "runs", "script", "task", "worker", "write", "written",
-    // Permissions, identity and questions to the user.
-    "access", "account", "allow", "auth", "auto", "block", "bypass", "control", "danger",
-    "decision", "deny", "grant", "login", "logout", "prompt", "question", "remote", "reply",
-    "request", "token", "trust", "unsafe", "verdict", "yolo",
-    // Model input and output, which must not be lost unseen.
-    "answer", "artifact", "assistant", "attachment", "audio", "chunk", "citation",
-    "completion", "content", "delta", "image", "input", "media", "message", "output",
-    "payload", "plan", "reasoning", "response", "result", "summary", "text", "thinking",
-    "thought", "transcript",
-    // Destinations.
-    "destination", "domain", "endpoint", "host", "network", "proxy", "uri", "uris", "url",
-    "urls",
-    // What executes, and under which settings.
-    "disable", "effort", "enable", "fallback", "mode", "override", "policy", "reroute",
-    "setting",
-    // Accounting.
-    "balance", "bill", "charge", "cost", "credit", "fee", "invoice", "limit", "payment",
-    "price", "pricing", "quota", "spend", "spent", "usage",
-    // Outcomes that change how a known message must be read.
-    "abort", "cancel", "denied", "error", "fail", "incomplete", "interrupt", "outcome",
-    "partial", "refusal", "refused", "reject", "replace", "reset", "retries", "retry",
-    "rewrite", "rewritten", "rollback", "supersede", "truncat", "undo",
-    // Bound lifecycles.
-    "item", "turn",
+const EFFECT_TOKENS: &[&str] = &[
+    "action", "actions", "agent", "agents", "arg", "args", "argument", "arguments", "background",
+    "call", "callback", "callbacks", "called", "calls", "command", "commands", "compact",
+    "compacted", "compaction", "config", "configuration", "configured", "cwd", "delete",
+    "deleted", "diff", "diffs", "directory", "disable", "disabled", "download", "downloaded",
+    "edit", "edited", "edits", "effect", "effects", "effort", "enable", "enabled", "exec",
+    "execute", "executed", "execution", "fallback", "file", "files", "fork", "forked",
+    "function", "functions", "hook", "hooks", "install", "installed", "instruction",
+    "instructions", "invocation", "invoke", "invoked", "job", "jobs", "mcp", "mode", "model",
+    "models", "override", "overrides", "patch", "patches", "path", "paths", "plugin", "plugins",
+    "policy", "process", "processes", "remove", "removed", "reroute", "rerouted", "run", "runs",
+    "sandbox", "script", "scripts", "setting", "settings", "shell", "skill", "skills", "spawn",
+    "spawned", "subagent", "subagents", "task", "tasks", "terminal", "tool", "tools", "upload",
+    "uploaded", "worker", "workers", "write", "writes", "written",
 ];
 
-/// Words that make an unknown *message* the lifecycle of an activity. They
+/// Tokens for permissions, identity, secrets and questions to the user.
+#[rustfmt::skip]
+const PERMISSION_TOKENS: &[&str] = &[
+    "access", "account", "accounts", "allow", "allowed", "allowlist", "approval", "approvals",
+    "approve", "approved", "approver", "auth", "authenticated", "authentication",
+    "authorization", "authorize", "authorized", "auto", "block", "blocked", "bypass", "consent",
+    "control", "credential", "credentials", "danger", "dangerous", "decision", "deny", "denylist",
+    "elevate", "elevated", "elevation", "elicit", "elicitation", "escalate", "escalated",
+    "escalation", "grant", "granted", "login", "logout", "password", "permission",
+    "permissions", "permit", "privilege", "privileged", "privileges", "prompt", "prompts",
+    "question", "questions", "remote", "reply", "request", "requested", "requests", "secret",
+    "secrets", "sudo", "token", "trust", "trusted", "unsafe", "verdict", "yolo",
+];
+
+/// Tokens for model input and output, which must not be lost unseen.
+#[rustfmt::skip]
+const MODEL_IO_TOKENS: &[&str] = &[
+    "answer", "answers", "artifact", "artifacts", "assistant", "attachment", "attachments",
+    "audio", "body", "candidate", "candidates", "choice", "choices", "chunk", "chunks",
+    "citation", "citations", "commentary", "completion", "completions", "content", "contents",
+    "delta", "deltas", "image", "images", "input", "inputs", "markdown", "media", "message",
+    "messages", "output", "outputs", "payload", "plan", "plans", "reasoning", "response",
+    "responses", "result", "results", "stderr", "stdout", "summaries", "summary", "text",
+    "thinking", "thought", "thoughts", "transcript", "transcripts",
+];
+
+/// Tokens for destinations.
+#[rustfmt::skip]
+const DESTINATION_TOKENS: &[&str] = &[
+    "destination", "destinations", "domain", "domains", "endpoint", "endpoints", "host", "hosts",
+    "network", "proxy", "uri", "uris", "url", "urls",
+];
+
+/// Tokens for accounting. `tokens` makes every unknown token counter one.
+#[rustfmt::skip]
+const ACCOUNTING_TOKENS: &[&str] = &[
+    "balance", "bill", "billable", "billed", "billing", "budget", "budgets", "cents", "charge",
+    "charged", "charges", "cost", "costs", "credit", "credits", "dollars", "fee", "fees",
+    "invoice", "limit", "limits", "metered", "overage", "payment", "price", "prices", "pricing",
+    "quota", "quotas", "spend", "spent", "tokens", "usage", "usd",
+];
+
+/// Tokens for outcomes that change how a known message must be read, and for
+/// the bound lifecycles of turns and items.
+#[rustfmt::skip]
+const OUTCOME_TOKENS: &[&str] = &[
+    "abort", "aborted", "cancel", "canceled", "cancellation", "cancelled", "crash", "crashed",
+    "denied", "error", "errors", "exhausted", "exit", "exited", "expire", "expired", "fail",
+    "failed", "failure", "failures", "filtered", "forbidden", "incomplete", "interrupt",
+    "interrupted", "item", "items", "killed", "outcome", "partial", "redacted", "refusal",
+    "refused", "reject", "rejected", "replace", "replaced", "reset", "retries", "retry",
+    "retrying", "rewrite", "rewritten", "rollback", "safety", "stopped", "supersede",
+    "superseded", "terminated", "throttled", "timed", "timeout", "timeouts", "truncated",
+    "truncation", "turn", "turns", "undo",
+];
+
+/// Tokens that make an unknown *message* the lifecycle of an activity. They
 /// are harmless in field names such as `startedAtMs`.
 #[rustfmt::skip]
-const LIFECYCLE_WORDS: &[&str] = &[
+const LIFECYCLE_TOKENS: &[&str] = &[
     "archived", "began", "begin", "close", "closed", "complete", "completed", "end", "ended",
     "exit", "exited", "expired", "finished", "killed", "pending", "resolved", "shutdown", "start",
     "started", "stop", "stopped", "terminated", "unloaded", "waiting",
 ];
 
-/// Last word of a key whose string value names a kind rather than free text.
+/// Last tokens of a key whose string value names a kind rather than free text.
 #[rustfmt::skip]
-const DISCRIMINATOR_WORDS: &[&str] = &[
-    "category", "code", "disposition", "event", "flag", "flags", "kind", "level", "method",
-    "phase", "reason", "severity", "stage", "state", "status", "type", "update",
+const DISCRIMINATOR_TOKENS: &[&str] = &[
+    "category", "code", "decision", "disposition", "event", "finish", "flag", "flags", "kind",
+    "level", "method", "outcome", "phase", "reason", "result", "severity", "stage", "state",
+    "status", "stop", "type", "update", "verdict",
 ];
 
-/// Longest string without white space that is read as a code rather than as
-/// free text, whatever its key.
-const MAXIMUM_CODE_VALUE_BYTES: usize = 64;
-
-/// Words for what a message is bound to, matched anywhere in a name.
-const BINDING_WORDS: &[&str] = &["chat", "conversation", "parent", "session", "thread"];
-
-/// Last words of a key whose value refers to another object.
+/// Tokens of what a message is bound to.
 #[rustfmt::skip]
-const REFERENCE_WORDS: &[&str] = &[
-    "handle", "id", "ids", "key", "keys", "ref", "reference", "references", "refs", "uuid",
-    "uuids",
+const BINDING_TOKENS: &[&str] = &[
+    "chat", "chats", "conversation", "conversations", "parent", "parents", "session", "sessions",
+    "thread", "threads",
 ];
 
-/// Whether a field such as `threadId`, `chatId` or `sessionKey` says what its
-/// message belongs to. A display field such as `threadName` does not. Every
-/// unknown reference such as `fooId` is treated as one, because the adapter
-/// cannot tell what it refers to.
-fn names_binding(name: &str) -> bool {
-    let words = words(name);
-    let joined = words.concat();
-    words
+/// Tokens of a reference to another object, anywhere in a name.
+#[rustfmt::skip]
+const REFERENCE_TOKENS: &[&str] = &[
+    "cursor", "cursors", "guid", "guids", "handle", "handles", "id", "identifier",
+    "identifiers", "ids", "key", "keys", "ref", "reference", "references", "refs", "uid", "uids",
+    "uuid", "uuids",
+];
+
+/// Trailing tokens that version a name, such as `threadIdV2`.
+const VERSION_TOKENS: &[&str] = &["legacy", "new", "next", "old", "prev", "previous", "v"];
+
+/// One-word compounds that harnesses use, split into their tokens. This is
+/// the only matching inside a token.
+#[rustfmt::skip]
+const COMPOUNDS: &[(&str, &[&str])] = &[
+    ("accesstoken", &["access", "token"]),
+    ("accountid", &["account", "id"]),
+    ("apikey", &["api", "key"]),
+    ("autoapprove", &["auto", "approve"]),
+    ("autoapproved", &["auto", "approved"]),
+    ("cachedtokens", &["cached", "tokens"]),
+    ("callid", &["call", "id"]),
+    ("chatid", &["chat", "id"]),
+    ("conversationid", &["conversation", "id"]),
+    ("errorcode", &["error", "code"]),
+    ("errormessage", &["error", "message"]),
+    ("errortype", &["error", "type"]),
+    ("exitcode", &["exit", "code"]),
+    ("finishreason", &["finish", "reason"]),
+    ("inputtokens", &["input", "tokens"]),
+    ("itemid", &["item", "id"]),
+    ("messageid", &["message", "id"]),
+    ("outputtokens", &["output", "tokens"]),
+    ("parentid", &["parent", "id"]),
+    ("ratelimit", &["rate", "limit"]),
+    ("ratelimits", &["rate", "limits"]),
+    ("reasoningtokens", &["reasoning", "tokens"]),
+    ("requestid", &["request", "id"]),
+    ("responseid", &["response", "id"]),
+    ("runid", &["run", "id"]),
+    ("sessionid", &["session", "id"]),
+    ("stopreason", &["stop", "reason"]),
+    ("tenantid", &["tenant", "id"]),
+    ("threadid", &["thread", "id"]),
+    ("toolcall", &["tool", "call"]),
+    ("toolcalls", &["tool", "calls"]),
+    ("toolname", &["tool", "name"]),
+    ("totalcost", &["total", "cost"]),
+    ("totaltokens", &["total", "tokens"]),
+    ("turnid", &["turn", "id"]),
+    ("userid", &["user", "id"]),
+];
+
+/// Splits a name at separators, case changes and digits, in lower case, and
+/// expands the known compounds.
+fn tokens(text: &str) -> Vec<String> {
+    let characters = text.chars().collect::<Vec<_>>();
+    let mut tokens = vec![String::new()];
+    for (index, character) in characters.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|index| characters[index]);
+        let starts_token = !character.is_alphanumeric()
+            || previous
+                .is_some_and(|previous| previous.is_ascii_digit() != character.is_ascii_digit())
+            || (character.is_uppercase()
+                && previous.is_some_and(|previous| {
+                    !previous.is_uppercase()
+                        || characters
+                            .get(index + 1)
+                            .is_some_and(|next| next.is_lowercase())
+                }));
+        if starts_token && tokens.last().is_some_and(|token| !token.is_empty()) {
+            tokens.push(String::new());
+        }
+        if character.is_alphanumeric()
+            && let Some(token) = tokens.last_mut()
+        {
+            token.extend(character.to_lowercase());
+        }
+    }
+    tokens
+        .into_iter()
+        .filter(|token| !token.is_empty())
+        .flat_map(|token| {
+            COMPOUNDS
+                .iter()
+                .find(|(compound, _)| *compound == token)
+                .map_or_else(
+                    || vec![token.clone()],
+                    |(_, parts)| parts.iter().map(|part| (*part).to_owned()).collect(),
+                )
+        })
+        .collect()
+}
+
+fn has_token(tokens: &[String], list: &[&str]) -> bool {
+    tokens.iter().any(|token| list.contains(&token.as_str()))
+}
+
+/// Whether a name has a token for something that must not be dropped unseen.
+fn names_effect(tokens: &[String]) -> bool {
+    [
+        EFFECT_TOKENS,
+        PERMISSION_TOKENS,
+        MODEL_IO_TOKENS,
+        DESTINATION_TOKENS,
+        ACCOUNTING_TOKENS,
+        OUTCOME_TOKENS,
+    ]
+    .iter()
+    .any(|list| has_token(tokens, list))
+}
+
+/// Whether a discriminator value names an effect or an outcome. Model input
+/// and output words are allowed here, so `mimeType: "text/plain"` is a label.
+fn value_names_effect(text: &str) -> bool {
+    let tokens = tokens(text);
+    [
+        EFFECT_TOKENS,
+        PERMISSION_TOKENS,
+        DESTINATION_TOKENS,
+        ACCOUNTING_TOKENS,
+        OUTCOME_TOKENS,
+    ]
+    .iter()
+    .any(|list| has_token(&tokens, list))
+}
+
+/// Whether a field such as `threadId`, `sessionId2` or `parentConversation`
+/// says what its message belongs to. Every reference token counts, because
+/// the adapter cannot tell what an unknown reference refers to. A display
+/// field such as `threadName` does not.
+fn names_binding(tokens: &[String]) -> bool {
+    if has_token(tokens, REFERENCE_TOKENS) {
+        return true;
+    }
+    let unversioned = tokens
+        .iter()
+        .rposition(|token| {
+            !VERSION_TOKENS.contains(&token.as_str())
+                && !token.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .map_or(&tokens[..0], |last| &tokens[..=last]);
+    unversioned
         .last()
-        .is_some_and(|word| REFERENCE_WORDS.contains(&word.as_str()))
-        || (BINDING_WORDS.iter().any(|word| joined.contains(word))
-            && BINDING_WORDS.iter().chain(REFERENCE_WORDS).any(|suffix| {
-                joined
-                    .strip_suffix('s')
-                    .unwrap_or(&joined)
-                    .ends_with(suffix)
-            }))
+        .is_some_and(|token| BINDING_TOKENS.contains(&token.as_str()))
 }
 
 fn informational_field_name(name: &str) -> bool {
-    informational_words(name) && !names_binding(name)
-}
-
-/// Whether an unknown message with this name may be described at all.
-fn informational_name(name: &str) -> bool {
-    valid_name(name) && informational_words(name)
+    let tokens = tokens(name);
+    !names_effect(&tokens) && !names_binding(&tokens)
 }
 
 /// Whether an unknown message with this name may be dropped.
 fn informational_message_name(name: &str) -> bool {
-    informational_name(name)
-        && !words(name)
-            .iter()
-            .any(|word| LIFECYCLE_WORDS.contains(&word.as_str()))
+    let tokens = tokens(name);
+    valid_name(name) && !names_effect(&tokens) && !has_token(&tokens, LIFECYCLE_TOKENS)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -187,44 +317,6 @@ fn valid_name(name: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/'))
         && name.bytes().any(|byte| byte.is_ascii_alphabetic())
-}
-
-fn informational_words(text: &str) -> bool {
-    let words = words(text);
-    let joined = words.concat();
-    !EFFECT_STEMS.iter().any(|stem| joined.contains(stem))
-        && !EFFECT_WORDS.iter().any(|word| {
-            if word.len() >= 4 {
-                joined.contains(word)
-            } else {
-                words.iter().any(|part| part == word)
-            }
-        })
-}
-
-/// Splits a name at separators and at camel-case boundaries, in lower case.
-fn words(text: &str) -> Vec<String> {
-    let characters = text.chars().collect::<Vec<_>>();
-    let mut words = vec![String::new()];
-    for (index, character) in characters.iter().enumerate() {
-        let starts_word = !character.is_alphanumeric()
-            || (character.is_uppercase()
-                && index > 0
-                && (!characters[index - 1].is_uppercase()
-                    || characters
-                        .get(index + 1)
-                        .is_some_and(|next| next.is_lowercase())));
-        if starts_word && words.last().is_some_and(|word| !word.is_empty()) {
-            words.push(String::new());
-        }
-        if character.is_alphanumeric()
-            && let Some(word) = words.last_mut()
-        {
-            word.extend(character.to_lowercase());
-        }
-    }
-    words.retain(|word| !word.is_empty());
-    words
 }
 
 /// Whether `name` is one of `known` spelled with another case or other
@@ -238,8 +330,8 @@ fn words(text: &str) -> Vec<String> {
     )
 )]
 pub(crate) fn names_known(name: &str, known: &[&str]) -> bool {
-    let name = words(name).concat();
-    known.iter().any(|known| words(known).concat() == name)
+    let name = tokens(name).concat();
+    known.iter().any(|known| tokens(known).concat() == name)
 }
 
 fn informational_field(name: &str, value: &Value) -> bool {
@@ -254,23 +346,22 @@ fn informational_value(name: &str, value: &Value, depth: usize) -> bool {
     }
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => true,
-        // Free text can contain any word. The value of a discriminator, and a
-        // short value without white space under any key, is a code that says
-        // what the field means.
+        // Free text can contain any word. Only the value of a discriminator
+        // is a code that says what the field means.
         Value::String(text) => {
-            let is_code = words(name)
+            !tokens(name)
                 .last()
-                .is_some_and(|word| DISCRIMINATOR_WORDS.contains(&word.as_str()))
-                || (text.len() <= MAXIMUM_CODE_VALUE_BYTES
-                    && !text.chars().any(char::is_whitespace));
-            !is_code || informational_words(text)
+                .is_some_and(|token| DISCRIMINATOR_TOKENS.contains(&token.as_str()))
+                || !value_names_effect(text)
         }
         Value::Array(values) => values
             .iter()
             .all(|value| informational_value(name, value, depth + 1)),
         Value::Object(fields) => fields.iter().all(|(name, value)| {
             value.is_null()
-                || (informational_field_name(name) && informational_value(name, value, depth + 1))
+                || (valid_name(name)
+                    && informational_field_name(name)
+                    && informational_value(name, value, depth + 1))
         }),
     }
 }
@@ -302,83 +393,34 @@ pub(crate) fn tolerates_unknown_notification(
 /// Flattened remainder of a typed protocol object.
 ///
 /// Deserializing fails when an unknown field may not be dropped. The value
-/// keeps nothing but whether a field was dropped.
+/// keeps nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DroppedFields;
 
 impl<'de> Deserialize<'de> for DroppedFields {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        read_unknown_fields(deserializer, informational_field).map(|_| Self)
-    }
-}
+        struct Fields;
 
-/// Like [`DroppedFields`] for a token-usage object, which may also gain token
-/// counters. The owner must prove that its total still equals its parts when
-/// [`Self::any`] is true, because an added counter could be charged separately.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DroppedUsageFields {
-    any: bool,
-}
+        impl<'de> Visitor<'de> for Fields {
+            type Value = DroppedFields;
 
-impl DroppedUsageFields {
-    pub(crate) const fn any(self) -> bool {
-        self.any
-    }
-}
-
-impl<'de> Deserialize<'de> for DroppedUsageFields {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        read_unknown_fields(deserializer, |name, value| {
-            informational_field(name, value) || usage_counter(name, value)
-        })
-        .map(|any| Self { any })
-    }
-}
-
-/// Whether an added token counter is a part of the known input or output,
-/// such as `cacheWriteLongInputTokens`. A counter of something else, such as
-/// `searchTokens`, may be charged apart from the total and is refused.
-fn usage_counter(name: &str, value: &Value) -> bool {
-    let words = words(name);
-    valid_name(name)
-        && value.is_u64()
-        && words.last().is_some_and(|word| word == "tokens")
-        && words.iter().any(|word| {
-            matches!(
-                word.as_str(),
-                "input" | "output" | "cache" | "cached" | "reasoning"
-            )
-        })
-        && !names_binding(name)
-}
-
-fn read_unknown_fields<'de, D: Deserializer<'de>>(
-    deserializer: D,
-    tolerated: impl Fn(&str, &Value) -> bool,
-) -> Result<bool, D::Error> {
-    struct Fields<F>(F);
-
-    impl<'de, F: Fn(&str, &Value) -> bool> Visitor<'de> for Fields<F> {
-        type Value = bool;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("informational protocol fields")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<bool, A::Error> {
-            let mut any = false;
-            while let Some((name, value)) = fields.next_entry::<String, Value>()? {
-                if !(self.0)(&name, &value) {
-                    // Deliberately without the peer-provided name.
-                    return Err(A::Error::custom("protocol field refused"));
-                }
-                any = true;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("informational protocol fields")
             }
-            Ok(any)
-        }
-    }
 
-    deserializer.deserialize_map(Fields(tolerated))
+            fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+                while let Some((name, value)) = fields.next_entry::<String, Value>()? {
+                    if !informational_field(&name, &value) {
+                        // Deliberately without the peer-provided name.
+                        return Err(A::Error::custom("protocol field refused"));
+                    }
+                }
+                Ok(DroppedFields)
+            }
+        }
+
+        deserializer.deserialize_map(Fields)
+    }
 }
 
 #[cfg(test)]
@@ -391,60 +433,211 @@ mod tests {
         value.as_object().expect("test object").clone()
     }
 
-    #[test]
-    fn names_split_into_words() {
-        assert_eq!(words("startedAtMs"), ["started", "at", "ms"]);
-        assert_eq!(words("MCPServerName"), ["mcp", "server", "name"]);
-        assert_eq!(
-            words("_x.ai/queue-changed"),
-            ["x", "ai", "queue", "changed"]
-        );
-        assert!(words("--").is_empty());
+    fn notification(name: &str, payload: Value) -> bool {
+        let bytes = serde_json::to_vec(&payload).expect("payload").len();
+        tolerates_unknown_notification(name, &fields(payload), &["threadId"], bytes)
     }
 
     #[test]
-    fn informational_fields_are_dropped() {
+    fn names_split_into_tokens() {
+        assert_eq!(tokens("startedAtMs"), ["started", "at", "ms"]);
+        assert_eq!(tokens("MCPServerName"), ["mcp", "server", "name"]);
+        assert_eq!(
+            tokens("_x.ai/queue-changed"),
+            ["x", "ai", "queue", "changed"]
+        );
+        assert_eq!(tokens("threadIdV2"), ["thread", "id", "v", "2"]);
+        assert_eq!(tokens("sessionId2"), ["session", "id", "2"]);
+        assert_eq!(tokens("INPUTTOKENS"), ["input", "tokens"]);
+        assert_eq!(tokens("forKind"), ["for", "kind"]);
+        assert!(tokens("--").is_empty());
+    }
+
+    /// Fields and values of the kind that supported Codex, Grok and JSON
+    /// Lines harness versions add as display metadata, and names that share
+    /// letters with a listed word. Every one is dropped.
+    #[test]
+    fn benign_corpus_is_dropped() {
         for value in [
-            json!({"displayTitle": "Run the tool with approval"}),
-            json!({"threadName": "x", "sessionTitle": "x", "threadId": null}),
-            json!({"startedAtMs": 1, "completedAtMs": 2}),
+            // Timestamps, durations and versions.
+            json!({"createdAt": 1, "createdAtMs": 1, "created_at": "2026-01-01T00:00:00Z"}),
+            json!({"updatedAt": 1, "startedAtMs": 1, "completedAtMs": 2, "durationMs": 3}),
+            json!({"elapsedMs": 1, "timestamp": 1, "cliVersion": "1.2.3", "version": "2"}),
             json!({"emittedBy": {"release": "1.2.3", "labels": ["a", "b"]}}),
+            // Display metadata.
+            json!({"description": "x", "title": "x", "subtitle": "x", "banner": "x"}),
+            json!({"displayLabel": "Thinking", "label": "Planning", "icon": "spark"}),
+            json!({"displayTitle": "Run the tool with approval"}),
+            json!({"tips": ["edit the file"], "locale": "en", "color": "blue"}),
+            json!({"servedBy": "codex-host-1", "origin": "automatic", "source": "cli"}),
+            json!({"mimeType": "text/plain", "phaseKind": "warmup"}),
+            json!({"progress": 0.5, "percent": 50, "sequence": 3}),
+            // Context, profile and author metadata.
+            json!({"contextWindow": 1, "contextPercent": 50, "contextSize": 1}),
+            json!({"profileName": "x", "displayProfile": "x", "preset": "x"}),
+            json!({"authorName": "x", "editorName": "x", "editable": true}),
+            json!({"forKind": "x", "explanation": "x", "different": true}),
+            json!({"returned": true, "balanced": true, "locally": true}),
+            json!({"intermediate": true, "immediate": true, "processing": true}),
+            // Names of the session itself, not references to it.
+            json!({"threadName": "Summary", "sessionTitle": "Plan", "threadId": null}),
+            // Discriminators with informational values.
+            json!({"status": "active", "state": "idle", "kind": "info", "level": "info"}),
+            json!({"severity": "warning", "phase": "warmup", "stage": "indexing"}),
+            // Grok `_meta` with namespaced names.
+            json!({"_meta": {"x.ai/version": "1.2", "x.ai/build": 7}}),
+            // Absent optional values.
             json!({"approvalId": null, "error": null}),
-            json!({"phaseKind": "warmup"}),
         ] {
             assert!(
                 tolerates_unknown_fields(&fields(value.clone()), &[]),
                 "{value}"
             );
         }
+        for name in ["Summary", "Profile", "Context", "Plan", "Auth", "fix-error"] {
+            assert!(
+                notification(
+                    "thread/name/updated",
+                    json!({"threadId": "t", "threadName": name})
+                ),
+                "{name}"
+            );
+        }
+        assert!(notification(
+            "thread/name/updated",
+            json!({"threadId": "t", "name": "Run a tool"})
+        ));
+        assert!(notification(
+            "_x.ai/tips/update",
+            json!({"tips": ["edit the file"]})
+        ));
         assert!(tolerates_unknown_fields(
             &fields(json!({"tool": "x"})),
             &["tool"]
         ));
     }
 
+    /// Fields that could carry an effect, model output, an outcome,
+    /// accounting or a reference. Every one is refused.
     #[test]
-    fn fields_that_can_carry_an_effect_or_another_meaning_are_refused() {
+    fn risky_corpus_is_refused() {
         for value in [
+            // Tools, effects and settings.
             json!({"toolCall": {}}),
-            json!({"threadId": "other"}),
-            json!({"detail": {"parent_session_id": "other"}}),
-            json!({"rawOutput": "x"}),
-            json!({"content": []}),
-            json!({"searchEnabled": true}),
             json!({"toolcall": false}),
-            json!({"autoApproved": true}),
             json!({"commandLine": "x"}),
             json!({"changedFiles": []}),
-            json!({"permissionProfile": "x"}),
-            json!({"additionalUrls": []}),
+            json!({"searchEnabled": true}),
             json!({"reroutedModel": "x"}),
-            json!({"lastError": "x"}),
-            json!({"accessToken": "x"}),
             json!({"detail": {"nested": {"mcpServer": 1}}}),
+            json!({"detail": {"nested": {"Tool": 1}}}),
+            json!({"detail": [{"kind": "toolCall"}]}),
+            // Permissions and approvals.
+            json!({"approvalRequired": true}),
+            json!({"autoApproved": true}),
+            json!({"permissionProfile": "x"}),
+            json!({"accessToken": "x"}),
+            json!({"decision": "approved"}),
+            json!({"allow": true}),
+            json!({"allowAll": true}),
+            json!({"deny": true}),
+            json!({"bypass": true}),
+            json!({"yolo": true}),
+            json!({"trusted": true}),
+            json!({"elevated": true}),
             json!({"detail": [{"status": "waitingOnApproval"}]}),
             json!({"activeFlags": ["waitingOnApproval"]}),
+            // Model input and output.
+            json!({"rawOutput": "x"}),
+            json!({"content": []}),
+            json!({"message": "the model's answer"}),
+            json!({"text": "x"}),
+            json!({"delta": "x"}),
+            json!({"summary": "x"}),
+            json!({"transcript": "x"}),
+            json!({"completion": "x"}),
+            json!({"chunk": "x"}),
+            json!({"image": "x"}),
+            json!({"attachments": [{"name": "a"}]}),
+            json!({"commentary": "Let me explain this step"}),
+            json!({"body": "Here is the full model answer"}),
+            json!({"markdown": "x"}),
+            json!({"stdout": "x"}),
+            json!({"stderr": "x"}),
+            json!({"candidates": []}),
+            json!({"choices": []}),
+            // Destinations.
+            json!({"additionalUrls": []}),
+            // Outcomes, also as discriminator values.
+            json!({"outcome": "failed"}),
+            json!({"lastError": "x"}),
+            json!({"Error": "x"}),
+            json!({"errormessage": "x"}),
+            json!({"ERROR_MESSAGE": "x"}),
+            json!({"exitCode": 1}),
+            json!({"phase": "aborted"}),
+            json!({"severity": "error"}),
             json!({"status": "failed"}),
+            json!({"stopReason": "timeout"}),
+            json!({"finishReason": "safety"}),
+            json!({"stopReason": "end_turn"}),
+            json!({"status": "killed"}),
+            json!({"status": "terminated"}),
+            json!({"status": "expired"}),
+            json!({"status": "exhausted"}),
+            json!({"status": "crashed"}),
+            json!({"status": "throttled"}),
+            json!({"status": "forbidden"}),
+            json!({"status": "filtered"}),
+            json!({"status": "redacted"}),
+            json!({"status": "timed_out"}),
+            // Accounting.
+            json!({"priceUsd": 50}),
+            json!({"price": 3}),
+            json!({"costs": 3}),
+            json!({"credit": 3}),
+            json!({"charged": 3}),
+            json!({"spend": 3}),
+            json!({"balance": 3}),
+            json!({"budgetRemaining": 0}),
+            json!({"budgetUsd": "12.50"}),
+            json!({"amountUsd": "3.50"}),
+            json!({"overage": true}),
+            json!({"cents": 3}),
+            json!({"dollars": 3}),
+            json!({"metered": true}),
+            json!({"inputtokens": 5}),
+            json!({"INPUTTOKENS": 5}),
+            json!({"cachedSearchTokens": 900}),
+            json!({"cacheWriteLongInputTokens": 3}),
+            json!({"ratelimit": 1}),
+            json!({"totalcost": 1}),
+            // References and bindings.
+            json!({"id": 7}),
+            json!({"threadId": "other"}),
+            json!({"threadid": "other"}),
+            json!({"conversationId": "other"}),
+            json!({"chatId": "other"}),
+            json!({"parentConversation": "other"}),
+            json!({"conversations": ["other"]}),
+            json!({"sessionKey": "other"}),
+            json!({"threadRef": "other"}),
+            json!({"widgetUuid": "x"}),
+            json!({"threadIdV2": "other"}),
+            json!({"sessionId2": "other"}),
+            json!({"thread_id_v2": "other"}),
+            json!({"sessionIdentifier": "other"}),
+            json!({"userid": "other"}),
+            json!({"parentThreadIdOld": "other"}),
+            json!({"threadGuid": "other"}),
+            json!({"sessionUid": "other"}),
+            json!({"conversationCursor": "other"}),
+            json!({"tenantid": "other"}),
+            json!({"runid": "other"}),
+            json!({"threadV2": "other"}),
+            json!({"detail": {"parent_session_id": "other"}}),
+            json!({"detail": {"nested": {"chatRef": "x"}}}),
+            // Malformed names and depth.
             json!({"": 1}),
             json!({"na\nme": 1}),
             json!({"n\u{e4}me": 1}),
@@ -464,113 +657,18 @@ mod tests {
 
     #[test]
     fn only_small_informational_notifications_are_dropped() {
-        let tolerated = |name: &str, payload: Value| {
-            let bytes = serde_json::to_vec(&payload).expect("payload").len();
-            tolerates_unknown_notification(name, &fields(payload), &["threadId"], bytes)
-        };
-        assert!(tolerated(
-            "thread/name/updated",
-            json!({"threadId": "t", "name": "Run a tool"})
-        ));
-        assert!(tolerated(
-            "_x.ai/tips/update",
-            json!({"tips": ["edit the file"]})
-        ));
-        for name in [
-            "item/futureThing",
-            "turn/plan/updated",
-            "thread/closed",
-            "thread/realtime/started",
-            "thread/tokenUsage/future",
-            "model/rerouted",
-            "hook/ran",
-            "serverRequest/resolved",
-            "approval/future",
-            "thread/name/updated\nforged",
-            "",
-        ] {
-            assert!(!tolerated(name, json!({})), "{name}");
-        }
-        assert!(!tolerated(
-            "thread/name/updated",
-            json!({"turnId": "turn-1"})
-        ));
-        assert!(!tolerated(
-            "thread/name/updated",
-            json!({"sessionId": "session-1"})
-        ));
-        assert!(!tolerated(
-            "thread/name/updated",
-            json!({"name": "x".repeat(8 * 1024)})
-        ));
-    }
-
-    #[test]
-    fn model_output_outcomes_accounting_and_references_are_refused() {
-        for value in [
-            json!({"message": "the model's answer"}),
-            json!({"text": "the model's answer"}),
-            json!({"delta": "partial answer"}),
-            json!({"summary": "x"}),
-            json!({"transcript": "x"}),
-            json!({"completion": "x"}),
-            json!({"chunk": "x"}),
-            json!({"image": "x"}),
-            json!({"attachments": [{"name": "a"}]}),
-            json!({"outcome": "failed"}),
-            json!({"phase": "aborted"}),
-            json!({"severity": "error"}),
-            json!({"note": "denied"}),
-            json!({"exitCode": 1}),
-            json!({"decision": "approved"}),
-            json!({"allow": true}),
-            json!({"allowAll": true}),
-            json!({"deny": true}),
-            json!({"bypass": true}),
-            json!({"yolo": true}),
-            json!({"trusted": true}),
-            json!({"elevated": true}),
-            json!({"price": 3}),
-            json!({"priceUsd": 3}),
-            json!({"costs": 3}),
-            json!({"credit": 3}),
-            json!({"charged": 3}),
-            json!({"spend": 3}),
-            json!({"balance": 3}),
-            json!({"INPUTTOKENS": 5}),
-            json!({"inputtokens": 5}),
-            json!({"errormessage": "x"}),
-            json!({"ERROR_MESSAGE": "x"}),
-            json!({"Error": "x"}),
-            json!({"ratelimit": 1}),
-            json!({"totalcost": 1}),
-            json!({"conversationId": "other"}),
-            json!({"chatId": "other"}),
-            json!({"parentConversation": "other"}),
-            json!({"sessionKey": "other"}),
-            json!({"threadRef": "other"}),
-            json!({"threadid": "other"}),
-            json!({"conversations": ["other"]}),
-            json!({"widgetUuid": "x"}),
-            json!({"detail": [{"kind": "toolCall"}]}),
-            json!({"detail": {"nested": {"Tool": 1}}}),
-            json!({"detail": {"nested": {"chatRef": "x"}}}),
-        ] {
-            assert!(
-                !tolerates_unknown_fields(&fields(value.clone()), &[]),
-                "{value}"
-            );
-        }
-        // Free text with white space stays free text.
-        assert!(tolerates_unknown_fields(
-            &fields(json!({"title": "Fix the failing test", "threadName": "x"})),
-            &[]
-        ));
-    }
-
-    #[test]
-    fn unknown_notifications_with_output_outcomes_or_references_are_refused() {
         for (name, payload) in [
+            ("item/futureThing", json!({})),
+            ("turn/plan/updated", json!({})),
+            ("thread/closed", json!({})),
+            ("thread/realtime/started", json!({})),
+            ("thread/tokenUsage/future", json!({})),
+            ("model/rerouted", json!({})),
+            ("hook/ran", json!({})),
+            ("serverRequest/resolved", json!({})),
+            ("approval/future", json!({})),
+            ("thread/name/updated\nforged", json!({})),
+            ("", json!({})),
             ("message/delta", json!({"threadId": "t", "delta": "answer"})),
             ("assistant/delta", json!({"threadId": "t"})),
             ("message/text", json!({"threadId": "t"})),
@@ -586,12 +684,11 @@ mod tests {
             ("account/rateLimits/updated", json!({})),
             ("x/outcome", json!({})),
             ("x/decision", json!({})),
+            ("thread/name/updated", json!({"turnId": "turn-1"})),
+            ("thread/name/updated", json!({"sessionId": "session-1"})),
+            ("thread/name/updated", json!({"name": "x".repeat(8 * 1024)})),
         ] {
-            let bytes = serde_json::to_vec(&payload).expect("payload").len();
-            assert!(
-                !tolerates_unknown_notification(name, &fields(payload), &["threadId"], bytes),
-                "{name}"
-            );
+            assert!(!notification(name, payload), "{name}");
         }
     }
 
@@ -621,19 +718,6 @@ mod tests {
                 .to_lowercase()
                 .contains("sensitive")
         );
-        let usage = |value: Value| serde_json::from_value::<DroppedUsageFields>(value);
-        assert!(!usage(json!({})).expect("no fields").any());
-        assert!(
-            usage(json!({"cacheWriteLongInputTokens": 3}))
-                .expect("counter")
-                .any()
-        );
-        assert!(usage(json!({"cacheWriteLongInputTokens": -3})).is_err());
-        assert!(usage(json!({"costUsd": 3})).is_err());
-        assert!(usage(json!({"priceUsd": 3})).is_err());
-        assert!(usage(json!({"searchTokens": 900})).is_err());
-        assert!(usage(json!({"billableUnits": 3})).is_err());
-        assert!(usage(json!({"inputtokens": 5})).is_err());
-        assert!(usage(json!({"reasoningOutputTokens": 5})).is_ok());
+        assert!(serde_json::from_value::<DroppedFields>(json!({"createdAt": 1})).is_ok());
     }
 }

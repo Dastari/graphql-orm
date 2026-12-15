@@ -284,17 +284,24 @@ they do not know:
    it, whatever it is called. An unknown field in a known tool request is refused
    too. (For Grok this is the strict broker contract, for Codex `item/tool/call`.)
 2. **An unknown field of a known message is dropped when its name is
-   informational**, for example `displayLabel` or `emittedBy`. It is refused when
-   its name, a name nested in it, the value of a nested `type`, `status`, `phase`
-   or similar field, or any short value without white space has a word for an
-   effect, a permission or approval, a tool, model input or output, a
-   destination, a model or configuration change, accounting, or an outcome. Words
-   of four letters or more count inside other words, so `inputtokens` and
-   `totalcost` are refused as well as `inputTokens`. A field that names a thread,
-   session, conversation or chat, such as `threadId` or `parentConversation`, is
-   refused, and so is any other reference such as `fooId`, `fooKey` or `fooRef`.
-   `null` counts as absent. Unknown fields have no limit of their own: they are
-   bounded by the frame limit of the adapter.
+   informational**, for example `displayLabel`, `createdAt` or `emittedBy`. A
+   name is split into tokens at case changes, separators and digits, and each
+   token is compared whole, so `createdAt` is `created` and `at`, and
+   `contextWindow` contains no `text`. A short list of one-word compounds, such
+   as `inputtokens`, `threadid` or `toolcall`, is split as well. The field is
+   refused when a token of its name, or of a name nested in it, is a word for an
+   effect, a tool, a permission or approval, model input or output, a
+   destination, a model or configuration change, accounting, an outcome, or a
+   turn or item. It is refused as well when it is a reference, such as `fooId`,
+   `fooKey`, `fooRef`, `fooCursor` or `threadIdV2`, or names a thread, session,
+   conversation or chat, such as `parentConversation`. Values are free text and
+   are not read, except under a discriminator key (`type`, `kind`, `status`,
+   `state`, `phase`, `outcome`, `stopReason`, `finishReason` and similar): such
+   a value is refused when it names an effect, a permission or an outcome, so
+   `status: "timeout"` or `stopReason: "safety"` ends the turn while
+   `mimeType: "text/plain"` does not. `null` counts as absent. This holds for
+   unknown fields of known JSON Lines events too. Unknown fields have no limit
+   of their own: they are bounded by the frame limit of the adapter.
 3. **An unknown notification is dropped under the same rule**, when it is at most
    8 KiB, has an object payload, names no other thread or session, and its name
    says nothing about a turn, an item, or the start or end of an activity. A
@@ -309,17 +316,19 @@ they do not know:
    marker of Codex still needs its
    [own opt-in](provider-sessions-and-hosted-activity.md#optional-read-marker-notification-policy).
 
-An added token counter in Codex usage is dropped only when its name says that it
-is part of the input or output (for example a cache or reasoning counter), and
-only while the reported total still equals input plus output. A counter of
-something else, such as `searchTokens`, could be charged apart and is refused. Otherwise tokens would be lost to accounting, and
-the turn is refused.
+**An unknown token counter is refused.** Its name has the token `tokens`, and
+nothing proves that the reported total contains it, so a Codex usage breakdown
+with a new counter ends the turn until this crate knows the counter.
 
-The word lists are deliberately broad: a false refusal costs one turn, a false
-acceptance would hide an effect. A new release of a harness can therefore still
-need a new version of this crate. The rule does not replace executable pinning,
-version admission, isolation or the tool and egress checks, all of which are
-unchanged.
+**What the rule cannot do.** It is a heuristic on names and on discriminator
+values. It cannot see meaning in a name whose tokens are not on its lists, such
+as a new `widget` field that in fact carries model output, nor in a one-word
+compound that is not on the compound list. The primary guard is the pinned and
+admitted harness version: a release is admitted only after review, and this rule
+only keeps a reviewed release from ending runs over display metadata. A false
+refusal costs one turn; a new harness release can therefore still need a new
+version of this crate. The rule does not replace executable pinning, version
+admission, isolation or the tool and egress checks, all of which are unchanged.
 
 Dropped content goes nowhere. Events, errors, logs and stored rows contain neither
 the name nor the value. The Codex and Grok adapters log a fixed line at debug
