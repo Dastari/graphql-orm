@@ -204,8 +204,8 @@ fn core_config(config: &XAiProviderConfig) -> OpenAiProviderConfig {
 
 #[async_trait]
 impl AiProvider for XAiProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::Xai
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_kind(ProviderKind::Xai)
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

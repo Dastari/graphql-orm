@@ -15,7 +15,8 @@ impl AiRuntimeBuilder {
     ///
     /// Returns an error for a missing or invalid security dependency or
     /// schema-module contract, a registered GraphQL tool or typed
-    /// capability with a missing or mismatched target schema pin, or
+    /// capability with a missing or mismatched target schema pin, an
+    /// execution route that names no registered adapter or is ambiguous, or
     /// tool-result media configuration (tools declaring `result_media` or
     /// registered `tool_result_media_resolver` entries) when the
     /// `tool-media-image` feature is disabled.
@@ -73,6 +74,8 @@ impl AiRuntimeBuilder {
 
         self.tool_catalog
             .validate_typed_target_bindings(&graphql_targets)?;
+
+        self.providers.validate_routes()?;
 
         let fingerprint = ai_schema_module_fingerprint()?;
         let tool_bridge = AuthenticatedToolBridge::new(

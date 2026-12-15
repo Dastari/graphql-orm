@@ -80,6 +80,15 @@ impl AiProviderCallPlan {
         &self.correlation_id
     }
 
+    /// Provider profile of the plan's one inference manifest. Together with
+    /// the provider kind it names the adapter that must receive this call.
+    pub(crate) fn provider_profile_id(&self) -> &str {
+        self.transfers
+            .iter()
+            .find(|manifest| manifest.capability == AiEgressCapability::ModelInference)
+            .map_or("", |manifest| manifest.provider_profile_id.as_str())
+    }
+
     pub(crate) fn matches_provider_session_descriptor(
         &self,
         descriptor: &crate::AiProviderSessionDescriptor,

@@ -68,7 +68,8 @@ pub enum AiCodexAppServerInbound {
     /// One bounded state-index page was validated and discarded; the actor is
     /// ready to encode the next page or archived partition request.
     ThreadAbsenceScanContinue,
-    /// One reviewed read-marker notification was discarded. Adapters must
+    /// One reviewed read marker or one unknown informational notification was
+    /// discarded. Adapters must
     /// produce no event or peer-liveness progress, and retain absolute deadlines.
     /// This is never usage, completion, approval, or evidence of no effect.
     IgnoredNotification,

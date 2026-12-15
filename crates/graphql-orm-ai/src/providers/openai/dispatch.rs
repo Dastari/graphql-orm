@@ -22,7 +22,7 @@ use super::transport::openai_http_error;
 use super::transport::valid_provider_identifier;
 use crate::{
     AiProvider, ModelRequest, OpenAiStrictToolProjection, ProviderCapabilities, ProviderError,
-    ProviderEvent, ProviderEventStream, ProviderKind, ProviderRequestContext,
+    ProviderEvent, ProviderEventStream, ProviderRequestContext,
 };
 #[cfg(feature = "provider-openai-core")]
 use crate::{
@@ -37,8 +37,8 @@ const MAXIMUM_BACKGROUND_ACKNOWLEDGEMENT_BYTES: usize = 1024 * 1024;
 
 #[async_trait]
 impl AiProvider for OpenAiProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        self.provider_kind.clone()
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_kind(self.provider_kind.clone())
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

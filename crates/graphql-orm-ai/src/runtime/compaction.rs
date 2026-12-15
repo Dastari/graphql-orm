@@ -55,9 +55,13 @@ impl AiRuntime {
         request: &ModelRequest,
     ) -> Result<Arc<dyn AiProvider>, AiError> {
         let kind = selection.provider_kind();
+        let (adapter, provider) = self
+            .providers
+            .resolve(&kind, selection.profile_id())
+            .map_err(|_| AiError::SessionExecutionUnavailable)?;
         let admission = self
             .compaction_admission
-            .get(&kind)
+            .get(adapter)
             .ok_or(AiError::SessionExecutionUnavailable)?;
         if admission.profile_id != selection.profile_id()
             || manifest.provider_profile_id != selection.profile_id()
@@ -74,10 +78,6 @@ impl AiRuntime {
             Some(&selection.as_input()),
         )
         .await?;
-        let provider = self
-            .providers
-            .get(&kind)
-            .ok_or(AiError::SessionExecutionUnavailable)?;
         let approved = admission
             .resolver
             .compaction_provider(selection)

@@ -67,7 +67,7 @@ fn protocol_rejects_invalid_lifecycle_envelopes_and_thread_correlation() {
         br#"{"emittedAtMs":9223372036854775808,"method":"thread/started","params":{"thread":{"id":"thread-1"}}}"#,
         br#"{"emittedAtMs":"1","method":"thread/started","params":{"thread":{"id":"thread-1"}}}"#,
         br#"{"emittedAtMs":1,"emittedAtMs":2,"method":"thread/started","params":{"thread":{"id":"thread-1"}}}"#,
-        br#"{"emittedAtMs":1,"method":"thread/started","params":{"thread":{"id":"thread-1"}},"unexpected":true}"#,
+        br#"{"emittedAtMs":1,"method":"thread/started","params":{"thread":{"id":"thread-1"}},"approval":true}"#,
     ];
     for frame in invalid_frames {
         let mut actor = initialized_protocol_actor();
@@ -79,7 +79,7 @@ fn protocol_rejects_invalid_lifecycle_envelopes_and_thread_correlation() {
 
     let mut unknown = initialized_protocol_actor();
     assert!(matches!(
-        unknown.accept(&lifecycle_notification("thread/unknown", json!({}))),
+        unknown.accept(&lifecycle_notification("thread/unknownTool", json!({}))),
         Err(ProviderError::Rejected)
     ));
 

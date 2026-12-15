@@ -1093,8 +1093,8 @@ struct DirectProvider(MockProvider);
 
 #[async_trait]
 impl AiProvider for DirectProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        self.0.provider_kind()
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        self.0.adapter_id()
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -1199,7 +1199,7 @@ fn direct_context(plan: &AiProviderCallPlan) -> ProviderRequestContext {
 
 async fn assert_direct_markers(fixture: &Fixture, plan: &AiProviderCallPlan) {
     let runtime = &fixture.runtime;
-    let kind = &plan.provider_kind;
+    let kind = &crate::ProviderAdapterId::for_kind(plan.provider_kind.clone());
     let request = || plan.request.clone();
     let context = || direct_context(plan);
     let responder = Arc::new(NoDirectToolCalls);

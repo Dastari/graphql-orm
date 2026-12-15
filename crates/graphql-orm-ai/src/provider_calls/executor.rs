@@ -94,6 +94,11 @@ impl AiProviderCallExecutor {
     ///
     /// The ORM reader checks that the live run and session still carry the same pin.
     /// Compaction requires a durable fence check from any custom reader.
+    ///
+    /// A runtime that holds several adapters of one provider kind needs the reader for
+    /// every turn of that kind as well: the turn must go to the adapter that the run's
+    /// selection routes to, and it is refused before any reservation without a reader
+    /// or on a mismatch. A run without a selection is not compared.
     pub fn with_context_compaction_selection_reader(
         mut self,
         reader: Arc<dyn crate::AiRunExecutionSelectionReader>,
@@ -347,6 +352,7 @@ pub(super) fn classify_unstarted_provider_error(error: AiError) -> AiError {
         | AiError::EgressDenied
         | AiError::ReauthorizationFailed
         | AiError::RuntimeNotReady
+        | AiError::SessionExecutionUnavailable
         | AiError::PersistenceFailed => AiError::PreTransportProviderFailed,
         // An unknown callback error is not proof of a clean refusal. In
         // particular, a generic provider/tool failure may describe an effect.

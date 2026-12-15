@@ -102,6 +102,8 @@ impl OrmAiApplicationToolCallService {
                 false,
             )
         };
+        self.runtime
+            .require_selected_adapter(session.execution_selection.as_deref(), provider_result)?;
         let execution_provenance = if is_static {
             Some(
                 crate::AiToolExecutionProvenance::from_provider_call(

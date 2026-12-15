@@ -21,15 +21,24 @@ use super::validation::{
     direct_reference, nested_reference, opaque_reference_fingerprint, valid_reference,
     validate_optional_reference,
 };
+use crate::providers::harness_tolerance::tolerates_unknown_fields;
 use crate::{ProviderDynamicToolCall, ProviderError};
 
 impl AiCodexAppServerProtocolActor {
     /// Admits one exact bounded inbound response or allowlisted notification.
     ///
     /// Every server-initiated request, uncorrelated response, provider error,
-    /// forbidden item kind, non-empty reasoning content, and unknown
-    /// notification is rejected, except the explicitly opted-in closed read-marker
-    /// projection (see [`Self::with_ignored_read_state_notifications`]).
+    /// forbidden item kind, and non-empty reasoning content is rejected.
+    ///
+    /// An unknown optional field of a known notification or response is
+    /// dropped when its name is informational. So is an unknown notification,
+    /// reported as [`AiCodexAppServerInbound::IgnoredNotification`]. An unknown
+    /// field or notification whose name describes an effect, a permission, a
+    /// tool, a destination, a configuration change, accounting, a failure or a
+    /// turn or item lifecycle is rejected. The notifications that
+    /// initialization opts out of are rejected too, except the explicitly
+    /// opted-in closed read marker (see
+    /// [`Self::with_ignored_read_state_notifications`]).
     ///
     /// # Errors
     ///
@@ -127,9 +136,8 @@ impl AiCodexAppServerProtocolActor {
             return Ok(inbound);
         }
         if let Some(id) = object.get("id").and_then(Value::as_u64) {
-            if object
-                .keys()
-                .any(|key| !matches!(key.as_str(), "id" | "result" | "error"))
+            if object.contains_key("params")
+                || !tolerates_unknown_fields(object, &["id", "result", "error"])
                 || object.contains_key("result") == object.contains_key("error")
             {
                 return Err(ProviderError::Rejected);
@@ -178,9 +186,10 @@ impl AiCodexAppServerProtocolActor {
         if notification.method == RUNTIME_WARNING {
             return self.accept_runtime_warning(notification);
         }
-        let method = Some(notification.method.as_str())
-            .filter(|method| allowed_notification(method))
-            .ok_or(ProviderError::Rejected)?;
+        if !allowed_notification(&notification.method) {
+            return self.ignore_unknown_notification(&notification, frame.len());
+        }
+        let method = notification.method.as_str();
         let params = notification.params;
         if method == THREAD_TOKEN_USAGE_UPDATED && self.active_turn_id.is_none() {
             return self.accept_retained_usage_snapshot(&params);
@@ -255,6 +264,7 @@ impl AiCodexAppServerProtocolActor {
             self.started_item_timings.clear();
             self.completed_items.clear();
             self.accepted_item_lifecycle_starts = 0;
+            self.unknown_notification_count = 0;
         }
         let params = match method {
             "thread/started" => project_thread_snapshot(&params),
@@ -269,8 +279,7 @@ impl AiCodexAppServerProtocolActor {
                 "itemId": params["itemId"],
                 "delta": params["delta"],
             }),
-            // Correlation already checked the closed numeric usage shape.
-            THREAD_TOKEN_USAGE_UPDATED => params,
+            THREAD_TOKEN_USAGE_UPDATED => validate_thread_token_usage(&params)?.project(),
             _ => return Err(ProviderError::Rejected),
         };
         Ok(AiCodexAppServerInbound::Notification {

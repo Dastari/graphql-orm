@@ -580,9 +580,9 @@ fn protocol_rejects_malformed_mismatched_late_or_flooding_runtime_warnings() {
         br#"{"emittedAtMs":9223372036854775808,"method":"warning","params":{"message":"bounded"}}"#,
         br#"{"emittedAtMs":"1","method":"warning","params":{"message":"bounded"}}"#,
         br#"{"emittedAtMs":1,"emittedAtMs":2,"method":"warning","params":{"message":"bounded"}}"#,
-        br#"{"emittedAtMs":1,"method":"warning","params":{"message":"bounded"},"extra":true}"#,
+        br#"{"emittedAtMs":1,"method":"warning","params":{"message":"bounded"},"error":{}}"#,
         br#"{"emittedAtMs":1,"method":"warning","params":{}}"#,
-        br#"{"emittedAtMs":1,"method":"warning","params":{"message":"bounded","extra":true}}"#,
+        br#"{"emittedAtMs":1,"method":"warning","params":{"message":"bounded","error":"x"}}"#,
         br#"{"emittedAtMs":1,"method":"warning","params":{"message":"bounded","threadId":7}}"#,
     ];
     for frame in malformed {
@@ -758,7 +758,7 @@ fn protocol_rejects_invalid_present_outer_notification_timestamps() {
         br#"{"emittedAtMs":9223372036854775808,"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"id":"item-1","type":"agentMessage","text":""}}}"#,
         br#"{"emittedAtMs":"1","method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"id":"item-1","type":"agentMessage","text":""}}}"#,
         br#"{"emittedAtMs":1,"emittedAtMs":2,"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"id":"item-1","type":"agentMessage","text":""}}}"#,
-        br#"{"emittedAtMs":1,"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"id":"item-1","type":"agentMessage","text":""}},"extra":true}"#,
+        br#"{"emittedAtMs":1,"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1","startedAtMs":1,"item":{"id":"item-1","type":"agentMessage","text":""}},"error":{}}"#,
     ];
     for frame in malformed {
         let mut actor = active_protocol_actor();

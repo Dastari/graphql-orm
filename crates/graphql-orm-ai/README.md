@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.422.0 (**Action needed** for custom `AiProvider` implementations, direct
+provider calls and matches on Codex-named errors; `AI_SCHEMA_MODULE_VERSION` remains
+`"0.94.0"`) identifies provider adapters by kind and provider profile, so one
+runtime can hold several local harnesses, makes provider errors provider-neutral,
+and drops unknown informational fields and notifications of a harness (#1036). See
+the
+[migration guide](MIGRATION.md#04190-to-04220-provider-adapters-by-identity-and-neutral-provider-errors-1036)
+and [several harnesses in one runtime](docs/local-harness.md#several-harnesses-in-one-runtime).
+
 AI 0.419.0 (**Action needed if** the retention worker's database handle has an
 ORM row policy or active PostgreSQL row-level security and
 `message_retention_seconds` is enabled; `AI_SCHEMA_MODULE_VERSION` remains
@@ -1927,9 +1936,11 @@ let mut actor = AiCodexAppServerProtocolActor::new(maximum_frame_bytes)?
 let ignored = actor.ignored_notification_count();
 ```
 
-Only the closed `thread/readState/changed` read-marker shape qualifies. Unknown
-methods, requests, item kinds, moderation metadata and malformed frames still
-reject; cleanup stays strict. The lifetime cap is 32 ignored frames, with
+Only the closed `thread/readState/changed` read-marker shape qualifies for this
+opt-in. Unknown requests, item kinds, moderation metadata and malformed frames
+reject; cleanup stays strict. Unknown informational notifications and fields
+follow the shared
+[rule for unknown protocol content](docs/local-harness.md#unknown-protocol-content). The lifetime cap is 32 ignored frames, with
 method-only tracing warnings and a bounded counter. Initialization bytes,
 budgets, effect replay and version readiness (Related to #333) are unchanged.
 No data migration. See the [migration guide](MIGRATION.md) and

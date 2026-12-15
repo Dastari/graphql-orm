@@ -3,18 +3,24 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::{
-    AiProviderDispatchOutcome, ModelRequest, ProviderBackgroundBinding,
+    AiProviderDispatchOutcome, ModelRequest, ProviderAdapterId, ProviderBackgroundBinding,
     ProviderBackgroundObservation, ProviderBackgroundRetrievalBinding,
     ProviderBackgroundRetrievalContext, ProviderBackgroundSubmission, ProviderCapabilities,
-    ProviderDynamicToolResponder, ProviderError, ProviderEventStream, ProviderKind,
-    ProviderRequestContext,
+    ProviderDynamicToolResponder, ProviderError, ProviderEventStream, ProviderRequestContext,
 };
 
 /// Provider-neutral adapter.
 #[async_trait]
 pub trait AiProvider: Send + Sync {
-    /// Provider family.
-    fn provider_kind(&self) -> ProviderKind;
+    /// Identity under which a runtime registers and routes to this adapter.
+    ///
+    /// Return [`ProviderAdapterId::for_kind`] when this is the only adapter of
+    /// its provider kind, and [`ProviderAdapterId::for_profile`] when it serves
+    /// one provider profile and other adapters of the same kind can be
+    /// registered beside it. The value must never change during the lifetime
+    /// of the adapter; a changed identity is refused. An adapter that wraps
+    /// another adapter returns the wrapped adapter's identity.
+    fn adapter_id(&self) -> ProviderAdapterId;
 
     /// Adapter/model capabilities used before routing.
     fn capabilities(&self) -> ProviderCapabilities;

@@ -83,8 +83,8 @@ struct MixedRetainedProvider {
 
 #[async_trait]
 impl AiProvider for MixedRetainedProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::OpenAiCompatible
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_kind(ProviderKind::OpenAiCompatible)
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -169,7 +169,7 @@ impl AiProvider for MixedRetainedProvider {
         responder: Arc<dyn ProviderDynamicToolResponder>,
     ) -> Result<ProviderEventStream, ProviderError> {
         let (request, _) = request.into_parts();
-        context.validate_request(&self.provider_kind(), &request)?;
+        context.validate_request(self.adapter_id().kind(), &request)?;
         let turn = self.turns.fetch_add(1, Ordering::SeqCst);
         if self.scenario == CallbackScenario::StreamLimited {
             return Err(ProviderError::RateLimited);

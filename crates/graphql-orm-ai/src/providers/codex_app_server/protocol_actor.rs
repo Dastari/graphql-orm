@@ -37,8 +37,8 @@ use crate::{ModelReasoningEffort, ModelWebSearchDomainPolicy, ProviderError};
 /// reasoning summaries remain explicitly disabled. Typed `sleep` display items
 /// retain exact turn/item lifecycle bounds without granting execution authority
 /// or extending the provider turn deadline. All other server-initiated
-/// requests and non-allowlisted notifications fail closed, except the optional
-/// closed read-marker projection in [`Self::with_ignored_read_state_notifications`].
+/// requests fail closed. Unknown optional fields and unknown notifications are
+/// dropped only when they are informational; see [`Self::accept`].
 #[derive(Debug)]
 pub struct AiCodexAppServerProtocolActor {
     pub(super) next_id: u64,
@@ -78,6 +78,8 @@ pub struct AiCodexAppServerProtocolActor {
     pub(super) maximum_frame_bytes: usize,
     pub(super) ignore_read_state_notifications: bool,
     pub(super) ignored_notification_count: u8,
+    /// Unknown informational notifications dropped since the last turn ended.
+    pub(super) unknown_notification_count: u16,
 }
 
 impl AiCodexAppServerProtocolActor {
@@ -132,6 +134,7 @@ impl AiCodexAppServerProtocolActor {
             maximum_frame_bytes,
             ignore_read_state_notifications: false,
             ignored_notification_count: 0,
+            unknown_notification_count: 0,
         })
     }
 
@@ -150,7 +153,7 @@ impl AiCodexAppServerProtocolActor {
         self
     }
 
-    /// Number of reviewed notifications discarded over this actor's lifetime
+    /// Number of reviewed read markers discarded over this actor's lifetime
     /// (bounded by 32). Rejections are not counted. No peer content is retained.
     #[must_use]
     pub fn ignored_notification_count(&self) -> u8 {

@@ -783,7 +783,11 @@ Codes: `codex_version_not_declared` skips policy; `codex_version_supported` pass
 `codex_version_probe_failed` and `codex_version_identity_mismatch` refuse. Only supported
 passes a declared policy. Unsupported takes precedence over identity mismatch for an
 out-of-list version. Log codes only, never paths, raw output or user-agent text.
-Failed or timed-out initialization under a declaration reports `codex_version_probe_failed`
+Those codes belong to `check_version_readiness`. A refused launch is the neutral
+`ProviderError::LaunchRefused` with `provider_launch_version_unsupported`,
+`provider_launch_evidence_missing`, `provider_launch_version_unreadable`,
+`provider_launch_probe_failed` or `provider_launch_identity_mismatch`.
+Failed or timed-out initialization under a declaration reports `provider_launch_probe_failed`
 because no successful launch observation exists. Launch refusals are proven pre-transport provider failures, with the existing clean
 reservation-release and retry refusal classification; they are not uncertain model effects.
 Strict detached deletion and fresh absence confirmation remain available during version
@@ -800,10 +804,13 @@ empty disposable home, clears environment and runs only `--version`.
 AI 0.124.0 adds an actor-policy opt-in for ignored read-marker notifications (issue #369).
 `AiCodexAppServerProtocolActor::with_ignored_read_state_notifications()` admits only
 `thread/readState/changed` with the reviewed, closed read-marker payload for the
-current fully bound thread. This is a narrow compatibility exception, not tolerance
-for arbitrary future methods. Unknown requests, item kinds, methods (including new
-`item/*` and `turn/*`), moderation metadata, extra payload fields and malformed or
-oversized frames remain refused. Deletion and absence scans remain strict.
+current fully bound thread. Both initialize frames opt out of this method, so it is
+a known message with its own rule. The
+[rule for unknown protocol content](local-harness.md#unknown-protocol-content),
+which drops informational notifications since AI 0.422.0, does not apply to it, nor to
+the other methods that initialization opts out of, such as moderation metadata.
+Unknown requests, item kinds, `item/*` and `turn/*` methods, extra payload fields and
+malformed or oversized frames remain refused. Deletion and absence scans remain strict.
 
 Default admission and both initialize frames are unchanged. Process adapters may
 opt in when constructing their turn actor and must discard
@@ -827,7 +834,7 @@ satisfy any tool, usage or completion requirement. By contrast,
 `TurnModerationMetadataNotification.metadata` is unconstrained JSON and is excluded.
 PR #305 observed both methods in live traffic despite opt-out. The generated
 interactive client discards all unknown notifications; that rule is too broad for
-this actor's usage and effect accounting.
+this actor's usage and effect accounting, so only informational ones are dropped.
 
 Threat review: putting tool arguments, usage, outcomes or approval fields into the
 read-marker object rejects on unknown fields; new marker kinds reject. Duplicate

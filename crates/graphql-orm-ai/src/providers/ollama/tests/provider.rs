@@ -22,7 +22,10 @@ use crate::{
 #[test]
 fn endpoint_and_capability_contract_is_explicit_and_redacted() {
     let provider = provider("http://127.0.0.1:11434");
-    assert_eq!(provider.provider_kind(), ProviderKind::Ollama);
+    assert_eq!(
+        provider.adapter_id(),
+        crate::ProviderAdapterId::for_kind(ProviderKind::Ollama)
+    );
     let capabilities = provider.capabilities();
     assert!(capabilities.streaming);
     assert!(capabilities.image_input);

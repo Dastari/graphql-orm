@@ -9,6 +9,7 @@ use super::notifications::ToolNotifications;
 use super::transport::{AiGrokAcpWireTransport, FencedTransport};
 use crate::providers::grok_acp::{AiGrokAcpSdkBroker, AiGrokAcpSdkInbound};
 use crate::providers::grok_acp_provider::AiGrokAcpRegistration;
+use crate::providers::harness_tolerance::tolerates_unknown_fields;
 use crate::{AiProviderFailureCategory as Failure, ProviderError};
 
 pub(super) const FRAME: usize = 16 * 1024 * 1024;
@@ -214,11 +215,15 @@ impl AiGrokAcpWireProcess {
         ) {
             return Ok(false);
         }
-        if value.as_object().is_none_or(|v| v.len() != 3)
-            || value["result"].as_object().is_none_or(|v| v.len() != 1)
-            || value["result"]["result"]
+        let closed = |fields: &Value, known: &[&str]| {
+            fields
                 .as_object()
-                .is_none_or(|v| v.len() != 1)
+                .is_some_and(|fields| tolerates_unknown_fields(fields, known))
+        };
+        if value.get("error").is_some()
+            || !closed(value, &["jsonrpc", "id", "result"])
+            || !closed(&value["result"], &["result"])
+            || !closed(&value["result"]["result"], &["reloaded"])
             || value["result"]["result"]["reloaded"]
                 .as_u64()
                 .is_none_or(|n| n > 1)
@@ -251,11 +256,16 @@ impl AiGrokAcpWireProcess {
         params: Value,
     ) -> Result<Value, ProviderError> {
         let id = Self::next_id(state)?;
+        // A session-scoped call names its session. Notifications that arrive
+        // meanwhile are compared with it; without one, an unknown
+        // notification that names a session is refused.
+        let session = params["sessionId"].as_str().map(str::to_owned);
         Self::send(
             self.transport.as_ref(),
             json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
         )
         .await?;
+        let mut notifications = ToolNotifications::default();
         loop {
             let (bytes, value) = Self::read(self.transport.as_ref(), state).await?;
             if value.get("method").is_none() {
@@ -285,7 +295,7 @@ impl AiGrokAcpWireProcess {
                 if value.get("id").is_some() {
                     return Err(rejected());
                 }
-                Self::notification(&value, None, true, &mut ToolNotifications::default())?;
+                Self::notification(&value, session.as_deref(), true, &mut notifications)?;
             }
         }
     }

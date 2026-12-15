@@ -476,7 +476,14 @@ async fn retained_resume_after_revocation(dynamic_tools: bool) {
         .fixture
         .runtime
         .close_provider_run(
-            &ProviderKind::LocalHarness,
+            &codex
+                .references
+                .fixture
+                .runtime
+                .provider_adapters()
+                .find(|adapter| *adapter.kind() == ProviderKind::LocalHarness)
+                .expect("the harness is registered")
+                .clone(),
             &binding,
             crate::AiProviderRunCloseReason::Parked,
         )

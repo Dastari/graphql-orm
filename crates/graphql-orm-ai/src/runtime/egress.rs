@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use agql_auth::PrincipalReference;
 
-use crate::{AiEgressDecision, AiEgressManifest, AiError, AiToolDescriptor, ProviderKind};
+use crate::{AiEgressDecision, AiEgressManifest, AiError, AiToolDescriptor, ProviderAdapterId};
 
 use super::types::AiRuntime;
 
@@ -50,14 +50,12 @@ impl AiRuntime {
     pub(crate) fn preflight_tool_result_media(
         &self,
         descriptor: &AiToolDescriptor,
-        kind: &ProviderKind,
+        adapter: Option<&ProviderAdapterId>,
     ) -> Result<(), AiError> {
+        let provider = adapter.and_then(|adapter| self.providers.get(adapter).ok());
         if (descriptor.result_media.is_some()
             || descriptor.maximum_classification >= crate::DataClassification::Restricted)
-            && !self
-                .providers
-                .get(kind)
-                .is_some_and(|provider| provider.supports_tool_result_source_delivery())
+            && !provider.is_some_and(|provider| provider.supports_tool_result_source_delivery())
         {
             return Err(AiError::Forbidden);
         }
@@ -66,7 +64,7 @@ impl AiRuntime {
                 return Err(AiError::Forbidden);
             }
             self.tool_media_resolver(policy.resolver_id())?;
-            if !self.providers.get(kind).is_some_and(|provider| {
+            if !provider.is_some_and(|provider| {
                 provider.capabilities().image_input
                     && provider.supports_tool_result_image_policy(descriptor)
             }) {

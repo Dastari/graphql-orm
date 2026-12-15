@@ -24,9 +24,9 @@ These rules apply to `crates/graphql-orm-ai-harnesses/` in addition to the root
 - Keep the crate project-agnostic. No consumer crate, product entity, route,
   tenant policy, or domain-specific executable path belongs in `src/` or tests.
 - Keep the local driver trait (`LocalHarnessDriver`) and registry
-  (`LocalHarnessDriverRegistry`) narrow and crate-local so future multi-harness
-  registry consolidation (tracked separately in `#1036`) can adopt or replace
-  the seam without breaking Phase 1 contracts in `graphql-orm-ai`.
+  (`LocalHarnessDriverRegistry`) narrow and crate-local. They manage installed
+  CLIs (versions, accounts, quotas, updates). They are not the provider adapters
+  that `graphql-orm-ai` routes turns to, which are keyed by `ProviderAdapterId`.
 - Never copy code verbatim from third-party repositories; implement every
   driver cleanly against `graphql-orm-ai`'s control-plane contracts.
 
