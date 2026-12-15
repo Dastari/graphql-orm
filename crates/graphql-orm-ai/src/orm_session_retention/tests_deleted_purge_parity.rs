@@ -1447,7 +1447,7 @@ fn global_retention_test_subscriber() -> &'static RetentionTestSubscriber {
     })
 }
 
-/// Captures `sqlx::query` `DELETE ` statements emitted while the guard is live
+/// Captures the SQLite driver's query-log `DELETE ` statements emitted while the guard is live
 /// via the shared global retention test subscriber.
 #[cfg(feature = "sqlite")]
 pub(super) struct DeleteSqlCaptureGuard {
