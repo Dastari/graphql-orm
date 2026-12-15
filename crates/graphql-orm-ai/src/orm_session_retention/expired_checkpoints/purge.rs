@@ -5,9 +5,12 @@ use uuid::Uuid;
 
 use super::super::checkpoints::purge_checkpoint_rows;
 use super::super::service::OrmAiSessionRetentionService;
-use super::super::support::RawCheckpointPurgeOutcome;
+use super::super::support::{RETENTION_BATCH_SIZE, RawCheckpointPurgeOutcome};
 use super::context::{ExpiredCheckpointLimits, load_expired_checkpoint_target};
-use super::selection::{CandidateSelection, select_expired_checkpoints};
+use super::selection::{
+    CandidateSelection, has_expired_checkpoint_candidates_under_row_policy,
+    select_expired_checkpoints,
+};
 use super::validation::validate_expired_checkpoints;
 use crate::orm_support::map_transaction;
 use crate::persistence::{
@@ -24,6 +27,7 @@ impl OrmAiSessionRetentionService {
         filtering_excluded: bool,
     ) -> Result<RawCheckpointPurgeOutcome, AiError> {
         let limits = ExpiredCheckpointLimits::from_service(&self.database, &self.limits)?;
+        let row_policy_registered = self.database.row_policy().is_some();
         self.database
             .retention_transaction(move |maintenance| {
                 Box::pin(async move {
@@ -32,6 +36,33 @@ impl OrmAiSessionRetentionService {
                     else {
                         return Ok(RawCheckpointPurgeOutcome::NotApplicable);
                     };
+                    if !filtering_excluded {
+                        let has_work = if row_policy_registered {
+                            has_expired_checkpoint_candidates_under_row_policy(
+                                maintenance,
+                                session_id,
+                                target.raw_cutoff,
+                                &limits,
+                            )
+                            .await?
+                        } else {
+                            !matches!(
+                                select_expired_checkpoints(
+                                    maintenance,
+                                    session_id,
+                                    target.raw_cutoff,
+                                    &limits,
+                                )
+                                .await?,
+                                CandidateSelection::Early(RawCheckpointPurgeOutcome::Noop)
+                            )
+                        };
+                        return Ok(if has_work {
+                            RawCheckpointPurgeOutcome::Blocked
+                        } else {
+                            RawCheckpointPurgeOutcome::Noop
+                        });
+                    }
                     let selected = match select_expired_checkpoints(
                         maintenance,
                         session_id,
@@ -78,25 +109,34 @@ async fn execute_expired_checkpoint_purge(
         .into_iter()
         .map(|checkpoint| checkpoint.id)
         .collect::<Vec<_>>();
-    let maximum = u32::try_from(checkpoint_ids.len())
-        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    let purge = purge_checkpoint_rows(
-        maintenance,
-        AiRunCheckpointRecordWhereInput {
-            id: Some(UuidFilter {
-                in_list: Some(checkpoint_ids),
+    let mut total_affected = 0usize;
+    for chunk in checkpoint_ids.chunks(RETENTION_BATCH_SIZE) {
+        let maximum = u32::try_from(chunk.len())
+            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        let purge = purge_checkpoint_rows(
+            maintenance,
+            AiRunCheckpointRecordWhereInput {
+                id: Some(UuidFilter {
+                    in_list: Some(chunk.to_vec()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        },
-        MutationLimit::new(maximum)?,
-    )
-    .await?;
-    let RetentionPurgeOutcome::Purged { affected } = purge else {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
-    };
-    if affected != maximum {
-        return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+            },
+            MutationLimit::new(maximum)?,
+        )
+        .await?;
+        let RetentionPurgeOutcome::Purged { affected } = purge else {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        };
+        if affected != maximum {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        }
+        total_affected = total_affected
+            .checked_add(
+                usize::try_from(affected)
+                    .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
+            )
+            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
     }
     maintenance
         .insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
@@ -113,7 +153,5 @@ async fn execute_expired_checkpoint_purge(
         })
         .await
         .map_err(OrmPublicError::from)?;
-    Ok(RawCheckpointPurgeOutcome::Deleted(
-        usize::try_from(affected).map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
-    ))
+    Ok(RawCheckpointPurgeOutcome::Deleted(total_affected))
 }

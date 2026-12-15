@@ -5,7 +5,7 @@ use graphql_orm::graphql::filters::UuidFilter;
 use graphql_orm::graphql::orm::ConditionalUpdateOutcome;
 use uuid::Uuid;
 
-use super::support::{RETENTION_BATCH_SIZE, delete_ids_exact};
+use super::support::{RETENTION_BATCH_SIZE, bounded_retention_rows, delete_ids_exact};
 use super::validation::tool_call_state_is_terminal;
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_runs::closed_wait_state;
@@ -17,11 +17,18 @@ use crate::{AiOrmBackend, AiRunState};
 /// A wait can still be open then: its run closed, or gave up its lease, before
 /// it used the outcome. Nothing can use it any more, so it goes as well, unless
 /// a worker holds it.
+///
+/// While row filtering cannot be excluded, visible waiters are left in place
+/// and reported as blocked so deleting a waiter can never orphan a hidden
+/// adoption (#1568). On an unfiltered handle, any orphaned adoption whose waiter
+/// was already removed by an earlier pass is settled and deleted as well.
 pub(super) async fn purge_terminal_subscription_waits(
     tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
     session_id: Uuid,
+    run_limit: i64,
     page_size: i64,
     now: i64,
+    filtering_excluded: bool,
 ) -> Result<bool, OrmPublicError> {
     let waiters = tx
         .query::<AiSubscriptionWaiterRecord>()
@@ -37,6 +44,9 @@ pub(super) async fn purge_terminal_subscription_waits(
         .fetch_all()
         .await
         .map_err(OrmPublicError::from)?;
+    if !filtering_excluded {
+        return Ok(waiters.is_empty());
+    }
     let page_was_full = i64::try_from(waiters.len()).ok() == Some(page_size);
     let run_ids = waiters
         .iter()
@@ -187,22 +197,156 @@ pub(super) async fn purge_terminal_subscription_waits(
             .fetch_all()
             .await
             .map_err(OrmPublicError::from)?;
-        return Ok(remaining.is_empty());
+        if !remaining.is_empty() {
+            return Ok(false);
+        }
     }
-    Ok(true)
+    purge_orphaned_subscription_wait_adoptions(tx, session_id, run_limit, page_size).await
+}
+
+/// Settles and removes any `AiSubscriptionWaitAdoptionRecord` belonging to a
+/// deleting session's closed runs whose parent waiter row was already deleted
+/// by an earlier filtered pass (#1568). Runs only when row filtering is
+/// excluded.
+async fn purge_orphaned_subscription_wait_adoptions(
+    tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
+    session_id: Uuid,
+    run_limit: i64,
+    page_size: i64,
+) -> Result<bool, OrmPublicError> {
+    let maximum_runs =
+        usize::try_from(run_limit).map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    let runs = bounded_retention_rows!(
+        tx,
+        AiRunRecord,
+        AiRunRecordWhereInput {
+            session_id: Some(UuidFilter {
+                eq: Some(session_id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        maximum_runs,
+        page_size
+    );
+    if runs.overflowed {
+        return Ok(false);
+    }
+    if runs.rows.is_empty() {
+        return Ok(true);
+    }
+    let runs_by_id = runs
+        .rows
+        .into_iter()
+        .map(|run| (run.id, run))
+        .collect::<HashMap<_, _>>();
+    let run_ids = runs_by_id.keys().copied().collect::<Vec<_>>();
+    let mut orphaned_ids = Vec::new();
+    let mut more_remain = false;
+    let mut blocked = false;
+    'chunks: for chunk in run_ids.chunks(RETENTION_BATCH_SIZE) {
+        let adoptions = tx
+            .query::<AiSubscriptionWaitAdoptionRecord>()
+            .filter(AiSubscriptionWaitAdoptionRecordWhereInput {
+                run_id: Some(UuidFilter {
+                    in_list: Some(chunk.to_vec()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .default_order()
+            .internal_limit(page_size)
+            .fetch_all()
+            .await
+            .map_err(OrmPublicError::from)?;
+        if i64::try_from(adoptions.len()).ok() == Some(page_size) {
+            more_remain = true;
+        }
+        for adoption in adoptions {
+            let Some(run) = runs_by_id.get(&adoption.run_id) else {
+                blocked = true;
+                break 'chunks;
+            };
+            let state = AiRunState::from_persisted(&run.state)
+                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+            if run.session_id != session_id
+                || !(state.is_terminal() || state == AiRunState::RecoveryRequired)
+                || run.lease_owner.is_some()
+                || run.lease_expires_at.is_some()
+            {
+                blocked = true;
+                break 'chunks;
+            }
+            if tx
+                .find_by_id::<AiSubscriptionWaiterRecord>(&adoption.waiter_id)
+                .await
+                .map_err(OrmPublicError::from)?
+                .is_some()
+            {
+                blocked = true;
+                break 'chunks;
+            }
+            let Some(call) = tx
+                .find_by_id::<AiToolCallRecord>(&adoption.tool_call_id)
+                .await
+                .map_err(OrmPublicError::from)?
+            else {
+                blocked = true;
+                break 'chunks;
+            };
+            if call.run_id != run.id
+                || !tool_call_state_is_terminal(&call.state)
+                || call.payload_purged_at.is_none()
+                || call.protected_arguments.is_some()
+                || call.protected_result.is_some()
+            {
+                blocked = true;
+                break 'chunks;
+            }
+            match adoption.state.as_str() {
+                "queued" | "claimed" => {
+                    let settled = tx
+                        .compare_and_swap::<AiSubscriptionWaitAdoptionRecord>(
+                            &adoption.id,
+                            adoption.row_version,
+                            AiSubscriptionWaitAdoptionRecordWhereInput::default(),
+                            UpdateAiSubscriptionWaitAdoptionRecordInput {
+                                state: Some("recovery_required".to_owned()),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    if !matches!(settled, ConditionalUpdateOutcome::Updated(_)) {
+                        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                    }
+                    orphaned_ids.push(adoption.id);
+                }
+                "consumed" | "cancelled" | "failed" | "recovery_required" => {
+                    orphaned_ids.push(adoption.id);
+                }
+                _ => {
+                    blocked = true;
+                    break 'chunks;
+                }
+            }
+        }
+    }
+    delete_ids_exact::<AiSubscriptionWaitAdoptionRecord>(tx, &orphaned_ids).await?;
+    Ok(!blocked && !more_remain)
 }
 
 pub(super) async fn purge_native_candidate_payload(
     tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
     call: &AiToolCallRecord,
     now: i64,
-) -> Result<(), OrmPublicError> {
+) -> Result<bool, OrmPublicError> {
     let Some(candidate) = tx
         .find_by_id::<AiNativeApprovalCandidateRecord>(&call.id)
         .await
         .map_err(OrmPublicError::from)?
     else {
-        return Ok(());
+        return Ok(false);
     };
     if candidate.run_id != call.run_id
         || !tool_call_state_is_terminal(&call.state)
@@ -232,7 +376,7 @@ pub(super) async fn purge_native_candidate_payload(
         {
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
-        return Ok(());
+        return Ok(false);
     }
     if candidate.protected_preparation.is_none() {
         return Err(OrmPublicError::new(OrmErrorCode::InternalError));
@@ -304,5 +448,5 @@ pub(super) async fn purge_native_candidate_payload(
     ) {
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
-    Ok(())
+    Ok(true)
 }

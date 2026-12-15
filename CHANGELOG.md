@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,20 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.333.6
+
+- **No action (#1577):** Added `MutationQuery::after_primary_key(&[SqlValue])`
+  for constant-size primary-key keyset paging inside a `MutationContext`
+  transaction while preserving entity, row, and field read policies and
+  scan-budget enforcement. Value binding and collation handling match the
+  existing keyset cursor code (integer, UUID, and non-temporal, non-decimal text
+  primary keys, including PostgreSQL `CITEXT`/`CHAR`/ICU and SQL Server
+  `VARCHAR`/`NVARCHAR` collations); unsupported key types, mismatched `SqlValue`
+  variants, nulls, wrong arity, and explicit ordering fail closed with
+  `INVALID_INPUT`.
+
+  [Migration](MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577)
 
 ## Unreleased - 0.333.5
 
