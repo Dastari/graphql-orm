@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - 0.333.2
+## Unreleased - 0.333.4
 
 - **No action (#1577):** Added `MutationQuery::after_primary_key(&[SqlValue])`
   for constant-size primary-key keyset paging inside a `MutationContext`
@@ -26,7 +26,18 @@ for historical context.
   variants, nulls, wrong arity, and explicit ordering fail closed with
   `INVALID_INPUT`.
 
-  [Migration](MIGRATION.md#03332-primary-key-paging-for-in-transaction-mutation-queries-1577)
+  [Migration](MIGRATION.md#03334-primary-key-paging-for-in-transaction-mutation-queries-1577)
+
+## Unreleased - 0.333.3
+
+- **No action (#771):** Test-harness consolidation only: groups 7 SQL Server
+  owned-lane integration test binaries of `graphql-orm` into two themed
+  harnesses (`read_predicate_closure_contracts` and
+  `portable_quoting_and_row_scopes`) with identical test coverage across the
+  owned SQL Server, PostgreSQL, and default SQLite lanes and no API, macro,
+  SDL, or runtime behavior changes.
+
+  [Migration](MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771)
 
 ## Unreleased - 0.333.1
 

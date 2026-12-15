@@ -10,11 +10,11 @@ supersedes: []
 
 # Migration Guide
 
-## 0.333.2: primary-key paging for in-transaction mutation queries (#1577)
+## 0.333.4: primary-key paging for in-transaction mutation queries (#1577)
 
 **No action** required for callers, schemas, or existing snapshots.
 
-- `graphql-orm` (`0.333.2`) adds `MutationQuery::after_primary_key(&[SqlValue])`
+- `graphql-orm` (`0.333.4`) adds `MutationQuery::after_primary_key(&[SqlValue])`
   so callers paging inside a `MutationContext` transaction can restrict reads to
   rows strictly after a previous primary key in ascending primary-key order with
   constant query size instead of growing `not_in` lists, while preserving
@@ -27,7 +27,19 @@ supersedes: []
   non-temporal, non-decimal text columns; unsupported key types, mismatched
   `SqlValue` variants, nulls, wrong arity, and explicit ordering (`order_by`,
   `order_by_fields`, `default_order`) fail closed with `INVALID_INPUT`.
-- `graphql-orm-macros` (`0.333.2`) moves in lockstep with no macro code changes.
+- `graphql-orm-macros` (`0.333.4`) moves in lockstep with no macro code changes.
+
+## 0.333.3: consolidate SQL Server owned-lane integration test binaries (#771)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- `graphql-orm` (`0.333.3`) and `graphql-orm-macros` (`0.333.3`) keep the same
+  public Rust APIs, macro code generation, GraphQL SDL, catalogues, and runtime
+  behavior.
+- Seven `crates/graphql-orm/tests/` integration test binaries that run in the
+  owned SQL Server lanes are consolidated into two themed harnesses
+  (`read_predicate_closure_contracts` and `portable_quoting_and_row_scopes`)
+  with identical test coverage and updated CI and lane-runner references.
 
 ## 0.333.1: consolidate PostgreSQL owned-lane integration test binaries (#771)
 

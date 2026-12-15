@@ -10,11 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.333.2 adds `MutationQuery::after_primary_key` for constant-size
+Version 0.333.4 adds `MutationQuery::after_primary_key` for constant-size
 primary-key paging inside a `MutationContext` transaction with keyset-aligned
 value binding and collation handling across SQLite, PostgreSQL, and SQL Server,
 preserving entity, row, and field read policies (#1577; **No action**).
-[Migration](../../MIGRATION.md#03332-primary-key-paging-for-in-transaction-mutation-queries-1577).
+[Migration](../../MIGRATION.md#03334-primary-key-paging-for-in-transaction-mutation-queries-1577).
+
+Version 0.333.3 consolidates 7 SQL Server owned-lane integration test binaries
+into two themed harnesses (`read_predicate_closure_contracts` and
+`portable_quoting_and_row_scopes`) with identical test coverage and no public
+API, SDL, or runtime behavior changes (refs #771).
+[Migration](../../MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771).
 
 Version 0.333.1 consolidates 18 PostgreSQL owned-lane integration test binaries
 into four themed harnesses (`postgres_rls_contracts`,

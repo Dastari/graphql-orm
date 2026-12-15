@@ -10,9 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.333.2 aligns the proc-macro crate version with `graphql-orm` 0.333.2
+Version 0.333.4 aligns the proc-macro crate version with `graphql-orm` 0.333.4
 (#1577; no macro code changes). See
-[ORM 0.333.2](../../MIGRATION.md#03332-primary-key-paging-for-in-transaction-mutation-queries-1577).
+[ORM 0.333.4](../../MIGRATION.md#03334-primary-key-paging-for-in-transaction-mutation-queries-1577).
+
+Version 0.333.3 aligns the proc-macro crate version with `graphql-orm` 0.333.3
+(refs #771; test-harness consolidation only, no macro code changes). See
+[ORM 0.333.3](../../MIGRATION.md#03333-consolidate-sql-server-owned-lane-integration-test-binaries-771).
 
 Version 0.333.1 aligns the proc-macro crate version with `graphql-orm` 0.333.1
 (refs #771; test-harness consolidation only, no macro code changes). See

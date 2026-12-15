@@ -13,7 +13,7 @@ supersedes: []
 AI 0.416.0 (**Action needed if** the retention worker's database handle has an
 ORM row policy, or its PostgreSQL role is subject to row-level security on an
 AI table; `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`, requires `graphql-orm`
-`0.333.2`) keeps deleting sessions from purging proposals, cleaning/deleting
+`0.333.4`) keeps deleting sessions from purging proposals, cleaning/deleting
 attachments, deleting subscription waiters, clearing checkpoint pointers,
 purging append-only checkpoints, or finalizing while row filtering cannot be
 excluded, emits a pass-level `WARN` naming `orm_row_policy` or
