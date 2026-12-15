@@ -3,12 +3,65 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.418.0 to 0.419.0: active-session message retention under row filtering (#1593)
+
+**Action needed if** the retention worker's database handle has an ORM row
+policy, or its PostgreSQL role is subject to row-level security on an AI table,
+and `message_retention_seconds` is enabled. Otherwise **No action**. There is
+no schema migration, GraphQL SDL change, or breaking Rust API change, and
+`AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`. Workers on `0.418.0` and
+`0.419.0` can run side by side, though a `0.418.0` retention worker running on
+a filtered handle can still purge active-session messages around hidden context
+checkpoints or provider-session bindings; switch the retention worker to a
+dedicated unfiltered handle and upgrade retention workers together.
+
+### What changed
+
+- **Active, archived, and pre-cutoff deleting message purging waits under row
+  filtering:** whenever `OrmAiSessionRetentionService` cannot exclude row
+  filtering (`recovery_filtering_excluded` is false)—even if the active ORM row
+  policy or PostgreSQL RLS policy hides nothing—age-based message retention
+  leaves every message, block, context checkpoint, and provider-session binding
+  intact, increments `AiSessionRetentionReport::messages_blocked` only for
+  eligible expired or unfinalized messages (zero for sessions with no messages
+  or only fresh messages), and emits the pass-level `WARN` naming
+  `orm_row_policy` or `database_row_security`. Give the retention worker a
+  dedicated database handle with no ORM row policy registered and a PostgreSQL
+  role for which row-level security is inactive on every AI table (see
+  [bounded session retention](docs/session-retention.md#scheduling)).
+- **Automatic repair of leftover context checkpoints on an unfiltered handle:**
+  once retention runs on an unfiltered handle, active, archived, and pre-cutoff
+  deleting sessions automatically find the earliest already-purged message
+  (`content_purged_at IS NOT NULL`) and inspect context checkpoints in
+  descending `through_sequence` order (`through_sequence DESC`, unique per session),
+  stopping after one bounded read when every checkpoint sits strictly below
+  `earliest_purged.sequence`. When covering checkpoints exist, each pass
+  physically deletes up to `maximum_context_checkpoints_per_session` rows with
+  `through_sequence >= earliest_purged.sequence` in constant-size pages
+  (children before parents, draining across repeated passes if more covering
+  checkpoints remain), counting the removed rows in
+  `context_checkpoints_invalidated` without incrementing `messages_blocked`.
+  This runs even if `message_retention_seconds` was later disabled, and keeps
+  checkpoints strictly before the earliest purged message intact. Historical
+  provider-session bindings left `active` by an earlier filtered pass are not
+  retired retrospectively because a newly bound or rebound thread created after
+  an earlier purge also advances `through_message_sequence` past that message.
+  Because every turn renews `idle_expires_at`, an in-use session keeps reusing
+  that leftover provider thread until `absolute_expires_at` (or
+  `provider_expires_at`, when set, if earlier), unless
+  `message_retention_seconds` is enabled and a later unfiltered purge of an
+  unpurged message at or below `through_message_sequence` retires the binding.
+  To clear a leftover thread sooner, archive the session (stopping further
+  turns so `idle_expires_at` lapses) or delete the session (which moves the
+  binding to `cleanup_required` directly); otherwise wait for
+  `absolute_expires_at`.
 
 ## 0.417.0 to 0.418.0: automatic changes and claimed approvals are continued (#1591, #1592)
 

@@ -7,7 +7,9 @@ use super::super::support::{SessionPruneOutcome, ToolPayloadRetentionMode};
 use super::attachments::{AttachmentCleanupOutcome, cleanup_session_attachments};
 use super::context::{PruneLimits, load_session_prune_target};
 use super::events::{apply_events_and_context, collect_events_and_context};
-use super::messages::{MessagePurgeOutcome, purge_session_messages};
+use super::messages::{
+    MessagePurgeOutcome, purge_session_messages, reconcile_purged_message_context_checkpoints,
+};
 use super::proposals::{ProposalPurgeOutcome, purge_session_proposals};
 use super::run_checkpoints::{RunCheckpointClearOutcome, clear_deleting_run_checkpoint_references};
 use super::tool_payloads::purge_tool_and_approval_payloads;
@@ -114,7 +116,18 @@ impl OrmAiSessionRetentionService {
                             .transpose()?
                     };
                     let messages = if let Some(message_cutoff) = message_cutoff {
-                        purge_session_messages(tx, &target, &limits, now, message_cutoff).await?
+                        purge_session_messages(
+                            tx,
+                            &target,
+                            &limits,
+                            now,
+                            message_cutoff,
+                            filtering_excluded,
+                        )
+                        .await?
+                    } else if !deletion_cutoff_reached && filtering_excluded {
+                        reconcile_purged_message_context_checkpoints(tx, &target.session, &limits)
+                            .await?
                     } else {
                         MessagePurgeOutcome::default()
                     };
