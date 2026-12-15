@@ -5,8 +5,9 @@
 //! object type. After that it lists the object types of every selection set on an interface, and
 //! looks at them again for each field in it. What is left of the operation says little about either.
 //!
-//! This counts both without doing them. The result depends only on the selection set and the type it
-//! is flattened for, so each pair is counted once, however often fragments repeat it.
+//! This counts both without doing them, and how many of its copies Hive holds at once. The result
+//! depends only on the selection set and the type it is flattened for, so each pair is counted once,
+//! however often fragments repeat it.
 
 use std::{collections::HashMap, ptr};
 
@@ -27,6 +28,9 @@ const STEPS_PER_LOOK: u64 = 8;
 
 /// Units of the size that a fragment takes, without what is in it.
 const UNITS_PER_FRAGMENT: u64 = 1;
+
+/// Bytes that one unit of the size takes, with room for lists that grow.
+const BYTES_PER_UNIT_HELD: u64 = 450;
 
 /// The conditions of one name, `@include` or `@skip`, on some fragments.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -124,6 +128,8 @@ struct Flattened<'d> {
     narrowed_fragments: u64,
     /// The conditions on those fragments.
     conditions: Conditions<'d>,
+    /// Most units that Hive held at once to flatten it: copies, and what was left of earlier ones.
+    held: u64,
     /// Steps that flattening it took.
     flattening: u64,
     /// Steps that listing the object types of the selection sets in it takes.
@@ -135,7 +141,9 @@ impl<'d> Flattened<'d> {
         self.shared.saturating_add(self.narrowed)
     }
 
+    /// Adds what comes after this in the same selection set.
     fn add(&mut self, other: Self) {
+        self.hold(other.held);
         self.shared = self.shared.saturating_add(other.shared);
         self.narrowed = self.narrowed.saturating_add(other.narrowed);
         self.fields = self.fields.saturating_add(other.fields);
@@ -146,6 +154,11 @@ impl<'d> Flattened<'d> {
         self.conditions = self.conditions.join(other.conditions);
         self.flattening = self.flattening.saturating_add(other.flattening);
         self.listing = self.listing.saturating_add(other.listing);
+    }
+
+    /// Holds `units` besides what is left so far.
+    fn hold(&mut self, units: u64) {
+        self.held = self.held.max(self.size().saturating_add(units));
     }
 
     fn copy(&mut self, units: u64) {
@@ -159,14 +172,22 @@ impl<'d> Flattened<'d> {
     }
 }
 
-/// Steps that Hive takes to flatten `operation`, which selects from `root`, and to list the object
-/// types of what is left.
-pub(crate) fn flattening_steps<'d>(
+/// What flattening an operation takes.
+#[derive(Debug, PartialEq)]
+pub(crate) struct FlatteningWork {
+    /// Includes the steps to list the object types of what is left.
+    pub(crate) steps: u64,
+    /// Memory that Hive needs at once.
+    pub(crate) bytes: u64,
+}
+
+/// What Hive takes to flatten `operation`, which selects from `root`.
+pub(crate) fn flattening_work<'d>(
     expansion: &'d TypeExpansion,
     fragments: &'d Fragments<'d>,
     operation: &'d SelectionSet<'static, String>,
     root: usize,
-) -> u64 {
+) -> FlatteningWork {
     let mut flattening = Flattening {
         expansion,
         fragments,
@@ -175,7 +196,11 @@ pub(crate) fn flattening_steps<'d>(
         common: HashMap::new(),
     };
     let flattened = flattening.flatten(operation, root);
-    flattened.flattening.saturating_add(flattened.listing)
+    let held = flattening.size(operation).saturating_add(flattened.held);
+    FlatteningWork {
+        steps: flattened.flattening.saturating_add(flattened.listing),
+        bytes: held.saturating_mul(BYTES_PER_UNIT_HELD),
+    }
 }
 
 struct Flattening<'d> {
@@ -315,6 +340,7 @@ impl<'d> Flattening<'d> {
                         };
                         size = size.saturating_add(below.size());
                         flattened.add(Flattened {
+                            held: below.held,
                             flattening: below.flattening,
                             listing: listing.saturating_mul(copies),
                             ..Flattened::default()
@@ -327,6 +353,7 @@ impl<'d> Flattening<'d> {
                 self.flatten_fragment(&mut flattened, fragment, parent);
             }
         }
+        flattened.hold(0);
         self.flattened.insert(key, flattened);
         flattened
     }
@@ -357,6 +384,7 @@ impl<'d> Flattening<'d> {
                     narrowed: inner.size().saturating_add(UNITS_PER_FRAGMENT),
                     narrowed_fragments: 1,
                     conditions,
+                    held: inner.held,
                     flattening: inner.flattening,
                     listing: inner.listing,
                     ..Flattened::default()
@@ -372,7 +400,9 @@ impl<'d> Flattening<'d> {
             self.copy_again(flattened, fragment.set, conditions, inner, parent);
         } else if inner.fields == 0 && !conditions.others && !conditions.conflicts(inner.conditions)
         {
-            // Hive moves the conditions to the fragments in it, also if there are none.
+            // Hive moves the conditions to the fragments in it, also if there are none. It copies
+            // those.
+            flattened.hold(inner.size().saturating_mul(2));
             flattened.add(Flattened {
                 conditions: if inner.size() > 0 {
                     conditions.around(inner.conditions)
@@ -386,6 +416,7 @@ impl<'d> Flattening<'d> {
                 shared: inner.size().saturating_add(UNITS_PER_FRAGMENT),
                 shared_fragments: 1,
                 conditions,
+                held: inner.held,
                 flattening: inner.flattening,
                 listing: inner.listing.saturating_add(self.list(parent, &inner)),
                 ..Flattened::default()
@@ -406,6 +437,8 @@ impl<'d> Flattening<'d> {
         // The last object type gets the original.
         let copies = objects.saturating_sub(1);
         let (mut fields, mut fragments) = (0_u64, 0_u64);
+        // At most what Hive copies for one object type.
+        let mut copied = UNITS_PER_FRAGMENT;
         let mut applying = 0_u64;
         let mut conditions = Conditions::default();
         for selection in &fragment.set.items {
@@ -415,6 +448,7 @@ impl<'d> Flattening<'d> {
                 fields += 1;
                 let size = field_size(field).saturating_add(self.size(&field.selection_set));
                 flattened.copy(size.saturating_mul(copies));
+                copied = copied.saturating_add(size);
             }
             for inner in self.fragments_of(selection) {
                 fragments += 1;
@@ -433,6 +467,9 @@ impl<'d> Flattening<'d> {
                 conditions = conditions.join(Conditions::of(inner.directives));
                 let size = self.size(inner.set).saturating_add(UNITS_PER_FRAGMENT);
                 flattened.copy(size.saturating_mul(applies.min(copies)));
+                if applies > 0 {
+                    copied = copied.saturating_add(size);
+                }
             }
         }
         flattened.copy(copies.saturating_mul(UNITS_PER_FRAGMENT));
@@ -441,6 +478,7 @@ impl<'d> Flattening<'d> {
         let expansion = self.expansion;
         for object in expansion.common_objects(target, parent) {
             let inner = self.flatten(fragment.set, object);
+            left.hold(copied.saturating_add(inner.held));
             left.flattening = left.flattening.saturating_add(inner.flattening);
             // Hive drops empty ones.
             if inner.size() > 0 {
@@ -504,6 +542,15 @@ impl<'d> Flattening<'d> {
         } else {
             again
         };
+        // Hive copies what it flattened first, and has all of that until it is done.
+        let copied = inner.shared.saturating_add(inner.narrowed);
+        left.hold(
+            inner
+                .size()
+                .saturating_add(copied)
+                .saturating_add(UNITS_PER_FRAGMENT),
+        );
+        left.held = left.held.max(inner.held);
         let parts = Parts {
             with_fields: if inner.fields > 0 {
                 left.narrowed_fragments
@@ -652,7 +699,7 @@ mod tests {
         let root = expansion.indexes["Query"];
         let flattened = flattening.flatten(set, root);
         assert_eq!(
-            flattening_steps(expansion, &fragments, set, root),
+            flattening_work(expansion, &fragments, set, root).steps,
             flattened.flattening + flattened.listing
         );
         Counted {

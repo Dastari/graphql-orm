@@ -17,7 +17,7 @@ use hive_router::query_planner::state::supergraph_state::{
 
 use crate::{
     document_limits::{DocumentRefusal, Fragments, field_size, is_dropped, selection_set},
-    flattening::flattening_steps,
+    flattening::flattening_work,
 };
 
 /// The parts of one supergraph that decide how far an operation expands.
@@ -39,6 +39,8 @@ pub(crate) struct Expanded {
     pub(crate) planned: usize,
     /// Steps that the copies of its fields take.
     pub(crate) copy_steps: u64,
+    /// Memory that flattening its fragments takes, and memory that planning its response takes.
+    pub(crate) bytes: [u64; 2],
 }
 
 pub(crate) struct ExpandedType {
@@ -46,13 +48,15 @@ pub(crate) struct ExpandedType {
     pub(crate) objects: Vec<usize>,
     pub(crate) is_abstract: bool,
     pub(crate) is_interface: bool,
-    /// Fields that are copied for each object type or return a composite type.
+    /// Fields that are copied for each object type or return a composite type or an enum.
     pub(crate) fields: HashMap<String, ExpandedField>,
 }
 
 pub(crate) struct ExpandedField {
     pub(crate) output: Option<usize>,
     pub(crate) copied: bool,
+    /// Values of the enum that it returns.
+    pub(crate) enum_values: u64,
 }
 
 impl TypeExpansion {
@@ -118,9 +122,12 @@ impl TypeExpansion {
                 .fields()
                 .iter()
                 .filter_map(|(field, definition_of_field)| {
-                    let output = indexes
-                        .get(definition_of_field.field_type.inner_type())
-                        .copied();
+                    let returned = definition_of_field.field_type.inner_type();
+                    let output = indexes.get(returned).copied();
+                    let enum_values = match supergraph.definitions.get(returned) {
+                        Some(SupergraphDefinition::Enum(returned)) => returned.values.len() as u64,
+                        _ => 0,
+                    };
                     let copied = matches!(definition, SupergraphDefinition::Interface(interface)
                     if copied_per_object(
                         supergraph,
@@ -128,8 +135,13 @@ impl TypeExpansion {
                         implementors.get(name.as_str()).map_or(&[], Vec::as_slice),
                         field,
                     ));
-                    (copied || output.is_some())
-                        .then(|| (field.clone(), ExpandedField { output, copied }))
+                    let field_of_type = ExpandedField {
+                        output,
+                        copied,
+                        enum_values,
+                    };
+                    (copied || output.is_some() || enum_values > 0)
+                        .then(|| (field.clone(), field_of_type))
                 })
                 .collect();
             types[index] = Some(ExpandedType {
@@ -171,6 +183,18 @@ impl TypeExpansion {
         copy_steps: u64,
         max_fields: usize,
     ) -> Result<Expanded, DocumentRefusal> {
+        let limits = (allowed, copy_steps, MAX_PLANNED_BYTES);
+        self.check_within(operation, fragments, limits, max_fields)
+    }
+
+    /// The same, with the memory in bytes that flattening and planning may each take.
+    fn check_within(
+        &self,
+        operation: &OperationDefinition<'static, String>,
+        fragments: &Fragments<'_>,
+        (allowed, copy_steps, max_bytes): (u64, u64, u64),
+        max_fields: usize,
+    ) -> Result<Expanded, DocumentRefusal> {
         let root = match operation {
             OperationDefinition::SelectionSet(_) | OperationDefinition::Query(_) => self.query,
             OperationDefinition::Mutation(_) => self.mutation,
@@ -187,6 +211,7 @@ impl TypeExpansion {
             selected: Vec::new(),
             roots: Vec::new(),
             remaining_steps: copy_steps,
+            remaining_bytes: max_bytes,
             compared: 0,
             is_mutation: matches!(operation, OperationDefinition::Mutation(_)),
             sets: 0,
@@ -199,15 +224,22 @@ impl TypeExpansion {
             return Err(DocumentRefusal::ExpandedSize);
         }
         let planned = walk.plan_response(root)?;
+        let mut flattened = 0;
         if let Some(root) = root {
-            let steps = flattening_steps(self, fragments, selection_set(operation), root);
-            walk.spend_steps(steps)?;
+            let flattening = flattening_work(self, fragments, selection_set(operation), root);
+            walk.spend_steps(flattening.steps)?;
+            // Hive frees this before it plans the response.
+            if flattening.bytes > max_bytes {
+                return Err(DocumentRefusal::ExpandedSize);
+            }
+            flattened = flattening.bytes;
         }
         Ok(Expanded {
             size: allowed - walk.remaining,
             fields: walk.fields,
             planned,
             copy_steps: copy_steps - walk.remaining_steps,
+            bytes: [flattened, max_bytes - walk.remaining_bytes],
         })
     }
 
@@ -314,8 +346,23 @@ const STEPS_PER_PLANNED: u64 = 40;
 /// merged into one around it.
 const STEPS_PER_READ: u64 = 8;
 
-/// Steps that adding a field of an interface or union takes for each of its object types.
-const STEPS_PER_OUTPUT: u64 = 100;
+/// Steps that reading a field of an interface or union into the plan takes for each of its object
+/// types. The planner lists and sorts them.
+const STEPS_PER_OUTPUT: u64 = 20;
+
+/// Steps that each object type of an interface or union takes for each place in the plan where a
+/// field returns them. The planner looks them up again there.
+const STEPS_PER_PLANNED_OUTPUT: u64 = 2;
+
+/// Steps that each object type of a selection set takes for each fragment on that type around a
+/// field, when the planner reads the field into the plan. It lists and sorts them for the fragment,
+/// and compares them with those of the field for its condition.
+const STEPS_PER_SCOPED: u64 = 24;
+
+/// Steps that each object type of a selection set takes for a field that is given the list of all
+/// of them, when the planner reads the field into the plan. It looks each of them up to check that
+/// the list narrows nothing, and to find the type that the field returns.
+const STEPS_PER_LISTED_SCOPE: u64 = 32;
 
 /// Steps that count for each object type of a place, whenever the planner merges a selection set
 /// there of which some is for one object type only. It lists and sorts them.
@@ -324,6 +371,38 @@ const STEPS_PER_LISTED: u64 = 12;
 /// How often the plan that shapes the response may merge one field in one place. Hive joins the
 /// conditions of each into one nested condition, whose depth this bounds.
 const MAX_MERGED: u64 = 1_000;
+
+/// Steps that a value of an enum takes for each field that returns it, when the planner reads that
+/// field into the plan. It lists and sorts them.
+const STEPS_PER_ENUM_VALUE: u64 = 20;
+
+/// Steps that a value of an enum takes for each place in the plan where a field returns it. The
+/// planner compares and looks them up again there.
+const STEPS_PER_PLANNED_ENUM_VALUE: u64 = 4;
+
+/// Memory in bytes that flattening the fragments may take, and that planning the response may take
+/// after it. Neither grows with `max_fields`.
+const MAX_PLANNED_BYTES: u64 = 250_000_000;
+
+/// Bytes of a field in the plan of the response. The planner keeps every earlier version of the
+/// plan, and of the conditions and lists in it, until the plan is complete.
+const BYTES_PER_PLANNED: u64 = 120;
+
+/// Bytes that a field takes in a list that grows.
+const BYTES_PER_LISTED: u64 = 2 * BYTES_PER_PLANNED;
+
+/// Bytes that a list of fields takes at least. It starts with room for four.
+const BYTES_PER_LIST: u64 = 4 * BYTES_PER_PLANNED;
+
+/// Bytes that merging a selection set takes for each response name in it: the list of the fields
+/// with that name, and its place in the list of all.
+const BYTES_PER_MERGED: u64 = BYTES_PER_LIST + BYTES_PER_LISTED;
+
+/// Bytes that joining two conditions takes.
+const BYTES_PER_CONDITION: u64 = 48;
+
+/// Bytes of the name of an object type or of an enum value in a list.
+const BYTES_PER_NAME: u64 = 16;
 
 /// The place of a field in the response.
 #[derive(Default)]
@@ -358,8 +437,38 @@ struct Selected<'d> {
     steps: u64,
     /// Copies of the root field around it.
     copied: u64,
+    /// Fragments around it, up to the field above.
+    fragments: u64,
+    /// Those of them that narrow the selection set to one object type.
+    narrowing: u64,
+    /// Those of them that are on the type of the selection set. The planner lists all its object
+    /// types for each of them, and checks that list for each condition.
+    widening: u64,
+    /// Whether the planner gives it the list of all object types of the selection set, and checks
+    /// that list when it merges the field. A fragment on the type of the selection set does that, and
+    /// so does any fragment around a field above, unless one narrows it to an object type.
+    is_listed: bool,
+    /// Its `@skip` and `@include` conditions, with those of everything around it.
+    conditions: u64,
+    /// Whether there is a fragment around it or around any field above. The planner then lists the
+    /// object types that it applies to.
+    is_scoped: bool,
     /// Indexes in [`Walk::selected`].
     fields: Vec<usize>,
+}
+
+/// What a place of the plan that shapes the response takes for each field that is merged there.
+#[derive(Clone, Copy)]
+struct PlannedPlace {
+    /// Object types of the selection set.
+    objects: u64,
+    /// Object types that the field returns.
+    outputs: u64,
+    /// Values of the enum that it returns.
+    enum_values: u64,
+    /// Whether this is the copy for one object type.
+    is_narrowed: bool,
+    is_merged: bool,
 }
 
 /// A field of the response plan.
@@ -367,8 +476,8 @@ struct Planned {
     above: Option<usize>,
     /// Selected fields that were merged into it.
     merged: u64,
-    /// Steps to merge the selection set below it once, without what is below that.
-    listing: u64,
+    /// Object types that the planner lists each time it merges the selection set below it.
+    listed: u64,
 }
 
 /// A selection set below one merged field.
@@ -803,6 +912,8 @@ struct Walk<'d> {
     roots: Vec<usize>,
     /// Steps left for comparing copies of fields.
     remaining_steps: u64,
+    /// Bytes left for planning the response.
+    remaining_bytes: u64,
     /// Comparisons of selections with the others next to them.
     compared: u64,
     is_mutation: bool,
@@ -866,6 +977,14 @@ impl<'d> Walk<'d> {
         self.remaining_steps = self
             .remaining_steps
             .checked_sub(steps)
+            .ok_or(DocumentRefusal::ExpandedSize)?;
+        Ok(())
+    }
+
+    fn spend_bytes(&mut self, bytes: u64) -> Result<(), DocumentRefusal> {
+        self.remaining_bytes = self
+            .remaining_bytes
+            .checked_sub(bytes)
             .ok_or(DocumentRefusal::ExpandedSize)?;
         Ok(())
     }
@@ -976,25 +1095,27 @@ impl<'d> Walk<'d> {
     /// copy of it, and of everything below it, for each object type. Such copies
     /// nest. Each time a field is merged into another, the planner reads the
     /// result again.
+    ///
+    /// The steps bound the time and the bytes bound the memory. They differ in what they count
+    /// most, because a copy takes less of both than merging does.
     fn plan_response(&mut self, root: Option<usize>) -> Result<usize, DocumentRefusal> {
         let types = &self.expansion.types;
         let selected = std::mem::take(&mut self.selected);
-        let output = |of_type: Option<usize>, name: &str| {
-            of_type
-                .and_then(|of_type| types[of_type].fields.get(name))
-                .and_then(|field| field.output)
+        let definition = |of_type: Option<usize>, name: &str| {
+            of_type.and_then(|of_type| types[of_type].fields.get(name))
         };
         let mut planned = Vec::<Planned>::new();
+        let mut is_read = vec![false; selected.len()];
         let mut pending = vec![(None, std::mem::take(&mut self.roots), root)];
         while let Some((above, fields, of_type)) = pending.pop() {
             let objects = of_type.map_or(&[][..], |of_type| &types[of_type].objects);
             if let Some(above) = above
-                && fields.iter().any(|&field| selected[field].object.is_some())
+                && fields.iter().any(|&field| selected[field].is_scoped)
             {
                 let above: &mut Planned = &mut planned[above];
-                above.listing = objects.len() as u64 * STEPS_PER_LISTED;
-                let listed = above.merged.saturating_mul(above.listing);
-                self.spend_steps(listed)?;
+                above.listed = objects.len() as u64;
+                let listed = above.merged.saturating_mul(above.listed);
+                self.spend_steps(listed.saturating_mul(STEPS_PER_LISTED))?;
             }
             let mut names = HashMap::<&str, Vec<usize>>::new();
             for &field in &fields {
@@ -1008,14 +1129,16 @@ impl<'d> Walk<'d> {
                 let object_of =
                     |field: usize| selected[field].object.filter(|object| objects != [*object]);
                 let some = fields.iter().filter(|&&field| object_of(field).is_some());
+                // With whether the copy is for one object type.
                 let variants = match some.count() {
-                    0 => vec![(of_type, fields)],
+                    0 => vec![(of_type, false, fields)],
                     count if count == fields.len() => {
                         let mut variants = HashMap::<_, Vec<usize>>::new();
                         for field in fields {
                             variants.entry(object_of(field)).or_default().push(field);
                         }
-                        variants.into_iter().collect()
+                        let variant = |(object, fields)| (object, true, fields);
+                        variants.into_iter().map(variant).collect()
                     }
                     _ => {
                         // What is below was copied for the declared type first.
@@ -1027,20 +1150,12 @@ impl<'d> Walk<'d> {
                                     object_of(*field).is_none_or(|narrowed| narrowed == *object)
                                 };
                                 let fields = fields.iter().copied().filter(applies);
-                                (of_type, fields.collect())
+                                (of_type, true, fields.collect())
                             })
                             .collect()
                     }
                 };
-                for (of_type, fields) in variants {
-                    let steps = fields
-                        .iter()
-                        .map(|&field| {
-                            let steps = selected[field].steps + STEPS_PER_PLANNED;
-                            steps.saturating_mul(selected[field].copied)
-                        })
-                        .fold(0, u64::saturating_add);
-                    self.spend_steps(steps)?;
+                for (of_type, is_narrowed, fields) in variants {
                     let index = planned.len();
                     let merged = fields
                         .iter()
@@ -1049,15 +1164,25 @@ impl<'d> Walk<'d> {
                     if merged > MAX_MERGED {
                         return Err(DocumentRefusal::ExpandedSize);
                     }
-                    let outputs = output(of_type, selected[fields[0]].name)
-                        .map_or(0, |of_type| types[of_type].objects.len() as u64);
-                    if outputs > 1 {
-                        self.spend_steps(merged.saturating_mul(outputs * STEPS_PER_OUTPUT))?;
+                    let definition = definition(of_type, selected[fields[0]].name);
+                    let output = definition.and_then(|definition| definition.output);
+                    let outputs = output.map_or(0, |of_type| types[of_type].objects.len() as u64);
+                    let enum_values = definition.map_or(0, |definition| definition.enum_values);
+                    let place = PlannedPlace {
+                        objects: objects.len() as u64,
+                        outputs,
+                        enum_values,
+                        is_narrowed,
+                        is_merged: fields.len() > 1,
+                    };
+                    for &field in &fields {
+                        let is_first = !std::mem::replace(&mut is_read[field], true);
+                        self.plan_field(&selected[field], place, is_first)?;
                     }
                     planned.push(Planned {
                         above,
                         merged,
-                        listing: 0,
+                        listed: 0,
                     });
                     let below = fields
                         .iter()
@@ -1065,22 +1190,85 @@ impl<'d> Walk<'d> {
                         .copied()
                         .collect::<Vec<_>>();
                     if !below.is_empty() {
-                        let of_type = output(of_type, selected[fields[0]].name);
-                        pending.push((Some(index), below, of_type));
+                        pending.push((Some(index), below, output));
                     }
                 }
             }
         }
         // What contains a field comes before it.
         let mut reads = vec![0_u64; planned.len()];
+        let mut writes = vec![0_u64; planned.len()];
         for (index, field) in planned.iter().enumerate().rev() {
-            let read = reads[index] + STEPS_PER_READ + field.listing;
+            let read = reads[index] + STEPS_PER_READ + field.listed * STEPS_PER_LISTED;
             self.spend_steps((field.merged - 1).saturating_mul(read))?;
+            // The fields of both are joined in one list, and merged again with all that is below.
+            let listed = field.listed * 2 * BYTES_PER_NAME;
+            let written = writes[index].saturating_add(listed);
+            self.spend_bytes((field.merged - 1).saturating_mul(written))?;
             if let Some(above) = field.above {
                 reads[above] = reads[above].saturating_add(read);
+                writes[above] = writes[above]
+                    .saturating_add(written)
+                    .saturating_add(BYTES_PER_MERGED + BYTES_PER_PLANNED);
             }
         }
         Ok(planned.len())
+    }
+
+    /// Counts `field` in one `place` of the plan that shapes the response. The planner reads it
+    /// into the plan the first time, with what is below it, and copies that for every other place.
+    fn plan_field(
+        &mut self,
+        field: &Selected<'d>,
+        place: PlannedPlace,
+        is_first: bool,
+    ) -> Result<(), DocumentRefusal> {
+        let outputs = if place.outputs > 1 { place.outputs } else { 0 };
+        let enum_values = place.enum_values;
+        let mut steps = field.steps
+            + STEPS_PER_PLANNED
+            + outputs * STEPS_PER_PLANNED_OUTPUT
+            + enum_values * STEPS_PER_PLANNED_ENUM_VALUE;
+        if is_first {
+            steps += outputs * STEPS_PER_OUTPUT
+                + enum_values * STEPS_PER_ENUM_VALUE
+                + (u64::from(field.is_listed) * STEPS_PER_LISTED_SCOPE
+                    + field.widening * STEPS_PER_SCOPED)
+                    * place.objects;
+        }
+        self.spend_steps(steps.saturating_mul(field.copied))?;
+        // Its condition joins these, and the object types and enum values that it returns.
+        let conditions = field.conditions
+            + field.narrowing
+            + u64::from(outputs > 0)
+            + u64::from(enum_values > 0);
+        let joined = conditions * BYTES_PER_CONDITION;
+        let mut bytes = BYTES_PER_LISTED;
+        if place.is_narrowed {
+            // Without what the object type implies.
+            bytes += joined;
+        }
+        if place.is_merged {
+            bytes += BYTES_PER_CONDITION;
+        }
+        if is_first {
+            // It moves to the list of each fragment around it, and each of those joins their own
+            // conditions with the ones around them.
+            bytes += (field.fragments + 1) * BYTES_PER_LISTED
+                + field.fragments * (BYTES_PER_NAME + BYTES_PER_CONDITION)
+                + joined
+                + (outputs + 1 + enum_values) * BYTES_PER_NAME
+                + u64::from(field.is_listed) * (place.objects + 1) * BYTES_PER_NAME
+                + BYTES_PER_MERGED;
+            if !field.fields.is_empty() {
+                // What is below it keeps its `@skip` and `@include` conditions. The object types
+                // are listed when the selection set is merged.
+                bytes += BYTES_PER_LIST
+                    + field.conditions * BYTES_PER_CONDITION
+                    + u64::from(field.is_scoped) * outputs * 2 * BYTES_PER_NAME;
+            }
+        }
+        self.spend_bytes(bytes.saturating_mul(field.copied))
     }
 
     /// Visits every copy of every selection, so the size bounds the work.
@@ -1170,6 +1358,9 @@ impl<'d> Walk<'d> {
         let mut parents = vec![None; level.places.len()];
         let mut steps = vec![around.steps; level.places.len()];
         let mut objects = vec![None; level.places.len()];
+        // Fragments around what is in a place, those that narrow it, those that do not, and
+        // their conditions.
+        let mut fragments = vec![(0_u64, 0_u64, 0_u64, 0_u64); level.places.len()];
         // Places that differ in nothing but their fragments count as one copy.
         let mut alike = (0..level.places.len()).map(Some).collect::<Vec<_>>();
         for (index, place) in level.places.iter().enumerate() {
@@ -1180,6 +1371,13 @@ impl<'d> Walk<'d> {
             if let Some(within) = place.within {
                 steps[index] = steps[within];
                 objects[index] = objects[within];
+                fragments[index] = fragments[within];
+            }
+            if !level.inlined.contains(&index) {
+                fragments[index].0 += 1;
+                fragments[index].1 += u64::from(place.object.is_some());
+                fragments[index].2 += u64::from(place.object.is_none());
+                fragments[index].3 += level.condition_list(place.conditions).len() as u64;
             }
             objects[index] = place.object.or(objects[index]);
             if place.object.is_none() && place.conditions == 0 {
@@ -1209,10 +1407,17 @@ impl<'d> Walk<'d> {
         if self.is_mutation && around.selected.is_none() {
             copied = root_copies(fields.keys().map(|key| (key.response_name, steps_of(key))));
         }
+        let (inherited, is_scoped) = around.selected.map_or((0, false), |around| {
+            let around = &self.selected[around];
+            (around.conditions, around.is_scoped)
+        });
         let mut copies = HashMap::new();
         for (key, merged) in fields {
             let above = parent_of(key.place);
             let steps = steps_of(&key);
+            let (fragments, narrowing, widening, conditions) =
+                key.place.map_or((0, 0, 0, 0), |place| fragments[place]);
+            let own = level.condition_list(key.conditions).len() as u64;
             let around = Around {
                 copied: *copied.get(key.response_name).unwrap_or(&around.copied),
                 ..around
@@ -1232,6 +1437,12 @@ impl<'d> Walk<'d> {
                 object: key.place.and_then(|place| objects[place]),
                 steps,
                 copied: around.copied,
+                fragments,
+                narrowing,
+                widening,
+                is_listed: narrowing == 0 && (widening > 0 || (fragments == 0 && is_scoped)),
+                conditions: inherited + conditions + own,
+                is_scoped: is_scoped || fragments > 0,
                 fields: Vec::new(),
             });
             match around.selected {
@@ -1617,7 +1828,10 @@ mod tests {
         executor::{
             introspection::partition::partition_operation, projection::plan::ProjectionPlan,
         },
-        graphql_tools::parser::{parse_query, query::Document},
+        graphql_tools::parser::{
+            parse_query,
+            query::{Definition, Document},
+        },
         query_planner::ast::normalization::normalize_operation,
     };
     use std::sync::Arc;
@@ -2109,14 +2323,168 @@ mod tests {
         }
     }
 
+    /// Steps, and bytes for flattening and for planning, that `query` takes,
+    /// whatever the limits on them.
+    fn planning_work(graph: &ActiveGraph, query: &str) -> [u64; 3] {
+        let document = document(query);
+        let fragments = Fragments::new(&document);
+        let operation = document.definitions.iter().find_map(|definition| {
+            let Definition::Operation(operation) = definition else {
+                return None;
+            };
+            Some(operation)
+        });
+        let plenty = 1_000_000_000_000;
+        let expanded = graph
+            .document_schema
+            .expansion
+            .check_within(
+                operation.unwrap(),
+                &fragments,
+                (10_000_000, plenty, plenty),
+                100_000,
+            )
+            .expect("only the limits on steps and bytes refuse it");
+        [expanded.copy_steps, expanded.bytes[0], expanded.bytes[1]]
+    }
+
+    #[test]
+    fn each_kind_of_planning_work_has_a_limit_of_its_own() {
+        let conditional = |levels: usize, inner: String| {
+            (0..levels).fold(inner, |inner, level| {
+                let variable = ["a", "b"][level % 2];
+                format!("... on Item @include(if: ${variable}) {{ {inner} }}")
+            })
+        };
+        let doubled = |doublings: usize, levels: usize| {
+            let below =
+                (0..levels).fold("id".to_owned(), |inner, _| format!("related {{ {inner} }}"));
+            (1..=doublings).fold(
+                format!("fragment F0 on Item {{ {below} }}"),
+                |all, index| {
+                    format!(
+                        "{all} fragment F{index} on Item {{ ...F{0} ...F{0} }}",
+                        index - 1
+                    )
+                },
+            )
+        };
+        // A large fragment for one object type, inside conditional ones for all of them.
+        let copied = |levels: usize, doublings: usize, below: usize| {
+            let inner = conditional(levels, format!("... on Item0 {{ ...F{doublings} }}"));
+            format!(
+                "query($a: Boolean!, $b: Boolean!, $c: Boolean!) {{ item {{ \
+                     ... @include(if: $c) {{ {inner} }} }} }} {}",
+                doubled(doublings, below)
+            )
+        };
+        // `related` for every object type and again for one of them, at each level.
+        let overlapping = |fragments: usize, levels: usize, leaves: &str| {
+            let selected = (0..levels).fold(leaves.to_owned(), |inner, _| {
+                format!("related {{ {inner} }} ... on Item0 {{ related {{ id }} }}")
+            });
+            let variables = if fragments > 1 {
+                "query($a: Boolean!, $b: Boolean!) "
+            } else {
+                ""
+            };
+            format!(
+                "{variables}{{ item {{ {} }} }}",
+                conditional(fragments, selected)
+            )
+        };
+        // Steps, the memory to flatten fragments, and the memory to plan the response, each at
+        // the highest `maxFields`. Flattening keeps few copies at once, so a size that the limit
+        // on it accepts takes little of this memory.
+        let limits = [150_000_000, MAX_PLANNED_BYTES, MAX_PLANNED_BYTES];
+        for (beyond, types, refused, accepted) in [
+            (0, 200, copied(40, 10, 3), copied(10, 7, 3)),
+            (1, 2, copied(1, 14, 12), copied(1, 10, 12)),
+            (2, 5, overlapping(10, 7, "id"), overlapping(20, 6, "id")),
+        ] {
+            let objects = (0..types)
+                .map(|index| {
+                    format!("type Item{index} implements Item {{ id: ID! related: Item }} ")
+                })
+                .collect::<String>();
+            let graph = graph(&[&format!(
+                "type Query {{ item: Item }} interface Item {{ id: ID! related: Item }} {objects}"
+            )]);
+            let work = planning_work(&graph, &refused);
+            for (kind, (work, limit)) in work.into_iter().zip(limits).enumerate() {
+                assert_eq!(work > limit, kind == beyond, "{beyond}: {kind} took {work}");
+            }
+            assert_eq!(
+                check(&graph, &refused, None, 50_000),
+                Err(DocumentRefusal::ExpandedSize),
+                "{beyond}"
+            );
+            assert!(check(&graph, &accepted, None, 500).is_ok(), "{beyond}");
+        }
+    }
+
+    #[test]
+    fn small_operations_on_many_object_types_are_planned() {
+        // Common fields, and more for one object type, at two levels.
+        let overlapping =
+            "{ item { related { id ... on Item0 { id } } ... on Item0 { related { id } } } }";
+        let with_more_fields = "{ item { __typename id title \
+            related { __typename id title ... on Item1 { __typename id title } } \
+            ... on Item0 { __typename id title related { __typename id title } } } }";
+        // The same fragment at two levels, and at two levels of three sections.
+        let nested = "{ item { ...Card related { ...Card } } } \
+            fragment Card on Item { __typename id title \
+                ... on Item0 { __typename id related { __typename id title } } \
+                ... on Item1 { __typename id other { __typename id title } } }";
+        let sections = "{ a: item { ...Card related { ...Card } } \
+            b: item { ...Card related { ...Card } } \
+            c: item { ...Card related { ...Card } } } \
+            fragment Card on Item { __typename id title \
+                ... on Item0 { __typename id related { __typename id title } } }";
+        for types in [150, 200] {
+            let fields = "id: ID! title: String related: Item other: Item";
+            let objects = (0..types)
+                .map(|index| format!("type Item{index} implements Item {{ {fields} }} "))
+                .collect::<String>();
+            let graph = graph(&[&format!(
+                "type Query {{ item: Item }} interface Item {{ {fields} }} {objects}"
+            )]);
+            for query in [overlapping, with_more_fields, nested, sections] {
+                assert!(
+                    check(&graph, query, None, 500).is_ok(),
+                    "{types}: {query} took {:?}",
+                    planning_work(&graph, query)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn enum_values_count_for_each_planned_field() {
+        let work = |values: usize| {
+            let values = (0..values)
+                .map(|index| format!("V{index} "))
+                .collect::<String>();
+            let graph = graph(&[&format!(
+                "type Query {{ item: Item }} type Item {{ id: ID! kind: Kind }} enum Kind {{ {values}}}"
+            )]);
+            planning_work(&graph, "{ item { kind } }")
+        };
+        let ([one, _, one_byte], [many, _, many_bytes]) = (work(1), work(1_000));
+        // Sorted once, and looked up again in the one place where `kind` is planned.
+        assert_eq!(many - one, 999 * (20 + 4));
+        assert_eq!(many_bytes - one_byte, 999 * 16);
+    }
+
     #[test]
     fn steps_count_each_part_of_a_comparison() {
         let graph = copying_graph(2);
         let steps = |query: &str| expanded(&graph, query).unwrap().copy_steps;
         // Around one copy of `id` below `item`: what is recorded for both
         // fields, and their place in the plan of the response, where
-        // `item` has two object types.
-        let planned = 2 * 40 + 2 * 100;
+        // `item` has two object types. They are sorted when `item` is read, and
+        // looked up again where it is planned.
+        let planned = 2 * 40 + 2 * (20 + 2);
         // Both object types are listed for `item` and for each field in it.
         let listed = |fields: u64| 2 * 8 * (fields + 1);
         assert_eq!(steps("{ item { id } }"), 32 + 32 * 2 + planned + listed(1));
@@ -2142,7 +2510,7 @@ mod tests {
         // the first one, and merging it in the plan reads the field again.
         let copies = steps("query($v: Boolean!) { item { id id @include(if: $v) } }");
         let recorded = 32 + 32 * 2 + 32 * (10 + 2);
-        let planned = 3 * 40 + 2 * 100 + 10 + 8;
+        let planned = 3 * 40 + 2 * (20 + 2) + 10 + 8;
         let compared = copies - recorded - planned - listed(2);
         assert!([1, 10 + 1].contains(&compared), "{compared}");
     }

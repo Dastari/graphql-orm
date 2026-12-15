@@ -138,7 +138,7 @@ impl DocumentRefusal {
 
 /// The parts of one supergraph that the limits need.
 pub(crate) struct DocumentSchema {
-    expansion: TypeExpansion,
+    pub(crate) expansion: TypeExpansion,
     validation: ValidationSchema,
     /// Belongs to the supergraph, so a new one checks every document again.
     checked: Mutex<CheckedDocuments>,
