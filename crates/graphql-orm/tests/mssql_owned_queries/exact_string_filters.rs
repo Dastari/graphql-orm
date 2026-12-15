@@ -592,7 +592,7 @@ async fn assert_code_seek(pool: &MssqlPool, marker: &str) {
 
 struct AllowEntities;
 
-impl EntityPolicy for AllowEntities {
+impl EntityPolicy<MssqlBackend> for AllowEntities {
     fn can_access_entity<'a>(
         &'a self,
         _ctx: Option<&'a graphql_orm::async_graphql::Context<'_>>,
