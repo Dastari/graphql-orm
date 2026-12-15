@@ -3,12 +3,23 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.38.1
+
+- **No action (#1598).** The limit on planning cost counted the object types
+  below a field again for every object type's copy of that field. Hive lists
+  them once for each field as selected, and again only where it merges two
+  selections of the field. The router now counts them the same way, so ordinary
+  operations on interfaces with hundreds of object types that select a field for
+  the interface and again for some of its object types take fewer steps. Some
+  that 0.38.0 refused at the default `maxFields` are accepted. The limits on
+  steps and memory, and the refusal of operations beyond them, are unchanged.
 
 ## Unreleased - 0.38.0
 

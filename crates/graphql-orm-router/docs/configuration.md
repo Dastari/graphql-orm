@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -565,7 +565,9 @@ not measure it exactly.
   interface, for each selection on it. The copies multiply with each level of
   nesting. Planning compares each copy
   with the earlier ones in the same place of the response, so this work grows
-  with the square of their number. Each object type around a copy counts as one
+  with the square of their number. Where a field is planned for each object type,
+  the object types below it count once for the field as selected and once for
+  each merge, not for every copy. Each object type around a copy counts as one
   step, and each `@skip` or `@include` with a variable as ten, or more if the
   variable's name is long. Fragments with such conditions inside each other count
   for everything in them, once more for each level. So do the copies of a

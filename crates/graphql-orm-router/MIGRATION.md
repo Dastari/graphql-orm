@@ -3,12 +3,27 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.38.0 to 0.38.1: count listed object types once for each selected field (#1598)
+
+**No action.** No API, configuration or message-format change. Refresh the
+consumer lockfile with `graphql-orm-router` `0.38.1`.
+
+The limit on planning cost that 0.38.0 added counted the object types below a
+field for every copy that the plan makes of the field for one object type. Hive
+lists them once for each field as it was selected, and again where it merges two
+selections, so the router now counts them that way. Operations on interfaces
+with hundreds of object types that select a field both for the interface and for
+some of its object types use fewer steps. Some of them that 0.38.0 refused with
+`OPERATION_LIMIT_EXCEEDED` at the default `requestLimits.maxFields` are
+accepted. The limits themselves, and the refusal of operations beyond them, are
+unchanged.
 
 ## 0.37.8 to 0.38.0: Hive Router 0.3.27 and ntex 4 (#1496)
 

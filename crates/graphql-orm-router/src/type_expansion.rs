@@ -365,7 +365,9 @@ const STEPS_PER_SCOPED: u64 = 24;
 const STEPS_PER_LISTED_SCOPE: u64 = 32;
 
 /// Steps that count for each object type of a place, whenever the planner merges a selection set
-/// there of which some is for one object type only. It lists and sorts them.
+/// there of which some is for one object type only. It lists and sorts them. It does that once for
+/// the selections of each field before it copies the field for each object type, and again each
+/// time it merges two of them, but not for each copy.
 const STEPS_PER_LISTED: u64 = 12;
 
 /// How often the plan that shapes the response may merge one field in one place. Hive joins the
@@ -476,6 +478,9 @@ struct Planned {
     above: Option<usize>,
     /// Selected fields that were merged into it.
     merged: u64,
+    /// Those of them that are read here for the first time. Each other place that has one of them
+    /// gets a copy of it, with what is below it already merged.
+    first: u64,
     /// Object types that the planner lists each time it merges the selection set below it.
     listed: u64,
 }
@@ -1114,7 +1119,7 @@ impl<'d> Walk<'d> {
             {
                 let above: &mut Planned = &mut planned[above];
                 above.listed = objects.len() as u64;
-                let listed = above.merged.saturating_mul(above.listed);
+                let listed = above.first.saturating_mul(above.listed);
                 self.spend_steps(listed.saturating_mul(STEPS_PER_LISTED))?;
             }
             let mut names = HashMap::<&str, Vec<usize>>::new();
@@ -1175,13 +1180,18 @@ impl<'d> Walk<'d> {
                         is_narrowed,
                         is_merged: fields.len() > 1,
                     };
+                    let mut first = 0_u64;
                     for &field in &fields {
                         let is_first = !std::mem::replace(&mut is_read[field], true);
+                        if is_first {
+                            first = first.saturating_add(selected[field].copied);
+                        }
                         self.plan_field(&selected[field], place, is_first)?;
                     }
                     planned.push(Planned {
                         above,
                         merged,
+                        first,
                         listed: 0,
                     });
                     let below = fields
@@ -2508,6 +2518,87 @@ mod tests {
                     planning_work(&graph, query)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn object_types_are_listed_once_for_each_field_and_not_for_each_copy() {
+        let graph_of = |types: usize| {
+            let objects = (0..types)
+                .map(|index| {
+                    format!("type Item{index} implements Item & Node {{ id: ID! related: Item }} ")
+                })
+                .collect::<String>();
+            graph(&[&format!(
+                "type Query {{ item: Item }} type Mutation {{ item: Item }} \
+                 interface Node {{ id: ID! }} interface Item {{ id: ID! related: Item }} {objects}"
+            )])
+        };
+        let graphs = [100, 200, 400].map(graph_of);
+        let steps = |graph: usize, query: &str| planning_work(&graphs[graph], query)[0];
+        let below = "related { ... on Item @include(if: $c) { id } }";
+        // `related` for every object type and again for two of them. The plan copies it for each
+        // object type, but lists the object types below it only for the fields that were selected
+        // and for the two copies that merge two of them, not for every copy.
+        let copied = format!(
+            "query($c: Boolean!) {{ item {{ {below} \
+             ... on Item0 {{ {below} }} ... on Item1 {{ {below} }} }} }}"
+        );
+        let growth = [
+            steps(1, &copied) - steps(0, &copied),
+            steps(2, &copied) - steps(1, &copied),
+        ];
+        assert_eq!(growth, [110_700, 341_400]);
+        // Each of the two copies of each conditional root field of a mutation lists them.
+        let mutation = format!(
+            "mutation($a: Boolean!, $c: Boolean!) {{ item @include(if: $a) {{ {below} }} \
+             item {{ {below} }} }}"
+        );
+        let growth = steps(1, &mutation) - steps(0, &mutation);
+        // Comparing the copies of the root fields takes a few steps more or less in some orders.
+        assert!((59_900..=60_100).contains(&growth), "{growth}");
+    }
+
+    #[test]
+    fn panels_on_an_interface_with_hundreds_of_object_types_are_planned() {
+        // Lists of an interface, each with a shared card, a conditional part, a related item that
+        // may be skipped, and more fields for a few of the object types.
+        let values = (0..250)
+            .map(|index| format!("S{index} "))
+            .collect::<String>();
+        let fields = "id: ID! title: String status: Status related: Item owner: Node";
+        let objects = (0..400)
+            .map(|index| format!("type Item{index} implements Item & Node {{ {fields} }} "))
+            .collect::<String>();
+        let graph = graph(&[&format!(
+            "type Query {{ items: [Item] }} enum Status {{ {values} }} \
+             interface Node {{ id: ID! }} interface Item {{ {fields} }} {objects}"
+        )]);
+        let panels = |panels: usize, types: usize, fields: &str| {
+            let narrowed = (0..types)
+                .map(|index| format!("... on Item{index} {{ id title status {fields} }} "))
+                .collect::<String>();
+            let selected = (0..panels)
+                .map(|panel| {
+                    format!(
+                        "panel{panel}: items {{ ...Card related @skip(if: $compact) \
+                         {{ ...Card }} {narrowed} }} "
+                    )
+                })
+                .collect::<String>();
+            format!(
+                "query Panels($details: Boolean!, $compact: Boolean!) {{ {selected} }} \
+                 fragment Card on Item {{ id title status ...Details @include(if: $details) \
+                 ... on Item0 {{ related {{ ...Summary }} }} }} \
+                 fragment Details on Item {{ title status owner {{ id }} }} \
+                 fragment Summary on Item {{ __typename id title }}"
+            )
+        };
+        for query in [panels(6, 5, "related { ...Summary }"), panels(10, 3, "")] {
+            let cost = planned_cost(&graph, &query);
+            assert!(cost < 500, "{cost}");
+            let work = planning_work(&graph, &query);
+            assert!(check(&graph, &query, None, 500).is_ok(), "{work:?}");
         }
     }
 
