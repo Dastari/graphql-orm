@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.4**; **`graphql-orm-macros` 0.333.4**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.416.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.333.6**; **`graphql-orm-macros` 0.333.6**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.416.0**; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.37.8**.
 
 - **Action needed if** the retention worker's database handle has an ORM row
   policy, or its PostgreSQL role is subject to row-level security on an AI
@@ -89,13 +89,21 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   scans now page by primary key in constant-size queries instead of growing
   `not_in` lists. `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04150-to-04160-session-retention-under-row-filtering-and-constant-size-paging-1568-1577)
-- **No action** (ORM/macros 0.333.4, #1577): Adds
+- **No action** (ORM/macros 0.333.6, #1577): Adds
   `MutationQuery::after_primary_key` for constant-size primary-key keyset
   paging inside a `MutationContext` transaction with keyset-aligned value
   binding and collation handling across SQLite, PostgreSQL, and SQL Server,
   preserving entity, row, and field read policies and refusing unsupported key
   types or explicit ordering with `INVALID_INPUT`.
-  [Migration](../../MIGRATION.md#03334-primary-key-paging-for-in-transaction-mutation-queries-1577)
+  [Migration](../../MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577)
+- **No action** (ORM/macros 0.333.5, #1588): New option
+  `#[graphql_orm(enum_text)]` stores an async-graphql enum as its GraphQL value
+  names in a text column, with the enum type in generated inputs, outputs and a
+  new `EnumFilter`. Existing schemas do not change. Moving a field from `json`
+  needs a rewrite of its rows. Also fixes a panic when reading the metadata of a
+  filterable `derived_scalar` with an `enum_type`, and SQL Server error 468 in
+  upserts with an `exact_string_filters` string key.
+  [Migration](../../MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588)
 - **No action** (ORM/macros 0.333.3, #771): Test-harness consolidation only;
   groups 7 SQL Server owned-lane integration test binaries of `graphql-orm`
   into two themed harnesses with identical test coverage and no API, SDL, or

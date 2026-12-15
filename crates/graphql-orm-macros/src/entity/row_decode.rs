@@ -13,6 +13,7 @@ use quote::quote;
 
 pub(super) fn generate_row_field_assignment(
     backend: BackendKind,
+    entity_name: &syn::Ident,
     field_name: &syn::Ident,
     field_type: &syn::Type,
     db_col: &str,
@@ -20,6 +21,20 @@ pub(super) fn generate_row_field_assignment(
 ) -> syn::Result<proc_macro2::TokenStream> {
     let db_col = crate::backend::identifier_part_name(backend, db_col);
     let db_col = db_col.as_str();
+    if meta.enum_text {
+        let decode = if is_option_type(field_type) {
+            quote! { __enum_text_optional }
+        } else {
+            quote! { __enum_text_required }
+        };
+        let entity = entity_name.to_string();
+        let field = field_name.to_string();
+        return Ok(quote! {
+            #field_name: ::graphql_orm::graphql::orm::#decode(
+                row.try_get(#db_col)?, #db_col, #entity, #field,
+            )?,
+        });
+    }
     let inner = option_inner_type(field_type).unwrap_or(field_type);
     let sqlite_chrono_timestamp = backend == BackendKind::Sqlite
         && !meta.is_json_field

@@ -118,6 +118,7 @@ pub(super) fn generate_projection_definitions(
                     .unwrap_or_else(|| ident.to_string());
                 generate_row_field_assignment(
                     backend,
+                    entity,
                     ident,
                     &selected.field.ty,
                     &db_column,
@@ -397,7 +398,8 @@ pub(super) fn projection_lookup_sql_value(
     argument: &syn::Ident,
 ) -> proc_macro2::TokenStream {
     let ty = option_inner_type(&field.field.ty).unwrap_or(&field.field.ty);
-    let value = if field.meta.time_offset_datetime
+    let value = if field.meta.enum_text
+        || field.meta.time_offset_datetime
         || chrono_temporal_type(ty).is_some()
         || field.meta.is_date_field
         || (is_string_type(ty) && field.meta.filterable.as_deref() == Some("date"))

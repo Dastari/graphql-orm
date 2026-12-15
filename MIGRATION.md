@@ -10,11 +10,11 @@ supersedes: []
 
 # Migration Guide
 
-## 0.333.4: primary-key paging for in-transaction mutation queries (#1577)
+## 0.333.6: primary-key paging for in-transaction mutation queries (#1577)
 
 **No action** required for callers, schemas, or existing snapshots.
 
-- `graphql-orm` (`0.333.4`) adds `MutationQuery::after_primary_key(&[SqlValue])`
+- `graphql-orm` (`0.333.6`) adds `MutationQuery::after_primary_key(&[SqlValue])`
   so callers paging inside a `MutationContext` transaction can restrict reads to
   rows strictly after a previous primary key in ascending primary-key order with
   constant query size instead of growing `not_in` lists, while preserving
@@ -27,7 +27,88 @@ supersedes: []
   non-temporal, non-decimal text columns; unsupported key types, mismatched
   `SqlValue` variants, nulls, wrong arity, and explicit ordering (`order_by`,
   `order_by_fields`, `default_order`) fail closed with `INVALID_INPUT`.
-- `graphql-orm-macros` (`0.333.4`) moves in lockstep with no macro code changes.
+- `graphql-orm-macros` (`0.333.6`) moves in lockstep with no macro code changes.
+
+## 0.333.5: enum columns typed in generated inputs (#1588)
+
+**No action** required for callers, schemas, or existing snapshots.
+
+- `graphql-orm` (`0.333.5`) and `graphql-orm-macros` (`0.333.5`) add the field
+  option `#[graphql_orm(enum_text)]`. It stores an async-graphql enum as its
+  GraphQL value names in a text column and shows the enum in generated inputs,
+  outputs and filters. See
+  [enum text fields](docs/reference/graphql-orm/macros-and-attributes.md#enum-text-fields).
+- Entities without the option keep their SDL, migrations, catalogues and
+  fingerprints. A field that stores an enum with `json` still shows `JSON` in its
+  inputs.
+- `RuntimeSchema::from_static_entities` refuses entities that use the option.
+- Reading the semantic metadata of an entity with a filterable `derived_scalar`
+  that has an `enum_type` panicked. The field and its filter now have the kind
+  `Enum`. A derived enum with `filterable = false` keeps its metadata.
+- On SQL Server, an upsert of an entity with `exact_string_filters = true` and a
+  `String` in its conflict key failed with error 468 when the column had another
+  collation than the database, which includes the `Latin1_General_100_BIN2` that
+  the option declares. The batch now compares such a key with the parameter. The
+  SQL of entities without the option is unchanged.
+
+### Moving an enum from `json` to `enum_text`
+
+A `json` field stores a JSON string under the enum's **serde** name, such as
+`"in-review"` with the quotes. `enum_text` stores the **GraphQL** name, such as
+`IN_REVIEW` without quotes. Changing only the attribute makes every existing row
+fail to decode. The ORM does not rewrite the rows, and a generated migration does
+not either: on PostgreSQL it would turn the quoted JSON into text.
+
+1. Compare the two spellings of every variant: `#[serde(rename…)]` against
+   `#[graphql(name…)]` and `rename_items`. The default serde name is the Rust
+   name (`InReview`) and the default GraphQL name is `IN_REVIEW`.
+2. List what is stored with `SELECT DISTINCT state FROM jobs`, and make sure that
+   the mapping covers every value.
+3. Stop the writers, take a backup, and run the statements for your database
+   **before** you deploy the new attribute and before you plan a generated
+   migration. Use your own names; these examples map `open`, `in-review` and
+   `done` to `OPEN`, `IN_REVIEW` and `SIGNED_OFF`. `ELSE` keeps an unmapped value
+   with its JSON quotes, so it fails on read and cannot become another value by
+   accident. JSON `null` stays the text `null` and fails too; map it to SQL `NULL`
+   yourself if your rows have it.
+4. Run the query of step 2 again: only GraphQL names may be left.
+
+SQLite:
+
+```sql
+UPDATE jobs SET state = CASE state
+  WHEN '"open"' THEN 'OPEN'
+  WHEN '"in-review"' THEN 'IN_REVIEW'
+  WHEN '"done"' THEN 'SIGNED_OFF'
+  ELSE state END;
+```
+
+PostgreSQL, where the `json` column is `JSONB`. Drop a column default first and
+set it again as text afterwards:
+
+```sql
+ALTER TABLE jobs ALTER COLUMN state TYPE TEXT USING CASE state::text
+  WHEN '"open"' THEN 'OPEN'
+  WHEN '"in-review"' THEN 'IN_REVIEW'
+  WHEN '"done"' THEN 'SIGNED_OFF'
+  ELSE state::text END;
+```
+
+SQL Server, where the `json` column is `NVARCHAR(MAX)`. Keep `NULL` for an
+optional field, and drop a default constraint before `ALTER COLUMN`:
+
+```sql
+UPDATE jobs SET state = CASE state COLLATE Latin1_General_100_BIN2
+  WHEN N'"open"' THEN N'OPEN'
+  WHEN N'"in-review"' THEN N'IN_REVIEW'
+  WHEN N'"done"' THEN N'SIGNED_OFF'
+  ELSE state END;
+ALTER TABLE jobs ALTER COLUMN state
+  NVARCHAR(128) COLLATE Latin1_General_100_BIN2 NOT NULL;
+```
+
+Backups and change data taken before the change hold the old form. Clients that
+sent JSON must send the enum value instead, because the input type changes.
 
 ## 0.333.3: consolidate SQL Server owned-lane integration test binaries (#771)
 

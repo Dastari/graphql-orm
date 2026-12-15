@@ -113,6 +113,7 @@ fn parse_relation_condition(
 pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> {
     let mut meta = FieldMetadata::default();
     let mut propagation_action_span = None;
+    let mut filterable_type_declared = false;
 
     for attr in &field.attrs {
         if let Some(ident) = attr.path().get_ident() {
@@ -295,6 +296,11 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             meta.is_json_field = true;
                             meta.filter = false;
                             meta.order = false;
+                        } else if nested.path.is_ident("enum_text") {
+                            if meta.enum_text {
+                                return Err(nested.error("enum_text may only be declared once per field"));
+                            }
+                            meta.enum_text = true;
                         } else if nested.path.is_ident("read") {
                             let value = nested.value()?;
                             let lit: syn::LitBool = value.parse()?;
@@ -685,6 +691,7 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                 "filterable" => match &attr.meta {
                     Meta::Path(_) => {
                         meta.filterable = Some("string".to_string());
+                        filterable_type_declared = false;
                     }
                     Meta::List(_) => {
                         let mut filter_type = None;
@@ -703,6 +710,7 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                                 Err(nested.error("unsupported filterable option; expected type"))
                             }
                         })?;
+                        filterable_type_declared = true;
                         meta.filterable = Some(filter_type.ok_or_else(|| {
                             syn::Error::new_spanned(
                                 attr,
@@ -1028,6 +1036,17 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
         }
     }
 
+    if meta.enum_text {
+        super::enum_text::validate(field, &meta, filterable_type_declared)?;
+        if meta.filterable.is_some() {
+            meta.filterable = Some("enum".to_owned());
+        }
+    } else if meta.filter && meta.filterable.as_deref() == Some("enum") {
+        return Err(syn::Error::new_spanned(
+            field,
+            "filterable(type = \"enum\") requires #[graphql_orm(enum_text)]",
+        ));
+    }
     if meta.sort_column.is_some() && meta.sort_normalizer.is_none() {
         return Err(syn::Error::new(
             meta.sort_column_span.unwrap_or_else(|| field.span()),
@@ -1228,13 +1247,18 @@ pub(super) fn generated_hidden_input_members(
         let rust_name = field.ident.as_ref().expect("named fields").to_string();
         let name = graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
         let mut append = |kind: &str, input: String, ty: proc_macro2::TokenStream| {
+            let parser = if meta.enum_text && kind != "Where" {
+                quote! { __parse_graphql_enum_type }
+            } else {
+                quote! { parse_graphql_type }
+            };
             let kind = syn::Ident::new(kind, field.span());
             members.push(quote! {
                 ::graphql_orm::graphql::orm::GraphqlGeneratedInputMember {
                     kind: ::graphql_orm::graphql::orm::GraphqlGeneratedInputKind::#kind,
                     input_type: ::std::string::String::from(#input),
                     field_name: ::std::string::String::from(#name),
-                    type_ref: ::graphql_orm::graphql::orm::parse_graphql_type(
+                    type_ref: ::graphql_orm::graphql::orm::#parser(
                         &<#ty as ::graphql_orm::async_graphql::InputType>::qualified_type_name(),
                     ).expect("generated input member has a valid GraphQL type"),
                     required: <#ty as ::graphql_orm::async_graphql::InputType>::qualified_type_name().ends_with('!'),
@@ -1263,28 +1287,33 @@ pub(super) fn generated_hidden_input_members(
         if meta.filter
             && let Some(kind) = meta.filterable.as_deref()
         {
-            let helper = match kind {
-                "string" => "StringFilter",
-                "uuid" => "UuidFilter",
-                "number" => "IntFilter",
-                "int64" => "Int64Filter",
-                "decimal" => "DecimalFilter",
-                "boolean" | "bool" => "BoolFilter",
-                "bytes" => "BytesFilter",
-                "date" => "DateFilter",
-                "spatial" => "SpatialFilter",
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        field,
-                        "unsupported canonical filter type",
-                    ));
-                }
+            let filter = if meta.enum_text {
+                super::enum_text::filter_type(&field.ty)
+            } else {
+                let helper = match kind {
+                    "string" => "StringFilter",
+                    "uuid" => "UuidFilter",
+                    "number" => "IntFilter",
+                    "int64" => "Int64Filter",
+                    "decimal" => "DecimalFilter",
+                    "boolean" | "bool" => "BoolFilter",
+                    "bytes" => "BytesFilter",
+                    "date" => "DateFilter",
+                    "spatial" => "SpatialFilter",
+                    _ => {
+                        return Err(syn::Error::new_spanned(
+                            field,
+                            "unsupported canonical filter type",
+                        ));
+                    }
+                };
+                let helper = syn::Ident::new(helper, field.span());
+                quote! { ::graphql_orm::graphql::filters::#helper }
             };
-            let helper = syn::Ident::new(helper, field.span());
             append(
                 "Where",
                 format!("{struct_name}WhereInput"),
-                quote! { ::core::option::Option<::graphql_orm::graphql::filters::#helper> },
+                quote! { ::core::option::Option<#filter> },
             );
         }
         if meta.sortable && meta.order {

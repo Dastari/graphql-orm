@@ -86,7 +86,8 @@ Replacing an index on a managed table produces a destructive drop step.
 ```
 
 The predicate is typed metadata, not raw SQL. The current portable form accepts a persisted
-`String` or `Option<String>` predicate field and an exact closed set of string values. Values are
+`String`, `Option<String>` or [`enum_text`](macros-and-attributes.md#enum-text-fields) predicate
+field and an exact closed set of string values; for `enum_text` these are GraphQL value names. Values are
 sorted and deduplicated for stable hashing. SQLite and PostgreSQL definitions are introspected and
 canonicalized; missing, narrowed, broadened, non-unique, wrong-column, and wrong-predicate indexes
 plan drop/recreate work.

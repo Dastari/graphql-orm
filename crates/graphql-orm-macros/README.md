@@ -10,9 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.333.4 aligns the proc-macro crate version with `graphql-orm` 0.333.4
+Version 0.333.6 aligns the proc-macro crate version with `graphql-orm` 0.333.6
 (#1577; no macro code changes). See
-[ORM 0.333.4](../../MIGRATION.md#03334-primary-key-paging-for-in-transaction-mutation-queries-1577).
+[ORM 0.333.6](../../MIGRATION.md#03336-primary-key-paging-for-in-transaction-mutation-queries-1577).
+
+Version 0.333.5 adds the field option `#[graphql_orm(enum_text)]` for closed
+enum columns (#1588; **No action**). See
+[ORM 0.333.5](../../MIGRATION.md#03335-enum-columns-typed-in-generated-inputs-1588).
 
 Version 0.333.3 aligns the proc-macro crate version with `graphql-orm` 0.333.3
 (refs #771; test-harness consolidation only, no macro code changes). See

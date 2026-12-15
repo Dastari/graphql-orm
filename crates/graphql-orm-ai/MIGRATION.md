@@ -14,7 +14,7 @@ supersedes: []
 
 **Action needed if** the retention worker's database handle has an ORM row
 policy, or its PostgreSQL role is subject to row-level security on an AI table.
-Otherwise **No action** beyond updating `graphql-orm` to `0.333.4`.
+Otherwise **No action** beyond updating `graphql-orm` to `0.333.6`.
 `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"` with no schema migration, GraphQL
 SDL change, or Rust API change. Once schema module `0.94.0` is applied, workers
 on `0.415.0` and `0.416.0` can run together (do not mix `0.414.0` with

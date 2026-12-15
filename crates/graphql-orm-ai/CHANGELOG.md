@@ -15,7 +15,7 @@ supersedes: []
 **Action needed if** the retention worker's database handle has an ORM row
 policy, or its PostgreSQL role is subject to row-level security on an AI table.
 `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"` with no schema, GraphQL, or Rust
-API change (requires `graphql-orm` `0.333.4`). See the
+API change (requires `graphql-orm` `0.333.6`). See the
 [migration guide](MIGRATION.md#04150-to-04160-session-retention-under-row-filtering-and-constant-size-paging-1568-1577).
 
 - **Fixed (#1568): session retention never deletes, marks purged, or finalizes

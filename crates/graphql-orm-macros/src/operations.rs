@@ -20,10 +20,10 @@ mod tests;
 
 pub(crate) use authorization::relation_traversal_authorization_tokens;
 pub(crate) use generate::generate_graphql_operations;
-use primary_key::keyset_order_fingerprint;
 pub(crate) use primary_key::{
     PrimaryKeyField, collect_primary_key_fields, create_input_visibility, runtime_keyset_value,
 };
+use primary_key::{enum_text_keyset_value, keyset_order_fingerprint};
 use sql_binds::{
     mssql_temporal_identity_mismatch_on_nested_tx, mssql_temporal_identity_mismatch_on_tx,
 };
