@@ -303,7 +303,7 @@ pub(crate) fn build_active_graph_with_options(
             details: error.to_string(),
         })?;
 
-    let document_schema = Arc::new(DocumentSchema::new(&hive.planner));
+    let document_schema = Arc::new(DocumentSchema::new(&hive.planner, &hive.metadata));
 
     Ok(Arc::new(ActiveGraph {
         version,

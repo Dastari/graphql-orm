@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.38.3
+
+- **No action (#1608).** Hive keeps the lists of object types that fields
+  return, and the values of enums, in one table, and finds each list again by
+  comparing it with every stored list of the same length, member by member
+  until one differs. The limit on planning cost did not count those
+  comparisons. When the graph is built, the router now works out for each
+  interface, union and enum how many members finding its list compares at most
+  with the other lists of the same length in the schema, and counts that in each
+  place where a field returns it. Graphs where many interfaces or enums list
+  nearly the same members take more steps for operations that return them in
+  many places; other graphs take the same steps as before. The count stays the
+  same in every process and after every supergraph reload, and the limits are
+  unchanged.
+
 ## Unreleased - 0.38.1
 
 - **No action (#1598).** The limit on planning cost counted the object types
