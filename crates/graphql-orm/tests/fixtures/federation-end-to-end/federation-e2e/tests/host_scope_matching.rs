@@ -402,7 +402,8 @@ async fn host_matched_operations_are_decided_by_the_subgraph_behind_an_exact_rou
     assert!(generated.contains("org.records.read"), "{generated}");
     let routed_sdl = federation_sdl_with_scope_matching(&generated, &routed_catalog)
         .expect("the host-matched SDL exports");
-    assert!(!routed_sdl.contains("equiresScopes(scopes"), "{routed_sdl}");
+    // Only the directive definitions remain; no root field keeps a scope.
+    assert!(!routed_sdl.contains("org."), "{routed_sdl}");
     assert!(
         routed_sdl.contains("@federation__authenticated"),
         "{routed_sdl}"
