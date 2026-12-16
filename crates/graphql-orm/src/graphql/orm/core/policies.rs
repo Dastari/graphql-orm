@@ -88,6 +88,131 @@ pub enum EntityAccessSurface {
     RetentionMaintenance,
 }
 
+/// Static description of the generated GraphQL relation being resolved,
+/// filtered, or count-ordered when [`RowPolicy::relation_read_predicate`] is
+/// called.
+///
+/// Both the exposed GraphQL field name ([`Self::relation_name`]) and the
+/// case-invariant Rust struct field name ([`Self::relation_rust_name`]) are
+/// provided so policies can match relations cleanly across `camelCase`,
+/// `PascalCase`, `snake_case`, and explicit `#[graphql(name = "...")]`
+/// configurations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationReadScope {
+    parent_entity: &'static str,
+    parent_policy_key: Option<&'static str>,
+    relation_name: &'static str,
+    relation_rust_name: &'static str,
+    relation_policy_key: Option<&'static str>,
+    target_entity: &'static str,
+    target_policy_key: Option<&'static str>,
+    is_multiple: bool,
+    surface: EntityAccessSurface,
+}
+
+impl RelationReadScope {
+    /// Construct a relation read scope descriptor.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
+        parent_entity: &'static str,
+        parent_policy_key: Option<&'static str>,
+        relation_name: &'static str,
+        relation_rust_name: &'static str,
+        relation_policy_key: Option<&'static str>,
+        target_entity: &'static str,
+        target_policy_key: Option<&'static str>,
+        is_multiple: bool,
+        surface: EntityAccessSurface,
+    ) -> Self {
+        Self {
+            parent_entity,
+            parent_policy_key,
+            relation_name,
+            relation_rust_name,
+            relation_policy_key,
+            target_entity,
+            target_policy_key,
+            is_multiple,
+            surface,
+        }
+    }
+
+    /// Generated-only helper that populates target entity metadata from
+    /// `T::metadata()`.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn __for_target<T: super::super::Entity>(
+        parent_entity: &'static str,
+        parent_policy_key: Option<&'static str>,
+        relation_name: &'static str,
+        relation_rust_name: &'static str,
+        relation_policy_key: Option<&'static str>,
+        is_multiple: bool,
+        surface: EntityAccessSurface,
+    ) -> Self {
+        let target = T::metadata();
+        Self::new(
+            parent_entity,
+            parent_policy_key,
+            relation_name,
+            relation_rust_name,
+            relation_policy_key,
+            target.entity_name,
+            target.read_policy,
+            is_multiple,
+            surface,
+        )
+    }
+
+    /// Name of the parent entity declaring the relation.
+    pub const fn parent_entity(&self) -> &'static str {
+        self.parent_entity
+    }
+
+    /// Declared read policy key on the parent entity, if any.
+    pub const fn parent_policy_key(&self) -> Option<&'static str> {
+        self.parent_policy_key
+    }
+
+    /// Exposed GraphQL field name of the relation (follows the active naming
+    /// mode or explicit `#[graphql(name = "...")]`).
+    pub const fn relation_name(&self) -> &'static str {
+        self.relation_name
+    }
+
+    /// Case-invariant Rust struct field name of the relation.
+    pub const fn relation_rust_name(&self) -> &'static str {
+        self.relation_rust_name
+    }
+
+    /// Declared `#[read_policy = "..."]` key on the relation field, if any.
+    pub const fn relation_policy_key(&self) -> Option<&'static str> {
+        self.relation_policy_key
+    }
+
+    /// Name of the target (child) entity loaded by the relation.
+    pub const fn target_entity(&self) -> &'static str {
+        self.target_entity
+    }
+
+    /// Declared read policy key on the target (child) entity, if any.
+    pub const fn target_policy_key(&self) -> Option<&'static str> {
+        self.target_policy_key
+    }
+
+    /// `true` for collection (to-many) relations, `false` for single (to-one)
+    /// relations.
+    pub const fn is_multiple(&self) -> bool {
+        self.is_multiple
+    }
+
+    /// Access surface on which the relation is being evaluated.
+    pub const fn surface(&self) -> EntityAccessSurface {
+        self.surface
+    }
+}
+
 /// Which authenticated subjects a [`ScopeEntityPolicy`] admits for one access kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopeRequirement {
@@ -758,6 +883,39 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
         _entity_name: &'static str,
         _policy_key: Option<&'static str>,
         _surface: EntityAccessSurface,
+    ) -> futures::future::BoxFuture<'a, async_graphql::Result<Option<super::super::ReadPredicate>>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Optionally return a relation-scoped [`ReadPredicate`](super::super::ReadPredicate)
+    /// that narrows a generated static GraphQL relation without altering the
+    /// target entity's global [`Self::read_visibility`] or root-query audience.
+    ///
+    /// The default returns `Ok(None)`, preserving existing behavior identically
+    /// for all relations that do not opt in.
+    ///
+    /// When `Ok(Some(predicate))` is returned, the ORM validates that
+    /// `predicate` belongs to the target entity and backend, checks all
+    /// [`ReadPredicate`](super::super::ReadPredicate) composition budgets, and
+    /// combines it via logical conjunction (`AND`) with the target entity's own
+    /// [`Self::read_visibility`] and any validated caller `where` filter before
+    /// per-parent pagination, authorized scans, and total counts. The same
+    /// relation-scoped predicate also applies to generated `#[relation(filter)]`
+    /// predicates and `#[relation(order_aggregate = ...)]` count orderings for
+    /// that relation.
+    ///
+    /// This hook only narrows: it never broadens visibility, never suppresses
+    /// residual [`Self::can_read_row`] checks when the target's own visibility
+    /// is `CallbackOnly` or `Prefilter`, and never grants entity, operation, or
+    /// field access. Returning an `Err` fails the relation closed before any
+    /// child SQL executes.
+    fn relation_read_predicate<'a>(
+        &'a self,
+        _authority: crate::graphql::auth::PolicyAuthority<'a>,
+        _ctx: Option<&'a async_graphql::Context<'_>>,
+        _db: &'a crate::db::Database<B>,
+        _scope: RelationReadScope,
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<Option<super::super::ReadPredicate>>>
     {
         Box::pin(async { Ok(None) })

@@ -90,6 +90,10 @@ pub(super) fn collect_relation_or_skipped_field(
             ));
         }
         let rust_name = field_name.to_string();
+        let unraw_rust_name = rust_name
+            .strip_prefix("r#")
+            .unwrap_or(&rust_name)
+            .to_owned();
         let graphql_name = graphql_field_name(
             field_meta,
             &rust_name,
@@ -670,7 +674,7 @@ pub(super) fn collect_relation_or_skipped_field(
                             }
                             let predicate = ::graphql_orm::graphql::orm::prepare_static_relation_filter::<
                                 #backend_marker, #struct_name, #target, #target_where
-                            >(ctx, &[#((#source_physical, #target_columns)),*], alternatives, budget).await?;
+                            >(ctx, #graphql_name, #unraw_rust_name, &[#((#source_physical, #target_columns)),*], alternatives, budget).await?;
                             let (default_predicate, clock_renderer) = predicate.into_parts();
                             self.__gom_related.insert(#graphql_name.to_owned(), default_predicate);
                             if let ::core::option::Option::Some(renderer) = clock_renderer {
@@ -795,9 +799,12 @@ pub(super) fn collect_relation_or_skipped_field(
                                 .ensure_readable_field(ctx, <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(), #graphql_name, ::core::option::Option::None, ::core::option::Option::None).await
                                 .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
                             let prepared = ::graphql_orm::graphql::orm::prepare_relation_count_order::<
-                                #backend_marker, #target_type
+                                #backend_marker, #struct_name, #target_type
                             >(
                                 ctx,
+                                #graphql_name,
+                                #unraw_rust_name,
+                                #is_multiple,
                                 <#struct_name as ::graphql_orm::graphql::orm::DatabaseEntity>::TABLE_NAME,
                                 &[#(#count_keys),*],
                                 budget,

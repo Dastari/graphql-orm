@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.337.0 passes static `RelationReadScope` metadata from generated
+`GraphQLRelations` resolvers, `#[relation(filter)]` inputs, and
+`#[relation(order_aggregate = ...)]` count orderings to `graphql-orm`'s
+`Database::relation_read_visibility` helper so hosts can opt in to
+relation-scoped `ReadPredicate` narrowing via `RowPolicy::relation_read_predicate`
+(#248; **No action**). See
+[ORM 0.337.0](../../MIGRATION.md#03370-opt-in-relation-scoped-read-predicates-248).
+
 Version 0.336.0 aligns the proc-macro crate version with `graphql-orm` 0.336.0
 (#222; **No action**; no macro code or generated SDL changes). See
 [ORM 0.336.0](../../MIGRATION.md#03360-authenticated-cursor-bound-policy-clocks-for-row-policies-222).

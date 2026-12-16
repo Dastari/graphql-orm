@@ -3,12 +3,25 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.337.0 adds opt-in relation-scoped `ReadPredicate` binding on
+generated static GraphQL relations via `RowPolicy::relation_read_predicate`,
+`RelationReadScope`, `ReadVisibility::narrow`, and
+`Database::relation_read_visibility` (#248; **No action**). Hosts can narrow a
+specific static collection (or single) relation, its `#[relation(filter)]`
+predicate, and its `#[relation(order_aggregate = ...)]` count ordering without
+altering the target entity's global `RowPolicy::read_visibility` or root-query
+audience. Existing `RowPolicy` implementations compile and behave identically.
+See
+[Relation-Scoped Read Predicates](../../docs/reference/graphql-orm/strict-authorization.md#relation-scoped-read-predicates)
+and
+[Migration](../../MIGRATION.md#03370-opt-in-relation-scoped-read-predicates-248).
 
 Version 0.336.0 exposes verified request and authenticated cursor-bound
 `PolicyClock` values (`CursorPolicyClock`) to `RowPolicy` callbacks through

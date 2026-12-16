@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -57,6 +57,36 @@ can no longer be selected; if you need one, change the keys first or stay on the
 lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
 `subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
 coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
+
+## 0.337.0: opt-in relation-scoped read predicates (#248)
+
+**No action** required for existing schemas and hosts. `graphql-orm` and
+`graphql-orm-macros` 0.337.0 move in lockstep and add an opt-in
+`RowPolicy::relation_read_predicate` hook that defaults to `Ok(None)`.
+
+To narrow a specific generated static GraphQL relation with a server-owned
+`ReadPredicate` (for example intersecting a source head identity and a current
+inventory generation) without changing the target entity's global
+`RowPolicy::read_visibility` or root-query audience:
+
+1. Override `RowPolicy::relation_read_predicate` on your row policy and inspect
+   the `RelationReadScope` descriptor (`parent_entity()`,
+   `relation_rust_name()` or `relation_name()`, `target_entity()`,
+   `is_multiple()`, `surface()`).
+2. Return `Ok(Some(predicate))` for the target relation (using `ReadPredicate`
+   constructors such as `ReadPredicate::column`, `ReadPredicate::related`, and
+   `ReadPredicate::and`) and `Ok(None)` for all other relations.
+3. The ORM validates the target entity, backend, and composition budgets,
+   narrows the target's `ReadVisibility` with `ReadVisibility::narrow` (`AND`),
+   keeps residual `can_read_row` checks intact for `CallbackOnly` and
+   `Prefilter` targets, and applies the conjunction before per-parent
+   pagination, authorized counts, `#[relation(filter)]`, and
+   `#[relation(order_aggregate = ...)]`. Any hook error or over-budget
+   predicate fails closed before child SQL executes.
+
+See
+[Relation-Scoped Read Predicates](docs/reference/graphql-orm/strict-authorization.md#relation-scoped-read-predicates)
+for contract details.
 
 ## 0.336.0: authenticated cursor-bound policy clocks for row policies (#222)
 
