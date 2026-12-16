@@ -23,7 +23,7 @@ mod tests_support;
 #[cfg(test)]
 mod tests_temporary_failures;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 pub(crate) use completion::{SupervisedProviderTurnFailure, classify_supervised_turn_failure};
 
 // Private imports consumed by the existing `native` submodule (`use super::*;`).

@@ -14,7 +14,7 @@ mod types;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 pub(crate) use heartbeat::{ProviderTurnFailure, classify_provider_turn_failure};
 
 pub(crate) use admission::{adoption_failure_code, apply_subscription_admission};
