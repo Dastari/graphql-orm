@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.336.0**; **`graphql-orm-macros` 0.336.0**; `graphql-orm-operation-catalog` 0.24.1; **`graphql-orm-storage` 0.36.0**; `graphql-orm-backup` 0.45.4; **`graphql-orm-ai-tool-profiles` 0.54.0**; **`graphql-orm-ai` 0.424.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
 - **No action** (AI tool profiles 0.54.0, AI 0.424.0, #1631). An authority
   service that gave no answer is now reported as a retryable outage, not a
@@ -102,6 +102,25 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   authorization on every page. Existing `RowPolicy` implementations and
   generated SDL/fingerprints are unchanged.
   [Migration](../../MIGRATION.md#03360-authenticated-cursor-bound-policy-clocks-for-row-policies-222)
+- **No action** (Storage 0.36.0, #172). Adds strictly additive read-only,
+  destination- and account-bound capacity observations
+  (`BlobStore::observe_capacity`, `StorageService::observe_capacity`,
+  `StorageCapacityObservation`, `StorageCapacityBinding`,
+  `StorageCapacitySemantics`, `StorageCapacityInvalidationReason`, and
+  `S3CapacityMode`) across local (`fstatvfs` non-privileged filesystem free
+  space excluding root-reserved blocks on Unix — not per-user/group `quotactl`
+  disk quotas; `GetDiskFreeSpaceExW` bound to the effective token user SID on
+  Windows), native SMB (`FileFsFullSizeInformation`), and S3 backends while
+  keeping custom `BlobStore` implementations backwards-compatible as
+  `Unsupported`.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0352-to-0360-destination-and-account-bound-capacity-observations-172)
+
+### workspace-2026.12.16.2
+
+Commit `723f0ac4726d` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.16.2)
+
+Packages (changed in bold): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`
@@ -136,19 +155,6 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
 Commit `3326646e5438` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.16.1)
 
 Packages (changed in bold): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
-
-- **No action** (Storage 0.36.0, #172). Adds strictly additive read-only,
-  destination- and account-bound capacity observations
-  (`BlobStore::observe_capacity`, `StorageService::observe_capacity`,
-  `StorageCapacityObservation`, `StorageCapacityBinding`,
-  `StorageCapacitySemantics`, `StorageCapacityInvalidationReason`, and
-  `S3CapacityMode`) across local (`fstatvfs` non-privileged filesystem free
-  space excluding root-reserved blocks on Unix — not per-user/group `quotactl`
-  disk quotas; `GetDiskFreeSpaceExW` bound to the effective token user SID on
-  Windows), native SMB (`FileFsFullSizeInformation`), and S3 backends while
-  keeping custom `BlobStore` implementations backwards-compatible as
-  `Unsupported`.
-  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0352-to-0360-destination-and-account-bound-capacity-observations-172).
 
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
   `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness
