@@ -230,7 +230,7 @@ owner-local directory-stream backport. See the [native SMB reference](docs/nativ
 and [migration guide](MIGRATION.md) before updating a consuming lockfile.
 
 The library forbids unsafe Rust except for the Windows local provider’s
-atomic no-replace rename.
+narrowly scoped Win32 filesystem and token API calls.
 
 ## Install
 

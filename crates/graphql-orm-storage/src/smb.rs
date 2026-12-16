@@ -1846,6 +1846,21 @@ fn smb_full_size_to_capacity(
             false,
         ));
     }
+    // MS-FSCC FileFsFullSizeInformation encodes allocation unit counts as signed
+    // 64-bit LARGE_INTEGERs. Reject negative values (sign bit set) before
+    // converting to byte counts.
+    let total_units = validate_non_negative_smb_units(
+        info.total_allocation_units,
+        "server reported negative total allocation units",
+    )?;
+    let caller_available_units = validate_non_negative_smb_units(
+        info.caller_available_allocation_units,
+        "server reported negative caller-available allocation units",
+    )?;
+    let actual_available_units = validate_non_negative_smb_units(
+        info.actual_available_allocation_units,
+        "server reported negative actual-available allocation units",
+    )?;
     let allocation_unit_bytes = u64::from(info.sectors_per_allocation_unit)
         .checked_mul(u64::from(info.bytes_per_sector))
         .ok_or_else(|| {
@@ -1856,8 +1871,7 @@ fn smb_full_size_to_capacity(
                 false,
             )
         })?;
-    let caller_available_bytes = info
-        .caller_available_allocation_units
+    let caller_available_bytes = caller_available_units
         .checked_mul(allocation_unit_bytes)
         .ok_or_else(|| {
             remote_error(
@@ -1867,8 +1881,7 @@ fn smb_full_size_to_capacity(
                 false,
             )
         })?;
-    let physical_free_bytes = info
-        .actual_available_allocation_units
+    let physical_free_bytes = actual_available_units
         .checked_mul(allocation_unit_bytes)
         .ok_or_else(|| {
             remote_error(
@@ -1878,8 +1891,7 @@ fn smb_full_size_to_capacity(
                 false,
             )
         })?;
-    let total_bytes = info
-        .total_allocation_units
+    let total_bytes = total_units
         .checked_mul(allocation_unit_bytes)
         .ok_or_else(|| {
             remote_error(
@@ -1889,11 +1901,36 @@ fn smb_full_size_to_capacity(
                 false,
             )
         })?;
+    crate::capacity::validate_reported_capacity_bytes(
+        caller_available_bytes,
+        total_bytes,
+        physical_free_bytes,
+    )
+    .map_err(|reason| {
+        remote_error(
+            StorageProviderErrorKind::Protocol,
+            "observe_capacity",
+            reason,
+            false,
+        )
+    })?;
     Ok(SmbCapacityBytes {
         caller_available_bytes,
         total_bytes,
         physical_free_bytes,
     })
+}
+
+fn validate_non_negative_smb_units(raw: u64, message: &'static str) -> Result<u64, StorageError> {
+    if i64::try_from(raw).is_err() {
+        return Err(remote_error(
+            StorageProviderErrorKind::Protocol,
+            "observe_capacity",
+            message,
+            false,
+        ));
+    }
+    Ok(raw)
 }
 
 fn is_unsupported_fs_info_error(error: &smb::Error) -> bool {

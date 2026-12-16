@@ -42,9 +42,25 @@ const BINDING_DIGEST_DOMAIN: &[u8] = b"graphql-orm-storage:capacity-binding:v1\0
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum StorageCapacitySemantics {
-    /// Caller-available space on a bounded filesystem or share respecting
-    /// caller, account, share, and filesystem quotas, kept distinct from
-    /// physical volume free space when quotas or reserved blocks apply.
+    /// Caller-available space on a bounded filesystem or share, kept distinct
+    /// from physical volume free space ([`StorageCapacityObservation::physical_free_bytes`])
+    /// when reserved blocks or provider-reported quotas apply.
+    ///
+    /// Backend fidelity depends on what the underlying OS or protocol exposes:
+    /// - **Unix (`LocalStorageBackend`):** Queries `fstatvfs` (`f_bavail * f_frsize`,
+    ///   with `f_bsize` fallback only when `f_frsize == 0`), which reports
+    ///   non-privileged filesystem free space excluding root-reserved blocks
+    ///   (distinct from `f_bfree`), plus any project or network-filesystem quota
+    ///   reflected by `f_bavail`. It does **not** query per-user or per-group
+    ///   Linux `quotactl` disk quotas; hosts relying on OS user/group disk
+    ///   quotas rather than filesystem reserve limits must not treat `f_bavail`
+    ///   as a user-quota ceiling.
+    /// - **Windows (`LocalStorageBackend`):** Queries `GetDiskFreeSpaceExW`
+    ///   (`lpFreeBytesAvailableToCaller`), which reports caller-available bytes
+    ///   including NTFS per-user quotas when enabled on the volume.
+    /// - **Native SMB (`SmbStorageBackend`):** Queries
+    ///   `FileFsFullSizeInformation` (`caller_available_allocation_units`),
+    ///   distinct from `actual_available_allocation_units`.
     CallerAvailableQuota,
     /// Finite provider-enforced capacity quota observed for the bound
     /// destination and account.
@@ -71,7 +87,7 @@ pub enum StorageCapacityInvalidationReason {
     /// The observation's declared [`StorageCapacityObservation::expires_at`]
     /// deadline has been reached or passed.
     Expired,
-    /// The observation is older than the caller's maximum accepted age.
+    /// The observation has reached or exceeded the caller's maximum accepted age.
     Stale,
     /// The observation timestamp lies in the future relative to the validation
     /// clock.
@@ -371,15 +387,15 @@ impl StorageCapacityObservation {
         self.expires_at.is_some_and(|expires_at| now >= expires_at)
     }
 
-    /// Returns `true` when this observation is expired, exceeds `max_age`, or
-    /// lies in the future relative to `now`.
+    /// Returns `true` when this observation is expired, has reached or
+    /// exceeded `max_age`, or lies in the future relative to `now`.
     #[must_use]
     pub fn is_stale_at(&self, now: OffsetDateTime, max_age: Duration) -> bool {
         if now < self.observed_at || self.is_expired_at(now) {
             return true;
         }
         let max_age = time::Duration::try_from(max_age).unwrap_or(time::Duration::MAX);
-        (now - self.observed_at) > max_age
+        (now - self.observed_at) >= max_age
     }
 
     /// Validates that this cached observation still applies to `expected` at
@@ -409,7 +425,7 @@ impl StorageCapacityObservation {
             return Err(StorageCapacityInvalidationReason::Expired);
         }
         let max_age = time::Duration::try_from(max_age).unwrap_or(time::Duration::MAX);
-        if (now - self.observed_at) > max_age {
+        if (now - self.observed_at) >= max_age {
             return Err(StorageCapacityInvalidationReason::Stale);
         }
         Ok(())
@@ -423,6 +439,23 @@ pub(crate) fn default_expires_at(observed_at: OffsetDateTime) -> OffsetDateTime 
     let ttl = time::Duration::try_from(DEFAULT_CAPACITY_OBSERVATION_TTL)
         .unwrap_or(time::Duration::seconds(30));
     observed_at + ttl
+}
+
+/// Validates basic consistency invariants on provider-reported byte counts so
+/// impossible observations fail closed rather than being clamped or fabricated.
+#[cfg(any(feature = "local", feature = "smb", test))]
+pub(crate) fn validate_reported_capacity_bytes(
+    available_bytes: u64,
+    total_bytes: u64,
+    physical_free_bytes: u64,
+) -> Result<(), &'static str> {
+    if available_bytes > total_bytes {
+        return Err("reported caller-available capacity exceeds total capacity");
+    }
+    if physical_free_bytes > total_bytes {
+        return Err("reported physical free capacity exceeds total capacity");
+    }
+    Ok(())
 }
 
 fn update_len_prefixed(hasher: &mut Sha256, value: &[u8]) {
@@ -457,4 +490,22 @@ fn compute_binding_digest(
         update_len_prefixed(&mut hasher, value.as_bytes());
     }
     format!("{:x}", hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_reported_capacity_bytes;
+
+    #[test]
+    fn validate_reported_capacity_bytes_accepts_consistent_counts_and_rejects_excesses() {
+        assert_eq!(validate_reported_capacity_bytes(0, 0, 0), Ok(()));
+        assert_eq!(validate_reported_capacity_bytes(100, 1_000, 250), Ok(()));
+        assert_eq!(
+            validate_reported_capacity_bytes(1_000, 1_000, 1_000),
+            Ok(())
+        );
+
+        assert!(validate_reported_capacity_bytes(1_001, 1_000, 500).is_err());
+        assert!(validate_reported_capacity_bytes(500, 1_000, 1_001).is_err());
+    }
 }

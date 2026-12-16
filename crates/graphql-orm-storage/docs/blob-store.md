@@ -437,19 +437,35 @@ region/addressing mode), and domain-separated SHA-256 `config_digest`:
   `StorageCapacitySemantics::Unsupported` with no byte count.
 - **Local (`LocalStorageBackend`):** Opens the exact configured root without
   following a symbolic link or reparse point at the root (failing closed if
-  missing or a link) and queries caller-available space (`f_bavail * f_frsize`
-  via `fstatvfs` on Unix; `lpFreeBytesAvailableToCaller` via
-  `GetDiskFreeSpaceExW` on Windows), keeping `total_bytes` and
-  `physical_free_bytes` distinct.
+  missing or a link; hosts with a symlinked root must configure the canonical
+  path). On Unix, it queries `fstatvfs` (`f_bavail * f_frsize`, falling back to
+  `f_bsize` only when `f_frsize == 0`) on the held root descriptor, reporting
+  non-privileged filesystem free space excluding root-reserved blocks (kept
+  distinct from `f_bfree` / `physical_free_bytes`), plus any project or
+  network-filesystem quota reflected by `f_bavail`; it does **not** query
+  per-user or per-group Linux `quotactl` disk quotas, so hosts relying on OS
+  user/group disk quotas rather than filesystem reserve limits must not treat
+  `f_bavail` as a user-quota ceiling. Unix observations bind to the canonical
+  root path (plus a SHA-256 of raw OS path bytes), effective `euid`/`egid`, and
+  device/filesystem/root-inode placement (`dev`, `fsid`, `ino`). On Windows, it
+  queries `GetDiskFreeSpaceExW` (`lpFreeBytesAvailableToCaller`, reflecting NTFS
+  per-user quotas when enabled), re-verifies the no-follow root identity, and
+  binds to the effective thread/process token user SID (`windows:sid:<SID>`) and
+  volume serial / root file index. Both platforms reject inconsistent counts
+  where `available_bytes > total_bytes` or `physical_free_bytes > total_bytes`.
 - **Native SMB (`SmbStorageBackend`):** Opens the exact configured share or
   `root_prefix` directory with `FILE_OPEN_REPARSE_POINT` (refusing reparse
   points) and queries `FileFsFullSizeInformation`, reporting
   `caller_available_allocation_units` separately from
-  `actual_available_allocation_units` with overflow-checked arithmetic. If the
-  server rejects the info class as unsupported, it returns explicit
-  `StorageCapacitySemantics::Unsupported`.
-- **S3 (`S3StorageBackend`):** Enforces transport and prefix validation and
-  returns explicit `StorageCapacitySemantics::Unsupported` by default, or
+  `actual_available_allocation_units` with overflow-checked arithmetic. Negative
+  signed `LARGE_INTEGER` allocation units and inconsistent counts
+  (`available_bytes > total_bytes` or `physical_free_bytes > total_bytes`) fail
+  closed as protocol errors. If the server rejects the info class as
+  unsupported, it returns explicit `StorageCapacitySemantics::Unsupported`.
+- **S3 (`S3StorageBackend`):** Enforces transport, endpoint URL, and prefix
+  validation (failing closed without echoing the URL if the endpoint contains
+  userinfo, a query string, or a fragment) and returns explicit
+  `StorageCapacitySemantics::Unsupported` by default, or
   `StorageCapacitySemantics::ProviderManaged` when opted in via
   `S3StorageBackend::with_capacity_mode(S3CapacityMode::ProviderManaged)`. It
   never fabricates byte counts or falls back to local disk.
@@ -457,12 +473,14 @@ region/addressing mode), and domain-separated SHA-256 `config_digest`:
   `expires_at` (`DEFAULT_CAPACITY_OBSERVATION_TTL`, 30 seconds). Callers must
   validate cached observations with
   `StorageCapacityObservation::validate_for_target` before admission and
-  revalidate via `observe_capacity` on any `BindingMismatch`, `Expired`,
-  `Stale`, or `ClockSkew` result. Provider availability is strictly separate
-  from caller-owned service quotas and active reservations; `ProviderManaged`,
+  revalidate via `observe_capacity` on any `BindingMismatch`, `Expired`
+  (`now >= expires_at`), `Stale` (`now - observed_at >= max_age`), or
+  `ClockSkew` result. Provider availability is strictly separate from
+  caller-owned service quotas and active reservations; `ProviderManaged`,
   `Unknown`, and `Unsupported` must never be treated as unlimited grants.
-  Secrets (passwords, secret access keys, tokens, and URL userinfo) never appear
-  in binding fields, `Debug` output, serialized JSON, or `config_digest`.
+  Secrets (passwords, secret access keys, tokens, and rejected endpoint
+  userinfo/query strings) never appear in binding fields, `Debug` output,
+  serialized JSON, error messages, or `config_digest`.
 
 ## Relationship To ObjectStorage
 

@@ -666,12 +666,19 @@ impl BlobStore for LocalStorageBackend {
             } else {
                 "false"
             };
+            let canonical_path_sha256 = format!(
+                "{:x}",
+                Sha256::digest(canonical_root.as_os_str().as_encoded_bytes())
+            );
             let binding = crate::StorageCapacityBinding::new(
                 StorageBackend::Local,
                 format!("local://{}", canonical_root.to_string_lossy()),
                 stats.account_identity,
                 Some(stats.placement_identity),
-                &[("canonical_keys", canonical_keys_flag)],
+                &[
+                    ("canonical_keys", canonical_keys_flag),
+                    ("canonical_path_sha256", canonical_path_sha256.as_str()),
+                ],
             );
             Ok(crate::StorageCapacityObservation::caller_available(
                 stats.caller_available_bytes,

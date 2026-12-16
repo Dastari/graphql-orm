@@ -2673,6 +2673,79 @@ fn smb_full_size_capacity_rejects_zero_unit_size_and_overflow() {
 }
 
 #[test]
+fn smb_full_size_capacity_rejects_negative_signed_units_and_inconsistent_totals() {
+    // MS-FSCC FileFsFullSizeInformation uses signed 64-bit LARGE_INTEGER fields.
+    // Even with a 1-byte allocation unit, a negative signed value must fail closed.
+    let negative_values = [(-1_i64) as u64, i64::MIN as u64];
+    for negative in negative_values {
+        let cases = [
+            smb::FileFsFullSizeInformation {
+                total_allocation_units: negative,
+                caller_available_allocation_units: 10,
+                actual_available_allocation_units: 10,
+                sectors_per_allocation_unit: 1,
+                bytes_per_sector: 1,
+            },
+            smb::FileFsFullSizeInformation {
+                total_allocation_units: 1_000,
+                caller_available_allocation_units: negative,
+                actual_available_allocation_units: 10,
+                sectors_per_allocation_unit: 1,
+                bytes_per_sector: 1,
+            },
+            smb::FileFsFullSizeInformation {
+                total_allocation_units: 1_000,
+                caller_available_allocation_units: 10,
+                actual_available_allocation_units: negative,
+                sectors_per_allocation_unit: 1,
+                bytes_per_sector: 1,
+            },
+        ];
+        for info in cases {
+            let err = smb_full_size_to_capacity(&info)
+                .expect_err("negative LARGE_INTEGER allocation unit must fail closed");
+            assert_eq!(
+                provider_error_kind(&err),
+                Some(StorageProviderErrorKind::Protocol)
+            );
+            assert!(!err.is_retryable());
+        }
+    }
+
+    // available_bytes > total_bytes must fail closed.
+    let available_gt_total = smb::FileFsFullSizeInformation {
+        total_allocation_units: 100,
+        caller_available_allocation_units: 101,
+        actual_available_allocation_units: 50,
+        sectors_per_allocation_unit: 8,
+        bytes_per_sector: 512,
+    };
+    let err = smb_full_size_to_capacity(&available_gt_total)
+        .expect_err("caller_available > total must fail closed");
+    assert_eq!(
+        provider_error_kind(&err),
+        Some(StorageProviderErrorKind::Protocol)
+    );
+    assert!(!err.is_retryable());
+
+    // physical_free_bytes > total_bytes must fail closed.
+    let physical_gt_total = smb::FileFsFullSizeInformation {
+        total_allocation_units: 100,
+        caller_available_allocation_units: 50,
+        actual_available_allocation_units: 101,
+        sectors_per_allocation_unit: 8,
+        bytes_per_sector: 512,
+    };
+    let err = smb_full_size_to_capacity(&physical_gt_total)
+        .expect_err("actual_available > total must fail closed");
+    assert_eq!(
+        provider_error_kind(&err),
+        Some(StorageProviderErrorKind::Protocol)
+    );
+    assert!(!err.is_retryable());
+}
+
+#[test]
 fn smb_unsupported_fs_info_statuses_are_distinguished_from_failures() {
     for status in [
         Status::NotSupported as u32,

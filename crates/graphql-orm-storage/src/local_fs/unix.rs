@@ -62,6 +62,11 @@ pub(super) fn directory_identity(handle: &Handle) -> io::Result<(u64, u64)> {
     Ok(info.identity)
 }
 
+/// Queries non-privileged filesystem capacity on the held root descriptor via
+/// `fstatvfs` (`f_bavail * f_frsize`, excluding root-reserved blocks and kept
+/// distinct from `f_bfree`).
+///
+/// This does **not** query per-user or per-group `quotactl` disk quotas.
 #[allow(
     clippy::cast_sign_loss,
     clippy::cast_possible_truncation,
@@ -85,8 +90,8 @@ pub(super) fn capacity_stats(dir: &Dir, _canonical_path: &Path) -> io::Result<Lo
         total_bytes,
         physical_free_bytes,
         placement_identity: format!(
-            "unix-fs:dev={}:fsid={}",
-            stat.st_dev as u64, vfs.f_fsid as u64
+            "unix-fs:dev={}:fsid={}:ino={}",
+            stat.st_dev as u64, vfs.f_fsid as u64, stat.st_ino as u64
         ),
         account_identity: format!("unix:euid={euid}:egid={egid}"),
     })
@@ -124,6 +129,12 @@ fn compute_statvfs_bytes(
             "physical free filesystem capacity overflow",
         )
     })?;
+    crate::capacity::validate_reported_capacity_bytes(
+        caller_available_bytes,
+        total_bytes,
+        physical_free_bytes,
+    )
+    .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
     Ok((caller_available_bytes, total_bytes, physical_free_bytes))
 }
 
@@ -623,6 +634,14 @@ mod tests {
 
         // Overflow fails closed.
         let err = compute_statvfs_bytes(u64::MAX, u64::MAX, u64::MAX, 4_096, 4_096).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // available > total fails closed.
+        let err = compute_statvfs_bytes(101, 50, 100, 4_096, 4_096).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // physical_free > total fails closed.
+        let err = compute_statvfs_bytes(50, 101, 100, 4_096, 4_096).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

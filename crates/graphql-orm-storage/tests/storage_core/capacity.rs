@@ -186,6 +186,59 @@ fn capacity_observation_validation_detects_binding_expiry_staleness_and_clock_sk
 }
 
 #[test]
+fn capacity_observation_stale_and_expired_boundaries_are_both_inclusive() {
+    let observed_at = OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("timestamp");
+    let binding = StorageCapacityBinding::new(
+        StorageBackend::Local,
+        "local:///srv/backups/a",
+        "unix:euid=1000:egid=1000",
+        Some("unix-fs:dev=1:fsid=2:ino=3".to_string()),
+        &[("canonical_keys", "false")],
+    );
+    let expires_at = observed_at + time::Duration::seconds(30);
+    let observation = StorageCapacityObservation::caller_available(
+        1024,
+        Some(4096),
+        Some(2048),
+        binding.clone(),
+        observed_at,
+        Some(expires_at),
+    );
+
+    let max_age = Duration::from_secs(10);
+    let just_before_stale =
+        observed_at + time::Duration::seconds(10) - time::Duration::nanoseconds(1);
+    let exact_stale = observed_at + time::Duration::seconds(10);
+
+    assert!(!observation.is_stale_at(just_before_stale, max_age));
+    assert_eq!(
+        observation.validate_for_target(&binding, just_before_stale, max_age),
+        Ok(())
+    );
+
+    // At age == max_age, Stale matches Expired by treating the boundary inclusively.
+    assert!(observation.is_stale_at(exact_stale, max_age));
+    assert_eq!(
+        observation.validate_for_target(&binding, exact_stale, max_age),
+        Err(StorageCapacityInvalidationReason::Stale)
+    );
+
+    let just_before_expiry = expires_at - time::Duration::nanoseconds(1);
+    assert!(!observation.is_expired_at(just_before_expiry));
+    assert_eq!(
+        observation.validate_for_target(&binding, just_before_expiry, Duration::from_secs(60)),
+        Ok(())
+    );
+
+    assert!(observation.is_expired_at(expires_at));
+    assert!(observation.is_stale_at(expires_at, Duration::from_secs(60)));
+    assert_eq!(
+        observation.validate_for_target(&binding, expires_at, Duration::from_secs(60)),
+        Err(StorageCapacityInvalidationReason::Expired)
+    );
+}
+
+#[test]
 fn non_bounded_semantics_never_report_caller_available_bytes() {
     let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("timestamp");
     let binding = StorageCapacityBinding::new(

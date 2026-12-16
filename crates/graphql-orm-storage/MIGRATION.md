@@ -23,15 +23,26 @@ lockfile with storage `0.36.0`.
 - Custom `BlobStore` implementations inherit a default `observe_capacity`
   method that returns `StorageCapacitySemantics::Unsupported` with no byte
   count.
-- `LocalStorageBackend` queries caller-available space (`f_bavail` on Unix,
-  `lpFreeBytesAvailableToCaller` on Windows) on the exact non-symlink root and
-  keeps `physical_free_bytes` and `total_bytes` distinct.
+- `LocalStorageBackend` queries the exact non-symlink root and keeps
+  `physical_free_bytes` and `total_bytes` distinct (rejecting inconsistent
+  counts where `available_bytes > total_bytes` or
+  `physical_free_bytes > total_bytes`). On Unix, `fstatvfs`
+  (`f_bavail * f_frsize`) reports non-privileged filesystem free space excluding
+  root-reserved blocks (distinct from `f_bfree`) and does **not** query
+  per-user/per-group Linux `quotactl` disk quotas, so hosts relying on OS
+  user/group disk quotas rather than filesystem reserve limits must not treat
+  `f_bavail` as a user-quota ceiling; Unix placement binds device, filesystem
+  ID, and root inode. On Windows, `GetDiskFreeSpaceExW`
+  (`lpFreeBytesAvailableToCaller`) binds to the effective token user SID
+  (`windows:sid:<SID>`) and volume serial / root file index.
 - `SmbStorageBackend` queries `FileFsFullSizeInformation` on the exact share or
   `root_prefix` directory (refusing reparse points), reporting
   `caller_available_allocation_units` separately from
-  `actual_available_allocation_units` and returning explicit `Unsupported` if
-  the server does not support the query.
-- `S3StorageBackend` defaults to explicit `Unsupported` (never fabricating
+  `actual_available_allocation_units`, rejecting negative signed
+  `LARGE_INTEGER` units and counts exceeding `total_bytes`, and returning
+  explicit `Unsupported` if the server does not support the query.
+- `S3StorageBackend` rejects endpoints containing URL userinfo, query strings,
+  or fragments and defaults to explicit `Unsupported` (never fabricating
   capacity or falling back to local disk), with an explicit host opt-in
   `S3StorageBackend::with_capacity_mode(S3CapacityMode::ProviderManaged)` for
   providers managed without a physical byte-capacity API. Consuming services

@@ -165,3 +165,38 @@ async fn local_observe_capacity_refuses_symlink_root() {
     assert!(!err.is_retryable());
     assert!(!err.to_string().contains("linked-root"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_capacity_binding_changes_when_root_directory_is_replaced_at_same_path() {
+    let holder = tempfile::tempdir().expect("holder tempdir");
+    let root = holder.path().join("active-root");
+    let replacement = holder.path().join("replacement-root");
+    let displaced = holder.path().join("displaced-root");
+    std::fs::create_dir(&root).expect("create initial root");
+    // Create the replacement before removing the original so the two directories
+    // are guaranteed to have distinct inodes on the same filesystem.
+    std::fs::create_dir(&replacement).expect("create replacement root");
+
+    let backend = LocalStorageBackend::new(&root);
+    let before = backend.observe_capacity().await.expect("observe initial");
+
+    std::fs::rename(&root, &displaced).expect("move original root aside");
+    std::fs::rename(&replacement, &root).expect("install replacement root");
+
+    let after = backend
+        .observe_capacity()
+        .await
+        .expect("observe replacement");
+
+    assert_eq!(before.binding.destination, after.binding.destination);
+    assert_ne!(
+        before.binding.placement_identity,
+        after.binding.placement_identity
+    );
+    assert_ne!(before.binding.config_digest, after.binding.config_digest);
+    assert_eq!(
+        before.validate_for_target(&after.binding, before.observed_at, Duration::from_secs(30)),
+        Err(StorageCapacityInvalidationReason::BindingMismatch)
+    );
+}

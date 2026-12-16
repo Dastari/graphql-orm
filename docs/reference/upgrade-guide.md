@@ -77,8 +77,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   (`BlobStore::observe_capacity`, `StorageService::observe_capacity`,
   `StorageCapacityObservation`, `StorageCapacityBinding`,
   `StorageCapacitySemantics`, `StorageCapacityInvalidationReason`, and
-  `S3CapacityMode`) across local, native SMB, and S3 backends while keeping
-  custom `BlobStore` implementations backwards-compatible as `Unsupported`.
+  `S3CapacityMode`) across local (`fstatvfs` non-privileged filesystem free
+  space excluding root-reserved blocks on Unix — not per-user/group `quotactl`
+  disk quotas; `GetDiskFreeSpaceExW` bound to the effective token user SID on
+  Windows), native SMB (`FileFsFullSizeInformation`), and S3 backends while
+  keeping custom `BlobStore` implementations backwards-compatible as
+  `Unsupported`.
   [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0352-to-0360-destination-and-account-bound-capacity-observations-172).
 
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any

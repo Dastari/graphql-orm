@@ -9,7 +9,7 @@ description = "Provider-neutral object storage primitives for graphql-orm applic
 publish = false
 exclude = ["/.agents/"]
 
-# Windows local storage needs a narrowly scoped exception for MoveFileExW.
+# Windows local storage needs narrowly scoped exceptions for Win32 filesystem and token APIs.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
@@ -72,7 +72,13 @@ rustix = { workspace = true, optional = true, features = ["fs", "process", "std"
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = { version = "0.1.11", optional = true }
-windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 rcgen = { workspace = true }
