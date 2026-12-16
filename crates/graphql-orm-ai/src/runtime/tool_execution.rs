@@ -264,13 +264,16 @@ impl AiRuntime {
         }
     }
 
-    pub(super) fn map_tool_execution_error(error: ToolExecutionError) -> AiError {
+    pub(crate) fn map_tool_execution_error(error: ToolExecutionError) -> AiError {
         match error {
             ToolExecutionError::RejectedBeforeExecution(proof) => {
                 AiError::ToolRejectedBeforeExecution(proof)
             }
             ToolExecutionError::Reauthorization => AiError::ReauthorizationFailed,
             ToolExecutionError::Authorization => AiError::Forbidden,
+            // No answer is an outage, not a refusal. The bridge already turned
+            // a post-transport claim for a mutation into an uncertain failure.
+            ToolExecutionError::AuthorityUnavailable => AiError::ToolAuthorityUnavailable,
             ToolExecutionError::ResultBudgetExceeded => AiError::ResultBudgetExceeded,
             _ => AiError::ToolExecutionFailed,
         }
@@ -332,4 +335,39 @@ fn is_supervised_one_shot_mutation(descriptor: &AiToolDescriptor) -> bool {
                 | crate::AiToolRisk::NonIdempotentWrite
                 | crate::AiToolRisk::HighImpact
         )
+}
+
+#[cfg(test)]
+mod authority_unavailable_tests {
+    use super::*;
+
+    #[test]
+    fn authority_outage_maps_to_a_retryable_error_never_a_denial() {
+        let error = AiRuntime::map_tool_execution_error(ToolExecutionError::AuthorityUnavailable);
+        assert!(matches!(error, AiError::ToolAuthorityUnavailable));
+        assert!(!matches!(
+            error,
+            AiError::Forbidden | AiError::ToolExecutionFailed
+        ));
+        let code = crate::classify_safe_application_tool_error(&error)
+            .expect("an authority outage is model-visible");
+        assert_eq!(
+            code,
+            crate::AiApplicationToolFailureCode::TemporarilyUnavailable
+        );
+        assert!(code.retryable());
+        assert_ne!(
+            Some(code),
+            crate::classify_safe_application_tool_error(&AiError::Forbidden)
+        );
+        assert_ne!(
+            Some(code),
+            crate::classify_safe_application_tool_error(&AiError::ToolExecutionFailed)
+        );
+        // A completed refusal is unchanged.
+        assert!(matches!(
+            AiRuntime::map_tool_execution_error(ToolExecutionError::Authorization),
+            AiError::Forbidden
+        ));
+    }
 }

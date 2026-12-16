@@ -131,6 +131,26 @@ async fn exact_refusal_binding_rejects_request_and_attempt_substitution() {
         ToolExecutionError::RejectedBeforeExecution(proof)
             if proof.reason() == crate::ToolPreExecutionRejectionReason::AuthorizationDenied
     ));
+    // An authority service that gave no answer is an outage, never a denial:
+    // without durable provenance it stays the typed retryable error, and with
+    // it the exact attempt is attested as temporarily unavailable.
+    assert!(matches!(
+        crate::execution_rejection::before_executor_error(
+            &direct_binding,
+            &request,
+            ToolExecutionError::AuthorityUnavailable
+        ),
+        ToolExecutionError::AuthorityUnavailable
+    ));
+    assert!(matches!(
+        crate::execution_rejection::before_executor_error(
+            &binding,
+            &request,
+            ToolExecutionError::AuthorityUnavailable
+        ),
+        ToolExecutionError::RejectedBeforeExecution(proof)
+            if proof.reason() == crate::ToolPreExecutionRejectionReason::TemporarilyUnavailable
+    ));
     let foreign = crate::ToolPreExecutionRejection::attest_trusted(
         "a".repeat(64),
         crate::ToolPreExecutionRejectionReason::ConsentRequired,
@@ -272,8 +292,81 @@ async fn trusted_pre_execution_refusal_is_durable_and_keeps_the_run_alive() {
 }
 
 #[tokio::test]
+async fn authority_outage_before_execution_is_attested_only_with_durable_provenance() {
+    for generated in [false, true] {
+        let fixture = if generated {
+            automatic_mutation_fixture().await
+        } else {
+            static_automatic_fixture().await
+        };
+        // The request-context factory reports that its authority service gave
+        // no answer. Nothing was refused and the executor never ran.
+        fixture.refusal.store(4, Ordering::SeqCst);
+        let result = if generated {
+            automatic_mutation_result(&fixture)
+        } else {
+            static_automatic_result(&fixture, "54")
+        };
+        let service = automatic_mutation_service(&fixture, fixture.audit.clone());
+        let outcome = service
+            .execute_automatic_mutation(
+                &fixture.lease,
+                &result,
+                automatic_mutation_context(&fixture),
+                automatic_mutation_route(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 0);
+        let run = AiRunRecord::find_by_id(&fixture.database, &fixture.lease.run_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        if generated {
+            // A generated mutation carries no durable invocation provenance,
+            // so nothing attests that no earlier attempt crossed an effect
+            // boundary. Like every other unattested failure it stays fenced.
+            assert!(matches!(
+                outcome,
+                AiConsequentialToolCallOutcome::RecoveryRequired { .. }
+            ));
+            assert_eq!(run.state, AiRunState::RecoveryRequired.as_str());
+            continue;
+        }
+        let persisted = outcome
+            .persisted()
+            .expect("an attested outage must close the tool call");
+        assert_eq!(
+            persisted.state(),
+            crate::AiApplicationToolCallState::ExecutionFailed
+        );
+        let Some(ModelInputBlock::ToolResult { output, .. }) = persisted.model_input() else {
+            panic!("the model must receive the outage through authorized egress");
+        };
+        assert_eq!(
+            output,
+            &json!({"version": 1, "ok": false,
+            "code": "not_started_temporarily_unavailable", "retryable": false})
+        );
+        assert!(!output.to_string().contains("authorization_denied"));
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &outcome.tool_call_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            call.authorization_code.as_deref(),
+            Some("not_started_temporarily_unavailable")
+        );
+        assert_eq!(run.state, AiRunState::Running.as_str());
+        assert!(run.error_code.is_none());
+    }
+}
+
+#[tokio::test]
 async fn foreign_refusal_and_bare_graphql_codes_do_not_prove_no_execution() {
-    for mode in [2, 3, 0] {
+    // Mode 5: the executor itself claims an authority outage after it was
+    // invoked. For a mutation that cannot prove no effect, so it stays uncertain.
+    for mode in [2, 3, 5, 0] {
         let fixture = static_automatic_fixture().await;
         fixture.refusal.store(mode, Ordering::SeqCst);
         fixture.fail_execution.store(mode == 0, Ordering::SeqCst);

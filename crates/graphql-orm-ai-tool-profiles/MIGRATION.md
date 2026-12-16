@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.54.0: retryable authority-unavailable errors (#1631)
+
+**No action.** Additive variants on the `#[non_exhaustive]` enums:
+
+- `ToolExecutionError::AuthorityUnavailable`: the authority needed to execute
+  the request could not be confirmed (no answer, timeout, 5xx). Nothing was
+  refused and nothing ran; the caller may retry with fresh authority. Return it
+  from request-context construction or authority issuance, before transport.
+  Keep `ToolExecutionError::Authorization` for a completed refusal.
+- `AiError::ToolAuthorityUnavailable` (`AI_TOOL_AUTHORITY_UNAVAILABLE`,
+  classification `tool_authority_unavailable`): the retryable runtime error
+  for that outage. It is never `AI_FORBIDDEN` and does not by itself attest
+  that no effect occurred.
+
+Hosts that mapped "no answer" to `ToolExecutionError::RequestContext` as a
+workaround may switch to `AuthorityUnavailable`. Exhaustive matches are not
+possible on these enums, so existing code compiles unchanged.
+
 ## 0.53.1: inherit workspace dependencies (#1539)
 
 **No action.** Moves repeated inline manifest dependencies to

@@ -10,6 +10,8 @@ mod validation;
 #[cfg(test)]
 mod tests_authority;
 #[cfg(test)]
+mod tests_authority_outage;
+#[cfg(test)]
 mod tests_delegation;
 #[cfg(test)]
 mod tests_mutations;

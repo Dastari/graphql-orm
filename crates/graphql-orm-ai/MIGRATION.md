@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.423.1 to 0.424.0: retryable authority outages (#1631)
+
+**No action.** There is no GraphQL SDL, feature/default, or persistence change
+(`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`), and no data migration is needed.
+Update `graphql-orm-ai-tool-profiles` to 0.54.0 with this release.
+
+- An `AiRemoteGraphqlAuthorityIssuer` or `GraphqlRequestContextFactory` may
+  return `ToolExecutionError::AuthorityUnavailable` when its authority service
+  gives no answer (unreachable, timeout, 5xx). Keep
+  `ToolExecutionError::Authorization` for a completed refusal. Hosts that
+  returned `RequestContext` as a workaround may switch.
+- Direct runtime callers receive `AiError::ToolAuthorityUnavailable`
+  (`AI_TOOL_AUTHORITY_UNAVAILABLE`) and may retry later with fresh authority.
+  The model receives `{"code": "temporarily_unavailable", "retryable": true}`.
+  A registered tool invocation with durable provenance records
+  `not_started_temporarily_unavailable`. A generated automatic mutation has no
+  such provenance, so an outage there still ends recovery-required, as other
+  unattested pre-executor failures already do.
+- An executor or transport that returns `AuthorityUnavailable` for a mutation
+  (or any other operation that is not a query)
+  after it was invoked is treated as an uncertain `Execution` failure; return
+  the outage before transport instead.
+
 ## 0.423.0 to 0.423.1: harness tolerance and retained-turn adapter-lookup follow-ups (#1615)
 
 **No action.** There is no Rust API, GraphQL SDL, feature/default, or

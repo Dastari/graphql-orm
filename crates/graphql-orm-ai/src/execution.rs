@@ -776,6 +776,13 @@ pub trait GraphqlRequestContextFactory: Send + Sync {
     /// Receiving the complete request lets remote factories bind delegated
     /// authority to the operation document, variables, projection, disclosure,
     /// run/tool identity, and audit chain before execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns a safe error when the context cannot be built. Return
+    /// [`ToolExecutionError::AuthorityUnavailable`] when an authority service
+    /// gave no answer, and [`ToolExecutionError::Authorization`] only for a
+    /// completed refusal.
     async fn build(
         &self,
         principal: &ResolvedPrincipal,
@@ -813,6 +820,9 @@ pub trait AuthenticatedGraphqlExecutor: Send + Sync {
     /// dispatch, persisted work or effect for the exact invocation. A generic
     /// resolver error or an ambiguous response must retain its ordinary error.
     /// All returned rejection bindings are checked by the authenticated bridge.
+    /// Report an authority outage from the request-context factory instead:
+    /// the bridge treats [`ToolExecutionError::AuthorityUnavailable`] returned
+    /// here for anything but a query as an uncertain execution failure.
     ///
     /// # Errors
     /// Returns a safe execution error or an exact trusted pre-execution refusal.
@@ -1060,11 +1070,8 @@ impl AuthenticatedToolBridge {
                     .await
             }
         }
-        .map_err(|error| match error {
-            ToolExecutionError::RejectedBeforeExecution(proof) => {
-                crate::execution_rejection::validate_rejection(&binding, &expected_request, proof)
-            }
-            error => error,
+        .map_err(|error| {
+            crate::execution_rejection::after_executor_error(&binding, &expected_request, error)
         })?;
         if effect_guard
             .as_ref()
@@ -1270,11 +1277,8 @@ impl AuthenticatedToolBridge {
                     .await
             }
         }
-        .map_err(|error| match error {
-            ToolExecutionError::RejectedBeforeExecution(proof) => {
-                crate::execution_rejection::validate_rejection(&binding, &expected_request, proof)
-            }
-            error => error,
+        .map_err(|error| {
+            crate::execution_rejection::after_executor_error(&binding, &expected_request, error)
         })?;
         if effect_guard
             .as_ref()

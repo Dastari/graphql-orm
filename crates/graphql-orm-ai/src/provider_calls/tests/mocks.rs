@@ -212,6 +212,39 @@ impl GraphqlRequestContextFactory for ContextFactory {
     }
 }
 
+/// Local context factory that reports an authority outage for mutations
+/// while `refusal` holds mode 4.
+pub(super) struct OutageContextFactory {
+    pub(super) refusal: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl GraphqlRequestContextFactory for OutageContextFactory {
+    async fn build(
+        &self,
+        principal: &ResolvedPrincipal,
+        target: &GraphqlExecutionTarget,
+        request: &ToolGraphqlRequest,
+    ) -> Result<GraphqlRequestContext, ToolExecutionError> {
+        ContextFactory.build(principal, target, request).await
+    }
+
+    async fn build_registered(
+        &self,
+        principal: &ResolvedPrincipal,
+        target: &GraphqlExecutionTarget,
+        binding: &crate::AiRegisteredToolExecutionBinding,
+        request: &ToolGraphqlRequest,
+    ) -> Result<GraphqlRequestContext, ToolExecutionError> {
+        if binding.operation_kind() == crate::AiToolOperationKind::Mutation
+            && self.refusal.load(Ordering::SeqCst) == 4
+        {
+            return Err(ToolExecutionError::AuthorityUnavailable);
+        }
+        ContextFactory.build(principal, target, request).await
+    }
+}
+
 pub(super) struct Executor {
     pub(super) refusal: Arc<AtomicUsize>,
     pub(super) fail: Arc<AtomicBool>,
@@ -252,6 +285,7 @@ impl AuthenticatedGraphqlExecutor for Executor {
                     application_audit_ref: None,
                 });
             }
+            5 => return Err(ToolExecutionError::AuthorityUnavailable),
             _ => {}
         }
         self.execute(context, request).await

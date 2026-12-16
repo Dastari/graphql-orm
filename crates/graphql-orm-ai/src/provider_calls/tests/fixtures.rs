@@ -790,7 +790,9 @@ pub(super) fn fixture_with_tools_and_egress(
             }))
             .access_policy(access_policy)
             .tool_authorization_policy(Arc::new(generated_authorization))
-            .request_context_factory(Arc::new(ContextFactory))
+            .request_context_factory(Arc::new(OutageContextFactory {
+                refusal: refusal.clone(),
+            }))
             .graphql_executor(Arc::new(Executor {
                 refusal: refusal.clone(),
                 fail: fail_execution.clone(),

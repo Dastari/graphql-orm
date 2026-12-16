@@ -10,6 +10,17 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.54.0
+
+- **No action (#1631): retryable authority outage.** Adds
+  `ToolExecutionError::AuthorityUnavailable` for an authority service that gave
+  no answer (unreachable, timeout, 5xx), distinct from the completed refusal
+  `ToolExecutionError::Authorization`. Adds
+  `AiError::ToolAuthorityUnavailable` with public code
+  `AI_TOOL_AUTHORITY_UNAVAILABLE` and classification
+  `tool_authority_unavailable`. Both enums stay `#[non_exhaustive]`.
+  [Migration](MIGRATION.md#0540-retryable-authority-unavailable-errors-1631)
+
 ## Unreleased - 0.53.1
 
 - **No action (#1539):** Moves repeated inline manifest dependencies in
