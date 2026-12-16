@@ -41,6 +41,38 @@ impl CommitReceipt {
     }
 }
 
+/// Supersession flag shared by one queued relation transition and every event
+/// queued with it.
+///
+/// A later write of the same source row's relation in the same transaction
+/// sets it, before commit: the earlier, intermediate transition then never
+/// counts as committed and its queued events are dropped, so only the
+/// transaction's net transition is released.
+#[derive(Clone)]
+pub(crate) struct Supersession(Arc<AtomicBool>);
+
+impl Supersession {
+    #[cfg_attr(
+        not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")),
+        allow(dead_code)
+    )]
+    pub(crate) fn pending() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+
+    #[cfg_attr(
+        not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")),
+        allow(dead_code)
+    )]
+    pub(crate) fn supersede(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn superseded(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// One committed change of a source row's declared relation tuple.
 ///
 /// A generated update issues it on its own transaction when the update moves
@@ -70,6 +102,7 @@ pub struct RelationTransition {
     former_target_keys: Vec<SqlValue>,
     new_target_keys: Option<Vec<SqlValue>>,
     receipt: CommitReceipt,
+    supersession: Supersession,
 }
 
 impl std::fmt::Debug for RelationTransition {
@@ -106,7 +139,11 @@ impl RelationTransition {
         not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")),
         allow(dead_code)
     )]
-    pub(crate) fn issue(parts: RelationTransitionParts, receipt: CommitReceipt) -> Self {
+    pub(crate) fn issue(
+        parts: RelationTransitionParts,
+        receipt: CommitReceipt,
+        supersession: Supersession,
+    ) -> Self {
         let RelationTransitionParts {
             source_entity,
             source_policy_key,
@@ -131,6 +168,7 @@ impl RelationTransition {
             former_target_keys,
             new_target_keys,
             receipt,
+            supersession,
         }
     }
 
@@ -165,13 +203,15 @@ impl RelationTransition {
     }
 
     /// The relation's mapped source values the transaction found before its
-    /// first change of this relation.
+    /// first change of this relation, so never an intermediate value it wrote.
     pub fn former_tuple(&self) -> &[SqlValue] {
         &self.former_tuple
     }
 
-    /// The relation's mapped source values after the update, or `None` when
-    /// the source now references no target (a mapped value is null).
+    /// The relation's mapped source values the transaction committed, or
+    /// `None` when the source now references no target (a mapped value is
+    /// null). Intermediate values written earlier in the same transaction never
+    /// appear here.
     pub fn new_tuple(&self) -> Option<&[SqlValue]> {
         self.new_tuple.as_deref()
     }
@@ -181,17 +221,22 @@ impl RelationTransition {
         &self.former_target_keys
     }
 
-    /// The new target's complete primary key, or `None` when the source now
-    /// references no existing target.
+    /// The new target's complete primary key, or `None` when the new tuple
+    /// does not identify exactly one existing target: the source references
+    /// no target, no row holds the new tuple, or (for a relation whose target
+    /// fields are not unique) more than one row does.
     pub fn new_target_keys(&self) -> Option<&[SqlValue]> {
         self.new_target_keys.as_deref()
     }
 
-    /// Whether the transaction that issued this transition has committed.
+    /// Whether the transaction that issued this transition has committed, and
+    /// this is its net transition for the source row's relation.
     ///
-    /// Generated subscriptions release nothing for an uncommitted transition.
+    /// A transition that a later write of the same relation in the same
+    /// transaction superseded never counts as committed. Generated
+    /// subscriptions release nothing for an uncommitted transition.
     pub fn is_committed(&self) -> bool {
-        self.receipt.committed()
+        !self.supersession.superseded() && self.receipt.committed()
     }
 }
 
@@ -217,7 +262,8 @@ mod tests {
     #[test]
     fn a_transition_is_committed_only_after_its_receipt_is_sealed() {
         let receipt = CommitReceipt::pending();
-        let transition = RelationTransition::issue(parts(), receipt.clone());
+        let transition =
+            RelationTransition::issue(parts(), receipt.clone(), Supersession::pending());
         assert!(!transition.is_committed());
         receipt.seal();
         assert!(transition.is_committed());
@@ -227,8 +273,19 @@ mod tests {
     }
 
     #[test]
+    fn a_superseded_transition_never_counts_as_committed() {
+        let receipt = CommitReceipt::pending();
+        let supersession = Supersession::pending();
+        let transition = RelationTransition::issue(parts(), receipt.clone(), supersession.clone());
+        supersession.supersede();
+        receipt.seal();
+        assert!(!transition.is_committed());
+    }
+
+    #[test]
     fn debug_output_redacts_keys_and_tuples() {
-        let transition = RelationTransition::issue(parts(), CommitReceipt::pending());
+        let transition =
+            RelationTransition::issue(parts(), CommitReceipt::pending(), Supersession::pending());
         let rendered = format!("{transition:?}");
         assert!(!rendered.contains("source-key"));
         assert!(!rendered.contains("former"));

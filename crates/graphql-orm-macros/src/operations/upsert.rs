@@ -590,6 +590,7 @@ pub(super) fn emit_upsert_repository_and_trait(
         has_propagation,
         backend_marker,
         quote! { __gom_upsert_queue_change_with_before },
+        Some(quote! { __gom_upsert_note_relation_write }),
     );
     let queue_change_future = super::repository_extensions::queue_changed_event_future_expr(
         queue_changed_event_is_async,

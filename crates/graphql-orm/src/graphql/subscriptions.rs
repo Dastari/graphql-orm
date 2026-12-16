@@ -342,6 +342,11 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
                 .map_or(self.keys.as_slice(), |next| next.keys.as_slice());
             (source.operation_authority)(ctx)?;
             if let Some((transition, check)) = &source.transition {
+                // A transition witnesses only the first hop of a former
+                // target's invalidation.
+                if index != 0 {
+                    return Err(OrmPublicError::forbidden().into_graphql_error());
+                }
                 check(db, ctx, transition, target_keys, &source.relation_fields).await?;
             } else if let Some(check) = source.relation_check {
                 check(

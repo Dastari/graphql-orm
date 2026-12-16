@@ -100,7 +100,7 @@ pub use policies::{PostImageReader, WriteInputTransform};
 
 pub use relation_transition::RelationTransition;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-pub(crate) use relation_transition::{CommitReceipt, RelationTransitionParts};
+pub(crate) use relation_transition::{CommitReceipt, RelationTransitionParts, Supersession};
 
 pub(crate) use policy_handle::PolicyView;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]

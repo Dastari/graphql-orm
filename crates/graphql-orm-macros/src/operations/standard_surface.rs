@@ -616,6 +616,7 @@ pub(super) fn emit_standard_write_surface(
         has_propagation,
         backend_marker,
         quote! { __gom_queue_change_with_before },
+        None,
     );
     let pk_sql = backend_render_identifier_path(backend, pk_column);
     let pk_placeholder = backend_placeholder(backend, 1);

@@ -31,11 +31,22 @@ for historical context.
   assurance, and the new default-deny
   `RowPolicy::can_read_relation_transition` opt-in; each parent is decided
   independently, and every check repeats after the payload is prepared. An
-  unchanged tuple still emits one invalidation, repeated moves inside one
-  transaction report only the committed former parent, and the former parent's
+  unchanged tuple still emits one invalidation, and the former parent's
   ancestors are invalidated through the usual hop and fan-out bounds. Without
   the opt-in no historical edge is disclosed. `graphql-orm-macros` 0.340.0
   moves in lockstep.
+- **No action (#255): only the net transition of a transaction is released.**
+  Writes record each source row's relation tuple before their `After` hooks
+  run, so a write nested in a hook neither drops the committed former parent
+  nor reports an uncommitted one. Each later write of the same source row's
+  relation supersedes the transition queued before it: a superseded
+  transition never counts as committed, never reaches
+  `can_read_relation_transition`, and its queued events (including the
+  unauthorized host event channel) are dropped. Moving `A -> B -> C` in one
+  transaction releases `A` and `C` once each, `A -> B -> A` releases no
+  transition, and a source row created or deleted in the transaction reports
+  no former parent. A provenance chain carrying a transition beyond its first
+  hop is refused.
   [Migration](MIGRATION.md#03400-former-parent-invalidation-for-committed-relation-transitions-255)
 
 ## Unreleased - 0.336.0

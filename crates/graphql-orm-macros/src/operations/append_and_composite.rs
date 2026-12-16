@@ -588,6 +588,7 @@ pub(super) fn emit_composite_mutation_surface(
                 has_propagation,
                 backend_marker,
                 quote! { __gom_queue_change_with_before },
+                Some(quote! { __gom_composite_note_relation_write }),
             );
         let composite_queue_change_future =
             super::repository_extensions::queue_changed_event_future_expr(

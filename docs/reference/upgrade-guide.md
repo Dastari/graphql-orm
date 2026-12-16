@@ -78,8 +78,14 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   transaction updates. The former parent needs current source and parent
   authority plus the new default-deny `RowPolicy::can_read_relation_transition`
   opt-in; without it delivery is unchanged. Rollbacks and failed commits
-  release neither parent.
+  release neither parent, and a transaction releases only its net transition
+  per source row and relation, including moves made by mutation hooks. Row
+  policy wrappers must forward the new method.
   [Migration](../../MIGRATION.md#03400-former-parent-invalidation-for-committed-relation-transitions-255)
+- **No action** (AI 0.424.1, graphql-orm #255). `AiProjectionPolicy` forwards
+  `RowPolicy::can_read_relation_transition` to the host row policy for host
+  entities and denies it for the AI projections.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04240-to-04241-forwarded-relation-transition-decisions-graphql-orm-255)
 - **No action** (AI tool profiles 0.54.0, AI 0.424.0, #1631). An authority
   service that gave no answer is now reported as a retryable outage, not a
   denial. Issuers and request-context factories may return

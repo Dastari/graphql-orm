@@ -54,7 +54,11 @@ struct TransitionRegion {
 #[derive(
     GraphQLEntity, GraphQLOperations, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize,
 )]
-#[graphql_entity(table = "transition_customers", plural = "TransitionCustomers")]
+#[graphql_entity(
+    table = "transition_customers",
+    plural = "TransitionCustomers",
+    mutation_shapes = "update"
+)]
 #[graphql_orm(operation_authorization(categories = ["subscription"], all_scopes = ["customers.events"]))]
 struct TransitionCustomer {
     #[primary_key]
@@ -115,6 +119,17 @@ struct TransitionOrder {
 
 schema_roots! { query_custom_ops: [], entities: [TransitionRegion, TransitionCustomer, TransitionOrder], }
 
+/// How the row policy reports subscription read visibility.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Visibility {
+    #[default]
+    CallbackOnly,
+    /// SQL narrows candidates; row callbacks still run.
+    Prefilter,
+    /// SQL alone authorizes; row callbacks cannot veto.
+    Complete,
+}
+
 /// Current subscriber authority. Every switch applies to the subscription
 /// surface only, so writes keep working while delivery is revoked.
 #[derive(Clone, Default)]
@@ -126,6 +141,20 @@ struct Authority {
     parent_assurance_denied: Arc<AtomicBool>,
     hidden_parents: Arc<Mutex<HashSet<(String, String, String)>>>,
     transition_decisions: Arc<AtomicUsize>,
+    /// The transition decision denies a move whose new parent has this id.
+    denied_new_parent: Arc<Mutex<Option<String>>>,
+    /// The new parent id of every transition the decision saw.
+    seen_new_parents: Arc<Mutex<Vec<Option<String>>>>,
+    /// When set, the transition decision allows this many more times, then
+    /// denies.
+    transition_allowances: Arc<Mutex<Option<usize>>>,
+    visibility: Arc<Mutex<Visibility>>,
+    /// SQL visibility hides customers with this id, and orders when set.
+    sql_hidden_parent: Arc<Mutex<Option<String>>>,
+    sql_hides_orders: Arc<AtomicBool>,
+    /// One write an `After` hook of the given action performs on the same
+    /// order: move it to the given parent.
+    hook_plan: Arc<Mutex<Option<(ChangeAction, &'static str)>>>,
 }
 
 impl Authority {
@@ -220,6 +249,55 @@ impl FieldPolicy for Authority {
 struct OptIn(Authority);
 
 impl RowPolicy for OptIn {
+    fn read_visibility<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        _: &'a Database,
+        entity: &'static str,
+        _: Option<&'static str>,
+        surface: EntityAccessSurface,
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
+        Box::pin(async move {
+            let mode = *self.0.visibility.lock().unwrap();
+            if surface != EntityAccessSurface::GraphqlSubscription
+                || mode == Visibility::CallbackOnly
+            {
+                return Ok(ReadVisibility::CallbackOnly);
+            }
+            let predicate = match entity {
+                "TransitionCustomer" => match self.0.sql_hidden_parent.lock().unwrap().clone() {
+                    Some(hidden) => ReadPredicate::column::<SqliteBackend, TransitionCustomer>(
+                        "id",
+                        ReadPredicateOp::Ne,
+                        SqlValue::String(hidden),
+                    )?,
+                    None => ReadPredicate::column::<SqliteBackend, TransitionCustomer>(
+                        "owner",
+                        ReadPredicateOp::Eq,
+                        SqlValue::String("alice".into()),
+                    )?,
+                },
+                "TransitionOrder" => ReadPredicate::column::<SqliteBackend, TransitionOrder>(
+                    "owner",
+                    ReadPredicateOp::Eq,
+                    SqlValue::String(
+                        if self.0.sql_hides_orders.load(Ordering::SeqCst) {
+                            "nobody"
+                        } else {
+                            "alice"
+                        }
+                        .into(),
+                    ),
+                )?,
+                _ => return Ok(ReadVisibility::CallbackOnly),
+            };
+            Ok(match mode {
+                Visibility::Complete => ReadVisibility::Complete(predicate),
+                _ => ReadVisibility::Prefilter(predicate),
+            })
+        })
+    }
+
     fn can_read_row<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,
@@ -255,13 +333,47 @@ impl RowPolicy for OptIn {
     ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
         Box::pin(async move {
             self.0.transition_decisions.fetch_add(1, Ordering::SeqCst);
+            let new_parent = transition
+                .new_tuple()
+                .and_then(|tuple| tuple.last())
+                .map(|value| match value {
+                    SqlValue::String(id) => id.clone(),
+                    other => format!("{other:?}"),
+                });
+            self.0
+                .seen_new_parents
+                .lock()
+                .unwrap()
+                .push(new_parent.clone());
+            if new_parent.is_some() && *self.0.denied_new_parent.lock().unwrap() == new_parent {
+                return Ok(false);
+            }
+            if let Some(allowances) = self.0.transition_allowances.lock().unwrap().as_mut() {
+                if *allowances == 0 {
+                    return Ok(false);
+                }
+                *allowances -= 1;
+            }
+            let subject = ctx.and_then(|ctx| ctx.auth_subject_opt());
+            if let (Some(source), Some(former)) = (
+                source_row.downcast_ref::<TransitionCustomer>(),
+                former_target_row.downcast_ref::<TransitionRegion>(),
+            ) {
+                return Ok(surface == EntityAccessSurface::GraphqlSubscription
+                    && transition.is_committed()
+                    && transition.source_entity() == "TransitionCustomer"
+                    && transition.relation() == "region"
+                    && transition.source_keys().len() == 3
+                    && subject.is_some_and(|subject| {
+                        subject.id == source.owner && subject.id == former.owner
+                    }));
+            }
             let (Some(source), Some(former)) = (
                 source_row.downcast_ref::<TransitionOrder>(),
                 former_target_row.downcast_ref::<TransitionCustomer>(),
             ) else {
                 return Ok(false);
             };
-            let subject = ctx.and_then(|ctx| ctx.auth_subject_opt());
             Ok(surface == EntityAccessSurface::GraphqlSubscription
                 && transition.is_committed()
                 && transition.source_entity() == "TransitionOrder"
@@ -308,6 +420,46 @@ impl RowPolicy for DefaultDeny {
     }
 }
 
+/// Performs the planned nested write from an `After` hook of an order.
+struct NestedMove(Authority);
+
+impl MutationHook for NestedMove {
+    fn on_mutation<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        hook_ctx: &'a mut MutationContext<'_>,
+        event: &'a MutationEvent,
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<()>> {
+        Box::pin(async move {
+            if event.entity_name != "TransitionOrder" || event.phase != MutationPhase::After {
+                return Ok(());
+            }
+            let parent = {
+                let mut plan = self.0.hook_plan.lock().unwrap();
+                match *plan {
+                    Some((action, parent)) if action == event.action => {
+                        *plan = None;
+                        parent
+                    }
+                    _ => return Ok(()),
+                }
+            };
+            hook_ctx
+                .update_by_id::<TransitionOrder>(
+                    &event.id,
+                    UpdateTransitionOrderInput {
+                        parent_id: Some(Some(parent.into())),
+                        ..UpdateTransitionOrderInput::default()
+                    },
+                )
+                .await
+                .map_err(graphql_orm::graphql::errors::graphql_error_from_sqlx)?
+                .expect("the hooked order exists");
+            Ok(())
+        })
+    }
+}
+
 #[derive(Debug)]
 struct Assurance(Authority);
 
@@ -346,6 +498,8 @@ const SCHEMA_SQL: &[&str] = &[
     "CREATE TABLE transition_regions (id TEXT PRIMARY KEY, owner TEXT NOT NULL)",
     "CREATE TABLE transition_customers (security_tenant_id TEXT NOT NULL, customer_id TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, region_id TEXT NOT NULL, PRIMARY KEY (security_tenant_id, customer_id, id))",
     "CREATE TABLE transition_orders (id TEXT PRIMARY KEY, external_ref TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, security_tenant_id TEXT NOT NULL, customer_id TEXT NOT NULL, parent_id TEXT, note TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0)",
+    // Lets a test fail the COMMIT itself, once foreign keys are enforced.
+    "CREATE TABLE transition_commit_guards (id INTEGER PRIMARY KEY, order_id TEXT NOT NULL, FOREIGN KEY (order_id) REFERENCES transition_orders (id) DEFERRABLE INITIALLY DEFERRED)",
 ];
 
 async fn setup(opt_in: bool) -> Fixture {
@@ -400,6 +554,7 @@ async fn setup(opt_in: bool) -> Fixture {
         .unwrap();
     }
     let authority = Authority::default();
+    db.set_mutation_hook(NestedMove(authority.clone()));
     db.set_entity_policy(authority.clone());
     db.set_field_policy(authority.clone());
     if opt_in {
@@ -542,6 +697,44 @@ async fn released<S: Stream<Item = Response> + Unpin>(
         *released.entry(parent).or_default() += 1;
     }
     released
+}
+
+/// Every parent invalidation released within a quiet window, counted per
+/// parent, whatever its provenance (a deleted source reports none).
+async fn released_any<S: Stream<Item = Response> + Unpin>(
+    stream: &mut S,
+) -> BTreeMap<ParentKey, usize> {
+    let mut released = BTreeMap::new();
+    while let Ok(item) = timeout(Duration::from_millis(400), stream.next()).await {
+        let response = item.expect("the subscription stays open");
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let row = &data["transitionCustomerChanged"]["transitionCustomer"];
+        let parent = key(
+            row["securityTenantId"].as_str().unwrap(),
+            row["customerId"].as_str().unwrap(),
+            row["id"].as_str().unwrap(),
+        );
+        *released.entry(parent).or_default() += 1;
+    }
+    released
+}
+
+/// Every propagated parent event published on the host's unauthorized event
+/// channel so far, counted per parent.
+fn raw_parent_events(
+    raw: &mut graphql_orm::tokio::sync::broadcast::Receiver<TransitionCustomerChangedEvent>,
+) -> BTreeMap<ParentKey, usize> {
+    let mut events = BTreeMap::new();
+    while let Ok(event) = raw.try_recv() {
+        let parent = key(
+            &event.key.security_tenant_id,
+            &event.key.customer_id,
+            &event.key.id,
+        );
+        *events.entry(parent).or_default() += 1;
+    }
+    events
 }
 
 fn once(parents: &[ParentKey]) -> BTreeMap<ParentKey, usize> {
@@ -929,20 +1122,183 @@ async fn move_twice_in_one_transaction(fixture: &Fixture, first: &str, second: &
 async fn repeated_transitions_in_one_transaction_report_only_committed_parents() {
     let fixture = setup(true).await;
     let mut stream = fixture.customers(full_subscriber()).await;
+    let mut raw = fixture
+        .db
+        .ensure_event_sender::<TransitionCustomerChangedEvent>()
+        .subscribe();
     // A -> B -> C: the committed former parent and the final parent only.
     move_twice_in_one_transaction(&fixture, PARENT_2, PARENT_3).await;
     assert_eq!(
-        parents(&released(&mut stream).await),
-        vec![
+        released(&mut stream).await,
+        once(&[
             key(TENANT_A, CUSTOMER_1, PARENT_1),
             key(TENANT_A, CUSTOMER_1, PARENT_3),
-        ]
+        ])
     );
-    // C -> A -> C: the uncommitted intermediate parent hears nothing.
+    // The superseded A -> B transition published nothing, even unauthorized.
+    assert_eq!(
+        raw_parent_events(&mut raw).get(&key(TENANT_A, CUSTOMER_1, PARENT_1)),
+        Some(&1)
+    );
+    // Only the net transition reached the decision, never the intermediate.
+    let seen = fixture.authority.seen_new_parents.lock().unwrap().clone();
+    assert!(
+        !seen.is_empty()
+            && seen
+                .iter()
+                .all(|parent| parent.as_deref() == Some(PARENT_3)),
+        "the decision saw an uncommitted intermediate parent: {seen:?}"
+    );
+    // C -> A -> C: no net transition, so no decision; the uncommitted
+    // intermediate parent hears nothing.
+    fixture
+        .authority
+        .transition_decisions
+        .store(0, Ordering::SeqCst);
     move_twice_in_one_transaction(&fixture, PARENT_1, PARENT_3).await;
     assert_eq!(
-        parents(&released(&mut stream).await),
-        vec![key(TENANT_A, CUSTOMER_1, PARENT_3)]
+        released(&mut stream).await,
+        once(&[key(TENANT_A, CUSTOMER_1, PARENT_3)])
+    );
+    assert_eq!(
+        raw_parent_events(&mut raw).get(&key(TENANT_A, CUSTOMER_1, PARENT_3)),
+        Some(&1),
+        "only the final edge's own invalidation, no phantom C -> A transition"
+    );
+    assert_eq!(
+        fixture
+            .authority
+            .transition_decisions
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn an_intermediate_parent_cannot_bypass_a_denied_net_transition() {
+    let fixture = setup(true).await;
+    let mut stream = fixture.customers(full_subscriber()).await;
+    *fixture.authority.denied_new_parent.lock().unwrap() = Some(PARENT_3.into());
+    // A -> B -> C where the host denies disclosing moves to C: the
+    // uncommitted A -> B must not release A instead.
+    move_twice_in_one_transaction(&fixture, PARENT_2, PARENT_3).await;
+    assert_eq!(
+        released(&mut stream).await,
+        once(&[key(TENANT_A, CUSTOMER_1, PARENT_3)])
+    );
+    let seen = fixture.authority.seen_new_parents.lock().unwrap().clone();
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter()
+            .all(|parent| parent.as_deref() == Some(PARENT_3)),
+        "the decision saw an uncommitted intermediate parent: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_source_moved_then_deleted_in_one_transaction_issues_no_transition() {
+    let fixture = setup(true).await;
+    let mut stream = fixture.customers(full_subscriber()).await;
+    let mut raw = fixture
+        .db
+        .ensure_event_sender::<TransitionCustomerChangedEvent>()
+        .subscribe();
+    fixture
+        .db
+        .transaction(TransactionMode::Default, |tx| {
+            Box::pin(async move {
+                tx.update_by_id::<TransitionOrder>(
+                    &ORDER_1.to_string(),
+                    UpdateTransitionOrderInput {
+                        parent_id: Some(Some(PARENT_2.into())),
+                        ..UpdateTransitionOrderInput::default()
+                    },
+                )
+                .await
+                .map_err(OrmPublicError::from)?;
+                assert!(
+                    tx.delete_by_id::<TransitionOrder>(&ORDER_1.to_string())
+                        .await
+                        .map_err(OrmPublicError::from)?
+                );
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    let released = released_any(&mut stream).await;
+    assert!(
+        !released.contains_key(&key(TENANT_A, CUSTOMER_1, PARENT_1)),
+        "a phantom transition released the former parent: {released:?}"
+    );
+    let published = raw_parent_events(&mut raw);
+    assert!(
+        !published.contains_key(&key(TENANT_A, CUSTOMER_1, PARENT_1)),
+        "a phantom transition was published: {published:?}"
+    );
+    assert_eq!(
+        fixture
+            .authority
+            .transition_decisions
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_nested_after_update_move_reports_the_committed_former_and_final_parents() {
+    let fixture = setup(true).await;
+    let mut stream = fixture.customers(full_subscriber()).await;
+    *fixture.authority.hook_plan.lock().unwrap() = Some((ChangeAction::Updated, PARENT_3));
+    // PARENT_1 -> PARENT_2, then the `After(Updated)` hook moves the same row
+    // PARENT_2 -> PARENT_3 in the same transaction.
+    fixture.repository_move(ORDER_1, Some(PARENT_2)).await;
+    assert_eq!(
+        released(&mut stream).await,
+        once(&[
+            key(TENANT_A, CUSTOMER_1, PARENT_1),
+            key(TENANT_A, CUSTOMER_1, PARENT_3),
+        ])
+    );
+    let seen = fixture.authority.seen_new_parents.lock().unwrap().clone();
+    assert!(
+        !seen.is_empty()
+            && seen
+                .iter()
+                .all(|parent| parent.as_deref() == Some(PARENT_3)),
+        "the decision saw an uncommitted intermediate parent: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_nested_after_create_move_has_no_former_parent() {
+    let fixture = setup(true).await;
+    let mut stream = fixture.customers(full_subscriber()).await;
+    *fixture.authority.hook_plan.lock().unwrap() = Some((ChangeAction::Created, PARENT_2));
+    TransitionOrder::insert(
+        &fixture.db,
+        CreateTransitionOrderInput {
+            id: "hook-new-order".into(),
+            external_ref: "reference-hook".into(),
+            owner: "alice".into(),
+            security_tenant_id: TENANT_A.into(),
+            customer_id: CUSTOMER_1.into(),
+            parent_id: Some(PARENT_1.into()),
+            note: "created".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        released(&mut stream).await,
+        once(&[key(TENANT_A, CUSTOMER_1, PARENT_2)])
+    );
+    assert_eq!(
+        fixture
+            .authority
+            .transition_decisions
+            .load(Ordering::SeqCst),
+        0
     );
 }
 
@@ -980,8 +1336,8 @@ async fn a_row_created_and_moved_in_one_transaction_has_no_former_parent() {
         .await
         .unwrap();
     assert_eq!(
-        parents(&released(&mut stream).await),
-        vec![key(TENANT_A, CUSTOMER_1, PARENT_2)]
+        released(&mut stream).await,
+        once(&[key(TENANT_A, CUSTOMER_1, PARENT_2)])
     );
     assert_eq!(
         fixture
@@ -1042,5 +1398,249 @@ async fn the_former_parent_invalidation_reaches_its_ancestors() {
     assert_eq!(
         released,
         BTreeMap::from([(REGION_1.to_string(), 1), (REGION_2.to_string(), 1)])
+    );
+}
+
+#[tokio::test]
+async fn a_failed_commit_releases_neither_parent() {
+    let fixture = setup(true).await;
+    let mut stream = fixture.customers(full_subscriber()).await;
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(fixture.db.pool())
+        .await
+        .unwrap();
+    let outcome = fixture
+        .db
+        .transaction(TransactionMode::Default, |tx| {
+            Box::pin(async move {
+                tx.update_by_id::<TransitionOrder>(
+                    &ORDER_1.to_string(),
+                    UpdateTransitionOrderInput {
+                        parent_id: Some(Some(PARENT_2.into())),
+                        ..UpdateTransitionOrderInput::default()
+                    },
+                )
+                .await
+                .map_err(OrmPublicError::from)?;
+                // A deferred foreign key violation fails the COMMIT itself.
+                sqlx::query("INSERT INTO transition_commit_guards (id, order_id) VALUES (1, 'missing-order')")
+                    .execute(tx.executor().map_err(OrmPublicError::from)?)
+                    .await
+                    .map_err(OrmPublicError::from)?;
+                Ok(())
+            })
+        })
+        .await;
+    assert!(outcome.is_err(), "the COMMIT must fail");
+    assert!(released(&mut stream).await.is_empty());
+    assert_eq!(
+        fixture
+            .authority
+            .transition_decisions
+            .load(Ordering::SeqCst),
+        0
+    );
+    // The row never moved: a later committed move starts from PARENT_1.
+    fixture.repository_move(ORDER_1, Some(PARENT_3)).await;
+    assert_eq!(
+        released(&mut stream).await,
+        once(&[
+            key(TENANT_A, CUSTOMER_1, PARENT_1),
+            key(TENANT_A, CUSTOMER_1, PARENT_3),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn revoking_the_transition_decision_during_payload_preparation_suppresses_the_former_parent()
+{
+    let fixture = setup(true).await;
+    let mut stream = fixture.customers(full_subscriber()).await;
+    // The first decision (before the payload is prepared) allows; the recheck
+    // after serialization denies.
+    *fixture.authority.transition_allowances.lock().unwrap() = Some(1);
+    fixture.graphql_move(ORDER_1, Some(PARENT_2)).await;
+    assert_eq!(
+        released(&mut stream).await,
+        once(&[key(TENANT_A, CUSTOMER_1, PARENT_2)])
+    );
+    assert_eq!(
+        fixture
+            .authority
+            .transition_decisions
+            .load(Ordering::SeqCst),
+        2,
+        "the release asks once before and once after payload preparation"
+    );
+}
+
+#[tokio::test]
+async fn sql_visibility_filters_the_source_and_former_parent_and_still_requires_the_decision() {
+    for mode in [Visibility::Complete, Visibility::Prefilter] {
+        let fixture = setup(true).await;
+        let authority = &fixture.authority;
+        *authority.visibility.lock().unwrap() = mode;
+        let mut stream = fixture.customers(full_subscriber()).await;
+
+        // SQL hides the former parent: only the new parent hears of the move.
+        *authority.sql_hidden_parent.lock().unwrap() = Some(PARENT_1.into());
+        fixture.graphql_move(ORDER_1, Some(PARENT_2)).await;
+        assert_eq!(
+            released(&mut stream).await,
+            once(&[key(TENANT_A, CUSTOMER_1, PARENT_2)]),
+            "SQL-hidden former parent"
+        );
+
+        // SQL shows both parents: the decision is still asked.
+        *authority.sql_hidden_parent.lock().unwrap() = None;
+        authority.transition_decisions.store(0, Ordering::SeqCst);
+        fixture.graphql_move(ORDER_1, Some(PARENT_3)).await;
+        assert_eq!(
+            released(&mut stream).await,
+            once(&[
+                key(TENANT_A, CUSTOMER_1, PARENT_2),
+                key(TENANT_A, CUSTOMER_1, PARENT_3),
+            ]),
+            "SQL-visible parents"
+        );
+        assert!(authority.transition_decisions.load(Ordering::SeqCst) > 0);
+
+        // The decision denies: SQL visibility alone never releases the former
+        // parent.
+        *authority.denied_new_parent.lock().unwrap() = Some(PARENT_1.into());
+        fixture.graphql_move(ORDER_1, Some(PARENT_1)).await;
+        assert_eq!(
+            released(&mut stream).await,
+            once(&[key(TENANT_A, CUSTOMER_1, PARENT_1)]),
+            "denied decision"
+        );
+        *authority.denied_new_parent.lock().unwrap() = None;
+
+        // SQL hides the current source: neither parent is released.
+        authority.sql_hides_orders.store(true, Ordering::SeqCst);
+        fixture.graphql_move(ORDER_1, Some(PARENT_2)).await;
+        assert!(released(&mut stream).await.is_empty(), "SQL-hidden source");
+        authority.sql_hides_orders.store(false, Ordering::SeqCst);
+
+        if mode == Visibility::Prefilter {
+            // A prefilter still runs the row callback on what SQL admits.
+            authority.hide(TENANT_A, CUSTOMER_1, PARENT_2);
+            fixture.graphql_move(ORDER_1, Some(PARENT_3)).await;
+            assert_eq!(
+                released(&mut stream).await,
+                once(&[key(TENANT_A, CUSTOMER_1, PARENT_3)]),
+                "callback-hidden former parent under a prefilter"
+            );
+        }
+    }
+}
+
+/// Every region invalidation released within a quiet window, counted per
+/// region, for one-hop moves of a customer.
+async fn released_regions<S: Stream<Item = Response> + Unpin>(
+    stream: &mut S,
+) -> BTreeMap<String, usize> {
+    let mut released = BTreeMap::new();
+    while let Ok(item) = timeout(Duration::from_millis(400), stream.next()).await {
+        let response = item.expect("the subscription stays open");
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let event = &data["transitionRegionChanged"];
+        assert_eq!(event["path"], serde_json::json!(["region"]));
+        *released
+            .entry(
+                event["transitionRegion"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            )
+            .or_default() += 1;
+    }
+    released
+}
+
+#[tokio::test]
+async fn a_composite_key_source_move_reports_its_former_and_new_targets() {
+    let fixture = setup(true).await;
+    let mut regions = fixture.regions().await;
+    let customer = TransitionCustomerKey {
+        security_tenant_id: TENANT_A.into(),
+        customer_id: CUSTOMER_1.into(),
+        id: PARENT_1.into(),
+    };
+    TransitionCustomer::update_by_key(
+        &fixture.db,
+        &customer,
+        UpdateTransitionCustomerInput {
+            region_id: Some(REGION_2.into()),
+            ..UpdateTransitionCustomerInput::default()
+        },
+    )
+    .await
+    .unwrap()
+    .expect("the moved customer exists");
+    assert_eq!(
+        released_regions(&mut regions).await,
+        BTreeMap::from([(REGION_1.to_string(), 1), (REGION_2.to_string(), 1)])
+    );
+    // A colliding customer key in another tenant still references REGION_1:
+    // only the moved row's composite key was reported.
+    let seen = fixture
+        .authority
+        .transition_decisions
+        .load(Ordering::SeqCst);
+    assert!(seen > 0);
+}
+
+#[tokio::test]
+async fn one_bulk_update_moving_several_rows_reports_each_rows_parents_once() {
+    let fixture = setup(true).await;
+    let mut stream = fixture.customers(full_subscriber()).await;
+    let moved = TransitionOrder::update_where(
+        &fixture.db,
+        TransitionOrderWhereInput {
+            id: Some(StringFilter {
+                in_list: Some(vec![ORDER_1.into(), ORDER_2.into(), ORDER_3.into()]),
+                ..StringFilter::default()
+            }),
+            ..TransitionOrderWhereInput::default()
+        },
+        UpdateTransitionOrderInput {
+            parent_id: Some(Some(PARENT_2.into())),
+            ..UpdateTransitionOrderInput::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved, 3);
+    assert_eq!(
+        released(&mut stream).await,
+        once(&[
+            key(TENANT_A, CUSTOMER_1, PARENT_1),
+            key(TENANT_A, CUSTOMER_1, PARENT_2),
+            key(TENANT_A, CUSTOMER_2, PARENT_1),
+            key(TENANT_A, CUSTOMER_2, PARENT_2),
+            key(TENANT_B, CUSTOMER_1, PARENT_1),
+            key(TENANT_B, CUSTOMER_1, PARENT_2),
+        ])
+    );
+
+    // The GraphQL bulk mutation moves them on to different parents per row.
+    let response = fixture
+        .schema
+        .execute(
+            Request::new(format!(
+                "mutation {{ updateTransitionOrders(where: {{ id: {{ inList: [\"{ORDER_1}\", \"{ORDER_2}\"] }} }}, input: {{ parentId: null }}) {{ success error }} }}"
+            ))
+            .data(full_subscriber()),
+        )
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        released(&mut stream).await,
+        once(&[
+            key(TENANT_A, CUSTOMER_1, PARENT_2),
+            key(TENANT_A, CUSTOMER_2, PARENT_2),
+        ])
     );
 }

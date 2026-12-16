@@ -686,9 +686,16 @@ an existing row, and updates inside `Database::transaction`.
 - Each parent is decided independently: a denied or missing new parent does not
   block an authorized former parent, and the reverse. A deleted current source or
   former parent suppresses that leg.
-- Within one transaction, the former tuple is the one the transaction first
-  found. Moving `A -> B -> C` reports `A` and `C`; `A -> B -> A` reports `A`
-  only; a row created in the same transaction has no former parent.
+- Within one transaction only the net transition is released: from the tuple
+  the transaction first found to the tuple it committed. Writes record their
+  tuples before their `After` hooks run, so moves made by hooks count, and each
+  later write of the same source row's relation supersedes the transition
+  queued before it. A superseded transition is never committed, never reaches
+  `can_read_relation_transition`, and its queued events, including those on the
+  host's unauthorized event channel, are dropped. Moving `A -> B -> C` reports
+  `A` and `C` once each; `A -> B -> A` reports no transition (only `A`'s
+  ordinary current-edge event); a row created or deleted in the same
+  transaction has no former parent.
 - The former parent's own ancestors are invalidated through the ordinary
   current-edge hops, within the 16-hop and 256-target bounds.
 

@@ -98,6 +98,16 @@ Hosts that drain events early with `MutationContext::emit_queued_events` should
 note that a transaction which moves a propagated relation away from an
 existing parent now holds every queued event until commit.
 
+A transaction releases one transition per source row and relation: its net
+move from the tuple the transaction first found to the tuple it committed,
+including moves made by mutation hooks. Intermediate moves are superseded
+before commit and are never passed to `can_read_relation_transition`.
+
+A row policy that wraps another must forward `can_read_relation_transition`
+to the inner policy, as it forwards `can_read_deleted_preimage`; otherwise the
+trait's default denial shadows the inner policy's opt-in. `graphql-orm-ai`
+0.424.1 does this for `AiProjectionPolicy`.
+
 ## 0.336.0: authenticated cursor-bound policy clocks for row policies (#222)
 
 **No action** required for existing schemas, hosts, or `RowPolicy`

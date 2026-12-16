@@ -201,14 +201,81 @@ struct HoldEventsUntilCommit;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 struct RelationTransitionReceipt(super::CommitReceipt);
 
-/// The relation tuples each source row had when this transaction first
-/// changed them, and the source rows it created.
+/// One source row's relation in this transaction: the tuple it had before the
+/// transaction first wrote it, the tuple the latest write left, and the
+/// supersession flag of the transition queued for it, if any.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+struct RelationTransitionSlot {
+    origin: Option<Vec<SqlValue>>,
+    latest: Option<Option<Vec<SqlValue>>>,
+    pending: Option<super::Supersession>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+impl RelationTransitionSlot {
+    fn supersede_pending(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.supersede();
+        }
+    }
+}
+
+/// Relation transition state of this transaction (#255).
+///
+/// Writes record each source row's relation tuples before their `After`
+/// hooks run, so a write nested in a hook sees the transaction's true origin
+/// and the outer write sees the nested write's post-image. Queueing a
+/// transition supersedes the one queued earlier for the same relation, so
+/// only the net transition can be released.
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Default)]
-struct RelationTransitionOrigins {
-    created: std::collections::HashSet<(&'static str, String)>,
+struct RelationTransitionState {
+    /// Source rows this transaction created or deleted. They never report a
+    /// former target.
+    settled: std::collections::HashSet<(&'static str, String)>,
+    /// Per source row, its relations' slots.
     #[allow(clippy::type_complexity)]
-    origins: std::collections::HashMap<(&'static str, String, &'static str), Option<Vec<SqlValue>>>,
+    slots: std::collections::HashMap<
+        (&'static str, String),
+        std::collections::HashMap<&'static str, RelationTransitionSlot>,
+    >,
+    /// The supersession flag of the transition being queued now. Events
+    /// queued meanwhile are dropped with it.
+    active: Option<super::Supersession>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+impl RelationTransitionState {
+    fn settle(&mut self, source_entity: &'static str, id: String) {
+        let source = (source_entity, id);
+        if let Some(slots) = self.slots.remove(&source) {
+            for mut slot in slots.into_values() {
+                slot.supersede_pending();
+            }
+        }
+        self.settled.insert(source);
+    }
+}
+
+/// An event queued with a relation transition, dropped when a later write
+/// supersedes that transition.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+struct SupersedableEvent<B: OrmBackend> {
+    supersession: super::Supersession,
+    event: Box<dyn DeferredEventEmitter<B>>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+impl<B: OrmBackend> DeferredEventEmitter<B> for SupersedableEvent<B> {
+    fn requires_commit(&self) -> bool {
+        self.event.requires_commit()
+    }
+
+    fn emit(self: Box<Self>, db: &crate::db::Database<B>) {
+        if !self.supersession.superseded() {
+            self.event.emit(db);
+        }
+    }
 }
 
 /// Seals this transaction's relation transition receipt. Queued before every
@@ -1115,11 +1182,26 @@ where
         T: Clone + Send + Sync + 'static,
     {
         if super::super::ensure_write_allowed().is_ok() {
-            self.deferred_events
-                .push(Box::new(DeferredEvent::<T, B, false> {
-                    event,
-                    publish: crate::db::Database::emit_event,
-                }));
+            self.push_deferred_event(Box::new(DeferredEvent::<T, B, false> {
+                event,
+                publish: crate::db::Database::emit_event,
+            }));
+        }
+    }
+
+    /// Queue an emitter. While a relation transition is being queued, the
+    /// emitter is dropped if a later write supersedes that transition.
+    fn push_deferred_event(&mut self, event: Box<dyn DeferredEventEmitter<B>>) {
+        match self
+            .extensions
+            .get::<RelationTransitionState>()
+            .and_then(|state| state.active.clone())
+        {
+            Some(supersession) => self.deferred_events.push(Box::new(SupersedableEvent {
+                supersession,
+                event,
+            })),
+            None => self.deferred_events.push(event),
         }
     }
 
@@ -1130,8 +1212,7 @@ where
         T: Clone + Send + Sync + 'static,
     {
         if super::super::ensure_write_allowed().is_ok() {
-            self.deferred_events
-                .push(Box::new(DeferredEvent::<T, B, true> { event, publish }));
+            self.push_deferred_event(Box::new(DeferredEvent::<T, B, true> { event, publish }));
         }
     }
 
@@ -1234,36 +1315,128 @@ where
     ) {
         let id = super::sql_value::composite_key_id(source_keys);
         self.extensions
-            .get_or_insert_default::<RelationTransitionOrigins>()
-            .created
-            .insert((source_entity, id));
+            .get_or_insert_default::<RelationTransitionState>()
+            .settle(source_entity, id);
     }
 
-    /// The relation tuple a source row had when this transaction first changed
-    /// that relation: `before` on the first call, the recorded tuple after.
-    /// `None` for a source row this transaction created, or one that had no
-    /// complete tuple.
+    /// Record that this transaction deleted `source_keys` of `source_entity`:
+    /// a transition queued for it earlier is superseded, and no later write in
+    /// this transaction reports a former relation target for it.
     #[doc(hidden)]
-    pub fn __relation_transition_origin(
+    pub fn __note_relation_source_deleted(
+        &mut self,
+        _token: super::super::repository_write::GeneratedCallToken,
+        source_entity: &'static str,
+        source_keys: &[SqlValue],
+    ) {
+        let id = super::sql_value::composite_key_id(source_keys);
+        self.extensions
+            .get_or_insert_default::<RelationTransitionState>()
+            .settle(source_entity, id);
+    }
+
+    /// Record one write of a source row's relation, right after the row was
+    /// written and before its `After` hooks run.
+    ///
+    /// `before` is the relation tuple the write found; the first record of a
+    /// relation in this transaction keeps it as the origin (`None`, for a
+    /// write without a before-image, means no former target is ever
+    /// reported). `after` is the tuple the write left, when known.
+    #[doc(hidden)]
+    #[allow(clippy::option_option)]
+    pub fn __record_relation_write(
         &mut self,
         _token: super::super::repository_write::GeneratedCallToken,
         source_entity: &'static str,
         source_keys: &[SqlValue],
         relation: &'static str,
         before: Option<Vec<SqlValue>>,
-    ) -> Option<Vec<SqlValue>> {
+        after: Option<Option<Vec<SqlValue>>>,
+    ) {
         let id = super::sql_value::composite_key_id(source_keys);
-        let origins = self
+        let state = self
             .extensions
-            .get_or_insert_default::<RelationTransitionOrigins>();
-        if origins.created.contains(&(source_entity, id.clone())) {
+            .get_or_insert_default::<RelationTransitionState>();
+        let source = (source_entity, id);
+        if state.settled.contains(&source) {
+            return;
+        }
+        let slot = state
+            .slots
+            .entry(source)
+            .or_default()
+            .entry(relation)
+            .or_insert_with(|| RelationTransitionSlot {
+                origin: before,
+                latest: None,
+                pending: None,
+            });
+        if after.is_some() {
+            slot.latest = after;
+        }
+    }
+
+    /// Begin queueing the net transition of a source row's relation.
+    ///
+    /// Supersedes the transition queued for this relation earlier in the
+    /// transaction. Returns the origin tuple and the latest recorded tuple
+    /// when they differ; then the events queued until
+    /// [`Self::__end_relation_transition`] belong to the new transition.
+    /// `before` and `after` stand in for a write that recorded nothing.
+    /// `None` for a source row this transaction created or deleted, or one
+    /// without a complete origin tuple.
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    pub fn __begin_relation_transition(
+        &mut self,
+        _token: super::super::repository_write::GeneratedCallToken,
+        source_entity: &'static str,
+        source_keys: &[SqlValue],
+        relation: &'static str,
+        before: Option<Vec<SqlValue>>,
+        after: Option<Vec<SqlValue>>,
+    ) -> Option<(Vec<SqlValue>, Option<Vec<SqlValue>>)> {
+        let id = super::sql_value::composite_key_id(source_keys);
+        let state = self
+            .extensions
+            .get_or_insert_default::<RelationTransitionState>();
+        state.active = None;
+        let source = (source_entity, id);
+        if state.settled.contains(&source) {
             return None;
         }
-        origins
-            .origins
-            .entry((source_entity, id, relation))
-            .or_insert(before)
-            .clone()
+        let slot = state
+            .slots
+            .entry(source)
+            .or_default()
+            .entry(relation)
+            .or_insert_with(|| RelationTransitionSlot {
+                origin: before,
+                latest: None,
+                pending: None,
+            });
+        slot.supersede_pending();
+        let former = slot.origin.clone()?;
+        let latest = slot.latest.clone().unwrap_or(after);
+        if latest.as_ref() == Some(&former) {
+            return None;
+        }
+        let supersession = super::Supersession::pending();
+        slot.pending = Some(supersession.clone());
+        state.active = Some(supersession);
+        Some((former, latest))
+    }
+
+    /// End queueing the transition begun by
+    /// [`Self::__begin_relation_transition`].
+    #[doc(hidden)]
+    pub fn __end_relation_transition(
+        &mut self,
+        _token: super::super::repository_write::GeneratedCallToken,
+    ) {
+        self.extensions
+            .get_or_insert_default::<RelationTransitionState>()
+            .active = None;
     }
 
     /// Issue a relation transition on this transaction.
@@ -1298,6 +1471,17 @@ where
                 receipt
             }
         };
+        let supersession = self
+            .extensions
+            .get_or_insert_default::<RelationTransitionState>()
+            .active
+            .clone()
+            // Outside a begun transition nothing can release it.
+            .unwrap_or_else(|| {
+                let supersession = super::Supersession::pending();
+                supersession.supersede();
+                supersession
+            });
         self.__hold_events_until_commit();
         super::RelationTransition::issue(
             super::RelationTransitionParts {
@@ -1313,6 +1497,7 @@ where
                 new_target_keys,
             },
             receipt,
+            supersession,
         )
     }
 

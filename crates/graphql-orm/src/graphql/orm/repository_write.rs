@@ -359,6 +359,12 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+        <T as GeneratedWriteConfig>::__gom_note_relation_write(
+            hook_ctx,
+            ChangeAction::Created,
+            None,
+            Some(&entity),
+        )?;
         let after_state = Some(entity.__gom_capture_state()?);
 
         hook_ctx
@@ -595,6 +601,12 @@ where
         )
         .await
         .map_err(sqlx_error_from_graphql)?;
+    <T as GeneratedWriteConfig>::__gom_note_relation_write(
+        hook_ctx,
+        ChangeAction::Updated,
+        Some(&current_entity),
+        Some(&entity),
+    )?;
     let after_state = Some(entity.__gom_capture_state()?);
 
     hook_ctx
@@ -774,6 +786,16 @@ where
             .ok_or_else(|| runtime_error("bulk update affected-row count overflow"))?;
     }
 
+    // Record every row's origin before any `After` hook can write another
+    // matched row.
+    for previous in &matched_entities {
+        <T as GeneratedWriteConfig>::__gom_note_relation_write(
+            hook_ctx,
+            ChangeAction::Updated,
+            Some(previous),
+            None,
+        )?;
+    }
     let mut committed_rows = Vec::new();
     for (previous, (_, _, changes)) in matched_entities.into_iter().zip(row_plans) {
         let entity = fetch_by_bound_id::<T, B>(
@@ -793,6 +815,12 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+        <T as GeneratedWriteConfig>::__gom_note_relation_write(
+            hook_ctx,
+            ChangeAction::Updated,
+            Some(&previous),
+            Some(&entity),
+        )?;
         hook_ctx
             .__run_generated_write_hook(
                 write_entity,
@@ -1147,6 +1175,12 @@ where
             "authorized delete did not affect the exact locked row",
         ));
     }
+    <T as GeneratedWriteConfig>::__gom_note_relation_write(
+        hook_ctx,
+        ChangeAction::Deleted,
+        Some(&entity),
+        None,
+    )?;
 
     hook_ctx
         .__run_entity_mutation_hook::<T>(
@@ -1283,6 +1317,12 @@ where
         deleted = deleted
             .checked_add(1)
             .ok_or_else(|| runtime_error("bulk delete affected-row count overflow"))?;
+        <T as GeneratedWriteConfig>::__gom_note_relation_write(
+            hook_ctx,
+            ChangeAction::Deleted,
+            Some(entity),
+            None,
+        )?;
     }
 
     for entity in matched_entities {
@@ -1529,6 +1569,12 @@ where
                         "replace_all did not delete an exact locked row",
                     ));
                 }
+                <T as GeneratedWriteConfig>::__gom_note_relation_write(
+                    &mut hook_ctx,
+                    ChangeAction::Deleted,
+                    Some(entity),
+                    None,
+                )?;
             }
         }
 
@@ -1896,6 +1942,18 @@ where
         let _ = before;
         Self::__gom_upsert_queue_change(hook_ctx, action, entity)
     }
+
+    /// [`GeneratedWriteConfig::__gom_note_relation_write`] for a repository
+    /// upsert. The default records nothing.
+    fn __gom_upsert_note_relation_write(
+        hook_ctx: &mut MutationContext<'_, Self::RepoBackend>,
+        action: ChangeAction,
+        before: Option<&Self>,
+        after: Option<&Self>,
+    ) -> crate::Result<()> {
+        let _ = (hook_ctx, action, before, after);
+        Ok(())
+    }
 }
 
 /// Fetch a single row by bound upsert conflict-key values inside a mutation transaction.
@@ -2090,6 +2148,12 @@ where
             .await
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_upsert_require_version_advanced(current_entity.as_ref(), &entity)?;
+        T::__gom_upsert_note_relation_write(
+            hook_ctx,
+            action,
+            current_entity.as_ref(),
+            Some(&entity),
+        )?;
         let after_state = Some(entity.__gom_upsert_capture_state()?);
 
         hook_ctx
@@ -2496,6 +2560,12 @@ where
             {
                 return Err(sqlx_error_from_graphql(error));
             }
+            <T as GeneratedWriteConfig>::__gom_note_relation_write(
+                hook_ctx,
+                ChangeAction::Updated,
+                current_entity.as_ref(),
+                Some(&entity),
+            )?;
             let entity_id = T::__gom_id_string(entity.__gom_pk_ref());
             hook_ctx
                 .__run_entity_mutation_hook::<T>(
@@ -2863,6 +2933,18 @@ where
         let _ = before;
         Self::__gom_queue_change(hook_ctx, action, entity)
     }
+
+    /// [`GeneratedWriteConfig::__gom_note_relation_write`] for a composite-key
+    /// repository write. The default records nothing.
+    fn __gom_composite_note_relation_write(
+        hook_ctx: &mut MutationContext<'_, Self::RepoBackend>,
+        action: ChangeAction,
+        before: Option<&Self>,
+        after: Option<&Self>,
+    ) -> crate::Result<()> {
+        let _ = (hook_ctx, action, before, after);
+        Ok(())
+    }
 }
 
 /// Hook event ID of a composite-key row. SQL Server can store a temporal key in
@@ -3036,6 +3118,12 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+        T::__gom_composite_note_relation_write(
+            hook_ctx,
+            ChangeAction::Created,
+            None,
+            Some(&entity),
+        )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,
@@ -3161,6 +3249,12 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+        T::__gom_composite_note_relation_write(
+            hook_ctx,
+            ChangeAction::Created,
+            None,
+            Some(&entity),
+        )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,
@@ -3310,6 +3404,12 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+        T::__gom_composite_note_relation_write(
+            hook_ctx,
+            ChangeAction::Updated,
+            Some(&current_entity),
+            Some(&entity),
+        )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,
@@ -3416,6 +3516,12 @@ where
                 ));
             }
         }
+        T::__gom_composite_note_relation_write(
+            hook_ctx,
+            ChangeAction::Deleted,
+            Some(&entity),
+            None,
+        )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,
@@ -3727,6 +3833,12 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+        T::__gom_composite_note_relation_write(
+            hook_ctx,
+            ChangeAction::Updated,
+            Some(&current_entity),
+            Some(&entity),
+        )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,

@@ -683,6 +683,27 @@ pub trait GeneratedWriteConfig {
     /// surface is never default-allow.
     #[doc(hidden)]
     const __GOM_REQUIRES_ENTITY_POLICY: bool = false;
+
+    /// Record a generated write of this row for committed relation
+    /// transitions (#255), right after the row was written and before its
+    /// `After` hooks run: the created or deleted key, or each propagated
+    /// relation's tuple before (`before`) and after (`after`) an update. The
+    /// default records nothing; entities with propagated relations override
+    /// it.
+    #[doc(hidden)]
+    fn __gom_note_relation_write(
+        hook_ctx: &mut MutationContext<'_, Self::Backend>,
+        action: ChangeAction,
+        before: Option<&Self>,
+        after: Option<&Self>,
+    ) -> crate::Result<()>
+    where
+        Self: Sized,
+        Self::Backend: WriteBackend,
+    {
+        let _ = (hook_ctx, action, before, after);
+        Ok(())
+    }
 }
 
 /// An upsert's conflict key: each key column with the value an input gives
@@ -991,6 +1012,13 @@ pub(crate) mod standalone_create {
             )
             .await
             .map_err(graphql_error_from_callback)?;
+            <T::Row as GeneratedWriteConfig>::__gom_note_relation_write(
+                tx,
+                ChangeAction::Created,
+                None,
+                Some(&row),
+            )
+            .map_err(graphql_error_from_sqlx)?;
             let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
             {
                 let (id, _key_state) = T::__gom_created_row_key_id(&row);
@@ -1427,6 +1455,13 @@ pub(crate) mod nested_create {
         )
         .await
         .map_err(graphql_error_from_callback)?;
+        <C as GeneratedWriteConfig>::__gom_note_relation_write(
+            tx,
+            ChangeAction::Created,
+            None,
+            Some(&created),
+        )
+        .map_err(graphql_error_from_sqlx)?;
         let after = created
             .__gom_capture_state()
             .map_err(graphql_error_from_sqlx)?;
@@ -1629,6 +1664,13 @@ pub(crate) mod nested_create {
         )
         .await
         .map_err(graphql_error_from_callback)?;
+        <T::Row as GeneratedWriteConfig>::__gom_note_relation_write(
+            tx,
+            ChangeAction::Created,
+            None,
+            Some(&row),
+        )
+        .map_err(graphql_error_from_sqlx)?;
         let after = row.__gom_capture_state().map_err(graphql_error_from_sqlx)?;
 
         {
@@ -2144,6 +2186,13 @@ pub(crate) mod graphql_upsert {
                 .map_err(graphql_error_from_callback)?;
             T::Row::__gom_upsert_require_version_advanced(current_entity.as_ref(), &row)
                 .map_err(graphql_error_from_sqlx)?;
+            <T::Row as GeneratedWriteConfig>::__gom_note_relation_write(
+                &mut hook_ctx,
+                action,
+                current_entity.as_ref(),
+                Some(&row),
+            )
+            .map_err(graphql_error_from_sqlx)?;
             let after_state = Some(
                 row.__gom_upsert_capture_state()
                     .map_err(graphql_error_from_sqlx)?,
@@ -2368,6 +2417,13 @@ where
                 )));
             }
         }
+        <T as GeneratedWriteConfig>::__gom_note_relation_write(
+            &mut tx,
+            ChangeAction::Deleted,
+            Some(&row),
+            None,
+        )
+        .map_err(graphql_error_from_sqlx)?;
 
         tx.__run_generated_write_hook(
             &entity,
@@ -2662,6 +2718,13 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
+        <T as GeneratedWriteConfig>::__gom_note_relation_write(
+            &mut tx,
+            ChangeAction::Updated,
+            Some(&current),
+            Some(&row),
+        )
+        .map_err(graphql_error_from_sqlx)?;
         let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
         tx.__run_generated_write_hook(
             &entity,
@@ -2965,6 +3028,13 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
+        <T as GeneratedWriteConfig>::__gom_note_relation_write(
+            &mut tx,
+            ChangeAction::Updated,
+            Some(&current),
+            Some(&row),
+        )
+        .map_err(graphql_error_from_sqlx)?;
         let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
         tx.__run_generated_write_hook(
             &entity,
@@ -3139,6 +3209,13 @@ where
                 )));
             }
         }
+        <T as GeneratedWriteConfig>::__gom_note_relation_write(
+            &mut tx,
+            ChangeAction::Deleted,
+            Some(&row),
+            None,
+        )
+        .map_err(graphql_error_from_sqlx)?;
 
         tx.__run_generated_write_hook(
             &entity,
@@ -3610,6 +3687,13 @@ pub(crate) mod dependent_delete {
                         )));
                     }
                 }
+                <T as GeneratedWriteConfig>::__gom_note_relation_write(
+                    tx,
+                    ChangeAction::Deleted,
+                    Some(&locked),
+                    None,
+                )
+                .map_err(graphql_error_from_sqlx)?;
 
                 let write_entity = GeneratedWriteEntity::of::<T>();
                 tx.__run_generated_write_hook(
@@ -3872,6 +3956,13 @@ pub(crate) mod dependent_delete {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
+                <T as GeneratedWriteConfig>::__gom_note_relation_write(
+                    tx,
+                    ChangeAction::Updated,
+                    Some(&current),
+                    Some(&row),
+                )
+                .map_err(graphql_error_from_sqlx)?;
                 let after_state =
                     Some(entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?);
                 tx.__run_generated_write_hook(

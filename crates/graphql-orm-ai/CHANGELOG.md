@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.424.1
+
+**No action.** No schema, stored-data, GraphQL, or public Rust API change
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`). Requires `graphql-orm`
+0.340.0. See the
+[migration guide](MIGRATION.md#04240-to-04241-forwarded-relation-transition-decisions-graphql-orm-255).
+
+- **Fixed (graphql-orm #255): `AiProjectionPolicy` forwards
+  `RowPolicy::can_read_relation_transition`.** For host entities the decision
+  is now forwarded unchanged to the wrapped host row policy, so a host's
+  opt-in to former-parent invalidations is no longer shadowed by the trait's
+  default denial. A transition whose source or target is one of the four AI
+  projections is denied; the projections generate no `Changed` subscription.
+
 ## Unreleased - 0.424.0
 
 **No action.** Additive public Rust API and opt-in GraphQL types only; no

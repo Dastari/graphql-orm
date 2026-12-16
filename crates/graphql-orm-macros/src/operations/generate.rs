@@ -1409,6 +1409,7 @@ fn generate_graphql_operations_unfiltered(
         &delete_many_mutation_name,
         &delete_many_scopes,
         composite_graphql_writes,
+        has_propagation,
     );
     let mssql_composite_writes = composite_repository_mutations && backend == BackendKind::Mssql;
     // SQL Server reports the stored row's key in an upsert's hook events.

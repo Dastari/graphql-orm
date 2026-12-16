@@ -406,11 +406,26 @@ pub(super) fn queue_change_with_before_override(
     has_propagation: bool,
     backend_marker: &proc_macro2::TokenStream,
     method: proc_macro2::TokenStream,
+    note_method: Option<proc_macro2::TokenStream>,
 ) -> proc_macro2::TokenStream {
     if !has_propagation {
         return quote! {};
     }
+    let note_override = note_method.map(|note_method| {
+        quote! {
+            fn #note_method(
+                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                action: ::graphql_orm::graphql::orm::ChangeAction,
+                before: ::std::option::Option<&Self>,
+                after: ::std::option::Option<&Self>,
+            ) -> ::graphql_orm::Result<()> {
+                Self::__gom_record_relation_write(hook_ctx, action, before, after)
+            }
+        }
+    });
     quote! {
+        #note_override
+
         fn #method<'a>(
             hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
             action: ::graphql_orm::graphql::orm::ChangeAction,

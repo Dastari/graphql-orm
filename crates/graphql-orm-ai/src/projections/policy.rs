@@ -10,7 +10,8 @@ use graphql_orm::graphql::auth::{AuthorizationMode, PolicyAuthority};
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::orm::{
     EntityAccessKind, EntityAccessSurface, EntityPolicy, PostImageReader, ReadPredicate,
-    ReadPredicateOp, ReadVisibility, ReadVisibilityCapability, RowPolicy, SqlValue,
+    ReadPredicateOp, ReadVisibility, ReadVisibilityCapability, RelationTransition, RowPolicy,
+    SqlValue,
 };
 use graphql_orm::uuid::Uuid;
 
@@ -637,6 +638,32 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         }
         self.inner
             .can_read_deleted_preimage(ctx, db, entity_name, policy_key, surface, row)
+    }
+
+    fn can_read_relation_transition<'a>(
+        &'a self,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        db: &'a Database<Backend>,
+        surface: EntityAccessSurface,
+        transition: &'a RelationTransition,
+        source_row: &'a (dyn Any + Send + Sync),
+        former_target_row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        // The projections generate no `Changed` subscription; never disclose
+        // a historical edge that names one.
+        if Projection::of(transition.source_entity()).is_some()
+            || Projection::of(transition.target_entity()).is_some()
+        {
+            return Box::pin(async { Ok(false) });
+        }
+        self.inner.can_read_relation_transition(
+            ctx,
+            db,
+            surface,
+            transition,
+            source_row,
+            former_target_row,
+        )
     }
 
     fn can_write_row<'a>(
