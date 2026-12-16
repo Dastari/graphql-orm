@@ -1,4 +1,4 @@
-error: transient_input on `delete` requires the generated GraphQL delete mutation: keep mutations enabled on a writable single-key entity and select delete in mutation_shapes
+error: transient_input on `delete` requires the generated GraphQL delete mutation: keep mutations enabled on a writable entity and select delete in mutation_shapes
  --> tests/ui/transient_input_delete_version/transient_validation.rs:9:43
   |
 9 |     transient_input(type = "String", on = "delete"),

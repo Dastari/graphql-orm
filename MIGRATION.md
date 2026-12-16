@@ -88,7 +88,13 @@ coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
   fields. Listing `upsert`, `update_many` or `delete_many` is a compile error,
   as are a composite key on an `external_read_only` entity, on a SQL Server
   entity that is not `external_writable`, and a `transient_input` named like
-  the `key` argument.
+  the `key` argument. A `#[primary_key]` on a `#[skip_db]` or relation field
+  is also a compile error on an entity that declares `mutation_shapes` and at
+  least two primary-key fields; earlier releases silently left such a field
+  out of the key.
+- A key field named `id` is client-supplied on these entities, so a secret or
+  `non_exportable` `id` key is reported as a hidden `Create<Entity>Input`
+  member.
 - `graphql-orm` (`0.336.0`) runs the new mutations. Their hook events carry
   the complete key as the event id, in the `composite_key_id` form that
   composite creates already use.

@@ -92,27 +92,43 @@ pub(super) fn validate_repository_mutations_fields(
     entity_meta: &EntityMetadata,
     fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
 ) -> syn::Result<()> {
-    if entity_meta.repository_mutations {
-        let mut declared_keys = Vec::new();
-        for field in fields {
-            let metadata = parse_field_metadata(field)?;
-            if metadata.is_primary_key {
-                declared_keys.push((field, metadata));
-            }
+    // Inspect the declared keys before `collect_primary_key_fields` drops
+    // relation and skipped fields: a skipped key component would otherwise
+    // vanish from the composite key, or collapse a two-key entity into
+    // single-key writes addressed by the remaining field (#1617).
+    let mutation_shapes = entity_meta.mutation_shapes.is_some();
+    if !entity_meta.repository_mutations && !mutation_shapes {
+        return Ok(());
+    }
+    let mut declared_keys = Vec::new();
+    for field in fields {
+        let metadata = parse_field_metadata(field)?;
+        if metadata.is_primary_key {
+            declared_keys.push((field, metadata));
         }
-        if declared_keys.len() < 2 {
+    }
+    if entity_meta.repository_mutations && declared_keys.len() < 2 {
+        return Err(syn::Error::new_spanned(
+            struct_name,
+            "repository_mutations requires a complete declared composite primary key",
+        ));
+    }
+    if declared_keys.len() < 2 {
+        return Ok(());
+    }
+    let key_requirement_label = if entity_meta.repository_mutations {
+        "repository mutation"
+    } else {
+        "composite GraphQL mutation"
+    };
+    for (field, metadata) in declared_keys {
+        if metadata.is_relation || metadata.skip_db {
             return Err(syn::Error::new_spanned(
-                struct_name,
-                "repository_mutations requires a complete declared composite primary key",
+                field,
+                format!(
+                    "{key_requirement_label} primary-key fields must be persisted scalar fields, not relations or skipped fields"
+                ),
             ));
-        }
-        for (field, metadata) in declared_keys {
-            if metadata.is_relation || metadata.skip_db {
-                return Err(syn::Error::new_spanned(
-                    field,
-                    "repository mutation primary-key fields must be persisted scalar fields, not relations or skipped fields",
-                ));
-            }
         }
     }
     Ok(())
@@ -266,12 +282,6 @@ pub(super) fn validate_entity_write_modes(
                     format!(
                         "{key_requirement_label} primary-key fields must be host-supplied writable fields"
                     ),
-                ));
-            }
-            if composite_graphql_writes && (key.meta.is_relation || key.meta.skip_db) {
-                return Err(syn::Error::new_spanned(
-                    &key.field_name,
-                    "composite GraphQL mutation primary-key fields must be persisted scalar fields, not relations or skipped fields",
                 ));
             }
         }
@@ -586,7 +596,7 @@ pub(super) fn validate_mutation_shapes_and_policies(
             {
                 return Err(syn::Error::new(
                     transient.on_span,
-                    "transient_input on `delete` requires the generated GraphQL delete mutation: keep mutations enabled on a writable single-key entity and select delete in mutation_shapes",
+                    "transient_input on `delete` requires the generated GraphQL delete mutation: keep mutations enabled on a writable entity and select delete in mutation_shapes",
                 ));
             }
             let transient_arg_name = apply_graphql_case(&transient.name, argument_case);
@@ -599,7 +609,11 @@ pub(super) fn validate_mutation_shapes_and_policies(
                     "transient_input name collides with the generated composite `key` argument",
                 ));
             }
-            if (transient.on.update || transient.on.delete) && transient_arg_name == id_arg_name {
+            // Composite update and delete take `key`, not `id`.
+            if !composite_graphql_writes
+                && (transient.on.update || transient.on.delete)
+                && transient_arg_name == id_arg_name
+            {
                 return Err(syn::Error::new(
                     transient.name_span,
                     "transient_input name collides with the generated `id` argument",

@@ -122,6 +122,8 @@ fn owner(row: &(dyn std::any::Any + Send + Sync)) -> Option<&str> {
 }
 
 /// Owners read and write their own rows. `reader` reads every row and writes none.
+/// A `LedgerLine` whose note is `write-only` is writable by its owner but
+/// readable by nobody, so its post-image is withheld from mutation output.
 #[derive(Clone, Default)]
 struct OwnerPolicy;
 
@@ -136,6 +138,12 @@ impl graphql_orm::graphql::orm::RowPolicy for OwnerPolicy {
         row: &'a (dyn std::any::Any + Send + Sync),
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
         Box::pin(async move {
+            if row
+                .downcast_ref::<LedgerLine>()
+                .is_some_and(|line| line.note == "write-only")
+            {
+                return Ok(false);
+            }
             let actor = actor(ctx);
             Ok(actor.as_deref() == Some("reader") || actor.as_deref() == owner(row))
         })
@@ -676,6 +684,23 @@ async fn composite_graphql_writes_require_an_entity_policy_provider() {
         .unwrap();
     assert_eq!(create_only_rows, 0);
     assert!(journal.0.lock().unwrap().is_empty());
+
+    // Append-only composite creates predate #1617 and keep working without an
+    // EntityPolicy provider.
+    let appended = run(
+        &actor_a,
+        r#"mutation { createLedgerEvent(input: { id: 1, sequence: 1, ownerUserId: "actor-a" }) { success ledgerEvent { id sequence } } }"#,
+    )
+    .await;
+    assert_eq!(
+        appended["data"]["createLedgerEvent"]["success"], true,
+        "{appended}"
+    );
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ledger_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(events, 1);
 }
 
 #[tokio::test]
@@ -843,4 +868,123 @@ async fn create_only_and_append_only_composites_keep_their_own_surfaces() {
         .await
         .unwrap();
     assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn expected_version_is_checked_only_after_the_row_is_found_and_visible() {
+    let (db, pool, journal) = database().await;
+    create_line(&schema(&db, "actor-a"), "B-4", 1, "actor-a").await;
+    journal.0.lock().expect("journal").clear();
+
+    // A wrong expectedVersion on a hidden row reports exactly what it reports
+    // on a missing row: expectedVersion is not an existence oracle.
+    for (field, mutation) in [
+        (
+            "updateLedgerLine",
+            r#"updateLedgerLine(key: { batchNo: "B-4", lineNo: LINE }, input: { note: "stolen" }, expectedVersion: 99) { success error ledgerLine { note } }"#,
+        ),
+        (
+            "deleteLedgerLine",
+            r#"deleteLedgerLine(key: { batchNo: "B-4", lineNo: LINE }, expectedVersion: 99) { success error ledgerLine { note } }"#,
+        ),
+    ] {
+        let hidden = run(
+            &schema(&db, "actor-b"),
+            format!("mutation {{ {} }}", mutation.replace("LINE", "1")),
+        )
+        .await;
+        let missing = run(
+            &schema(&db, "actor-b"),
+            format!("mutation {{ {} }}", mutation.replace("LINE", "9")),
+        )
+        .await;
+        assert_eq!(hidden, missing, "{field}: {hidden} vs {missing}");
+        assert_eq!(hidden["data"][field]["success"], false, "{hidden}");
+        assert_eq!(
+            hidden["data"][field]["error"], "Entity not found",
+            "{hidden}"
+        );
+        assert!(hidden["errors"].is_null(), "{hidden}");
+    }
+    assert_eq!(stored_note(&pool, "B-4", 1).await.as_deref(), Some("first"));
+    assert!(journal.0.lock().expect("journal").is_empty());
+}
+
+#[tokio::test]
+async fn composite_delete_compares_the_expected_version() {
+    let (db, pool, journal) = database().await;
+    let actor_a = schema(&db, "actor-a");
+    create_line(&actor_a, "B-5", 1, "actor-a").await;
+    journal.0.lock().expect("journal").clear();
+
+    let stale = run(
+        &actor_a,
+        r#"mutation { deleteLedgerLine(key: { batchNo: "B-5", lineNo: 1 }, expectedVersion: 3) { success } }"#,
+    )
+    .await;
+    assert_eq!(error_code(&stale), Some("CONFLICT"), "{stale}");
+    assert_eq!(stored_note(&pool, "B-5", 1).await.as_deref(), Some("first"));
+    assert!(
+        journal.0.lock().expect("journal").is_empty(),
+        "a version conflict runs no hook"
+    );
+
+    let deleted = run(
+        &actor_a,
+        r#"mutation { deleteLedgerLine(key: { batchNo: "B-5", lineNo: 1 }, expectedVersion: 0) { success ledgerLine { batchNo lineNo version } } }"#,
+    )
+    .await;
+    assert_eq!(
+        deleted["data"]["deleteLedgerLine"]["success"], true,
+        "{deleted}"
+    );
+    assert_eq!(stored_note(&pool, "B-5", 1).await, None);
+    // One journal row from the create, one from the committed delete.
+    assert_eq!(
+        journal_ids(&pool).await,
+        [line_id("B-5", 1), line_id("B-5", 1)]
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_post_image_commits_but_is_withheld_from_the_output() {
+    let (db, pool, _) = database().await;
+    let actor_a = schema(&db, "actor-a");
+    create_line(&actor_a, "B-6", 1, "actor-a").await;
+
+    let updated = run(
+        &actor_a,
+        r#"mutation { updateLedgerLine(key: { batchNo: "B-6", lineNo: 1 }, input: { note: "write-only" }) { success error ledgerLine { note } } }"#,
+    )
+    .await;
+    assert_eq!(
+        updated["data"]["updateLedgerLine"]["success"], true,
+        "{updated}"
+    );
+    assert!(
+        updated["data"]["updateLedgerLine"]["ledgerLine"].is_null(),
+        "{updated}"
+    );
+    assert_eq!(
+        stored_note(&pool, "B-6", 1).await.as_deref(),
+        Some("write-only")
+    );
+
+    let created = run(
+        &actor_a,
+        r#"mutation { createLedgerLine(input: { batchNo: "B-6", lineNo: 2, note: "write-only", ownerUserId: "actor-a" }) { success ledgerLine { note } } }"#,
+    )
+    .await;
+    assert_eq!(
+        created["data"]["createLedgerLine"]["success"], true,
+        "{created}"
+    );
+    assert!(
+        created["data"]["createLedgerLine"]["ledgerLine"].is_null(),
+        "{created}"
+    );
+    assert_eq!(
+        stored_note(&pool, "B-6", 2).await.as_deref(),
+        Some("write-only")
+    );
 }

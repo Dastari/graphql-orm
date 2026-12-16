@@ -203,7 +203,7 @@ deleteBatchLine(key: BatchLineKeyInput!, expectedVersion: Int): BatchLineResult!
   the entity has a managed version, as for single-key entities.
 - **Pipeline.** Each mutation runs the generated write pipeline that single-key mutations use.
   Update and delete lock the row with that exact key and check the row policy on it. They then
-  run the field write policies, `WriteInputTransform` and the `MutationHook` `Before` call, the
+  run `WriteInputTransform`, the field write policies and the `MutationHook` `Before` call, the
   exact-key `UPDATE` or `DELETE` (which must affect one row), the check of the written row
   (`can_write_row`), the `After` hook and the queued `Changed` event, all in one transaction. A
   row that is missing, filtered out or not visible to the caller is reported as not found. Hook

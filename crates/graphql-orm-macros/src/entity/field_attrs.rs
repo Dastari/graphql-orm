@@ -1188,7 +1188,10 @@ pub(super) fn generated_hidden_input_members(
         serde_rename_all,
     )
     .unwrap_or_default();
-    let auto_generated_pk = !(keys.len() > 1 && entity_meta.append_only)
+    // Mirrors the operations derive: composite keys written through generated
+    // creates (append-only or `mutation_shapes`) are always host-supplied.
+    let auto_generated_pk = !(keys.len() > 1
+        && (entity_meta.append_only || entity_meta.mutation_shapes.is_some()))
         && keys
             .first()
             .is_some_and(|key| key.meta.auto_generated.unwrap_or(key.rust_name == "id"));

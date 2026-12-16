@@ -1546,6 +1546,75 @@ mod composite_graphql_write_tests {
         }
     }
 
+    /// #1617 review: `#[primary_key]` on a skipped or relation field must
+    /// refuse expansion under `mutation_shapes` instead of silently dropping
+    /// the component (3-key) or collapsing the key to single-key writes (2-key).
+    #[test]
+    fn mutation_shapes_refuse_skipped_or_relation_key_components() {
+        let skipped = "#[primary_key]\n#[skip_db]\nextra: String,";
+        let relation = "#[primary_key]\n#[relation(target = \"Batch\", from = \"batch_no\", to = \"id\")]\nbatch: Option<Batch>,";
+        for (backend, policy, table) in lanes() {
+            for (label, component) in [("skip_db", skipped), ("relation", relation)] {
+                for (arity, line_key) in [("2-key", ""), ("3-key", "#[primary_key]\n")] {
+                    let input: syn::DeriveInput = syn::parse_str(&format!(
+                        r#"
+                        #[graphql_entity(
+                            backend = "{backend}",
+                            table = "{table}",
+                            plural = "BatchLines",
+                            default_sort = "batch_no ASC"
+                            {policy},
+                            mutation_shapes = "create,update,delete"
+                        )]
+                        struct BatchLine {{
+                            #[primary_key]
+                            #[sortable]
+                            batch_no: String,
+                            {line_key}
+                            line_no: i64,
+                            {component}
+                            note: String,
+                        }}
+                        "#
+                    ))
+                    .unwrap();
+                    let error = generate_graphql_operations(&input)
+                        .map(|_| ())
+                        .expect_err(&format!("{backend} {arity} {label} must be refused"));
+                    assert_eq!(
+                        error.to_string(),
+                        "composite GraphQL mutation primary-key fields must be persisted scalar fields, not relations or skipped fields",
+                        "{backend} {arity} {label}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Composite update and delete address the row with `key`, so a transient
+    /// argument named `id` does not collide with a generated argument.
+    #[test]
+    fn composite_transient_input_may_be_named_id() {
+        for (backend, policy, table) in lanes() {
+            for on in ["update", "delete"] {
+                let generated = generated(
+                    backend,
+                    policy,
+                    table,
+                    &format!(
+                        r#", mutation_shapes = "create,update,delete", transient_input(type = "LineAudit", on = "{on}", name = "id")"#
+                    ),
+                );
+                let body = body_of(&generated, &format!("async fn {on} ("));
+                assert!(
+                    body.contains("key : BatchLineKey")
+                        && body.contains("# [graphql (name = \"id\" , desc = \"Transient input"),
+                    "{backend} {on}: {body}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn omitted_shapes_keep_composite_entities_without_graphql_writes() {
         for (backend, policy, table) in lanes() {

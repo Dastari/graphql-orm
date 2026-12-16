@@ -1,0 +1,7 @@
+error: composite GraphQL mutation primary-key fields must be persisted scalar fields, not relations or skipped fields
+  --> tests/ui/composite_mutation_shapes_skipped_key_three.rs:17:5
+   |
+17 | /     #[primary_key]
+18 | |     #[skip_db]
+19 | |     extra: String,
+   | |_________________^
