@@ -13,3 +13,11 @@ fn composite_key_write_helpers_are_not_generated() {
     t.compile_fail("tests/ui/append_only_composite_*.rs");
     t.pass("tests/ui/composite_mutations_sqlx_free.rs");
 }
+
+#[test]
+fn composite_key_graphql_writes_refuse_unsupported_shapes() {
+    // #1617: composite-key entities opt into create, update and delete only,
+    // each addressed by the complete key, on a writable entity.
+    let t = ui::test_cases();
+    t.compile_fail("tests/ui/composite_mutation_shapes_*.rs");
+}

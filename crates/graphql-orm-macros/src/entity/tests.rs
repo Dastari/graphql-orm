@@ -908,6 +908,50 @@ mod default_sort_tests {
         );
     }
 
+    /// #1617 review: a composite key written through generated GraphQL
+    /// creates is host-supplied even when its first column is named `id`, so a
+    /// hidden `id` key column is reported as a hidden `Create<E>Input` member.
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn composite_writes_report_hidden_id_key_in_create_input() {
+        for hidden in [
+            quote! { #[graphql_orm(classification = "secret")] },
+            quote! { #[graphql_orm(non_exportable)] },
+        ] {
+            for (shapes, expected) in [
+                (Some("create"), true),
+                (Some("create,update,delete"), true),
+                (None, false),
+            ] {
+                let shapes = shapes.map(|shapes| quote! { , mutation_shapes = #shapes });
+                let input: DeriveInput = parse_quote! {
+                    #[graphql_entity(
+                        backend = "sqlite",
+                        table = "ledger_lines",
+                        plural = "LedgerLines",
+                        default_sort = "id ASC, line_no ASC"
+                        #shapes
+                    )]
+                    struct LedgerLine {
+                        #[primary_key]
+                        #hidden
+                        id: String,
+                        #[primary_key]
+                        line_no: i64,
+                        note: String,
+                    }
+                };
+                let generated = generate_graphql_entity(&input).unwrap().to_string();
+                let create_id = "GraphqlGeneratedInputKind :: Create , input_type : :: std :: string :: String :: from (\"CreateLedgerLineInput\") , field_name : :: std :: string :: String :: from (\"id\")";
+                assert_eq!(
+                    generated.contains(create_id),
+                    expected,
+                    "{hidden} {shapes:?}: {generated}"
+                );
+            }
+        }
+    }
+
     #[cfg(feature = "sqlite")]
     #[test]
     fn composite_key_default_follows_declaration_order() {

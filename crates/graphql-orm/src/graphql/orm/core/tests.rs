@@ -431,4 +431,73 @@ mod retention_context_poisoned_cleanup_tests {
             assert_eq!(state.commit_calls.load(Ordering::SeqCst), 0);
         }
     }
+
+    /// #1622: a failed begin is safe to retry; a failed commit's outcome is
+    /// unknown, so its public error is never marked retryable, whatever its
+    /// transaction error variant.
+    #[test]
+    fn commit_failures_are_unknown_and_never_retryable() {
+        use super::super::TransactionError;
+        use crate::graphql::errors::MutationOutcome;
+        let transient = || sqlx::Error::Protocol("clear_retention_context failed".to_string());
+
+        let begin = crate::db::classify_transaction_error::<RecordingRetentionBackend>(transient());
+        let TransactionError::Retryable(begin) = begin else {
+            panic!("a transient begin failure is retryable: {begin:?}");
+        };
+        assert!(begin.is_retryable());
+        assert_eq!(begin.commit_outcome(), None);
+
+        let commit = crate::db::classify_commit_error::<RecordingRetentionBackend>(transient());
+        let TransactionError::Retryable(commit) = commit else {
+            panic!("the transaction error variant is unchanged: {commit:?}");
+        };
+        assert!(!commit.is_retryable(), "{commit:?}");
+        assert_eq!(commit.commit_outcome(), Some(MutationOutcome::Unknown));
+
+        let failed = crate::db::classify_commit_error::<RecordingRetentionBackend>(
+            sqlx::Error::Protocol("disk I/O error".to_string()),
+        );
+        let TransactionError::Failed(failed) = failed else {
+            panic!("a non-transient commit failure fails: {failed:?}");
+        };
+        assert!(!failed.is_retryable());
+        assert_eq!(failed.commit_outcome(), Some(MutationOutcome::Unknown));
+    }
+
+    /// #1622: a retention transaction that rolls back before `COMMIT` reports
+    /// no unknown commit outcome.
+    #[tokio::test]
+    async fn retention_rollback_before_commit_has_no_unknown_outcome() {
+        for poison in [false, true] {
+            let state = Arc::new(RetentionState::default());
+            let db =
+                Database::<RecordingRetentionBackend>::__gom_default_for_pool(Arc::clone(&state));
+            let in_callback = Arc::clone(&state);
+            let err = db
+                .retention_transaction::<(), _>(move |ctx| {
+                    Box::pin(async move {
+                        // Setup cleared the context; the commit's clear fails.
+                        in_callback.fail_clear.store(!poison, Ordering::SeqCst);
+                        ctx.poisoned = poison;
+                        Ok(())
+                    })
+                })
+                .await
+                .expect_err("a refused retention commit fails");
+            let public = match &err {
+                super::super::TransactionError::Retryable(public)
+                | super::super::TransactionError::Failed(public)
+                | super::super::TransactionError::Rejected(public) => public,
+            };
+            assert_eq!(public.commit_outcome(), None, "poison={poison}: {err:?}");
+            assert_eq!(
+                matches!(err, super::super::TransactionError::Retryable(_)),
+                public.is_retryable(),
+                "poison={poison}: {err:?}"
+            );
+            assert_eq!(state.rollback_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(state.commit_calls.load(Ordering::SeqCst), 0);
+        }
+    }
 }

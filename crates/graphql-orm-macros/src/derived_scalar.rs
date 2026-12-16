@@ -1989,7 +1989,7 @@ pub(crate) fn emit_object_getter(
                     #graphql_name,
                 )));
             }
-            let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+            let db = ::graphql_orm::db::request_record_database::<_, #backend_marker>(ctx, self)?;
             db.ensure_readable_field(
                 ctx,
                 #entity_name_lit,

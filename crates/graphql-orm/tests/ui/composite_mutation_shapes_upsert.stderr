@@ -1,0 +1,5 @@
+error: mutation_shapes selects unsupported upsert mutation: composite-key entities generate only create, update and delete, each addressed by the complete key
+  --> tests/ui/composite_mutation_shapes_upsert.rs:10:23
+   |
+10 |     mutation_shapes = "create,upsert"
+   |                       ^^^^^^^^^^^^^^^

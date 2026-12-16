@@ -700,6 +700,56 @@ decision and only on commit.
 Runtime collections use the separate `RuntimeMutationHook`; see
 [runtime mutations](runtime-mutations.md).
 
+### Observing transaction lock timing
+
+A `TransactionObserver` installed on a `Database` receives one
+`TransactionObservation` when each ORM-managed write transaction ends: those
+of generated mutations, repository writes, `Database::transaction` and
+`Database::retention_transaction` on that handle and its clones. Read
+snapshots, migrations, backup and restore are not observed.
+
+| Field | Meaning |
+| --- | --- |
+| `mode` | The `TransactionMode` the transaction was begun with. |
+| `lock_wait` | Time spent opening the transaction and taking its write lock, including waiting for a pooled connection. On SQLite, the wait for `BEGIN IMMEDIATE` at begin (`StateMachine`) or at the first statement of a standalone generated or repository write. |
+| `hold_duration` | Time from holding the lock (or, where the ORM cannot see it, from opening) to the end of the commit or rollback, or to the drop. `None` when the lock was never held, including when the caller was cancelled while the transaction was still opening. |
+| `outcome` | `Committed`, `CommitFailed`, `RolledBack`, `RollbackFailed`, `BeginFailed` or `Dropped`. |
+| `cause` | The `InternalErrorCause` of a failed begin, commit or rollback. |
+| `operation` | The innermost `with_transaction_operation` label, or the root field name recorded by the `TransactionOperationLabels` schema extension. |
+
+A deferred SQLite `BEGIN`, as `Database::transaction` uses in `Default` mode,
+takes no lock, so a wait inside its statements counts towards
+`hold_duration`. PostgreSQL and SQL Server take no lock at `BEGIN`; there
+`lock_wait` is the time to open the transaction. A cancelled caller is
+reported as `Dropped` with the timing as it stood: a standalone SQLite write
+cancelled during `BEGIN IMMEDIATE` or a statement keeps the wait and hold it
+had spent.
+
+```rust,ignore
+use graphql_orm::db::{TransactionObservation, TransactionOperationLabels, with_transaction_operation};
+
+let db = db.with_transaction_observer(|observation: &TransactionObservation| {
+    metrics::record_write_transaction(
+        observation.operation.as_deref().unwrap_or("unlabelled"),
+        observation.outcome.as_str(),
+        observation.lock_wait,
+        observation.hold_duration,
+    );
+});
+let schema = schema_builder(db.clone())
+    .extension(TransactionOperationLabels)
+    .finish();
+with_transaction_operation("nightly-import", run_import(&db)).await;
+```
+
+The observer runs inline after the commit or rollback returned and before
+post-commit work, and is never awaited: keep it fast and non-blocking. A
+panic in it is caught, logged on `graphql_orm::transaction`, and never changes
+the transaction. A transaction keeps the label it had when it began, even when
+its commit finishes on another task. Labels are host-chosen: keep them to
+bounded operation names and never put request values in them. Without an
+observer the ORM reads no clock and allocates nothing for it.
+
 ## Principal-bound upserts
 
 Use these three opt-in options when exactly one current row belongs to each authenticated caller,
@@ -1004,6 +1054,60 @@ Concurrent upserts for one key are ordered by the transaction: `BEGIN IMMEDIATE`
 loses a race is refused by your hook against the row the winner wrote, or by the database: a
 serialization failure or deadlock is a retryable `SERVICE_UNAVAILABLE`, and a uniqueness violation
 is `CONSTRAINT_VIOLATION`. It never creates a second row.
+
+### Acknowledging a create replay without writing
+
+A client that retries a create after a timeout cannot tell a retried request from a new one. With
+`create_acknowledge = true` on the entity, the `Before` hook of its generated GraphQL create may end
+the mutation successfully without inserting, naming the row an earlier request created:
+
+```rust,ignore
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(
+    table = "tickets",
+    plural = "Tickets",
+    create_acknowledge = true,
+    transient_input(type = "IdempotencyKey", on = "create", name = "idempotency"),
+)]
+struct Ticket { /* ... */ }
+
+// In the `Before` hook of `createTicket`:
+let key = hook_ctx.transient_input::<IdempotencyKey>().cloned();
+if let Some(earlier) = lookup_earlier_ticket_id(hook_ctx, key).await? {
+    hook_ctx.acknowledge_create_without_write::<Ticket>(earlier)?; // an idempotent replay
+}
+```
+
+The key is the entity's `<Entity>Key`: the primary key's type for a single-key entity and the
+generated key struct, such as `TicketLineKey { order_id, line_no }`, for a composite-key one. It works
+the same for standard creates, composite-key creates selected by `mutation_shapes` and `append_only`
+creates with a single or composite key. Record the idempotency key in the same transaction, for
+example from the `After` hook of the first create, so the ledger and the row commit together.
+
+An acknowledged create runs no `INSERT`, no row post-image check, no `After` hook, no `Changed`
+event, no change-journal entry and no `notify_with` call. Before it commits it reads the named row
+in the same transaction; when there is none, the mutation fails with `CONFLICT` and rolls back,
+including what the hook wrote. Otherwise it commits, which keeps anything the hook itself wrote and
+runs its deferred actions, and returns `success: true` and `replayed: true`. The row in the payload
+is always re-read from the database by the acknowledged key after the commit, under the
+`GraphqlMutation` read policy, whether or not that policy has a SQL predicate: a row the caller may
+not read, or that is gone by then, is returned as `null`, as for any withheld mutation result.
+
+The hook runs after entity access, field write authorization and input validation, so a replayed
+request is authorized like the first one. `acknowledge_create_without_write` is refused with
+`CONFLICT` everywhere else: with another entity's type, a second time, in the `After` phase, in an
+input transform, in updates, deletes and upserts, in repository and transaction writes, on an entity
+without `create_acknowledge`, and in the nested writes a hook makes. Like `acknowledge_without_write`,
+the refused call marks the transaction refused, so a hook that ignores the error cannot let the write
+through. Call `can_acknowledge_create_without_write::<Entity>()` first in a hook shared by several
+paths.
+
+The option adds `replayed: Boolean!` to the entity's `<Entity>Result`. It is `false` for every
+write and refusal, including updates and deletes. Rust code that builds that result with a struct
+literal must add `replayed: false`; the constructors are unaffected. Entities without the option keep
+their SDL and operation fingerprints. An acknowledgeable create uses a `StateMachine` transaction,
+like an upsert, so concurrent retries of one idempotency key are ordered. `create_acknowledge` is a
+compile error on an entity without an available generated create and with nested creates.
 
 ## Search Document Maintenance
 

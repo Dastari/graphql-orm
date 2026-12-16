@@ -19,6 +19,13 @@ mod postgres_hybrid_tls;
 pub use postgres_hybrid_tls::verify_postgres_hybrid_tls;
 #[cfg(feature = "postgres")]
 mod postgres_verify_ca;
+mod transaction_observer;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) use transaction_observer::{LeaseLockClock, ProbeClock, TransactionProbe};
+pub use transaction_observer::{
+    TransactionObservation, TransactionObserver, TransactionOperationLabels, TransactionOutcome,
+    current_transaction_operation, with_transaction_operation,
+};
 
 #[derive(Default)]
 struct EventSenders {
@@ -190,15 +197,131 @@ pub const DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(30);
 
 /// Retrieve the database registered for a generated resolver request.
+///
+/// This looks the handle up by backend type alone. A schema whose backend
+/// `B` serves two or more composed root sets carries no such handle, and this
+/// lookup refuses there even when a host added one to the schema data:
+/// resolve through the entity ([`request_entity_database`]) or the root set
+/// ([`request_root_set_database`](crate::graphql::orm::request_root_set_database))
+/// instead.
 #[doc(hidden)]
 pub fn request_database<'ctx, B: OrmBackend>(
     ctx: &async_graphql::Context<'ctx>,
 ) -> async_graphql::Result<&'ctx Database<B>> {
+    if ctx.data_opt::<MultiSourceBackend<B>>().is_some() {
+        return Err(multi_source_backend_lookup_error());
+    }
     ctx.data_opt::<Database<B>>().ok_or_else(|| {
         crate::graphql::errors::graphql_internal_error(
             "graphql-orm Database runtime not registered; build the schema with schema_builder(database) or add Database to schema data",
         )
     })
+}
+
+/// The backend-typed handle of a request, or `None` when the schema has none
+/// or its backend `B` serves several root sets (see [`request_database`]).
+#[doc(hidden)]
+pub fn request_database_opt<'ctx, B: OrmBackend>(
+    ctx: &async_graphql::Context<'ctx>,
+) -> Option<&'ctx Database<B>> {
+    if ctx.data_opt::<MultiSourceBackend<B>>().is_some() {
+        return None;
+    }
+    ctx.data_opt::<Database<B>>()
+}
+
+fn multi_source_backend_lookup_error() -> async_graphql::Error {
+    crate::graphql::errors::graphql_internal_error(
+        "graphql-orm: this schema serves several root sets on one backend; a Database cannot be looked up by backend type alone",
+    )
+}
+
+/// The database of root-set entity `E` on backend `B`, registered by
+/// [`compose_schema_roots!`](crate::compose_schema_roots) when two or more
+/// root sets share `B`.
+///
+/// Every entity of one root set shares one handle, so the handle identity
+/// that binds a generated write's authority is the same for the whole set.
+#[doc(hidden)]
+pub struct EntityDatabase<E: 'static, B: OrmBackend> {
+    database: Arc<Database<B>>,
+    _entity: PhantomData<fn() -> E>,
+}
+
+impl<E: 'static, B: OrmBackend> EntityDatabase<E, B> {
+    /// Bind entity `E` to its root set's shared handle.
+    #[doc(hidden)]
+    pub fn __generated(database: Arc<Database<B>>) -> Self {
+        Self {
+            database,
+            _entity: PhantomData,
+        }
+    }
+
+    /// The bound handle.
+    pub fn database(&self) -> &Database<B> {
+        &self.database
+    }
+}
+
+/// Schema data marking backend `B` as shared by two or more composed root
+/// sets. While it is present no generated resolver falls back to a handle
+/// looked up by backend type.
+#[doc(hidden)]
+pub struct MultiSourceBackend<B: OrmBackend>(PhantomData<fn() -> B>);
+
+impl<B: OrmBackend> MultiSourceBackend<B> {
+    #[doc(hidden)]
+    pub fn __generated() -> Self {
+        Self(PhantomData)
+    }
+}
+
+/// Retrieve the database of entity `E` for a generated resolver request.
+///
+/// The entity's own root-set binding comes first. A schema whose backend `B`
+/// serves several root sets refuses an entity bound to none of them, and
+/// never substitutes a handle looked up by backend type. Any other schema
+/// uses its single `Database<B>`.
+#[doc(hidden)]
+pub fn request_entity_database<'ctx, E: 'static, B: OrmBackend>(
+    ctx: &async_graphql::Context<'ctx>,
+) -> async_graphql::Result<&'ctx Database<B>> {
+    if let Some(bound) = ctx.data_opt::<EntityDatabase<E, B>>() {
+        return Ok(bound.database());
+    }
+    if ctx.data_opt::<MultiSourceBackend<B>>().is_some() {
+        return Err(crate::graphql::errors::graphql_internal_error(format!(
+            "graphql-orm: entity {} is not bound to a root set of this schema, whose backend serves several root sets",
+            std::any::type_name::<E>(),
+        )));
+    }
+    request_database::<B>(ctx)
+}
+
+/// [`request_entity_database`] for the entity type of `_record`.
+///
+/// Generated field resolvers name their record (`self`, or the record a
+/// generated wrapper object holds) rather than the entity type, which is
+/// not always in scope where the resolver is expanded.
+#[doc(hidden)]
+pub fn request_record_database<'ctx, E: 'static, B: OrmBackend>(
+    ctx: &async_graphql::Context<'ctx>,
+    _record: &E,
+) -> async_graphql::Result<&'ctx Database<B>> {
+    request_entity_database::<E, B>(ctx)
+}
+
+/// [`request_entity_database`], or `None` when the request has no database
+/// for `E`.
+#[doc(hidden)]
+pub fn request_entity_database_opt<'ctx, E: 'static, B: OrmBackend>(
+    ctx: &async_graphql::Context<'ctx>,
+) -> Option<&'ctx Database<B>> {
+    if let Some(bound) = ctx.data_opt::<EntityDatabase<E, B>>() {
+        return Some(bound.database());
+    }
+    request_database_opt::<B>(ctx)
 }
 
 // The infallible pool accessor uses this private marker to return control to
@@ -264,6 +387,7 @@ struct DatabaseInner<B: OrmBackend> {
     scan_config: Option<crate::graphql::orm::AuthorizedScanConfig>,
     page_config: Option<Arc<crate::graphql::orm::AuthorizedPageConfig>>,
     read_observer: Option<Arc<dyn crate::graphql::orm::ReadQueryObserver>>,
+    transaction_observer: Option<Arc<dyn TransactionObserver>>,
     subscription_key_limit: usize,
     subscription_authority_recheck_interval: std::time::Duration,
     /// The named system access this handle presents to policies, if any.
@@ -273,6 +397,9 @@ struct DatabaseInner<B: OrmBackend> {
     /// Opt-in: a generated GraphQL mutation presents its request's authority
     /// to policies for the nested operations of its mutation hook.
     propagate_request_authority_to_hooks: bool,
+    /// The host's label for the source this handle serves; see
+    /// [`Database::source_label`].
+    source_label: Option<Arc<str>>,
     _backend: PhantomData<B>,
 }
 
@@ -314,11 +441,13 @@ impl<B: OrmBackend> DatabaseInner<B> {
             scan_config: self.scan_config.clone(),
             page_config: self.page_config.clone(),
             read_observer: self.read_observer.clone(),
+            transaction_observer: self.transaction_observer.clone(),
             subscription_key_limit: self.subscription_key_limit,
             subscription_authority_recheck_interval: self.subscription_authority_recheck_interval,
             system_access: self.system_access.clone(),
             scan_cursor_binding: self.scan_cursor_binding.clone(),
             propagate_request_authority_to_hooks: self.propagate_request_authority_to_hooks,
+            source_label: self.source_label.clone(),
             _backend: PhantomData,
         }
     }
@@ -349,6 +478,7 @@ impl<B: OrmBackend> std::fmt::Debug for Database<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug = f.debug_struct("Database");
         debug.field("pool", &"DbPool");
+        debug.field("source_label", &self.inner.source_label.as_deref());
         debug.field("schema_policy", &self.inner.schema_policy);
         debug.field("pagination_config", &self.inner.pagination_config);
         debug.field("authorization_mode", &self.inner.authorization_mode);
@@ -438,12 +568,14 @@ impl<B: OrmBackend> Database<B> {
                 scan_config: None,
                 page_config: None,
                 read_observer: None,
+                transaction_observer: None,
                 subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
                 subscription_authority_recheck_interval:
                     DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
                 system_access: None,
                 scan_cursor_binding: None,
                 propagate_request_authority_to_hooks: false,
+                source_label: None,
                 _backend: PhantomData,
             }),
         }
@@ -609,6 +741,24 @@ impl<B: OrmBackend> Database<B> {
     /// Return a copy of this handle with a different schema ownership policy.
     pub fn with_schema_policy(mut self, schema_policy: SchemaPolicy) -> Self {
         self.inner_mut().schema_policy = schema_policy;
+        self
+    }
+
+    /// The host's label for the source this handle serves, if any.
+    ///
+    /// A [`compose_schema_roots!`](crate::compose_schema_roots) root set that
+    /// declares `source_label: "..."` admits only a handle carrying the same
+    /// label, so two root sets on one backend can never be served by each
+    /// other's handle. The label grants no authority and is not sent to the
+    /// database.
+    pub fn source_label(&self) -> Option<&str> {
+        self.inner.source_label.as_deref()
+    }
+
+    /// Return a copy of this handle labelled with the source it serves; see
+    /// [`Self::source_label`].
+    pub fn with_source_label(mut self, label: impl Into<String>) -> Self {
+        self.inner_mut().source_label = Some(Arc::from(label.into()));
         self
     }
 
@@ -1685,6 +1835,33 @@ impl<B: OrmBackend> Database<B> {
         self
     }
 
+    /// Report the lifecycle timing of every ORM-managed write transaction
+    /// begun through this handle and its clones to `observer`; see
+    /// [`TransactionObserver`]. Replaces any observer installed before.
+    ///
+    /// The observer runs inline when each transaction ends, so keep it fast
+    /// and non-blocking. Without one, transactions are not timed.
+    pub fn with_transaction_observer(
+        mut self,
+        observer: impl TransactionObserver + 'static,
+    ) -> Self {
+        self.inner_mut().transaction_observer = Some(Arc::new(observer));
+        self
+    }
+
+    /// Whether a [`TransactionObserver`] is installed on this handle.
+    pub fn has_transaction_observer(&self) -> bool {
+        self.inner.transaction_observer.is_some()
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    pub(crate) fn transaction_probe_clock(
+        &self,
+        mode: crate::graphql::orm::TransactionMode,
+    ) -> ProbeClock {
+        ProbeClock::start(self.inner.transaction_observer.as_ref(), mode)
+    }
+
     pub(crate) fn observe_read(&self, sql: &str, rows: usize) {
         if let Some(observer) = &self.inner.read_observer {
             observer.on_read(sql, rows);
@@ -2124,6 +2301,71 @@ impl<B: OrmBackend> Database<B> {
             + Sync
             + 'static,
     {
+        self.release_graphql_mutation_output(
+            ctx,
+            result_field,
+            entity,
+            key_clause,
+            key_values,
+            false,
+        )
+        .await
+    }
+
+    /// Release the row of a create a `Before` hook acknowledged without
+    /// writing (`create_acknowledge = true`, #1618).
+    ///
+    /// Unlike [`Self::__release_graphql_mutation_output`], the row is always
+    /// re-read from the database by key after the commit, under the
+    /// `GraphqlMutation`-surface read visibility, and only that re-read row is
+    /// checked and released, even when the decision has no SQL predicate.
+    /// `entity` serves only to name the key. A row that no longer exists or
+    /// that the caller may not read is withheld as `None`.
+    #[doc(hidden)]
+    pub async fn __release_graphql_replayed_mutation_output<T>(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        result_field: &str,
+        entity: Option<T>,
+        key_clause: &str,
+        key_values: fn(&T) -> Vec<crate::graphql::orm::SqlValue>,
+    ) -> async_graphql::Result<Option<T>>
+    where
+        T: crate::graphql::orm::Entity
+            + crate::graphql::orm::FromSqlRow<B>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.release_graphql_mutation_output(
+            ctx,
+            result_field,
+            entity,
+            key_clause,
+            key_values,
+            true,
+        )
+        .await
+    }
+
+    async fn release_graphql_mutation_output<T>(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        result_field: &str,
+        entity: Option<T>,
+        key_clause: &str,
+        key_values: fn(&T) -> Vec<crate::graphql::orm::SqlValue>,
+        replayed: bool,
+    ) -> async_graphql::Result<Option<T>>
+    where
+        T: crate::graphql::orm::Entity
+            + crate::graphql::orm::FromSqlRow<B>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
         let entity_name = T::entity_name();
         let read_policy = T::metadata().read_policy;
         use async_graphql::ErrorExtensions as _;
@@ -2161,10 +2403,14 @@ impl<B: OrmBackend> Database<B> {
             let key_query = crate::graphql::orm::EntityQuery::<T, B>::new()
                 .where_values(key_clause, key_values(&entity));
             // The row checked is the row released: the post-commit re-read
-            // under a predicate, or the committed copy without one.
-            let released = crate::graphql::orm::mutation_output_row(self, ctx, key_query, entity)
-                .await
-                .map_err(committed)?;
+            // under a predicate, or the committed copy without one. A replayed
+            // create is always re-read: its row was not written here.
+            let released = if replayed {
+                crate::graphql::orm::replayed_mutation_output_row(self, ctx, key_query).await
+            } else {
+                crate::graphql::orm::mutation_output_row(self, ctx, key_query, entity).await
+            }
+            .map_err(committed)?;
             Ok::<_, async_graphql::Error>(released)
         }
         .await;
@@ -2391,12 +2637,18 @@ where
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
                 let mode = crate::graphql::orm::TransactionMode::StateMachine;
-                let mut lease = B::acquire_write_lease(self.pool(), mode)
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
+                let clock = self.transaction_probe_clock(mode);
+                let mut lease = match B::acquire_write_lease(self.pool(), mode).await {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        clock.failed(&error);
+                        return Err(classify_transaction_error::<B>(error));
+                    }
+                };
                 let (result, post_commit, clean) = {
-                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode)
-                        .await
+                    let begun = B::begin_on_write_lease(self.pool(), &mut lease, mode).await;
+                    let (mut tx, probe) = clock
+                        .observe(begun)
                         .map_err(classify_transaction_error::<B>)?;
                     let setup = async {
                         B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
@@ -2406,12 +2658,20 @@ where
                     .await;
                     if let Err(error) = setup {
                         let rollback = B::rollback_write_transaction(tx).await;
+                        if let Some(probe) = probe {
+                            probe.finish_with(
+                                &rollback,
+                                TransactionOutcome::RolledBack,
+                                TransactionOutcome::RollbackFailed,
+                            );
+                        }
                         let clean = rollback.is_ok();
                         log_failed_rollback(rollback);
                         (Err(classify_transaction_error::<B>(error)), None, clean)
                     } else {
                         let mutation =
-                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode);
+                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode)
+                                .with_probe(probe);
                         let mut context = crate::graphql::orm::RetentionContext::new(mutation);
                         match callback(&mut context).await {
                             Err(error) => {
@@ -2442,9 +2702,7 @@ where
                             }
                             Ok(value) => match context.commit_only().await {
                                 Ok(post) => (Ok(value), Some(post), true),
-                                Err(error) => {
-                                    (Err(classify_transaction_error::<B>(error)), None, false)
-                                }
+                                Err(error) => (Err(error.classify::<B>()), None, false),
                             },
                         }
                     }
@@ -2649,12 +2907,18 @@ where
 
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
-                let mut lease = B::acquire_write_lease(self.pool(), mode)
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
+                let clock = self.transaction_probe_clock(mode);
+                let mut lease = match B::acquire_write_lease(self.pool(), mode).await {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        clock.failed(&error);
+                        return Err(classify_transaction_error::<B>(error));
+                    }
+                };
                 let (result, post_commit, clean) = {
-                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode)
-                        .await
+                    let begun = B::begin_on_write_lease(self.pool(), &mut lease, mode).await;
+                    let (mut tx, probe) = clock
+                        .observe(begun)
                         .map_err(classify_transaction_error::<B>)?;
                     let setup = async {
                         B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
@@ -2663,12 +2927,20 @@ where
                     .await;
                     if let Err(error) = setup {
                         let rollback = B::rollback_write_transaction(tx).await;
+                        if let Some(probe) = probe {
+                            probe.finish_with(
+                                &rollback,
+                                TransactionOutcome::RolledBack,
+                                TransactionOutcome::RollbackFailed,
+                            );
+                        }
                         let clean = rollback.is_ok();
                         log_failed_rollback(rollback);
                         (Err(classify_transaction_error::<B>(error)), None, clean)
                     } else {
                         let mut context =
-                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode);
+                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode)
+                                .with_probe(probe);
                         match callback(&mut context).await {
                             Err(error) => {
                                 let classified = if error.is_retryable() {
@@ -2714,9 +2986,7 @@ where
                             }
                             Ok(value) => match context.commit_only().await {
                                 Ok(post) => (Ok(value), Some(post), true),
-                                Err(error) => {
-                                    (Err(classify_transaction_error::<B>(error)), None, false)
-                                }
+                                Err(error) => (Err(error.classify::<B>()), None, false),
                             },
                         }
                     }
@@ -2743,19 +3013,47 @@ pub fn log_failed_rollback(result: crate::Result<()>) {
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-fn classify_transaction_error<B: TransactionBackend>(
+pub(crate) fn classify_transaction_error<B: TransactionBackend>(
     error: sqlx::Error,
 ) -> crate::graphql::orm::TransactionError {
-    use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+    use crate::graphql::errors::{InternalErrorCause, OrmErrorCode, OrmPublicError};
     let internal = error.to_string();
+    let cause = InternalErrorCause::of_sqlx(&error);
     if B::is_retryable_write_error(&error) {
         crate::graphql::orm::TransactionError::Retryable(
-            OrmPublicError::new(OrmErrorCode::ServiceUnavailable).with_internal(internal),
+            OrmPublicError::new(OrmErrorCode::ServiceUnavailable)
+                .with_internal(internal)
+                .with_cause(cause)
+                .retryable(),
         )
     } else {
         crate::graphql::orm::TransactionError::Failed(
-            OrmPublicError::new(OrmErrorCode::InternalError).with_internal(internal),
+            OrmPublicError::new(OrmErrorCode::InternalError)
+                .with_internal(internal)
+                .with_cause(cause),
         )
+    }
+}
+
+/// [`classify_transaction_error`] for a failed commit, whose outcome the
+/// server cannot know. The transaction error keeps its variant, but its public
+/// error is never retryable: the write may have been kept.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) fn classify_commit_error<B: TransactionBackend>(
+    error: sqlx::Error,
+) -> crate::graphql::orm::TransactionError {
+    use crate::graphql::errors::MutationOutcome;
+    use crate::graphql::orm::TransactionError;
+    match classify_transaction_error::<B>(error) {
+        TransactionError::Retryable(error) => {
+            TransactionError::Retryable(error.with_commit_outcome(MutationOutcome::Unknown))
+        }
+        TransactionError::Failed(error) => {
+            TransactionError::Failed(error.with_commit_outcome(MutationOutcome::Unknown))
+        }
+        TransactionError::Rejected(error) => {
+            TransactionError::Rejected(error.with_commit_outcome(MutationOutcome::Unknown))
+        }
     }
 }
 
@@ -3014,6 +3312,13 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// Set the schema ownership policy for the resulting [`Database`].
     pub fn schema_policy(mut self, schema_policy: SchemaPolicy) -> Self {
         self.database.inner_mut().schema_policy = schema_policy;
+        self
+    }
+
+    /// Label the source the resulting [`Database`] serves; see
+    /// [`Database::source_label`].
+    pub fn source_label(mut self, label: impl Into<String>) -> Self {
+        self.database = self.database.with_source_label(label);
         self
     }
 
@@ -3294,6 +3599,13 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// Set the authorization policy enforcement mode.
     pub fn authorization_mode(mut self, authorization_mode: AuthorizationMode) -> Self {
         self.database.inner_mut().authorization_mode = authorization_mode;
+        self
+    }
+
+    /// Report the lifecycle timing of ORM-managed write transactions to
+    /// `observer`; see [`Database::with_transaction_observer`].
+    pub fn transaction_observer(mut self, observer: impl TransactionObserver + 'static) -> Self {
+        self.database = self.database.with_transaction_observer(observer);
         self
     }
 

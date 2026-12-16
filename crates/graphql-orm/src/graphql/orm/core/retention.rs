@@ -2,7 +2,7 @@ use super::super::query::{ChangeAction, DatabaseFilter, Entity, EntityQuery, Fro
 use super::super::sqlite_write_lease::leased_write_unsupported;
 use super::RetentionContext;
 use super::helpers::entity_state_for_entity;
-use super::mutation_context::{MutationContext, PostCommit, WriteTransaction};
+use super::mutation_context::{CommitOnlyError, MutationContext, PostCommit, WriteTransaction};
 use super::mutation_ops::{MutationContextInsert, RetentionPurge};
 use super::mutation_query::MutationQuery;
 use super::mutation_types::{
@@ -32,20 +32,22 @@ where
         }
     }
 
-    pub(crate) async fn commit_only(mut self) -> crate::Result<PostCommit<B>> {
+    /// Commit, or roll back without sending `COMMIT` when the context is
+    /// poisoned or cannot be cleared.
+    pub(crate) async fn commit_only(mut self) -> Result<PostCommit<B>, CommitOnlyError> {
         if self.poisoned {
             // Explicitly clear the retention context and roll back the
             // transaction before returning, without masking the poisoned error.
             let _ = self.clear_context().await;
             let _ = self.mutation.rollback().await;
-            return Err(sqlx::Error::Protocol(
+            return Err(CommitOnlyError::BeforeCommit(sqlx::Error::Protocol(
                 "retention transaction cannot commit after a failed maintenance operation"
                     .to_string(),
-            ));
+            )));
         }
         if let Err(error) = self.clear_context().await {
             let _ = self.mutation.rollback().await;
-            return Err(error);
+            return Err(CommitOnlyError::BeforeCommit(error));
         }
         self.mutation.commit_only().await
     }
@@ -53,7 +55,10 @@ where
     #[cfg(test)]
     pub(crate) async fn commit_and_emit(self) -> crate::Result<()> {
         let db = self.mutation.db.clone();
-        let post = self.commit_only().await?;
+        let post = self
+            .commit_only()
+            .await
+            .map_err(CommitOnlyError::into_inner)?;
         MutationContext::<B>::run_post_commit(&db, post).await;
         Ok(())
     }

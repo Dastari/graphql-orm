@@ -314,6 +314,8 @@ enum OwnedWriteLock {
 pub(crate) struct SqliteOwnedWrite {
     lease: SqliteWriteLease,
     lock: OwnedWriteLock,
+    /// Lock timing for a transaction observer; `None` unless one asked for it.
+    timing: Option<crate::db::LeaseLockClock>,
 }
 
 #[cfg(feature = "sqlite")]
@@ -322,6 +324,7 @@ impl SqliteOwnedWrite {
         let mut write = Self {
             lease: SqliteWriteLease::acquire(pool).await?,
             lock: OwnedWriteLock::Pending,
+            timing: None,
         };
         if immediate {
             write.take_write_lock().await?;
@@ -337,9 +340,28 @@ impl SqliteOwnedWrite {
         // Ends the deferred transaction, or whatever an earlier cancelled attempt left. It is
         // queued without an acknowledgement for the reason given in `settle`.
         sqlx::sqlite::SqliteTransactionManager::start_rollback(self.lease.connection_mut());
-        self.lease.open(Some("BEGIN IMMEDIATE")).await?;
+        // The clock is shared with the observer's probe, which reads a wait
+        // still in flight if this future is cancelled.
+        if let Some(timing) = &self.timing {
+            timing.wait_started();
+        }
+        let opened = self.lease.open(Some("BEGIN IMMEDIATE")).await;
+        if let Some(timing) = &self.timing {
+            timing.wait_finished(opened.is_ok());
+        }
+        opened?;
         self.lock = OwnedWriteLock::Held;
         Ok(())
+    }
+
+    /// Start timing the write lock for a transaction observer, and return
+    /// the live clock its probe reads. A lock taken before this call, when
+    /// the write began immediately, is reported as untimed.
+    pub(crate) fn observe_lock(&mut self) -> crate::db::LeaseLockClock {
+        let untimed_lock = self.lock != OwnedWriteLock::Pending;
+        self.timing
+            .get_or_insert_with(|| crate::db::LeaseLockClock::new(untimed_lock))
+            .clone()
     }
 
     /// The connection for an ORM statement, inside a transaction that holds the write lock.
@@ -365,6 +387,10 @@ impl SqliteOwnedWrite {
         }
         if self.lock == OwnedWriteLock::Pending {
             self.lock = OwnedWriteLock::Host;
+            // The host's statements take the lock when SQLite decides.
+            if let Some(timing) = &self.timing {
+                timing.lock_untimed();
+            }
         }
         Ok(self.lease.connection_mut())
     }
@@ -419,6 +445,15 @@ pub struct BackendOwnedWrite {
 }
 
 impl BackendOwnedWrite {
+    /// Start timing the write lock for a transaction observer, and return
+    /// the live clock its probe reads.
+    pub(crate) fn observe_lock(&mut self) -> Option<crate::db::LeaseLockClock> {
+        #[cfg(feature = "sqlite")]
+        return Some(self.sqlite.observe_lock());
+        #[cfg(not(feature = "sqlite"))]
+        None
+    }
+
     /// The raw connection for host statements, as its driver's own type.
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub(crate) fn host_connection(&mut self) -> crate::Result<&mut dyn std::any::Any> {

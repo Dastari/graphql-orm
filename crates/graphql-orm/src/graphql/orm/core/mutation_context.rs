@@ -81,6 +81,36 @@ pub(crate) struct PostCommit<B: WriteBackend> {
     actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
 }
 
+/// Why [`MutationContext::commit_only`] failed: before `COMMIT` was sent, or
+/// in the commit itself, whose outcome the server cannot know.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) enum CommitOnlyError {
+    /// The commit was refused and the transaction rolled back; nothing was
+    /// committed.
+    BeforeCommit(sqlx::Error),
+    /// `COMMIT` was sent and failed.
+    Commit(sqlx::Error),
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+impl CommitOnlyError {
+    /// The transaction error for this failure. Only a failed `COMMIT` has an
+    /// unknown outcome.
+    pub(crate) fn classify<B: super::super::TransactionBackend>(self) -> super::TransactionError {
+        match self {
+            Self::BeforeCommit(error) => crate::db::classify_transaction_error::<B>(error),
+            Self::Commit(error) => crate::db::classify_commit_error::<B>(error),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_inner(self) -> sqlx::Error {
+        match self {
+            Self::BeforeCommit(error) | Self::Commit(error) => error,
+        }
+    }
+}
+
 /// Typed values scoped to one transaction; see
 /// [`MutationContext::insert_extension`]. Allocates nothing until a value is
 /// attached.
@@ -134,13 +164,21 @@ impl TransactionExtensions {
 struct TransientMutationInput<T>(T);
 
 /// Whether the running generated write may be, or was, acknowledged without
-/// writing; see [`MutationContext::acknowledge_without_write`].
+/// writing; see [`MutationContext::acknowledge_without_write`] and
+/// [`MutationContext::acknowledge_create_without_write`].
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-#[derive(Clone, Copy)]
 enum WriteAcknowledgement {
-    /// The `Before` hook running at this hook depth may acknowledge.
+    /// The upsert `Before` hook running at this hook depth may acknowledge.
     Armed(usize),
     Acknowledged,
+    /// The `Before` hook of a generated create of the entity `row`, running
+    /// at hook depth `depth`, may acknowledge with that entity's key.
+    ArmedCreate {
+        depth: usize,
+        row: std::any::TypeId,
+    },
+    /// The create was acknowledged with this key of the armed entity.
+    AcknowledgedCreate(Box<dyn std::any::Any + Send + Sync>),
 }
 
 /// The acknowledgement state an enclosing generated write restores.
@@ -294,6 +332,9 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
         allow(dead_code)
     )]
     pub(crate) change_journal_verified_tables: Vec<&'static str>,
+    /// Reports this transaction's timing to the database's transaction
+    /// observer, when one is installed.
+    probe: Option<crate::db::TransactionProbe>,
 }
 
 /// Whether a statement run through [`MutationContext::execute`] changed rows.
@@ -393,7 +434,14 @@ where
             hook_request: None,
             extensions: TransactionExtensions::default(),
             change_journal_verified_tables: Vec::new(),
+            probe: None,
         }
+    }
+
+    /// Report this transaction to the database's transaction observer.
+    pub(crate) fn with_probe(mut self, probe: Option<crate::db::TransactionProbe>) -> Self {
+        self.probe = probe;
+        self
     }
 
     /// Begin a driver-neutral transaction for generated repository code.
@@ -436,22 +484,33 @@ where
 
         mode.require_write()?;
         super::super::ensure_sql_write_allowed()?;
+        let clock = db.transaction_probe_clock(mode);
         // A leased transaction has no session state to prepare: SQLite has neither a
         // database-visible auth context nor a journal setting.
         if let Some(begin) = B::begin_leased_write(db.pool(), mode) {
-            let tx = WriteTransaction::Leased(begin.await?);
-            return Ok(Self::with_write_transaction(db, tx, mode));
+            let (mut tx, mut probe) = clock.observe(begin.await)?;
+            // The probe reads the lease's lock timing live, so a write
+            // cancelled mid-statement is reported as it stood.
+            if let Some(probe) = probe.as_mut()
+                && let Some(lease) = tx.observe_lock()
+            {
+                probe.attach_lease(lease);
+            }
+            let tx = WriteTransaction::Leased(tx);
+            return Ok(Self::with_write_transaction(db, tx, mode).with_probe(probe));
         }
-        let tx = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
-            let mut tx = begin.await?;
+        let (tx, probe) = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
+            let (mut tx, probe) = clock.observe(begin.await)?;
+            // A failed preparation drops the probe with the transaction.
             prepare::<B>(db, &mut tx, auth, apply_auth).await?;
-            WriteTransaction::Owned(tx)
+            (WriteTransaction::Owned(tx), probe)
         } else {
-            let mut tx = B::begin_write_transaction(db.pool(), mode).await?;
+            let (mut tx, probe) =
+                clock.observe(B::begin_write_transaction(db.pool(), mode).await)?;
             prepare::<B>(db, &mut tx, auth, apply_auth).await?;
-            WriteTransaction::Borrowed(tx)
+            (WriteTransaction::Borrowed(tx), probe)
         };
-        Ok(Self::with_write_transaction(db, tx, mode))
+        Ok(Self::with_write_transaction(db, tx, mode).with_probe(probe))
     }
 
     /// Return the isolation intent used to create this pinned transaction.
@@ -729,11 +788,112 @@ where
         Ok(())
     }
 
+    /// Whether the running `Before` hook may call
+    /// [`Self::acknowledge_create_without_write`] for entity `E`.
+    pub fn can_acknowledge_create_without_write<E>(&self) -> bool
+    where
+        E: super::super::CreateAcknowledge,
+    {
+        matches!(
+            self.extensions.get::<WriteAcknowledgement>(),
+            Some(WriteAcknowledgement::ArmedCreate { depth, row })
+                if *depth == self.hook_depth.load(std::sync::atomic::Ordering::Relaxed)
+                    && *row == std::any::TypeId::of::<E>()
+        )
+    }
+
+    /// Acknowledge the current generated create without writing: an
+    /// idempotent replay of an earlier create whose row has the key `key`.
+    ///
+    /// The generated mutation skips its `INSERT`, its post-image write check,
+    /// its `After` hook, its `Changed` event and its `notify_with` handler,
+    /// and commits whatever the hook itself wrote (for example an audit row).
+    /// Before it commits, it reads the row with `key` in the same
+    /// transaction; when no such row exists, the mutation rolls back and
+    /// fails. After the commit it re-reads the row by `key` from the
+    /// database under the entity's read policy, always, so the response
+    /// releases only what the caller may read. The payload reports
+    /// `replayed: true`.
+    ///
+    /// Only the `Before` hook of a generated GraphQL create whose entity
+    /// declares `create_acknowledge = true` may call this, for that entity.
+    /// Use it to acknowledge a retried request, for example one carrying an
+    /// idempotency key in a `transient_input(on = "create")` that an
+    /// idempotency table in the same transaction already records.
+    ///
+    /// # Errors
+    ///
+    /// Refused with `CONFLICT` everywhere else, including another entity's
+    /// key, a second call, the `After` phase, updates, deletes, upserts,
+    /// repository and transaction writes, and the nested writes a hook
+    /// makes. The refusal also marks the transaction refused: a hook that
+    /// swallows the error cannot let the write through, because the commit
+    /// then rolls back with `FORBIDDEN`.
+    pub fn acknowledge_create_without_write<E>(
+        &mut self,
+        key: <E as super::super::CreateAcknowledge>::Key,
+    ) -> Result<(), crate::graphql::errors::OrmPublicError>
+    where
+        E: super::super::CreateAcknowledge,
+    {
+        if !self.can_acknowledge_create_without_write::<E>() {
+            // A hook that ignores this error still cannot let the write
+            // through: the transaction no longer commits.
+            self.runtime_state.refuse_write();
+            return Err(crate::graphql::errors::OrmPublicError::with_message(
+                crate::graphql::errors::OrmErrorCode::Conflict,
+                "this create cannot be acknowledged without writing",
+            ));
+        }
+        self.extensions
+            .insert(WriteAcknowledgement::AcknowledgedCreate(Box::new(key)));
+        Ok(())
+    }
+
     /// Let the next `Before` hook acknowledge this generated write.
     #[doc(hidden)]
     pub fn __arm_write_acknowledgement(&mut self) -> __WriteAcknowledgementScope {
         let depth = self.hook_depth.load(std::sync::atomic::Ordering::Relaxed) + 1;
         __WriteAcknowledgementScope(self.extensions.insert(WriteAcknowledgement::Armed(depth)))
+    }
+
+    /// Let the next `Before` hook acknowledge this generated create of `E`
+    /// with a key of `E`.
+    #[doc(hidden)]
+    pub fn __arm_create_acknowledgement<E: 'static>(&mut self) -> __WriteAcknowledgementScope {
+        let depth = self.hook_depth.load(std::sync::atomic::Ordering::Relaxed) + 1;
+        __WriteAcknowledgementScope(self.extensions.insert(WriteAcknowledgement::ArmedCreate {
+            depth,
+            row: std::any::TypeId::of::<E>(),
+        }))
+    }
+
+    /// Close a create acknowledgement scope, returning the acknowledged key.
+    ///
+    /// A key of another type than `K` is refused with `CONFLICT` and marks the
+    /// transaction refused.
+    #[doc(hidden)]
+    pub fn __finish_create_acknowledgement<K: 'static>(
+        &mut self,
+        scope: __WriteAcknowledgementScope,
+    ) -> Result<Option<K>, crate::graphql::errors::OrmPublicError> {
+        let state = match scope.0 {
+            Some(previous) => self.extensions.insert(previous),
+            None => self.extensions.remove::<WriteAcknowledgement>(),
+        };
+        let Some(WriteAcknowledgement::AcknowledgedCreate(key)) = state else {
+            return Ok(None);
+        };
+        match key.downcast::<K>() {
+            Ok(key) => Ok(Some(*key)),
+            Err(_) => {
+                self.runtime_state.refuse_write();
+                Err(crate::graphql::errors::OrmPublicError::with_message(
+                    crate::graphql::errors::OrmErrorCode::Conflict,
+                    "this create cannot be acknowledged without writing",
+                ))
+            }
+        }
     }
 
     /// Close an acknowledgement scope, reporting whether the hook used it.
@@ -1132,13 +1292,21 @@ where
     /// Returns the queued post-commit work so [`crate::db::Database::transaction`] and
     /// [`crate::db::Database::retention_transaction`] can release a pooled SQLite write lease
     /// before emitting events and running after-commit callbacks.
-    pub(crate) async fn commit_only(mut self) -> crate::Result<PostCommit<B>> {
+    pub(crate) async fn commit_only(mut self) -> Result<PostCommit<B>, CommitOnlyError> {
         let post = PostCommit {
             events: std::mem::take(&mut self.deferred_events),
             actions: std::mem::take(&mut self.deferred_actions),
         };
-        self.commit_and_emit_tracked(None).await?;
-        Ok(post)
+        // The refusals of `commit_and_emit_tracked`, which roll back without
+        // sending `COMMIT`.
+        let refused = self.mode.require_write().is_err()
+            || self.runtime_state.write_refused()
+            || self.runtime_cannot_commit();
+        match self.commit_and_emit_tracked(None).await {
+            Ok(()) => Ok(post),
+            Err(error) if refused => Err(CommitOnlyError::BeforeCommit(error)),
+            Err(error) => Err(CommitOnlyError::Commit(error)),
+        }
     }
 
     pub(crate) async fn run_post_commit(db: &crate::db::Database<B>, post: PostCommit<B>) {
@@ -1190,6 +1358,7 @@ where
             hook_request: _,
             extensions,
             change_journal_verified_tables: _,
+            probe,
         } = self;
         // Transaction extensions end before the commit: nothing that runs
         // afterwards, including a deferred action, can observe one.
@@ -1203,6 +1372,7 @@ where
                     deferred_events,
                     deferred_actions,
                     None,
+                    probe,
                 )
                 .await
             }
@@ -1213,6 +1383,7 @@ where
                     outcome,
                     deferred_events,
                     deferred_actions,
+                    probe,
                 )
                 .await
             }
@@ -1223,6 +1394,7 @@ where
                     outcome,
                     deferred_events,
                     deferred_actions,
+                    probe,
                 )
                 .await
             }
@@ -1236,6 +1408,7 @@ where
         outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
         events: Vec<Box<dyn DeferredEventEmitter<B>>>,
         actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
+        probe: Option<crate::db::TransactionProbe>,
     ) -> crate::Result<()> {
         let db = db.clone();
         let outcome = outcome.cloned();
@@ -1252,6 +1425,7 @@ where
                 events,
                 actions,
                 Some(&driver_gate),
+                probe,
             )
             .await
         })
@@ -1265,6 +1439,7 @@ where
         events: Vec<Box<dyn DeferredEventEmitter<B>>>,
         actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
         gate: Option<&DetachGate>,
+        probe: Option<crate::db::TransactionProbe>,
     ) -> crate::Result<()> {
         if let Some(outcome) = outcome {
             outcome.commit_started();
@@ -1273,7 +1448,12 @@ where
             target: "graphql_orm::write",
             "graphql-orm write transaction commit started"
         );
-        commit.await?;
+        let committed = commit.await;
+        if let Some(probe) = probe {
+            use crate::db::TransactionOutcome::{CommitFailed, Committed};
+            probe.finish_with(&committed, Committed, CommitFailed);
+        }
+        committed?;
         if let Some(outcome) = outcome {
             outcome.committed();
         }
@@ -1301,11 +1481,17 @@ where
     pub async fn rollback(mut self) -> crate::Result<()> {
         // Transaction extensions end with the transaction.
         self.extensions = TransactionExtensions::default();
-        match self.tx {
+        let probe = self.probe.take();
+        let rolled_back = match self.tx {
             WriteTransaction::Borrowed(tx) => B::rollback_write_transaction(tx).await,
             WriteTransaction::Owned(tx) => B::rollback_write_transaction(tx).await,
             WriteTransaction::Leased(tx) => tx.rollback().await,
+        };
+        if let Some(probe) = probe {
+            use crate::db::TransactionOutcome::{RollbackFailed, RolledBack};
+            probe.finish_with(&rolled_back, RolledBack, RollbackFailed);
         }
+        rolled_back
     }
 
     /// End a standalone write: commit and dispatch its queued work, or roll it back.

@@ -1,0 +1,5 @@
+error: create_acknowledge requires the generated GraphQL create mutation: keep mutations enabled, include a public create field and select create in mutation_shapes
+ --> tests/ui/create_acknowledge/mutations_disabled.rs:9:5
+  |
+9 |     create_acknowledge = true,
+  |     ^^^^^^^^^^^^^^^^^^

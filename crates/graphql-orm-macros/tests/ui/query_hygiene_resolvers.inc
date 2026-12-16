@@ -137,7 +137,7 @@ impl RecordQueries {
         ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
         let _auth_subject =
             ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, ::std::option::Option::None)?;
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<
             Record,
             ::graphql_orm::SqliteBackend,
         >(
@@ -148,7 +148,9 @@ impl RecordQueries {
             ctx,
             ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
         )?;
-        let db = ::graphql_orm::db::request_database::<::graphql_orm::SqliteBackend>(ctx)?;
+        let db = ::graphql_orm::db::request_entity_database::<Record, ::graphql_orm::SqliteBackend>(
+            ctx,
+        )?;
         let auth_context = ctx
             .data_opt::<::graphql_orm::graphql::orm::DbAuthContext>()
             .cloned();
@@ -194,7 +196,7 @@ impl RecordQueries {
         ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
         let _auth_subject =
             ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, ::std::option::Option::None)?;
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<
             Record,
             ::graphql_orm::SqliteBackend,
         >(
@@ -205,7 +207,9 @@ impl RecordQueries {
             ctx,
             ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
         )?;
-        let db = ::graphql_orm::db::request_database::<::graphql_orm::SqliteBackend>(ctx)?;
+        let db = ::graphql_orm::db::request_entity_database::<Record, ::graphql_orm::SqliteBackend>(
+            ctx,
+        )?;
         let auth_context = ctx
             .data_opt::<::graphql_orm::graphql::orm::DbAuthContext>()
             .cloned();
@@ -290,7 +294,7 @@ impl RecordQueries {
         ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
         let _auth_subject =
             ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, ::std::option::Option::None)?;
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<
             Record,
             ::graphql_orm::SqliteBackend,
         >(
@@ -301,7 +305,9 @@ impl RecordQueries {
             ctx,
             ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
         )?;
-        let db = ::graphql_orm::db::request_database::<::graphql_orm::SqliteBackend>(ctx)?;
+        let db = ::graphql_orm::db::request_entity_database::<Record, ::graphql_orm::SqliteBackend>(
+            ctx,
+        )?;
         let pool = db.pool();
         let auth_context = ctx
             .data_opt::<::graphql_orm::graphql::orm::DbAuthContext>()
@@ -355,7 +361,7 @@ impl RecordQueries {
         ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
         let _auth_subject =
             ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, ::std::option::Option::None)?;
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<
             Record,
             ::graphql_orm::SqliteBackend,
         >(
@@ -366,7 +372,9 @@ impl RecordQueries {
             ctx,
             ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
         )?;
-        let db = ::graphql_orm::db::request_database::<::graphql_orm::SqliteBackend>(ctx)?;
+        let db = ::graphql_orm::db::request_entity_database::<Record, ::graphql_orm::SqliteBackend>(
+            ctx,
+        )?;
         let auth = ctx.data_opt::<::graphql_orm::graphql::orm::DbAuthContext>();
         let mut where_input = where_input;
         let mut __gom_statement_budget = ::graphql_orm::graphql::orm::RelationFilterBudget::new();
@@ -409,7 +417,7 @@ impl RecordQueries {
         ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
         let _auth_subject =
             ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, ::std::option::Option::None)?;
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<
             Record,
             ::graphql_orm::SqliteBackend,
         >(
@@ -420,7 +428,9 @@ impl RecordQueries {
             ctx,
             ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
         )?;
-        let db = ::graphql_orm::db::request_database::<::graphql_orm::SqliteBackend>(ctx)?;
+        let db = ::graphql_orm::db::request_entity_database::<Record, ::graphql_orm::SqliteBackend>(
+            ctx,
+        )?;
         let auth = ctx.data_opt::<::graphql_orm::graphql::orm::DbAuthContext>();
         let mut where_input = where_input;
         let mut __gom_statement_budget = ::graphql_orm::graphql::orm::RelationFilterBudget::new();
@@ -459,7 +469,7 @@ impl RecordQueries {
         use ::graphql_orm::graphql::orm::EntityQuery;
         let _auth_subject =
             ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, ::std::option::Option::None)?;
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<
             Record,
             ::graphql_orm::SqliteBackend,
         >(
@@ -471,7 +481,9 @@ impl RecordQueries {
             ctx,
             ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
         )?;
-        let db = ::graphql_orm::db::request_database::<::graphql_orm::SqliteBackend>(ctx)?;
+        let db = ::graphql_orm::db::request_entity_database::<Record, ::graphql_orm::SqliteBackend>(
+            ctx,
+        )?;
         db.ensure_entity_access(
             ::std::option::Option::Some(ctx),
             "Record",
@@ -499,7 +511,7 @@ impl RecordQueries {
     ) -> ::graphql_orm::async_graphql::Result<::std::option::Option<Record>> {
         let _auth_subject =
             ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, ::std::option::Option::None)?;
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<
             Record,
             ::graphql_orm::SqliteBackend,
         >(
@@ -524,7 +536,9 @@ impl RecordQueries {
             ctx,
             ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
         )?;
-        let db = ::graphql_orm::db::request_database::<::graphql_orm::SqliteBackend>(ctx)?;
+        let db = ::graphql_orm::db::request_entity_database::<Record, ::graphql_orm::SqliteBackend>(
+            ctx,
+        )?;
         let auth_context = ctx
             .data_opt::<::graphql_orm::graphql::orm::DbAuthContext>()
             .cloned();
@@ -583,7 +597,7 @@ impl RecordQueries {
     ) -> ::graphql_orm::async_graphql::Result<::std::option::Option<Record>> {
         let _auth_subject =
             ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, ::std::option::Option::None)?;
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<
             Record,
             ::graphql_orm::SqliteBackend,
         >(
@@ -631,7 +645,9 @@ impl RecordQueries {
             ctx,
             ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
         )?;
-        let db = ::graphql_orm::db::request_database::<::graphql_orm::SqliteBackend>(ctx)?;
+        let db = ::graphql_orm::db::request_entity_database::<Record, ::graphql_orm::SqliteBackend>(
+            ctx,
+        )?;
         let auth_context = ctx
             .data_opt::<::graphql_orm::graphql::orm::DbAuthContext>()
             .cloned();
@@ -694,7 +710,7 @@ impl RecordMutations {
         input: GraphQLCreateRecordInput,
     ) -> ::graphql_orm::async_graphql::Result<RecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-        let (__gom_write , entity , db) = match { enum __GomRecordCreateAdapter { } # [allow (unused_imports)] use :: std :: convert :: { identity as __gom_tx , identity as __gom_key } ; impl :: graphql_orm :: __private :: write_pipeline :: GeneratedCreate < :: graphql_orm :: SqliteBackend > for __GomRecordCreateAdapter { type Row = Record ; type Input = CreateRecordInput ; type Key = RecordKey ; const __GOM_INSERT_SQL : & 'static str = "INSERT INTO records (id, title) VALUES (?, ?)" ; const __GOM_CREATE_MUTATION_FIELDS : & 'static [& 'static str] = & ["id" , "title"] ; const __GOM_CREATE_FIELDS : & 'static [:: graphql_orm :: graphql :: orm :: GeneratedCreateField < Self :: Input >] = Record :: __GOM_CREATE_FIELDS ; # [allow (unused_variables)] fn __gom_create_client_supplied (input : & Self :: Input ,) -> :: graphql_orm :: async_graphql :: Result < :: std :: collections :: HashSet < & 'static str > > { let __gom_client_supplied : :: std :: collections :: HashSet < & 'static str > = { let input = & input ; let fields : & [:: std :: option :: Option < & 'static str >] = & [] ; fields . iter () . flatten () . copied () . collect () } ; :: std :: result :: Result :: Ok (__gom_client_supplied) } # [allow (unused_mut , unused_variables , unused_imports)] fn __gom_build_create_insert (input : & Self :: Input ,) -> :: graphql_orm :: async_graphql :: Result < :: graphql_orm :: __private :: write_pipeline :: GeneratedCreateInsert < Self :: Key > , > { use :: graphql_orm :: graphql :: orm :: SqlValue ; let created_pk = input . id . clone () ; let mut bind_values : :: std :: vec :: Vec < :: graphql_orm :: graphql :: orm :: SqlValue > = :: std :: vec :: Vec :: new () ; bind_values . push (:: graphql_orm :: graphql :: orm :: SqlValue :: String ((& input . id) . to_string ())) ; bind_values . push (:: graphql_orm :: graphql :: orm :: SqlValue :: String ((& input . title) . to_string ())) ; :: std :: result :: Result :: Ok (:: graphql_orm :: __private :: write_pipeline :: GeneratedCreateInsert { key : created_pk , values : bind_values , }) } fn __gom_create_input_key_id (created_pk : & Self :: Key) -> (:: std :: string :: String , impl :: std :: marker :: Send) { ((* created_pk) . to_string () , ()) } fn __gom_created_row_key_id (entity : & Self :: Row) -> (:: std :: string :: String , impl :: std :: marker :: Send) { (entity . id . to_string () , ()) } fn __gom_read_created_row < 'a > (__gom_tx : & 'a mut :: graphql_orm :: graphql :: orm :: MutationContext < '_ , :: graphql_orm :: SqliteBackend > , __gom_key : & 'a Self :: Key ,) -> impl :: std :: future :: Future < Output = :: graphql_orm :: Result < :: std :: option :: Option < Self :: Row > > > + :: std :: marker :: Send + 'a { :: graphql_orm :: __private :: repository_write :: __fetch_by_bound_id :: < Record , :: graphql_orm :: SqliteBackend , > (:: graphql_orm :: __private :: GeneratedCallToken :: __generated_code_only () , __gom_tx , < Record as :: graphql_orm :: __private :: repository_write :: GeneratedSingleKeyRepository > :: __gom_bind_id (__gom_key) , :: graphql_orm :: __private :: repository_write :: RowLockMode :: CreatedRowReadback ,) } fn __gom_queue_create_event < 'a > (entity : & 'a Self :: Row , __gom_tx : & 'a mut :: graphql_orm :: graphql :: orm :: MutationContext < '_ , :: graphql_orm :: SqliteBackend > ,) -> impl :: std :: future :: Future < Output = :: graphql_orm :: Result < () > > + :: std :: marker :: Send + 'a { < Record as :: graphql_orm :: __private :: repository_write :: GeneratedSingleKeyRepository > :: __gom_queue_change (__gom_tx , :: graphql_orm :: graphql :: orm :: ChangeAction :: Created , entity ,) } } :: graphql_orm :: __private :: write_pipeline :: __run_generated_create :: < __GomRecordCreateAdapter , :: graphql_orm :: SqliteBackend > (ctx , & [] , | | input . into () , & __gom_outcome ,) } . await { :: std :: result :: Result :: Ok (__gom_ok) => __gom_ok , :: std :: result :: Result :: Err (__gom_err) => { return __gom_outcome . finish :: < _ , :: graphql_orm :: SqliteBackend > (ctx , :: std :: result :: Result :: Err (__gom_err)) ; } } ;
+        let (__gom_write , entity , db) = match { enum __GomRecordCreateAdapter { } # [allow (unused_imports)] use :: std :: convert :: { identity as __gom_tx , identity as __gom_key } ; impl :: graphql_orm :: __private :: write_pipeline :: GeneratedCreate < :: graphql_orm :: SqliteBackend > for __GomRecordCreateAdapter { type Row = Record ; type Input = CreateRecordInput ; type Key = RecordKey ; const __GOM_INSERT_SQL : & 'static str = "INSERT INTO records (id, title) VALUES (?, ?)" ; const __GOM_CREATE_MUTATION_FIELDS : & 'static [& 'static str] = & ["id" , "title"] ; const __GOM_CREATE_FIELDS : & 'static [:: graphql_orm :: graphql :: orm :: GeneratedCreateField < Self :: Input >] = Record :: __GOM_CREATE_FIELDS ; # [allow (unused_variables)] fn __gom_create_client_supplied (input : & Self :: Input ,) -> :: graphql_orm :: async_graphql :: Result < :: std :: collections :: HashSet < & 'static str > > { let __gom_client_supplied : :: std :: collections :: HashSet < & 'static str > = { let input = & input ; let fields : & [:: std :: option :: Option < & 'static str >] = & [] ; fields . iter () . flatten () . copied () . collect () } ; :: std :: result :: Result :: Ok (__gom_client_supplied) } # [allow (unused_mut , unused_variables , unused_imports)] fn __gom_build_create_insert (input : & Self :: Input ,) -> :: graphql_orm :: async_graphql :: Result < :: graphql_orm :: __private :: write_pipeline :: GeneratedCreateInsert < Self :: Key > , > { use :: graphql_orm :: graphql :: orm :: SqlValue ; let created_pk = input . id . clone () ; let mut bind_values : :: std :: vec :: Vec < :: graphql_orm :: graphql :: orm :: SqlValue > = :: std :: vec :: Vec :: new () ; bind_values . push (:: graphql_orm :: graphql :: orm :: SqlValue :: String ((& input . id) . to_string ())) ; bind_values . push (:: graphql_orm :: graphql :: orm :: SqlValue :: String ((& input . title) . to_string ())) ; :: std :: result :: Result :: Ok (:: graphql_orm :: __private :: write_pipeline :: GeneratedCreateInsert { key : created_pk , values : bind_values , }) } fn __gom_create_input_key_id (created_pk : & Self :: Key) -> (:: std :: string :: String , impl :: std :: marker :: Send) { ((* created_pk) . to_string () , ()) } fn __gom_created_row_key_id (entity : & Self :: Row) -> (:: std :: string :: String , impl :: std :: marker :: Send) { (entity . id . to_string () , ()) } fn __gom_read_created_row < 'a > (__gom_tx : & 'a mut :: graphql_orm :: graphql :: orm :: MutationContext < '_ , :: graphql_orm :: SqliteBackend > , __gom_key : & 'a Self :: Key ,) -> impl :: std :: future :: Future < Output = :: graphql_orm :: Result < :: std :: option :: Option < Self :: Row > > > + :: std :: marker :: Send + 'a { :: graphql_orm :: __private :: repository_write :: __fetch_by_bound_id :: < Record , :: graphql_orm :: SqliteBackend , > (:: graphql_orm :: __private :: GeneratedCallToken :: __generated_code_only () , __gom_tx , < Record as :: graphql_orm :: __private :: repository_write :: GeneratedSingleKeyRepository > :: __gom_bind_id (__gom_key) , :: graphql_orm :: __private :: repository_write :: RowLockMode :: CreatedRowReadback ,) } fn __gom_queue_create_event < 'a > (entity : & 'a Self :: Row , __gom_tx : & 'a mut :: graphql_orm :: graphql :: orm :: MutationContext < '_ , :: graphql_orm :: SqliteBackend > ,) -> impl :: std :: future :: Future < Output = :: graphql_orm :: Result < () > > + :: std :: marker :: Send + 'a { < Record as :: graphql_orm :: __private :: repository_write :: GeneratedSingleKeyRepository > :: __gom_queue_change (__gom_tx , :: graphql_orm :: graphql :: orm :: ChangeAction :: Created , entity ,) } } :: graphql_orm :: __private :: write_pipeline :: __run_generated_create :: < __GomRecordCreateAdapter , :: graphql_orm :: SqliteBackend > (ctx , & [] , | | input . into () , & __gom_outcome ,) } . await { :: std :: result :: Result :: Ok (__gom_ok) => __gom_ok , :: std :: result :: Result :: Err (__gom_err) => { return __gom_outcome . finish_for :: < Record , _ , :: graphql_orm :: SqliteBackend > (ctx , :: std :: result :: Result :: Err (__gom_err)) ; } } ;
         let pool = db.pool();
         let result = {
             let entity = match db
@@ -709,7 +725,7 @@ impl RecordMutations {
             {
                 ::std::result::Result::Ok(__gom_entity) => __gom_entity,
                 ::std::result::Result::Err(__gom_err) => {
-                    return __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(
+                    return __gom_outcome.finish_for::<Record, _, ::graphql_orm::SqliteBackend>(
                         ctx,
                         ::std::result::Result::Err(__gom_err),
                     );
@@ -774,7 +790,7 @@ impl RecordMutations {
         {
             ::std::result::Result::Ok(__gom_ok) => __gom_ok,
             ::std::result::Result::Err(__gom_err) => {
-                return __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(
+                return __gom_outcome.finish_for::<Record, _, ::graphql_orm::SqliteBackend>(
                     ctx,
                     ::std::result::Result::Err(__gom_err),
                 );
@@ -803,7 +819,7 @@ impl RecordMutations {
         {
             ::std::result::Result::Ok(__gom_entity) => __gom_entity,
             ::std::result::Result::Err(__gom_err) => {
-                return __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(
+                return __gom_outcome.finish_for::<Record, _, ::graphql_orm::SqliteBackend>(
                     ctx,
                     ::std::result::Result::Err(__gom_err),
                 );
@@ -834,7 +850,7 @@ impl RecordMutations {
         .await
         {
             ::std::result::Result::Err(__gom_err) => __gom_outcome
-                .finish::<_, ::graphql_orm::SqliteBackend>(
+                .finish_for::<Record, _, ::graphql_orm::SqliteBackend>(
                     ctx,
                     ::std::result::Result::Err(__gom_err),
                 ),
@@ -876,10 +892,11 @@ impl RecordMutations {
                 {
                     ::std::result::Result::Ok(__gom_entity) => __gom_entity,
                     ::std::result::Result::Err(__gom_err) => {
-                        return __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(
-                            ctx,
-                            ::std::result::Result::Err(__gom_err),
-                        );
+                        return __gom_outcome
+                            .finish_for::<Record, _, ::graphql_orm::SqliteBackend>(
+                                ctx,
+                                ::std::result::Result::Err(__gom_err),
+                            );
                     }
                 };
                 ::std::result::Result::Ok(result)
@@ -907,7 +924,7 @@ impl RecordMutations {
         .await
         {
             ::std::result::Result::Err(__gom_err) => __gom_outcome
-                .finish::<_, ::graphql_orm::SqliteBackend>(
+                .finish_for::<Record, _, ::graphql_orm::SqliteBackend>(
                     ctx,
                     ::std::result::Result::Err(__gom_err),
                 ),
@@ -943,7 +960,7 @@ impl RecordMutations {
         .await
         {
             ::std::result::Result::Err(__gom_err) => __gom_outcome
-                .finish::<_, ::graphql_orm::SqliteBackend>(
+                .finish_for::<Record, _, ::graphql_orm::SqliteBackend>(
                     ctx,
                     ::std::result::Result::Err(__gom_err),
                 ),
@@ -984,7 +1001,7 @@ impl RecordMutations {
         .await
         {
             ::std::result::Result::Err(__gom_err) => __gom_outcome
-                .finish::<_, ::graphql_orm::SqliteBackend>(
+                .finish_for::<Record, _, ::graphql_orm::SqliteBackend>(
                     ctx,
                     ::std::result::Result::Err(__gom_err),
                 ),
@@ -1107,7 +1124,7 @@ impl RecordSubscriptions {
                     ctx,
                     ::std::option::Option::None,
                 )?;
-                ::graphql_orm::graphql::orm::ensure_rls_request_context::<
+                ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<
                     Record,
                     ::graphql_orm::SqliteBackend,
                 >(

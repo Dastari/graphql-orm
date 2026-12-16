@@ -1,0 +1,5 @@
+error: create_acknowledge may only be declared once per entity
+ --> tests/ui/create_acknowledge/duplicate.rs:9:5
+  |
+9 |     create_acknowledge = true,
+  |     ^^^^^^^^^^^^^^^^^^

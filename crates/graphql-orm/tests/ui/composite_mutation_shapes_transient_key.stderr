@@ -1,0 +1,5 @@
+error: transient_input name collides with the generated composite `key` argument
+  --> tests/ui/composite_mutation_shapes_transient_key.rs:15:63
+   |
+15 |     transient_input(type = "LineAudit", on = "update", name = "key")
+   |                                                               ^^^^^

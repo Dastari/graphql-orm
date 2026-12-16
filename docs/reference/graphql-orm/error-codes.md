@@ -227,8 +227,9 @@ output or standard error. Install a `tracing` subscriber to receive them.
 
 | Target | Level | Event |
 | --- | --- | --- |
-| `graphql_orm::internal_error` | `ERROR` | an `INTERNAL_ERROR`, `SERVICE_UNAVAILABLE` or `AUTHORIZATION_MISCONFIGURED` response; field `code` |
-| `graphql_orm::internal_error` | `DEBUG` | any other public error that carries a diagnostic; field `code` |
+| `graphql_orm::internal_error` | `ERROR` | an `INTERNAL_ERROR`, `SERVICE_UNAVAILABLE` or `AUTHORIZATION_MISCONFIGURED` response; fields `code`, `cause`, `retryable`, and `outcome` after a failed commit |
+| `graphql_orm::internal_error` | `DEBUG` | any other public error that carries a diagnostic; fields `code`, `cause`, `retryable` |
+| `graphql_orm::transaction` | `WARN` | a `TransactionObserver` panicked; field `outcome` |
 | `graphql_orm::post_commit` | `ERROR` | a post-commit action failed and no `PostCommitErrorHandler` is installed; field `error` |
 | `graphql_orm::subscriptions` | `WARN` | `Changed` events are dropped for a misconfigured entity (once per process); field `entity` |
 | `graphql_orm::migrations` | `WARN` | an unowned SQLite rebuild table was preserved; field `table` |
@@ -237,6 +238,30 @@ An internal error event carries the diagnostic text, in the `detail` field,
 only while `GRAPHQL_ORM_LOG_INTERNAL_ERRORS` is set. That text can quote a
 driver message or a host callback's error, so it stays an explicit opt-in. The
 ORM never formats a row or a bound value into an event.
+
+Every internal error event also carries a non-sensitive classification,
+without the opt-in. Its values are fixed strings derived from the error's type
+and code, never from driver text, SQL, names or values, and clients never see
+them. `OrmPublicError::cause` returns the same class.
+
+| `cause` | Meaning |
+| --- | --- |
+| `lock_timeout` | The database gave up waiting for a lock another transaction held: SQLite `SQLITE_BUSY` or `SQLITE_LOCKED` after `busy_timeout`, PostgreSQL `55P03`, SQL Server 1222. |
+| `transaction_conflict` | A serialization failure or deadlock: PostgreSQL `40001` or `40P01`, SQL Server 1205, 3960 or a memory-optimized table conflict. |
+| `pool_timeout` | No pooled connection became free within the acquire timeout. |
+| `pool_closed` | The connection pool was closed. |
+| `driver` | Any other database or driver failure. |
+| `callback` | A mutation hook, policy or input transform failed without a public code. A database error a callback returned keeps its own class. |
+| `other` | Any other internal failure. |
+
+`retryable` is `true` when the whole transaction may be run again.
+`outcome = "unknown"` marks a commit of `Database::transaction` or
+`Database::retention_transaction` that failed, so the write may or may not
+have been kept. Such an event always has `retryable = false`, and
+`OrmPublicError::is_retryable()` is `false` for it even inside
+`TransactionError::Retryable`: retrying could apply non-idempotent work twice.
+A transaction refused and rolled back before `COMMIT` carries no `outcome`. To see which transaction held a SQLite write lock, install a
+[transaction observer](runtime-and-writes.md#observing-transaction-lock-timing).
 
 ## Authorization refusals keep their code
 

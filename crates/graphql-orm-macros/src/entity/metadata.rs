@@ -103,6 +103,10 @@ pub(crate) struct EntityMetadata {
     /// `upsert_acknowledge = true`: the generated GraphQL upsert's `Before`
     /// hook may acknowledge a request without writing (#908).
     pub(crate) upsert_acknowledge: Option<proc_macro2::Span>,
+    /// `create_acknowledge = true`: the generated GraphQL create's `Before`
+    /// hook may acknowledge a request without writing, naming an existing
+    /// row's key, and `<Entity>Result` gains `replayed` (#1618).
+    pub(crate) create_acknowledge: Option<proc_macro2::Span>,
 }
 
 pub(crate) struct UpsertTargetMetadata {
