@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.337.0 adds the database's `ScopeMatching` to the schema data of the
+generated `schema_builder` helpers, and `compose_schema_roots!` refuses root
+sets whose databases install different scope matching (#207; **No action**).
+See [ORM 0.337.0](../../MIGRATION.md#03370-host-scope-matching-for-generated-operation-authorization-207).
+
 Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one
 backend when each declares a distinct `source_label` (#1616); generated
 resolvers then look up the database bound to their own entity. It also lets

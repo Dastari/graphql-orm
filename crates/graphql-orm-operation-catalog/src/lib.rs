@@ -224,6 +224,48 @@ fn default_argument_description(value: &str) -> String {
     output
 }
 
+/// How a schema's declared scope requirements are compared with a subject's
+/// granted scopes.
+///
+/// [`Self::Exact`] is the default: a required scope is held only by a subject
+/// that was granted the identical, case-sensitive string. [`Self::HostCustom`]
+/// records that the serving host installed its own scope matcher, such as a
+/// hierarchical or administrator rule. The declared requirements themselves
+/// are unchanged; only their comparison belongs to the host.
+///
+/// A consumer that enforces scopes outside the serving host, such as a router
+/// or an AI broker, must not apply exact string matching to a
+/// [`Self::HostCustom`] requirement. The router-protocol adapter therefore
+/// exports those requirements as subgraph-owned policy, so the router never
+/// infers or refuses permission from them, and the serving host remains
+/// authoritative.
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphqlScopeMatchingMode {
+    /// Exact, case-sensitive scope string equality.
+    #[default]
+    Exact,
+    /// Matching delegated to a host-installed scope matcher.
+    HostCustom,
+}
+
+impl GraphqlScopeMatchingMode {
+    /// Returns the stable snake-case wire name: `exact` or `host_custom`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::HostCustom => "host_custom",
+        }
+    }
+
+    /// Returns whether this is the default exact mode.
+    pub const fn is_exact(&self) -> bool {
+        matches!(self, Self::Exact)
+    }
+}
+
 /// One all-of scope set in an any-of authorization requirement.
 ///
 /// Values may be fixed scopes or validated root-argument templates. Their
@@ -376,6 +418,19 @@ impl GraphqlAuthorizationRequirement {
             Self::SubgraphOnly { policy } => Self::SubgraphOnly {
                 policy: policy.clone(),
             },
+        }
+    }
+
+    /// Returns whether this requirement compares scopes, so a scope-matching
+    /// mode applies to it. [`Self::unsatisfiable`] is excluded: no matcher
+    /// may admit it, whatever the mode.
+    fn compares_scopes(&self) -> bool {
+        match self {
+            Self::AllScopes { scopes } => {
+                !(scopes.len() == 1 && scopes[0] == GRAPHQL_UNSATISFIABLE_SCOPE)
+            }
+            Self::AnyScopes { .. } => true,
+            Self::Public | Self::Authenticated | Self::SubgraphOnly { .. } => false,
         }
     }
 
@@ -1081,13 +1136,24 @@ pub trait GraphqlOperationMetadata {
 pub struct GraphqlResolverOperationDescriptor {
     generated: &'static GeneratedGraphqlOperationDescriptor,
     exposed: bool,
+    scope_matching: GraphqlScopeMatchingMode,
     fingerprint: String,
     authorization_fingerprint: String,
     router_export_fingerprint: String,
 }
 
 impl GraphqlResolverOperationDescriptor {
-    fn new(generated: &'static GeneratedGraphqlOperationDescriptor, exposed: bool) -> Self {
+    fn new(
+        generated: &'static GeneratedGraphqlOperationDescriptor,
+        exposed: bool,
+        scope_matching: GraphqlScopeMatchingMode,
+    ) -> Self {
+        // Only a scope-comparing requirement is affected by the mode.
+        let scope_matching = if generated.authorization().compares_scopes() {
+            scope_matching
+        } else {
+            GraphqlScopeMatchingMode::Exact
+        };
         let mut hash = FingerprintBuilder::new("graphql-orm:resolved-operation:v2");
         hash.part("generated_fingerprint", generated.fingerprint());
         hash.part("exposed", if exposed { "true" } else { "false" });
@@ -1101,6 +1167,10 @@ impl GraphqlResolverOperationDescriptor {
             generated.authorization_fingerprint(),
         );
         authorization_hash.part("exposed", if exposed { "true" } else { "false" });
+        // Exact matching adds nothing, so existing fingerprints are unchanged.
+        if !scope_matching.is_exact() {
+            authorization_hash.part("scope_matching", scope_matching.as_str());
+        }
         let authorization_fingerprint = authorization_hash.finish();
 
         let mut export_hash = FingerprintBuilder::new("graphql-orm:resolved-router-export:v1");
@@ -1110,10 +1180,22 @@ impl GraphqlResolverOperationDescriptor {
         Self {
             generated,
             exposed,
+            scope_matching,
             fingerprint,
             authorization_fingerprint,
             router_export_fingerprint: export_hash.finish(),
         }
+    }
+
+    /// Returns how this operation's declared scopes are matched.
+    ///
+    /// This is [`GraphqlScopeMatchingMode::HostCustom`] only when the catalogue
+    /// declares host matching ([`GraphqlOperationCatalog::with_scope_matching`])
+    /// and the operation declares scopes. Public, authenticated-only,
+    /// subgraph-only and unsatisfiable requirements always report
+    /// [`GraphqlScopeMatchingMode::Exact`]: no matcher applies to them.
+    pub const fn scope_matching(&self) -> GraphqlScopeMatchingMode {
+        self.scope_matching
     }
 
     /// Returns the underlying derive-generated declaration.
@@ -1262,6 +1344,7 @@ impl std::error::Error for GraphqlOperationCatalogError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GraphqlOperationCatalog {
     operations: Box<[GraphqlResolverOperationDescriptor]>,
+    scope_matching: GraphqlScopeMatchingMode,
     fingerprint: String,
     authorization_fingerprint: String,
     router_export_fingerprint: String,
@@ -1330,9 +1413,23 @@ impl GraphqlOperationCatalog {
                     GraphqlOperationKind::Mutation => mutations_exposed,
                     GraphqlOperationKind::Subscription => subscriptions_exposed,
                 };
-                GraphqlResolverOperationDescriptor::new(operation, exposed)
+                GraphqlResolverOperationDescriptor::new(
+                    operation,
+                    exposed,
+                    GraphqlScopeMatchingMode::Exact,
+                )
             }));
         }
+        Ok(Self::from_operations(
+            operations,
+            GraphqlScopeMatchingMode::Exact,
+        ))
+    }
+
+    fn from_operations(
+        mut operations: Vec<GraphqlResolverOperationDescriptor>,
+        scope_matching: GraphqlScopeMatchingMode,
+    ) -> Self {
         // The order is a fingerprint input, so it must not depend on where an
         // entity is declared. The resolved fingerprint is the final key: it
         // covers every remaining distinguishing value.
@@ -1382,12 +1479,57 @@ impl GraphqlOperationCatalog {
         export_hash.part("algorithm", GRAPHQL_ROUTER_EXPORT_FINGERPRINT_ALGORITHM);
         export_hash.part("operation_catalog_fingerprint", &fingerprint);
         export_hash.part("authorization_fingerprint", &authorization_fingerprint);
-        Ok(Self {
+        Self {
             operations: operations.into_boxed_slice(),
+            scope_matching,
             fingerprint,
             authorization_fingerprint,
             router_export_fingerprint: export_hash.finish(),
-        })
+        }
+    }
+
+    /// Returns this catalogue with its scope requirements declared as matched
+    /// by `scope_matching`.
+    ///
+    /// Generated catalogues start as [`GraphqlScopeMatchingMode::Exact`]. A
+    /// host that installs its own scope matcher on the serving database
+    /// declares [`GraphqlScopeMatchingMode::HostCustom`] here, usually by
+    /// passing that database's mode, so every exported description says that
+    /// exact string matching does not apply:
+    ///
+    /// - each scope-declaring operation reports the mode through
+    ///   [`GraphqlResolverOperationDescriptor::scope_matching`];
+    /// - the semantic catalogue composed from this catalogue records it;
+    /// - the router-protocol export describes those operations as
+    ///   subgraph-owned policy, never as exact scopes;
+    /// - the authorization and router-export fingerprints change, while the
+    ///   discovery [`Self::fingerprint`] does not.
+    ///
+    /// The scope declarations themselves are unchanged. Declaring
+    /// [`GraphqlScopeMatchingMode::Exact`] restores the generated values
+    /// exactly.
+    #[must_use]
+    pub fn with_scope_matching(self, scope_matching: GraphqlScopeMatchingMode) -> Self {
+        if self.scope_matching == scope_matching {
+            return self;
+        }
+        let operations = self
+            .operations
+            .iter()
+            .map(|operation| {
+                GraphqlResolverOperationDescriptor::new(
+                    operation.generated,
+                    operation.exposed,
+                    scope_matching,
+                )
+            })
+            .collect();
+        Self::from_operations(operations, scope_matching)
+    }
+
+    /// Returns how this catalogue's declared scopes are matched.
+    pub const fn scope_matching(&self) -> GraphqlScopeMatchingMode {
+        self.scope_matching
     }
 
     /// Returns all generated operations, including mutations omitted at root.
@@ -1479,7 +1621,11 @@ impl GraphqlOperationCatalog {
                             required: argument.graphql_type().trim_end().ends_with('!'),
                         })
                         .collect(),
-                    authorization: protocol_authorization(operation.authorization())?,
+                    authorization: if operation.scope_matching().is_exact() {
+                        protocol_authorization(operation.authorization())?
+                    } else {
+                        host_custom_protocol_authorization()
+                    },
                 })
             })
             .collect()
@@ -1496,6 +1642,23 @@ fn protocol_root_type(
         GraphqlOperationKind::Subscription => {
             graphql_orm_router_protocol::RootOperationType::Subscription
         }
+    }
+}
+
+/// Operator detail of a scope requirement exported under host matching.
+pub const GRAPHQL_HOST_CUSTOM_SCOPE_MATCHING_DETAIL: &str =
+    "scope requirements are matched by the host (scope_matching: host_custom)";
+
+/// A scope requirement whose matching belongs to the host is subgraph-owned:
+/// a router comparing scope strings exactly would refuse callers the host
+/// admits, so it must neither infer nor refuse permission from them.
+#[cfg(feature = "router-protocol")]
+fn host_custom_protocol_authorization() -> graphql_orm_router_protocol::AuthorizationRequirement {
+    graphql_orm_router_protocol::AuthorizationRequirement::SubgraphOnly {
+        policy: graphql_orm_router_protocol::UnrepresentablePolicy {
+            code: graphql_orm_router_protocol::UnrepresentablePolicyCode::Custom,
+            detail: GRAPHQL_HOST_CUSTOM_SCOPE_MATCHING_DETAIL.to_owned(),
+        },
     }
 }
 
@@ -2324,6 +2487,210 @@ mod tests {
         assert!(hidden.contains("records.read"));
         assert!(!hidden.contains("records.purge"));
         assert!(!hidden.contains("deleteRecord"));
+    }
+
+    /// #207: one generated catalogue of a scoped, an authenticated-only, a
+    /// public and an unsatisfiable placeholder operation.
+    fn scope_matching_catalog() -> GraphqlOperationCatalog {
+        static GENERATED: std::sync::OnceLock<Box<[GeneratedGraphqlOperationDescriptor]>> =
+            std::sync::OnceLock::new();
+        let generated = GENERATED.get_or_init(|| {
+            let descriptor = |field_name, authorization| {
+                GeneratedGraphqlOperationDescriptor::generated_with_authorization(
+                    "example::Record",
+                    "Record",
+                    "records",
+                    "sqlite",
+                    GraphqlOperationKind::Query,
+                    GeneratedGraphqlOperationCategory::SingleRead,
+                    field_name,
+                    Vec::new(),
+                    "Option<Record>",
+                    "Record",
+                    "record-shape-v1",
+                    authorization,
+                )
+            };
+            vec![
+                descriptor(
+                    "scoped",
+                    GraphqlAuthorizationRequirement::AnyScopes {
+                        alternatives: vec![
+                            GraphqlAuthorizationScopeSet::new(["org.records.read"]),
+                            GraphqlAuthorizationScopeSet::new(["org.records.write", "org.audit"]),
+                        ],
+                    },
+                ),
+                descriptor("signedIn", GraphqlAuthorizationRequirement::Authenticated),
+                descriptor("open", GraphqlAuthorizationRequirement::Public),
+                descriptor(
+                    "placeholder",
+                    GraphqlAuthorizationRequirement::unsatisfiable(),
+                ),
+            ]
+            .into_boxed_slice()
+        });
+        GraphqlOperationCatalog::compose([(generated.as_ref(), true, true)])
+    }
+
+    fn operation<'a>(
+        catalog: &'a GraphqlOperationCatalog,
+        field_name: &str,
+    ) -> &'a GraphqlResolverOperationDescriptor {
+        catalog
+            .operations()
+            .iter()
+            .find(|operation| operation.field_name() == field_name)
+            .unwrap()
+    }
+
+    #[test]
+    fn scope_matching_defaults_to_exact_and_host_custom_binds_only_scoped_operations() {
+        let exact = scope_matching_catalog();
+        assert_eq!(exact.scope_matching(), GraphqlScopeMatchingMode::Exact);
+        assert!(
+            exact
+                .operations()
+                .iter()
+                .all(|operation| operation.scope_matching() == GraphqlScopeMatchingMode::Exact)
+        );
+        assert_eq!(
+            exact
+                .clone()
+                .with_scope_matching(GraphqlScopeMatchingMode::Exact),
+            exact
+        );
+
+        let host = exact
+            .clone()
+            .with_scope_matching(GraphqlScopeMatchingMode::HostCustom);
+        assert_eq!(host.scope_matching(), GraphqlScopeMatchingMode::HostCustom);
+        // Same declarations, same discovery identity.
+        assert_eq!(host.fingerprint(), exact.fingerprint());
+        assert_ne!(
+            host.authorization_fingerprint(),
+            exact.authorization_fingerprint()
+        );
+        assert_ne!(
+            host.router_export_fingerprint(),
+            exact.router_export_fingerprint()
+        );
+        let scoped = operation(&host, "scoped");
+        assert_eq!(
+            scoped.scope_matching(),
+            GraphqlScopeMatchingMode::HostCustom
+        );
+        assert_eq!(
+            scoped.authorization(),
+            operation(&exact, "scoped").authorization()
+        );
+        assert_ne!(
+            scoped.authorization_fingerprint(),
+            operation(&exact, "scoped").authorization_fingerprint()
+        );
+        for unaffected in ["signedIn", "open", "placeholder"] {
+            assert_eq!(
+                operation(&host, unaffected).scope_matching(),
+                GraphqlScopeMatchingMode::Exact,
+                "{unaffected}"
+            );
+            assert_eq!(
+                operation(&host, unaffected).authorization_fingerprint(),
+                operation(&exact, unaffected).authorization_fingerprint(),
+                "{unaffected}"
+            );
+        }
+
+        assert_eq!(
+            host.with_scope_matching(GraphqlScopeMatchingMode::Exact),
+            exact
+        );
+    }
+
+    #[test]
+    fn scope_matching_mode_has_stable_wire_names() {
+        assert_eq!(
+            serde_json::to_value(GraphqlScopeMatchingMode::Exact).unwrap(),
+            serde_json::json!("exact")
+        );
+        assert_eq!(
+            serde_json::to_value(GraphqlScopeMatchingMode::HostCustom).unwrap(),
+            serde_json::json!("host_custom")
+        );
+        assert_eq!(
+            serde_json::from_value::<GraphqlScopeMatchingMode>(serde_json::json!("host_custom"))
+                .unwrap(),
+            GraphqlScopeMatchingMode::HostCustom
+        );
+        assert!(
+            serde_json::from_value::<GraphqlScopeMatchingMode>(serde_json::json!("prefix"))
+                .is_err()
+        );
+        assert_eq!(
+            GraphqlScopeMatchingMode::default(),
+            GraphqlScopeMatchingMode::Exact
+        );
+        assert_eq!(GraphqlScopeMatchingMode::HostCustom.as_str(), "host_custom");
+    }
+
+    /// A router compares scope strings itself, so a host-matched requirement
+    /// must never reach it as scopes: it is exported as subgraph-owned custom
+    /// policy, which the router neither infers nor refuses permission from.
+    #[cfg(feature = "router-protocol")]
+    #[test]
+    fn host_custom_scope_requirements_export_as_subgraph_owned_policy() {
+        use graphql_orm_router_protocol::{AuthorizationRequirement, UnrepresentablePolicyCode};
+
+        let exact = scope_matching_catalog();
+        let host = exact
+            .clone()
+            .with_scope_matching(GraphqlScopeMatchingMode::HostCustom);
+        let authorization = |catalog: &GraphqlOperationCatalog, field_name: &str| {
+            catalog
+                .router_protocol_operations()
+                .unwrap()
+                .into_iter()
+                .find(|operation| operation.field_name == field_name)
+                .unwrap()
+                .authorization
+        };
+
+        assert!(matches!(
+            authorization(&exact, "scoped"),
+            AuthorizationRequirement::AnyScopes { .. }
+        ));
+        let AuthorizationRequirement::SubgraphOnly { policy } = authorization(&host, "scoped")
+        else {
+            panic!("a host-matched scope requirement must not export as scopes");
+        };
+        assert_eq!(policy.code, UnrepresentablePolicyCode::Custom);
+        assert_eq!(policy.detail, GRAPHQL_HOST_CUSTOM_SCOPE_MATCHING_DETAIL);
+        assert!(
+            host.router_protocol_operations()
+                .unwrap()
+                .iter()
+                .all(|operation| !matches!(
+                    &operation.authorization,
+                    AuthorizationRequirement::AnyScopes { .. }
+                ) || operation.field_name == "placeholder")
+        );
+        for unaffected in ["signedIn", "open", "placeholder"] {
+            assert_eq!(
+                authorization(&host, unaffected),
+                authorization(&exact, unaffected),
+                "{unaffected}"
+            );
+        }
+        // The placeholder stays unsatisfiable for every router.
+        assert_eq!(
+            authorization(&host, "placeholder"),
+            AuthorizationRequirement::AllScopes {
+                scopes: vec![
+                    graphql_orm_router_protocol::ScopeTemplate::parse(GRAPHQL_UNSATISFIABLE_SCOPE)
+                        .unwrap()
+                ],
+            }
+        );
     }
 }
 

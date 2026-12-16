@@ -1202,8 +1202,9 @@ where
 ///
 /// The declared authorization reads the `AuthSubject` accepted for the
 /// request or connection, which does not change while the stream is open.
-/// Revocation therefore reaches an open stream through operation assurance or
-/// a host guard that consults live authority.
+/// Revocation therefore reaches an open stream through operation assurance, a
+/// host [`ScopeMatcher`](crate::graphql::auth::ScopeMatcher) that consults
+/// current host state, or a host guard that consults live authority.
 #[doc(hidden)]
 pub fn watch_declared_subscription<S, A, F>(
     stream: S,

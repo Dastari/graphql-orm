@@ -72,6 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **No action** (ORM/macros 0.337.0, operation catalogue 0.25.0, #207). A
+  host can install its own `ScopeMatcher` with
+  `DatabaseBuilder::scope_matching` to decide declared operation scopes with
+  established rules such as hierarchical or administrator scopes; exact
+  matching stays the default. Shape, empty-requirement refusal, row and tenant
+  policy stay ORM-owned, failures deny with `AUTHORIZATION_MISCONFIGURED`, and
+  open `Changed` subscriptions follow the current matcher. Catalogues declare
+  `scope_matching: "host_custom"` and the router export treats those
+  requirements as subgraph-owned.
+  [Migration](../../MIGRATION.md#03370-host-scope-matching-for-generated-operation-authorization-207)
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`

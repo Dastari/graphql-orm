@@ -3,7 +3,7 @@ title: "Strict Authorization Guide"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -120,6 +120,81 @@ for protection; this default does not establish tenant isolation. For sensitive
 applications select `ExplicitPolicyForAllExposedOperations`. Immediate revocation
 requires the [current-authority bridge](agql-auth-bridge.md) or equivalent host
 enforcement, not merely projected roles/scopes.
+
+## Host Scope Matching
+
+Declared operation scopes (`operation_authorization`, described custom roots
+and `ScopeEntityPolicy`) match exactly and case-sensitively by default. A host
+whose scopes follow other rules, such as hierarchical scopes or an
+administrator scope, installs a `ScopeMatcher` on the serving database:
+
+```rust
+use graphql_orm::graphql::auth::{ScopeMatchError, ScopeMatchRequest, ScopeMatcher, ScopeMatching};
+
+struct HostScopes;
+
+impl ScopeMatcher for HostScopes {
+    fn matches(&self, request: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError> {
+        // `request.subject()`, `request.granted_scopes()` and the one
+        // `request.required_scope()` being decided.
+        host_rules_decide(request)
+    }
+}
+
+let db = Database::builder(pool)
+    .scope_matching(ScopeMatching::host_custom(HostScopes))
+    .build();
+```
+
+The matcher answers one question: does this subject hold this one declared
+scope (with any `{argument}` template already expanded)? Everything else stays
+in the ORM:
+
+- The declared any-of/all-of shape is evaluated by the ORM. An empty
+  requirement, an empty all-of set, a scope containing whitespace or a control
+  character (including the unsatisfiable placeholder scope) and a request
+  without a subject are refused without asking the matcher, so it cannot widen
+  a requirement or synthesize a grant from nothing.
+- Entity, row and field policies, tenant restrictions, operation assurance and
+  PostgreSQL RLS run exactly as before, and a scope grant overrides none of
+  their denials. `graphql_orm.has_scope` in RLS stays exact.
+- `Err` (for example `ScopeMatchError::unavailable()`) and a panic deny the
+  request with `AUTHORIZATION_MISCONFIGURED`; the reason is internal detail
+  only.
+- The generated `schema_builder` helpers add the database's `ScopeMatching` to
+  the schema data. A schema built by hand adds `db.scope_matching().clone()`
+  itself. A request whose schema data lacks the database's matcher, or carries
+  another one, is refused with `AUTHORIZATION_MISCONFIGURED` at its first
+  entity access, before any SQL runs, rather than falling back to exact
+  matching. `compose_schema_roots!` requires every root set's database to
+  install the same `ScopeMatching`.
+- Generated `Changed` subscriptions and described custom subscriptions ask the
+  current matcher at registration, before each event is released and on the
+  authority-recheck timer. A matcher that consults current host state, such as
+  a revocation list, therefore ends an open stream with `FORBIDDEN` once the
+  subject no longer holds the scope, and withholds events in between.
+
+Declare the same mode on every catalogue you export, so a router or AI broker
+never applies exact string matching to these requirements:
+
+```rust
+let catalog = graphql_orm_operation_catalog()
+    .clone()
+    .with_scope_matching(db.scope_matching_mode());
+let semantic = graphql_orm_semantic_catalog()
+    .clone()
+    .with_scope_matching(db.scope_matching_mode())?;
+```
+
+The scope declarations are unchanged, so the catalogues still describe the
+same requirements. Scope-declaring operations report
+`GraphqlScopeMatchingMode::HostCustom`, the semantic catalogue serializes
+`"scope_matching": "host_custom"`, and the router-protocol export describes
+those requirements as `SubgraphOnly` custom policy: the router neither infers
+nor refuses permission from them, and the subgraph stays authoritative. Router
+scope checks remain exact or use the router's own configured matcher for
+operations that are not host-matched. Exact catalogues keep every fingerprint
+and serialized byte.
 
 ## Field Read Decisions
 

@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.337.0 adds host scope matching for generated operation authorization
+(#207; **No action**). `DatabaseBuilder::scope_matching(ScopeMatching::host_custom(..))`
+installs a `ScopeMatcher` that decides each declared scope of generated
+operations, described custom roots and `ScopeEntityPolicy`; exact matching
+stays the default. The ORM keeps the any-of/all-of shape and every row,
+tenant, field and RLS policy, failures deny with
+`AUTHORIZATION_MISCONFIGURED`, and open `Changed` subscriptions follow the
+current matcher. See
+[Host scope matching](../../docs/reference/graphql-orm/strict-authorization.md#host-scope-matching)
+and [the migration note](../../MIGRATION.md#03370-host-scope-matching-for-generated-operation-authorization-207).
+
 Version 0.335.0 ships four opt-in changes (**No action**).
 
 It lets two or more `compose_schema_roots!` root sets share one

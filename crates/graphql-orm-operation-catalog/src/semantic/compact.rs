@@ -17,16 +17,16 @@ use super::{
     AiMutationExecutionPolicy, GRAPHQL_SEMANTIC_CATALOG_VERSION,
     GRAPHQL_SEMANTIC_MAXIMUM_LABEL_FIELDS, GeneratedGraphqlOperationCategory,
     GraphqlAggregateOperator, GraphqlAggregateValueKind, GraphqlEntitySemanticMetadata,
-    GraphqlOperationKind, GraphqlRecordVersionMetadata, GraphqlSemanticArgumentDescriptor,
-    GraphqlSemanticCatalog, GraphqlSemanticClassification, GraphqlSemanticCollectionBound,
-    GraphqlSemanticError, GraphqlSemanticExport, GraphqlSemanticFieldMetadata,
-    GraphqlSemanticFilterInputMetadata, GraphqlSemanticFilterInputOperator,
-    GraphqlSemanticFilterOperandObject, GraphqlSemanticFilterOperator,
-    GraphqlSemanticOperationDescriptor, GraphqlSemanticOperationSource,
-    GraphqlSemanticRelationshipCardinality, GraphqlSemanticRelationshipDescriptor,
-    GraphqlSemanticResultDisclosure, GraphqlSemanticTypeRef, GraphqlSubscriptionConditionField,
-    GraphqlSubscriptionObservationDescriptor, MAXIMUM_ARGUMENTS, MAXIMUM_ENTITIES,
-    MAXIMUM_FIELDS_PER_ENTITY, MAXIMUM_OPERATIONS,
+    GraphqlOperationKind, GraphqlRecordVersionMetadata, GraphqlScopeMatchingMode,
+    GraphqlSemanticArgumentDescriptor, GraphqlSemanticCatalog, GraphqlSemanticClassification,
+    GraphqlSemanticCollectionBound, GraphqlSemanticError, GraphqlSemanticExport,
+    GraphqlSemanticFieldMetadata, GraphqlSemanticFilterInputMetadata,
+    GraphqlSemanticFilterInputOperator, GraphqlSemanticFilterOperandObject,
+    GraphqlSemanticFilterOperator, GraphqlSemanticOperationDescriptor,
+    GraphqlSemanticOperationSource, GraphqlSemanticRelationshipCardinality,
+    GraphqlSemanticRelationshipDescriptor, GraphqlSemanticResultDisclosure, GraphqlSemanticTypeRef,
+    GraphqlSubscriptionConditionField, GraphqlSubscriptionObservationDescriptor, MAXIMUM_ARGUMENTS,
+    MAXIMUM_ENTITIES, MAXIMUM_FIELDS_PER_ENTITY, MAXIMUM_OPERATIONS,
 };
 
 pub(super) const COMPACT_ENCODING_V1: &str = "compact-v1";
@@ -75,6 +75,8 @@ struct CompactSemanticCatalog {
     arguments: Vec<CompactArgument>,
     entities: Vec<CompactEntity>,
     operations: Vec<CompactOperation>,
+    #[serde(default, skip_serializing_if = "GraphqlScopeMatchingMode::is_exact")]
+    scope_matching: GraphqlScopeMatchingMode,
     fingerprint: String,
 }
 
@@ -767,6 +769,7 @@ pub(super) fn encode(
         arguments: encoder.arguments,
         entities,
         operations,
+        scope_matching: catalog.scope_matching,
         fingerprint: catalog.fingerprint.clone(),
     };
     serde_json::to_value(compact)
@@ -1228,6 +1231,7 @@ pub(super) fn decode(
         version: compact.version,
         entities,
         operations,
+        scope_matching: compact.scope_matching,
         fingerprint: compact.fingerprint,
     })
 }

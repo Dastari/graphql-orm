@@ -1,6 +1,10 @@
 //! Request principal and authorization-mode helpers for generated resolvers.
 
+use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
+
+use graphql_orm_operation_catalog::GraphqlScopeMatchingMode;
 
 /// Backend-neutral authentication assurance accepted by the host application.
 ///
@@ -622,23 +626,307 @@ pub fn enforce_resolver_auth(
     }
 }
 
+/// Why a [`ScopeMatcher`] could not decide whether a subject holds a scope.
+///
+/// Returning it denies the request with `AUTHORIZATION_MISCONFIGURED`. The
+/// reason is an operator diagnostic: it is attached as the error's internal
+/// detail and never shown to the client.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScopeMatchError {
+    reason: Cow<'static, str>,
+}
+
+impl ScopeMatchError {
+    /// An undecidable match, with a short operator-facing reason that must not
+    /// contain credentials or other secrets.
+    pub fn new(reason: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+
+    /// The matcher's authority source is unavailable.
+    pub fn unavailable() -> Self {
+        Self::new("scope matcher authority is unavailable")
+    }
+
+    /// Returns the operator-facing reason.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
+impl fmt::Display for ScopeMatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "scope matching failed: {}", self.reason)
+    }
+}
+
+impl std::error::Error for ScopeMatchError {}
+
+/// One question a [`ScopeMatcher`] answers: does this subject hold this one
+/// required scope?
+///
+/// The ORM owns the shape of a declared requirement. It asks the matcher
+/// once per required scope and combines the answers itself: every scope of an
+/// all-of set, at least one complete set of an any-of requirement. Empty
+/// requirements and empty sets are refused before any matcher is asked, and
+/// argument templates are expanded before the question is put. A matcher can
+/// therefore neither widen a requirement's shape nor satisfy an empty one.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopeMatchRequest<'a> {
+    subject: &'a AuthSubject,
+    required_scope: &'a str,
+}
+
+impl<'a> ScopeMatchRequest<'a> {
+    /// The request's authenticated subject, as admitted for this request or
+    /// connection.
+    pub const fn subject(&self) -> &'a AuthSubject {
+        self.subject
+    }
+
+    /// The subject's granted scopes.
+    pub fn granted_scopes(&self) -> &'a [String] {
+        &self.subject.scopes
+    }
+
+    /// The one declared (and, for a template, expanded) scope being decided.
+    /// It is never empty and contains no whitespace or control character.
+    pub const fn required_scope(&self) -> &'a str {
+        self.required_scope
+    }
+}
+
+/// Host scope-matching semantics for generated operation authorization.
+///
+/// Install one with [`ScopeMatching::host_custom`] on the serving database
+/// ([`DatabaseBuilder::scope_matching`](crate::db::DatabaseBuilder::scope_matching)).
+/// It then decides every declared scope of generated queries, mutations and
+/// subscriptions, of `#[graphql_orm_custom_operations]` roots and of
+/// [`ScopeEntityPolicy`](crate::graphql::orm::ScopeEntityPolicy), in place of
+/// exact string equality. A typical implementation delegates to the matching
+/// rules the host already applies elsewhere, such as hierarchical scopes or an
+/// administrator scope.
+///
+/// The matcher decides only whether a subject holds one scope. It cannot
+/// grant access beyond that answer:
+///
+/// - it is consulted only for an authenticated subject and a non-empty
+///   declared requirement, never for public or authenticated-only roots;
+/// - entity, row and field policies, tenant restrictions, operation assurance
+///   and database row-level security run exactly as before, and a grant here
+///   overrides none of their denials (PostgreSQL `graphql_orm.has_scope`
+///   remains exact);
+/// - `Err` and a panic deny the request with `AUTHORIZATION_MISCONFIGURED`.
+///
+/// It is consulted again at every check of an open `Changed` subscription:
+/// before each event is released and on the authority-recheck timer. A
+/// matcher that consults current host state therefore revokes access to an
+/// open stream as soon as that state changes. Keep it fast and non-blocking:
+/// it runs on the request's task.
+pub trait ScopeMatcher: Send + Sync + 'static {
+    /// Whether `request.subject()` holds `request.required_scope()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the host cannot decide, which denies the request.
+    fn matches(&self, request: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError>;
+}
+
+/// How a database's declared scope requirements are matched: exact (the
+/// default) or by a host [`ScopeMatcher`].
+///
+/// The generated schema builders add the serving database's value to the
+/// schema data. A schema built by hand must add
+/// [`Database::scope_matching`](crate::db::Database::scope_matching) itself:
+/// a request whose schema data disagrees with its database's host matcher is
+/// refused with `AUTHORIZATION_MISCONFIGURED` before any SQL runs.
+///
+/// Declare the same mode on the exported catalogues with
+/// [`GraphqlOperationCatalog::with_scope_matching`](crate::graphql::orm::GraphqlOperationCatalog::with_scope_matching)
+/// and [`Self::mode`], so routers and AI brokers never apply exact matching to
+/// host-matched requirements.
+#[derive(Clone, Default)]
+pub struct ScopeMatching {
+    matcher: Option<Arc<dyn ScopeMatcher>>,
+}
+
+impl fmt::Debug for ScopeMatching {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScopeMatching")
+            .field("mode", &self.mode())
+            .finish()
+    }
+}
+
+static EXACT_SCOPE_MATCHING: ScopeMatching = ScopeMatching::exact();
+
+impl ScopeMatching {
+    /// Exact, case-sensitive scope string equality ([`AuthSubject::has_scope`]).
+    pub const fn exact() -> Self {
+        Self { matcher: None }
+    }
+
+    /// Delegate scope matching to `matcher`.
+    pub fn host_custom(matcher: impl ScopeMatcher) -> Self {
+        Self::host_custom_shared(Arc::new(matcher))
+    }
+
+    /// Delegate scope matching to a shared `matcher`.
+    pub fn host_custom_shared(matcher: Arc<dyn ScopeMatcher>) -> Self {
+        Self {
+            matcher: Some(matcher),
+        }
+    }
+
+    /// The catalogue mode this value declares.
+    pub fn mode(&self) -> GraphqlScopeMatchingMode {
+        if self.matcher.is_some() {
+            GraphqlScopeMatchingMode::HostCustom
+        } else {
+            GraphqlScopeMatchingMode::Exact
+        }
+    }
+
+    /// Whether both values match identically: both exact, or the same
+    /// installed matcher instance.
+    pub fn is_same(&self, other: &Self) -> bool {
+        match (&self.matcher, &other.matcher) {
+            (None, None) => true,
+            (Some(left), Some(right)) => std::ptr::eq(
+                Arc::as_ptr(left).cast::<()>(),
+                Arc::as_ptr(right).cast::<()>(),
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether `subject` holds `required_scope`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host matcher's error, or an error when it panics.
+    pub fn holds(
+        &self,
+        subject: &AuthSubject,
+        required_scope: &str,
+    ) -> Result<bool, ScopeMatchError> {
+        let Some(matcher) = &self.matcher else {
+            return Ok(subject.has_scope(required_scope));
+        };
+        // A scope no bearer token can carry is never put to a host matcher,
+        // so a broad host rule cannot satisfy an unsatisfiable placeholder.
+        if required_scope.is_empty()
+            || required_scope
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Ok(false);
+        }
+        let request = ScopeMatchRequest {
+            subject,
+            required_scope,
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| matcher.matches(request)))
+            .unwrap_or_else(|_| Err(ScopeMatchError::new("scope matcher panicked")))
+    }
+
+    /// Whether `subject` holds every scope of at least one alternative.
+    ///
+    /// Each inner slice is an all-of set; the outer slice is any-of. Empty
+    /// alternatives and empty sets never match. Alternatives are decided in
+    /// declaration order, and the first matcher error is returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host matcher's first error, or an error when it panics.
+    pub fn satisfies(
+        &self,
+        subject: &AuthSubject,
+        alternatives: &[&[&str]],
+    ) -> Result<bool, ScopeMatchError> {
+        for required_scopes in alternatives {
+            if required_scopes.is_empty() {
+                continue;
+            }
+            let mut held = true;
+            for scope in *required_scopes {
+                if !self.holds(subject, scope)? {
+                    held = false;
+                    break;
+                }
+            }
+            if held {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The scope matching a request was served with: the schema data value
+    /// the generated builders add, or exact when the schema has none.
+    pub fn of_request<'c>(ctx: &'c async_graphql::Context<'_>) -> &'c Self {
+        ctx.data_opt::<Self>().unwrap_or(&EXACT_SCOPE_MATCHING)
+    }
+
+    /// Refuse a request whose schema data does not carry this database
+    /// value. Only a host matcher is checked: an exact database accepts the
+    /// schema's value, which [`Self::of_request`] reads.
+    pub(crate) fn admit_request(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<()> {
+        if self.matcher.is_none() {
+            return Ok(());
+        }
+        match ctx.data_opt::<Self>() {
+            Some(request) if request.is_same(self) => Ok(()),
+            _ => Err(crate::graphql::errors::OrmPublicError::new(
+                crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+            )
+            .with_internal(
+                "the database declares a host scope matcher that the request's schema data does not carry; add Database::scope_matching() to the schema data",
+            )
+            .into_graphql_error()),
+        }
+    }
+}
+
+/// Map a scope decision to the request's outcome.
+pub(crate) fn scope_decision(decision: Result<bool, ScopeMatchError>) -> async_graphql::Result<()> {
+    match decision {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(crate::graphql::errors::OrmPublicError::forbidden().into_graphql_error()),
+        Err(error) => Err(crate::graphql::errors::OrmPublicError::new(
+            crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+        )
+        .with_internal(error.to_string())
+        .into_graphql_error()),
+    }
+}
+
 /// Require an authenticated subject that satisfies one complete scope
 /// alternative.
 ///
 /// Each inner slice is an all-of requirement; the outer slice is any-of. Scope
-/// comparison is exact and case-sensitive. Empty alternatives and empty scope
-/// sets fail closed so generated policy metadata cannot accidentally grant
-/// access through an incomplete declaration.
+/// comparison is exact and case-sensitive unless the schema carries a host
+/// [`ScopeMatching`], which then decides each scope. Empty alternatives and
+/// empty scope sets fail closed so generated policy metadata cannot
+/// accidentally grant access through an incomplete declaration.
+///
+/// # Errors
+///
+/// Returns `UNAUTHENTICATED` without a subject, `FORBIDDEN` when no
+/// alternative is satisfied, and `AUTHORIZATION_MISCONFIGURED` when a host
+/// matcher fails.
 pub fn enforce_resolver_scopes(
     ctx: &async_graphql::Context<'_>,
     alternatives: &[&[&str]],
 ) -> async_graphql::Result<AuthSubject> {
     let subject = ctx.auth_subject()?;
-    if subject_satisfies_scope_alternatives(&subject, alternatives) {
-        Ok(subject)
-    } else {
-        Err(crate::graphql::errors::OrmPublicError::forbidden().into_graphql_error())
-    }
+    scope_decision(ScopeMatching::of_request(ctx).satisfies(&subject, alternatives))?;
+    Ok(subject)
 }
 
 /// Enforce the authorization a handwritten root declares with
@@ -709,18 +997,31 @@ pub fn enforce_resolver_scope_templates(
     arguments: &[(&str, &str)],
 ) -> async_graphql::Result<AuthSubject> {
     let subject = ctx.auth_subject()?;
-    let allowed = alternatives.iter().any(|templates| {
-        !templates.is_empty()
-            && templates.iter().all(|template| {
-                render_scope_template(template, arguments)
-                    .is_some_and(|scope| subject.has_scope(&scope))
-            })
-    });
-    if allowed {
-        Ok(subject)
-    } else {
-        Err(crate::graphql::errors::OrmPublicError::forbidden().into_graphql_error())
-    }
+    let matching = ScopeMatching::of_request(ctx);
+    let decision = (|| -> Result<bool, ScopeMatchError> {
+        for templates in alternatives {
+            if templates.is_empty() {
+                continue;
+            }
+            let mut held = true;
+            for template in *templates {
+                let Some(scope) = render_scope_template(template, arguments) else {
+                    held = false;
+                    break;
+                };
+                if !matching.holds(&subject, &scope)? {
+                    held = false;
+                    break;
+                }
+            }
+            if held {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })();
+    scope_decision(decision)?;
+    Ok(subject)
 }
 
 fn render_scope_template(template: &str, arguments: &[(&str, &str)]) -> Option<String> {
@@ -757,10 +1058,11 @@ fn render_scope_template(template: &str, arguments: &[(&str, &str)]) -> Option<S
     }
 }
 
+#[cfg(test)]
 fn subject_satisfies_scope_alternatives(subject: &AuthSubject, alternatives: &[&[&str]]) -> bool {
-    alternatives.iter().any(|required_scopes| {
-        !required_scopes.is_empty() && subject.has_all_scopes(required_scopes)
-    })
+    ScopeMatching::exact()
+        .satisfies(subject, alternatives)
+        .expect("exact matching cannot fail")
 }
 
 fn dedupe_sorted(mut values: Vec<String>) -> Vec<String> {
@@ -889,6 +1191,85 @@ mod tests {
             &subject,
             &[&[], &["tickets.write"]],
         ));
+    }
+
+    /// A host matcher that grants every scope it is asked about.
+    struct GrantsEverything(std::sync::atomic::AtomicUsize);
+
+    impl ScopeMatcher for GrantsEverything {
+        fn matches(&self, _: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn host_matching_cannot_satisfy_an_empty_or_unsatisfiable_requirement() {
+        let matcher = Arc::new(GrantsEverything(Default::default()));
+        let matching = ScopeMatching::host_custom_shared(matcher.clone());
+        let subject = AuthSubject::new("u");
+        assert_eq!(matching.satisfies(&subject, &[]), Ok(false));
+        assert_eq!(matching.satisfies(&subject, &[&[]]), Ok(false));
+        assert_eq!(
+            matching.satisfies(
+                &subject,
+                &[&[graphql_orm_operation_catalog::GRAPHQL_UNSATISFIABLE_SCOPE]]
+            ),
+            Ok(false)
+        );
+        for scope in ["", "a b", "a\tb", "a\u{7}"] {
+            assert_eq!(matching.holds(&subject, scope), Ok(false), "{scope:?}");
+        }
+        assert_eq!(matcher.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(matching.satisfies(&subject, &[&[], &["a.b"]]), Ok(true));
+        assert_eq!(matcher.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn host_matching_errors_and_panics_fail_closed_in_declared_order() {
+        struct Rules;
+        impl ScopeMatcher for Rules {
+            fn matches(&self, request: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError> {
+                match request.required_scope() {
+                    "held" => Ok(true),
+                    "broken" => Err(ScopeMatchError::new("test failure")),
+                    "panics" => panic!("test matcher panic"),
+                    _ => Ok(false),
+                }
+            }
+        }
+        let matching = ScopeMatching::host_custom(Rules);
+        let subject = AuthSubject::new("u");
+        assert_eq!(matching.satisfies(&subject, &[&["held"]]), Ok(true));
+        assert_eq!(
+            matching.satisfies(&subject, &[&["held", "other"]]),
+            Ok(false)
+        );
+        assert_eq!(
+            matching.satisfies(&subject, &[&["broken"], &["held"]]),
+            Err(ScopeMatchError::new("test failure"))
+        );
+        assert!(matching.satisfies(&subject, &[&["panics"]]).is_err());
+        // An earlier satisfied alternative decides before a later failure.
+        assert_eq!(
+            matching.satisfies(&subject, &[&["held"], &["broken"]]),
+            Ok(true)
+        );
+        assert!(scope_decision(matching.satisfies(&subject, &[&["broken"]])).is_err());
+    }
+
+    #[test]
+    fn scope_matching_identity_and_modes() {
+        let exact = ScopeMatching::exact();
+        let host = ScopeMatching::host_custom(GrantsEverything(Default::default()));
+        let other = ScopeMatching::host_custom(GrantsEverything(Default::default()));
+        assert_eq!(exact.mode(), GraphqlScopeMatchingMode::Exact);
+        assert_eq!(host.mode(), GraphqlScopeMatchingMode::HostCustom);
+        assert!(exact.is_same(&ScopeMatching::default()));
+        assert!(host.is_same(&host.clone()));
+        assert!(!host.is_same(&other));
+        assert!(!host.is_same(&exact));
+        assert!(format!("{host:?}").contains("HostCustom"));
     }
 
     #[test]
