@@ -801,8 +801,12 @@ fn can_access_entity_with_authority<'a>(
 ```
 
 A policy that wraps another forwards the authority to the inner policy's `*_with_authority`
-method. `RowPolicy::can_read_deleted_preimage` and `write_target_prefilter` have no such form:
+method. `RowPolicy::can_read_deleted_preimage`, `can_read_relation_transition` and
+`write_target_prefilter` have no such form:
 they are asked only for a GraphQL request or subscription, which presents its `ctx`.
+A wrapper still forwards them to the inner policy; a wrapper that leaves
+`can_read_relation_transition` at its default denies every historical edge the
+inner policy would allow.
 
 ### Hook writes on the originating request's authority
 
@@ -878,6 +882,47 @@ hook must not have that reach.
 ## Subscriptions
 
 Under `ExplicitPolicyForAllExposedOperations`, subscription surfaces deny when no entity policy is registered. Prefer explicit enablement plus policy even in legacy mode.
+
+## Relation-Scoped Read Predicates
+
+Hosts that need a server-owned, relation-local SQL predicate on a generated
+static GraphQL relation — for example intersecting a selected source head with
+a current inventory generation on one relation while leaving historical
+relations and child root queries unchanged — can override the opt-in
+`RowPolicy::relation_read_predicate` hook (defaulting to `Ok(None)`).
+
+- **Descriptor (`RelationReadScope`):** The hook receives `authority`, `ctx`,
+  `db`, and a `RelationReadScope` carrying `parent_entity()`,
+  `parent_policy_key()`, `relation_name()` (the exposed GraphQL field name in
+  the active naming mode), `relation_rust_name()` (case-invariant Rust field
+  name), `relation_policy_key()`, `target_entity()`, `target_policy_key()`,
+  `is_multiple()`, and `surface()`.
+- **Strictly narrowing conjunction:** Returning `Ok(Some(predicate))` validates
+  `predicate` for the target entity, backend, and all `ReadPredicate`
+  composition budgets, then combines it via `ReadVisibility::narrow` (`AND`)
+  with the target entity's own `RowPolicy::read_visibility` and any validated
+  caller `where` filter before per-parent pagination, authorized scans, and
+  total counts. It never alters the target entity's global `read_visibility` or
+  root queries, and never removes residual `can_read_row` checks when the
+  target's visibility is `CallbackOnly` or `Prefilter`.
+- **Consistent filtering, count ordering, and batching:** Generated
+  `#[relation(filter)]` predicates and `#[relation(order_aggregate = ...)]`
+  count orderings resolve the same `Database::relation_read_visibility` path.
+  `RelationLoader` batch and cache keys bind the full effective filter
+  structure and signature alongside parent tuple, sort, page, and database
+  authorization context so distinct relations, tenants, or generations never
+  share a batch or cached entry.
+- **Fail closed:** Missing context, denied entity/field access, hook errors,
+  mismatched-entity predicates, and over-budget predicates fail closed with
+  sanitized error codes before any child SQL executes.
+- **Scope boundaries and client metadata:** Published client-metadata
+  relationship key mappings describe the static join keys rather than
+  runtime relation-scoped predicates, so replaying a relation as a keyed root
+  read sees the target entity's global root audience instead of the
+  relation-narrowed predicate; callers that require relation-narrowed results
+  must query the relation field directly. Search relation documents
+  (`#[relation(search_fields)]`) likewise use the target entity's global read
+  authorization and do not invoke `relation_read_predicate`.
 
 ## Denied generated field writes
 

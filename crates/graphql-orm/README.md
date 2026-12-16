@@ -3,12 +3,25 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.337.0 adds opt-in relation-scoped `ReadPredicate` binding on
+generated static GraphQL relations via `RowPolicy::relation_read_predicate`,
+`RelationReadScope`, `ReadVisibility::narrow`, and
+`Database::relation_read_visibility` (#248; **No action**) and extends
+generated `Changed` propagation so updates that move a child away from a
+propagated parent also invalidate the former parent after commit when the host
+opts in via `RowPolicy::can_read_relation_transition` (#255; **No action**).
+Existing `RowPolicy` implementations compile and behave identically. See
+[Relation-Scoped Read Predicates](../../docs/reference/graphql-orm/strict-authorization.md#relation-scoped-read-predicates),
+[committed relation transitions](../../docs/reference/graphql-orm/entities-and-relations.md#committed-relation-transitions),
+and
+[Migration](../../MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255).
 
 Version 0.336.0 exposes verified request and authenticated cursor-bound
 `PolicyClock` values (`CursorPolicyClock`) to `RowPolicy` callbacks through
@@ -1744,6 +1757,14 @@ metadata. Deleted snapshots additionally require explicit default-deny
 permission alone does not authorize them, including under database RLS.
 See the [subscription migration](../../MIGRATION.md#0441-to-0450-subscriptions-authorize-each-release)
 for deleted preimages, raw event observers, propagation limits and action filters.
+
+Version 0.337.0 also invalidates the former parent when an update moves a
+child away from a propagated relation target, on every generated update path,
+only after commit. The former parent's invalidation requires current source and
+parent authority and the default-deny `RowPolicy::can_read_relation_transition`
+opt-in, which receives the transaction-issued `RelationTransition`. See
+[committed relation transitions](../../docs/reference/graphql-orm/entities-and-relations.md#committed-relation-transitions)
+and the [0.337.0 migration](../../MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255).
 
 ## Install from Git
 

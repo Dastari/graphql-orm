@@ -210,12 +210,30 @@ impl AiCurrentPrincipalResolver {
         &self,
         reference: &PrincipalReference,
     ) -> agql_auth::AuthResult<agql_auth::ResolvedPrincipal> {
-        if is_delegated_reference(reference) {
+        if is_delegated_reference(reference)
+            || reference
+                .expires_at
+                .is_some_and(|expiry| expiry <= self.clock.now())
+        {
             return Err(agql_auth::AuthError::Forbidden);
         }
-        let resolved = self.resolver.resolve(reference).await?;
+        let resolved = match self.resolver.resolve(reference).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                if reference
+                    .expires_at
+                    .is_some_and(|expiry| expiry <= self.clock.now())
+                {
+                    return Err(agql_auth::AuthError::Forbidden);
+                }
+                return Err(error);
+            }
+        };
         if resolved.reference() != reference
             || reference.expires_at.is_some_and(|expiry| {
+                expiry <= resolved.resolved_at() || expiry <= self.clock.now()
+            })
+            || resolved.principal().expires_at().is_some_and(|expiry| {
                 expiry <= resolved.resolved_at() || expiry <= self.clock.now()
             })
         {
@@ -244,9 +262,11 @@ pub(crate) async fn resolve_current_reference(
 /// Whether a failed principal resolution says only that the identity service
 /// cannot answer now.
 ///
-/// The default is a refusal: only an authentication dependency that reports
-/// itself as unavailable is worth waiting for. Every other class, including one
-/// this crate does not recognize, refuses the principal.
+/// The default is a refusal: only explicit identity-service dependency outages
+/// (`AuthServiceUnavailable`, `Store`) and timed rate-limit/abuse-control
+/// backoffs (`AuthThrottled`, `AuthLocked`) are treated as transient. Every
+/// other class, including one this crate does not recognize, refuses the
+/// principal.
 pub(crate) fn is_transient_authorization_failure(error: &agql_auth::AuthError) -> bool {
     use agql_auth::AuthError;
     matches!(
@@ -261,14 +281,33 @@ pub(crate) fn is_transient_authorization_failure(error: &agql_auth::AuthError) -
 /// Maps a failed principal resolution for durable work that another attempt can
 /// continue.
 ///
-/// An unavailable identity service is [`AiError::PersistenceFailed`], which
-/// never authorizes anything: the caller stops, and may try again later. Every
-/// other failure is the refusal [`AiError::ReauthorizationFailed`].
+/// An unavailable or rate-limited identity service is
+/// [`AiError::PersistenceFailed`], which never authorizes anything: the caller
+/// stops, and may try again later. Every other failure is the refusal
+/// [`AiError::ReauthorizationFailed`].
 pub(crate) fn durable_resolution_failure(error: &agql_auth::AuthError) -> AiError {
     if is_transient_authorization_failure(error) {
         AiError::PersistenceFailed
     } else {
         AiError::ReauthorizationFailed
+    }
+}
+
+/// Maps a failed principal resolution at tool admission to a safe tool
+/// execution error.
+///
+/// Explicit identity-service dependency outages (`AuthServiceUnavailable`,
+/// `Store`) and timed rate-limit/abuse-control backoffs (`AuthThrottled`,
+/// `AuthLocked`) become [`crate::ToolExecutionError::AuthorityUnavailable`] so
+/// callers can report a retryable no-execution outage without supplying a
+/// substitute principal. Every other failure, including refusals, expired
+/// references, changed bindings, and unrecognized errors, remains
+/// [`crate::ToolExecutionError::Reauthorization`].
+pub(crate) fn tool_resolution_failure(error: &agql_auth::AuthError) -> crate::ToolExecutionError {
+    if is_transient_authorization_failure(error) {
+        crate::ToolExecutionError::AuthorityUnavailable
+    } else {
+        crate::ToolExecutionError::Reauthorization
     }
 }
 
@@ -712,15 +751,24 @@ mod tests {
         let resolver = Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
         let guarded: AiCurrentPrincipalResolver =
             (resolver.clone() as Arc<dyn agql_auth::CurrentPrincipalResolver>).into();
-        let base = user("tenant").reference();
-        for (_, reference) in test_delegated_references(&base) {
+        let mut live = user("tenant").reference();
+        live.expires_at = Some(OffsetDateTime::now_utc() + Duration::hours(1));
+        for (_, reference) in test_delegated_references(&live) {
             assert!(matches!(
                 resolve_current_reference(&guarded, &reference).await,
                 Err(agql_auth::AuthError::Forbidden)
             ));
         }
+        let expired = user("tenant").reference();
+        assert!(matches!(
+            resolve_current_reference(&guarded, &expired).await,
+            Err(agql_auth::AuthError::Forbidden)
+        ));
         assert_eq!(resolver.0.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert!(resolve_current_reference(&guarded, &base).await.is_err());
+        assert!(matches!(
+            resolve_current_reference(&guarded, &live).await,
+            Err(agql_auth::AuthError::AuthServiceUnavailable)
+        ));
         assert_eq!(resolver.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

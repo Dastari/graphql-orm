@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -57,6 +57,93 @@ can no longer be selected; if you need one, change the keys first or stay on the
 lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
 `subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
 coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
+
+## 0.337.0: relation-scoped read predicates and committed relation-transition invalidation (#248, #255)
+
+**No action** required for existing schemas and hosts. `graphql-orm` and
+`graphql-orm-macros` 0.337.0 move in lockstep with no SDL, fingerprint, or
+existing trait-signature changes.
+
+### Opt-in relation-scoped read predicates (#248)
+
+`RowPolicy::relation_read_predicate` defaults to `Ok(None)`. To narrow a
+specific generated static GraphQL relation with a server-owned `ReadPredicate`
+(for example intersecting a source head identity and a current inventory
+generation) without changing the target entity's global
+`RowPolicy::read_visibility` or root-query audience:
+
+1. Override `RowPolicy::relation_read_predicate` on your row policy and inspect
+   the `RelationReadScope` descriptor (`parent_entity()`,
+   `relation_rust_name()` or `relation_name()`, `target_entity()`,
+   `is_multiple()`, `surface()`).
+2. Return `Ok(Some(predicate))` for the target relation (using `ReadPredicate`
+   constructors such as `ReadPredicate::column`, `ReadPredicate::related`, and
+   `ReadPredicate::and`) and `Ok(None)` for all other relations.
+3. The ORM validates the target entity, backend, and composition budgets,
+   narrows the target's `ReadVisibility` with `ReadVisibility::narrow` (`AND`),
+   keeps residual `can_read_row` checks intact for `CallbackOnly` and
+   `Prefilter` targets, and applies the conjunction before per-parent
+   pagination, authorized counts, `#[relation(filter)]`, and
+   `#[relation(order_aggregate = ...)]`. Any hook error or over-budget
+   predicate fails closed before child SQL executes.
+
+A row policy that wraps another must forward `relation_read_predicate` to the
+inner policy for host entities; otherwise the trait's default `Ok(None)`
+shadows the inner policy's opt-in. `graphql-orm-ai` 0.424.1 does this for
+`AiProjectionPolicy`.
+
+See
+[Relation-Scoped Read Predicates](docs/reference/graphql-orm/strict-authorization.md#relation-scoped-read-predicates)
+for contract details.
+
+### Former-parent invalidation for committed relation transitions (#255)
+
+Generated `Changed` subscriptions now also learn when an update moves a child
+away from a parent, but the former parent's invalidation is suppressed unless
+the host opts in, so existing deployments deliver exactly what they delivered
+before.
+
+To invalidate former parents, override the new default-deny
+`RowPolicy::can_read_relation_transition`. It is asked only after the
+subscriber passed every current check on the source row and the former parent
+(entity, read visibility including RLS, row, key, mapped relation and relation
+fields, and the source's `Changed` operation scope and assurance). Decide with
+the current request context whether this subscriber may learn that the source
+row used to reference the former parent:
+
+```rust
+fn can_read_relation_transition<'a>(
+    &'a self,
+    ctx: Option<&'a async_graphql::Context<'_>>,
+    _db: &'a Database,
+    _surface: EntityAccessSurface,
+    transition: &'a RelationTransition,
+    source_row: &'a (dyn std::any::Any + Send + Sync),
+    former_target_row: &'a (dyn std::any::Any + Send + Sync),
+) -> BoxFuture<'a, async_graphql::Result<bool>> {
+    Box::pin(async move {
+        // Enforce tenant/owner rules that also cover the historical tuple.
+        Ok(transition.is_committed() && same_tenant(ctx, source_row, former_target_row))
+    })
+}
+```
+
+`RelationTransition` is opaque and issued only by the committing transaction.
+It exposes the source and target entities, relation, complete source key,
+former and new mapped tuples, former and new target keys and its commit state.
+Hosts that drain events early with `MutationContext::emit_queued_events` should
+note that a transaction which moves a propagated relation away from an
+existing parent now holds every queued event until commit.
+
+A transaction releases one transition per source row and relation: its net
+move from the tuple the transaction first found to the tuple it committed,
+including moves made by mutation hooks. Intermediate moves are superseded
+before commit and are never passed to `can_read_relation_transition`.
+
+A row policy that wraps another must forward `can_read_relation_transition`
+to the inner policy, as it forwards `can_read_deleted_preimage`; otherwise the
+trait's default denial shadows the inner policy's opt-in. `graphql-orm-ai`
+0.424.1 does this for `AiProjectionPolicy`.
 
 ## 0.336.0: authenticated cursor-bound policy clocks for row policies (#222)
 

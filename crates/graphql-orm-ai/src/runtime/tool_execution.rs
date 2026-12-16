@@ -21,9 +21,11 @@ impl AiRuntime {
     /// # Errors
     ///
     /// Fails closed when the runtime is not ready, registration/arguments/
-    /// maturity are stale, current tool policy denies, resolver execution
-    /// fails, output limits are exceeded, or static disclosure validation
-    /// fails.
+    /// maturity are stale, current-principal resolution reports an outage
+    /// ([`AiError::ToolAuthorityUnavailable`]) or refusal
+    /// ([`AiError::ReauthorizationFailed`]), current tool policy denies,
+    /// resolver execution fails, output limits are exceeded, or static
+    /// disclosure validation fails.
     ///
     /// A mutation without approval must be explicitly classified as an automatic
     /// application write. Approval `None` alone never permits a mutation whose
@@ -84,8 +86,11 @@ impl AiRuntime {
     /// # Errors
     ///
     /// Fails closed when the runtime is not ready, the descriptor/request is
-    /// stale or above the deployment maturity cap, arguments are invalid, or
-    /// current host tool policy denies the request.
+    /// stale or above the deployment maturity cap, arguments are invalid,
+    /// current-principal resolution reports an outage
+    /// ([`AiError::ToolAuthorityUnavailable`]) or refusal
+    /// ([`AiError::ReauthorizationFailed`]), or current host tool policy
+    /// denies the request.
     pub async fn preauthorize_tool(
         &self,
         principal_reference: &PrincipalReference,
@@ -127,8 +132,10 @@ impl AiRuntime {
     /// # Errors
     ///
     /// Fails closed for a stale consumption/binding, a non-supervised or
-    /// non-one-shot descriptor, changed current policy/authorization state,
-    /// resolver ambiguity, output-limit violations, or static disclosure
+    /// non-one-shot descriptor, current-principal outage
+    /// ([`AiError::ToolAuthorityUnavailable`]) or refusal
+    /// ([`AiError::ReauthorizationFailed`]), changed current policy/authorization
+    /// state, resolver ambiguity, output-limit violations, or static disclosure
     /// failure.
     pub async fn execute_approved_tool(
         &self,

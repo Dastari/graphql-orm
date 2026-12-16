@@ -1887,6 +1887,32 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
+    /// Ask the installed row policy whether a committed relation transition may
+    /// be disclosed to its former target. Without a row policy, deny.
+    pub(crate) async fn can_read_relation_transition(
+        &self,
+        ctx: Option<&async_graphql::Context<'_>>,
+        transition: &crate::graphql::orm::RelationTransition,
+        source_row: &(dyn Any + Send + Sync),
+        former_target_row: &(dyn Any + Send + Sync),
+    ) -> async_graphql::Result<bool> {
+        match &self.inner.row_policy {
+            Some(policy) => {
+                policy
+                    .can_read_relation_transition(
+                        ctx,
+                        self,
+                        crate::graphql::orm::EntityAccessSurface::GraphqlSubscription,
+                        transition,
+                        source_row,
+                        former_target_row,
+                    )
+                    .await
+            }
+            None => Ok(false),
+        }
+    }
+
     /// Resolve and validate request-local read visibility. This does not grant
     /// entity, operation, scope, or field access.
     pub async fn read_visibility<T: crate::graphql::orm::Entity + 'static>(
@@ -1912,6 +1938,45 @@ impl<B: OrmBackend> Database<B> {
             .await?;
         visibility.validate::<T, B>()?;
         Ok(visibility)
+    }
+
+    /// Resolve and validate request-local read visibility for a generated
+    /// relation, combining the target entity's [`Self::read_visibility`] with
+    /// any opt-in relation-scoped [`ReadPredicate`](crate::graphql::orm::ReadPredicate)
+    /// returned by [`RowPolicy::relation_read_predicate`](crate::graphql::orm::RowPolicy::relation_read_predicate).
+    ///
+    /// The relation-scoped predicate only narrows the target's visibility for
+    /// this relation; it never alters the target entity's global visibility or
+    /// root-query audience, and never suppresses residual row-callback checks.
+    pub async fn relation_read_visibility<T: crate::graphql::orm::Entity + 'static>(
+        &self,
+        ctx: Option<&async_graphql::Context<'_>>,
+        scope: crate::graphql::orm::RelationReadScope,
+    ) -> async_graphql::Result<crate::graphql::orm::ReadVisibility> {
+        self.relation_read_visibility_as::<T>(self.policy_authority(), ctx, scope)
+            .await
+    }
+
+    /// [`Self::relation_read_visibility`] under an explicit authority.
+    pub(crate) async fn relation_read_visibility_as<T: crate::graphql::orm::Entity + 'static>(
+        &self,
+        authority: crate::graphql::auth::PolicyAuthority<'_>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        scope: crate::graphql::orm::RelationReadScope,
+    ) -> async_graphql::Result<crate::graphql::orm::ReadVisibility> {
+        let visibility = self
+            .read_visibility_as::<T>(authority, ctx, scope.surface())
+            .await?;
+        let Some(policy) = &self.inner.row_policy else {
+            return Ok(visibility);
+        };
+        let Some(predicate) = policy
+            .relation_read_predicate(authority, ctx, self, scope)
+            .await?
+        else {
+            return Ok(visibility);
+        };
+        visibility.narrow::<T, B>(predicate)
     }
 
     /// Resolve the installed row policy's optional SQL prefilter for the

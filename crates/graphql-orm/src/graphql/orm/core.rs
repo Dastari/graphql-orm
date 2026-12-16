@@ -12,6 +12,7 @@ mod mutation_query;
 mod mutation_types;
 mod policies;
 mod policy_handle;
+mod relation_transition;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod retention;
 mod schema_model;
@@ -92,10 +93,14 @@ pub use mutation_types::{
 
 pub use policies::{
     EntityAccessKind, EntityAccessSurface, EntityPolicy, FieldPolicy, NotificationError,
-    PostCommitErrorHandler, RowPolicy, ScopeEntityPolicy, ScopeRequirement,
+    PostCommitErrorHandler, RelationReadScope, RowPolicy, ScopeEntityPolicy, ScopeRequirement,
 };
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use policies::{PostImageReader, WriteInputTransform};
+
+pub use relation_transition::RelationTransition;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) use relation_transition::{CommitReceipt, RelationTransitionParts, Supersession};
 
 pub(crate) use policy_handle::PolicyView;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]

@@ -101,6 +101,11 @@ stack; each half must then still be installed in its own slot.
 
 The wrapper decides the four projections itself and forwards every other
 decision, with its `PolicyAuthority`, to the wrapped host policy unchanged.
+That includes `RowPolicy::relation_read_predicate` and
+`RowPolicy::can_read_relation_transition` for host entities (since 0.424.1);
+a relation-read predicate scope naming a projection verifies wiring and
+returns `Ok(None)` without invoking the host policy, and a relation transition
+naming a projection is denied.
 For the projections it enforces:
 
 1. **Entity:** only reads by an authenticated, non-delegated `AuthPrincipal`
