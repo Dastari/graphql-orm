@@ -162,25 +162,54 @@ fn name(camel: &str) -> String {
     }
 }
 
-/// A camelCase query in this build's case: every name outside a string
-/// literal starts with an upper-case letter in the `PascalCase` lane.
+/// A camelCase query in this build's case: every identifier outside a string
+/// literal (except GraphQL syntax keywords) starts with an upper-case letter in
+/// the `PascalCase` lane.
 fn gql(query: &str) -> String {
     if !cfg!(graphql_case_pascal) {
         return query.to_owned();
     }
     let mut converted = String::with_capacity(query.len());
     let mut in_string = false;
-    let mut token_start = true;
-    for ch in query.chars() {
+    let mut chars = query.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
         if ch == '"' {
             in_string = !in_string;
+            converted.push(ch);
+            continue;
         }
-        if !in_string && token_start && ch.is_ascii_lowercase() {
-            converted.push(ch.to_ascii_uppercase());
+        if !in_string && (ch.is_ascii_alphabetic() || ch == '_') {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(next_idx, next_ch)) = chars.peek() {
+                if next_ch.is_ascii_alphanumeric() || next_ch == '_' {
+                    end = next_idx + next_ch.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let token = &query[start..end];
+            if matches!(
+                token,
+                "query"
+                    | "mutation"
+                    | "subscription"
+                    | "fragment"
+                    | "on"
+                    | "true"
+                    | "false"
+                    | "null"
+            ) {
+                converted.push_str(token);
+            } else if ch.is_ascii_lowercase() {
+                converted.push(ch.to_ascii_uppercase());
+                converted.push_str(&token[ch.len_utf8()..]);
+            } else {
+                converted.push_str(token);
+            }
         } else {
             converted.push(ch);
         }
-        token_start = !(ch.is_ascii_alphanumeric() || ch == '_');
     }
     converted
 }
