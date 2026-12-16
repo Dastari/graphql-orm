@@ -58,6 +58,41 @@ lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
 `subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
 coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
 
+## 0.336.0: composite-key GraphQL create, update and delete mutations (#1617)
+
+**No action** required. Existing composite-key entities, including those with
+`repository_mutations = true`, keep their SDL, operation catalogue and Rust API.
+
+- `graphql-orm-macros` (`0.336.0`) generates GraphQL mutations for a
+  composite-key entity that lists them in `mutation_shapes`, for example
+  `mutation_shapes = "create,update,delete"`:
+  - `create<Entity>(input: Create<Entity>Input!)`, where the input carries
+    every key field;
+  - `update<Entity>(key: <Entity>KeyInput!, input: Update<Entity>Input!)`,
+    where the update input has no key field;
+  - `delete<Entity>(key: <Entity>KeyInput!)`.
+
+  Entities with a managed version also get `expectedVersion: Int`, as
+  single-key update and delete do.
+- Each mutation targets exactly the complete key. Update and delete lock the
+  row first, check the row policy on it, and run the exact-key statement in
+  the same transaction as the field write policies, `WriteInputTransform`, the
+  `MutationHook` `Before` and `After` calls, the check of the written row and
+  the `Changed` event. A row that is missing or that the caller cannot see is
+  reported as not found.
+- The opt-in also generates the composite repository writes that
+  `repository_mutations = true` generates. Both need a registered
+  `EntityPolicy` provider: a database without one refuses the GraphQL
+  mutations with `AUTHORIZATION_MISCONFIGURED`.
+- The key fields must be at least two persisted, non-null, client-supplied
+  fields. Listing `upsert`, `update_many` or `delete_many` is a compile error,
+  as are a composite key on an `external_read_only` entity, on a SQL Server
+  entity that is not `external_writable`, and a `transient_input` named like
+  the `key` argument.
+- `graphql-orm` (`0.336.0`) runs the new mutations. Their hook events carry
+  the complete key as the event id, in the `composite_key_id` form that
+  composite creates already use.
+
 ## Breaking release (ORM 0.334.0, unreleased)
 
 ### Run SQLite writes under the write lock from their first statement (#1564)

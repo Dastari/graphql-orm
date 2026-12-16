@@ -31,6 +31,9 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) create_hook_input_key_id: &'a TokenStream,
     pub(in crate::operations) create_hook_row_key_id: &'a TokenStream,
     pub(in crate::operations) is_append_only: bool,
+    /// A composite-key entity whose GraphQL create reads back and queues its
+    /// row through the composite repository (#1617).
+    pub(in crate::operations) is_composite_repository: bool,
     pub(in crate::operations) create_output_binding: &'a TokenStream,
     pub(in crate::operations) create_output_authorization: &'a TokenStream,
     pub(in crate::operations) result_error_code_none: &'a TokenStream,
@@ -76,6 +79,7 @@ pub(in crate::operations) fn create(
         create_hook_input_key_id,
         create_hook_row_key_id,
         is_append_only,
+        is_composite_repository,
         create_output_binding,
         create_output_authorization,
         result_error_code_none,
@@ -261,7 +265,19 @@ pub(in crate::operations) fn create(
         }
     } else if generates_public_create {
         let adapter_name = quote::format_ident!("__Gom{}CreateAdapter", struct_name);
-        let read_created_row_future = if is_append_only {
+        let read_created_row_future = if is_composite_repository {
+            quote! {
+                ::graphql_orm::__private::repository_write::__composite_fetch_by_key_locking::<
+                    #struct_name,
+                    #backend_marker,
+                >(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                    __gom_tx,
+                    __gom_key,
+                    ::graphql_orm::__private::repository_write::RowLockMode::CreatedRowReadback,
+                )
+            }
+        } else if is_append_only {
             quote! {
                 ::graphql_orm::__private::repository_write::__append_only_fetch_created_by_key::<
                     #struct_name,
@@ -285,7 +301,15 @@ pub(in crate::operations) fn create(
                 )
             }
         };
-        let queue_create_event_future = if is_append_only {
+        let queue_create_event_future = if is_composite_repository {
+            quote! {
+                <#struct_name as ::graphql_orm::__private::repository_write::GeneratedCompositeKeyRepository>::__gom_queue_change(
+                    __gom_tx,
+                    ::graphql_orm::graphql::orm::ChangeAction::Created,
+                    entity,
+                )
+            }
+        } else if is_append_only {
             quote! {
                 <#struct_name as ::graphql_orm::__private::repository_write::GeneratedAppendOnlyRepository>::__gom_queue_change(
                     __gom_tx,

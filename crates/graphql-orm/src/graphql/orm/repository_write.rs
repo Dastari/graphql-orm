@@ -2831,7 +2831,7 @@ where
     composite_fetch_by_key_locking::<T, B>(hook_ctx, key, lock_mode).await
 }
 
-async fn composite_fetch_by_key_locking<T, B>(
+pub(crate) async fn composite_fetch_by_key_locking<T, B>(
     hook_ctx: &mut MutationContext<'_, B>,
     key: &T::Key,
     lock_mode: RowLockMode,

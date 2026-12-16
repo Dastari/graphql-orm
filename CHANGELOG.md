@@ -14,6 +14,19 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.336.0
+
+- **No action (#1617):** Composite-key entities can generate GraphQL
+  `create`, `update` and `delete` mutations by listing them in
+  `mutation_shapes`. Update and delete take the complete key as
+  `key: <Entity>KeyInput!`. Each runs the full generated write pipeline on the
+  exact key: locked target row, row and field write policies, input
+  transforms, mutation hooks in the same transaction and `Changed` events.
+  The mutations require a registered `EntityPolicy` provider, and their hook
+  events carry the complete key as their id. Composite entities without
+  `mutation_shapes` are unchanged.
+  [Migration](MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617)
+
 ## Unreleased - 0.334.0
 
 - **Action needed (#1564)** for SQLite hosts whose hooks or write transforms use

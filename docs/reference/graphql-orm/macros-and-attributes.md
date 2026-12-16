@@ -1645,8 +1645,9 @@ This exposes `createOrder` and `updateOrder` but not `deleteOrder`,
   second `mutation_shapes`, or a category the entity does not generate is a
   compile error. That covers `upsert` without `upsert = "..."`, anything but
   `create` on an `append_only` entity (`mutation_shapes = "create"` there is
-  accepted and redundant), and any selector on a composite-key,
-  `external_read_only` or non-writable MSSQL entity. `operation_authorization`
+  accepted and redundant), any selector on an `external_read_only` or
+  non-writable MSSQL entity, and `upsert`, `update_many` or `delete_many` on a
+  composite-key entity. `operation_authorization`
   or `ai_mutations` naming a category the selection removes is also an error,
   since that policy could never apply.
 - **Relation to `schema_roots!`.** `generated_mutations` (`none`, `allowlist`,

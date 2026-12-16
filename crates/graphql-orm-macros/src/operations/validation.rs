@@ -127,6 +127,7 @@ pub(super) fn validate_entity_write_modes(
     fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
     primary_key_fields: &[PrimaryKeyField],
     has_composite_primary_key: bool,
+    composite_graphql_writes: bool,
     backend_writable: bool,
     schema_policy_read_only: bool,
 ) -> syn::Result<bool> {
@@ -203,8 +204,15 @@ pub(super) fn validate_entity_write_modes(
             }
         }
     }
+    // Composite GraphQL writes (#1617) run on the composite repository
+    // machinery, so they carry its key requirements and generate its writes.
     let composite_repository_mutations =
-        has_composite_primary_key && entity_meta.repository_mutations;
+        has_composite_primary_key && (entity_meta.repository_mutations || composite_graphql_writes);
+    let key_requirement_label = if entity_meta.repository_mutations {
+        "repository mutation"
+    } else {
+        "composite GraphQL mutation"
+    };
     if entity_meta.retention_policy.is_some() && (!backend_writable || schema_policy_read_only) {
         return Err(syn::Error::new_spanned(
             struct_name,
@@ -249,13 +257,21 @@ pub(super) fn validate_entity_write_modes(
             if is_option_type(&key.field_type) {
                 return Err(syn::Error::new_spanned(
                     &key.field_type,
-                    "repository mutation primary-key fields must be non-nullable",
+                    format!("{key_requirement_label} primary-key fields must be non-nullable"),
                 ));
             }
             if !key.meta.write || key.meta.auto_generated == Some(true) {
                 return Err(syn::Error::new_spanned(
                     &key.field_name,
-                    "repository mutation primary-key fields must be host-supplied writable fields",
+                    format!(
+                        "{key_requirement_label} primary-key fields must be host-supplied writable fields"
+                    ),
+                ));
+            }
+            if composite_graphql_writes && (key.meta.is_relation || key.meta.skip_db) {
+                return Err(syn::Error::new_spanned(
+                    &key.field_name,
+                    "composite GraphQL mutation primary-key fields must be persisted scalar fields, not relations or skipped fields",
                 ));
             }
         }
@@ -274,6 +290,9 @@ pub(super) struct MutationShapesValidationInput<'a> {
     pub(super) graphql_update_input_fields: &'a [proc_macro2::TokenStream],
     pub(super) supports_nested_create: bool,
     pub(super) generates_standard_write_surface: bool,
+    /// A writable composite-key entity that opted into generated GraphQL
+    /// writes with `mutation_shapes` (#1617).
+    pub(super) composite_graphql_writes: bool,
     pub(super) mutations_disabled: bool,
     pub(super) has_notify_handler: bool,
     pub(super) nested_create: &'a nested_create::Declaration,
@@ -281,6 +300,7 @@ pub(super) struct MutationShapesValidationInput<'a> {
     pub(super) graphql_upsert_enabled: bool,
     pub(super) argument_case: GraphqlNameCase,
     pub(super) id_arg_name: &'a str,
+    pub(super) key_arg_name: &'a str,
     pub(super) managed_version_field_present: bool,
     pub(super) expected_version_arg_name: &'a str,
 }
@@ -305,6 +325,7 @@ pub(super) fn validate_mutation_shapes_and_policies(
         graphql_update_input_fields,
         supports_nested_create,
         generates_standard_write_surface,
+        composite_graphql_writes,
         mutations_disabled,
         has_notify_handler,
         nested_create,
@@ -312,6 +333,7 @@ pub(super) fn validate_mutation_shapes_and_policies(
         graphql_upsert_enabled,
         argument_case,
         id_arg_name,
+        key_arg_name,
         managed_version_field_present,
         expected_version_arg_name,
     } = args;
@@ -363,15 +385,21 @@ pub(super) fn validate_mutation_shapes_and_policies(
         ));
     }
 
-    let generates_public_create = (entity_meta.append_only || generates_standard_write_surface)
+    // Composite-key entities generate only the single-row, key-addressed
+    // writes: create, update and delete (#1617).
+    let generates_key_addressed_writes =
+        generates_standard_write_surface || composite_graphql_writes;
+    let generates_public_create = (entity_meta.append_only || generates_key_addressed_writes)
         && public_create_input_available;
     let generates_public_upsert =
         generates_standard_write_surface && graphql_upsert_enabled && public_create_input_available;
-    let generates_public_update = generates_standard_write_surface && public_update_input_available;
+    let generates_public_update = generates_key_addressed_writes && public_update_input_available;
+    let generates_public_update_many =
+        generates_standard_write_surface && public_update_input_available;
     let zero_input_reason = |category: &str| -> Option<&'static str> {
         match category {
             "create" | "upsert"
-                if (entity_meta.append_only || generates_standard_write_surface)
+                if (entity_meta.append_only || generates_key_addressed_writes)
                     && !public_create_input_available =>
             {
                 Some(
@@ -379,7 +407,7 @@ pub(super) fn validate_mutation_shapes_and_policies(
                 )
             }
             "update" | "update_many"
-                if generates_standard_write_surface && !public_update_input_available =>
+                if generates_key_addressed_writes && !public_update_input_available =>
             {
                 Some(
                     "the entity has no publicly writable update field (each non-key column is a managed timestamp, skip_input or write = false), so no UpdateInput or update/update_many mutation is generated",
@@ -405,7 +433,7 @@ pub(super) fn validate_mutation_shapes_and_policies(
     generated_category_required("create", generates_public_create)?;
     generated_category_required("upsert", generates_public_upsert)?;
     generated_category_required("update", generates_public_update)?;
-    generated_category_required("update_many", generates_public_update)?;
+    generated_category_required("update_many", generates_public_update_many)?;
     for category in ["create", "upsert", "update", "update_many"] {
         if entity_meta.ai_mutations.contains_key(category)
             && let Some(reason) = zero_input_reason(category)
@@ -418,7 +446,7 @@ pub(super) fn validate_mutation_shapes_and_policies(
             ));
         }
     }
-    generated_category_required("delete", generates_standard_write_surface)?;
+    generated_category_required("delete", generates_key_addressed_writes)?;
     generated_category_required(
         "delete_many",
         generates_standard_write_surface && !entity_meta.dependent_deletes,
@@ -434,10 +462,22 @@ pub(super) fn validate_mutation_shapes_and_policies(
             .mutation_shapes_span
             .unwrap_or_else(|| struct_name.span());
         for shape in shapes {
+            if composite_graphql_writes
+                && matches!(shape.as_str(), "upsert" | "update_many" | "delete_many")
+            {
+                return Err(syn::Error::new(
+                    shape_span,
+                    format!(
+                        "mutation_shapes selects unsupported {shape} mutation: composite-key entities generate only create, update and delete, each addressed by the complete key"
+                    ),
+                ));
+            }
             let available = match shape.as_str() {
                 "create" => generates_public_create,
                 "upsert" => generates_public_upsert,
-                "update" | "update_many" => generates_public_update,
+                "update" => generates_public_update,
+                "update_many" => generates_public_update_many,
+                "delete" => generates_key_addressed_writes,
                 _ => generates_standard_write_surface,
             };
             if !available {
@@ -541,7 +581,7 @@ pub(super) fn validate_mutation_shapes_and_policies(
             }
             if transient.on.delete
                 && !(!mutations_disabled
-                    && generates_standard_write_surface
+                    && generates_key_addressed_writes
                     && shape_selected("delete"))
             {
                 return Err(syn::Error::new(
@@ -550,6 +590,15 @@ pub(super) fn validate_mutation_shapes_and_policies(
                 ));
             }
             let transient_arg_name = apply_graphql_case(&transient.name, argument_case);
+            if composite_graphql_writes
+                && (transient.on.update || transient.on.delete)
+                && transient_arg_name == key_arg_name
+            {
+                return Err(syn::Error::new(
+                    transient.name_span,
+                    "transient_input name collides with the generated composite `key` argument",
+                ));
+            }
             if (transient.on.update || transient.on.delete) && transient_arg_name == id_arg_name {
                 return Err(syn::Error::new(
                     transient.name_span,
@@ -649,7 +698,7 @@ pub(super) fn validate_mutation_shapes_and_policies(
                 .as_ref()
                 .is_none_or(|shapes| shapes.iter().any(|selected| selected == shape))
         };
-        let refusal = if mutations_disabled || !generates_standard_write_surface {
+        let refusal = if mutations_disabled || !generates_key_addressed_writes {
             Some("requires the generated delete mutation".to_owned())
         } else if !shape_selected("delete") {
             Some("requires mutation_shapes to select delete".to_owned())

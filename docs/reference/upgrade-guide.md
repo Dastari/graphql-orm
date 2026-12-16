@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
 
+- **No action** (ORM/macros 0.336.0, #1617). Composite-key entities can
+  generate GraphQL `create`, `update` and `delete` mutations by listing them
+  in `mutation_shapes`; update and delete take the complete key as
+  `key: <Entity>KeyInput!` and run the full generated write pipeline. They
+  require a registered `EntityPolicy` provider. Composite entities without
+  `mutation_shapes` are unchanged.
+  [Migration](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617)
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
   `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness
   tolerance catches `finishReason: "content_filter"`, `status: "rate_limited"`,

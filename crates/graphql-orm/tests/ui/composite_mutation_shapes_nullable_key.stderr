@@ -1,0 +1,5 @@
+error: composite GraphQL mutation primary-key fields must be non-nullable
+  --> tests/ui/composite_mutation_shapes_nullable_key.rs:17:14
+   |
+17 |     line_no: Option<i32>,
+   |              ^^^^^^^^^^^

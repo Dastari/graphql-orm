@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.336.0 generates GraphQL `create`, `update` and `delete` mutations for
+composite-key entities that list them in `mutation_shapes`, addressed by the
+complete key (#1617; **No action**).
+[Migration](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617).
+
 Version 0.334.0 runs SQLite writes and migrations under the write lock from their
 first statement, so they wait for `busy_timeout` behind another writer instead of
 failing at once with `database is locked` (#1564; **Action needed** for some hooks).

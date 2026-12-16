@@ -207,7 +207,7 @@ pub(super) fn emit_generated_write_config(
     struct_name: &syn::Ident,
     backend_marker: &proc_macro2::TokenStream,
     resolver_auth_mode: &proc_macro2::TokenStream,
-    pk_id_for_entity: &proc_macro2::TokenStream,
+    write_key_for_entity: &proc_macro2::TokenStream,
     upsert_lookup_impl: &proc_macro2::TokenStream,
     create_mutation_name: &str,
     create_scopes: &proc_macro2::TokenStream,
@@ -221,6 +221,7 @@ pub(super) fn emit_generated_write_config(
     delete_scopes: &proc_macro2::TokenStream,
     delete_many_mutation_name: &str,
     delete_many_scopes: &proc_macro2::TokenStream,
+    requires_entity_policy: bool,
 ) -> proc_macro2::TokenStream {
     // The entity's generated write configuration: what request admission
     // reads instead of taking it from each resolver.
@@ -257,9 +258,17 @@ pub(super) fn emit_generated_write_config(
             operation("Delete", delete_mutation_name, delete_scopes),
             operation("DeleteMany", delete_many_mutation_name, delete_many_scopes),
         ];
+        // Composite-key GraphQL writes refuse a database without an entity
+        // policy provider, as composite repository writes do (#1617).
+        let requires_entity_policy = requires_entity_policy.then(|| {
+            quote! {
+                const __GOM_REQUIRES_ENTITY_POLICY: bool = true;
+            }
+        });
         quote! {
             impl ::graphql_orm::graphql::orm::GeneratedWriteConfig for #struct_name {
                 type Backend = #backend_marker;
+                #requires_entity_policy
 
                 fn __gom_write_operation(
                     kind: ::graphql_orm::graphql::orm::GeneratedWriteKind,
@@ -271,7 +280,7 @@ pub(super) fn emit_generated_write_config(
 
                 fn __gom_write_key(&self) -> ::std::string::String {
                     let entity = self;
-                    #pk_id_for_entity
+                    #write_key_for_entity
                 }
             }
         }
@@ -292,6 +301,8 @@ pub(super) struct MetadataAndFederationInput<'a> {
     pub(super) primary_key_fields: &'a [PrimaryKeyField],
     pub(super) first_primary_key: &'a PrimaryKeyField,
     pub(super) has_composite_primary_key: bool,
+    /// Generated GraphQL create, update and delete of a composite key (#1617).
+    pub(super) composite_graphql_writes: bool,
     pub(super) id_arg_name: &'a str,
     pub(super) backend_marker: &'a proc_macro2::TokenStream,
     pub(super) query_resolver_auth_mode: &'a proc_macro2::TokenStream,
@@ -385,6 +396,7 @@ pub(super) fn emit_operation_metadata_and_federation(
         primary_key_fields,
         first_primary_key,
         has_composite_primary_key,
+        composite_graphql_writes,
         id_arg_name,
         backend_marker,
         query_resolver_auth_mode,
@@ -665,10 +677,48 @@ pub(super) fn emit_operation_metadata_and_federation(
         )
     };
 
+    let update_descriptor = || {
+        let update_descriptor = mutation_descriptor(
+            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::Update },
+            "update",
+            update_mutation_name,
+            update_operation_description,
+            quote! { #result_type },
+            update_operation_authorization,
+        );
+        // Only an entity declaring a selector records one, so every other
+        // descriptor and fingerprint is unchanged (#851).
+        match entity_meta.update_assurance.as_ref() {
+            Some(selector) => {
+                let levels = &selector.levels;
+                quote! { #update_descriptor.with_conditional_assurance(&[#(#levels),*]) }
+            }
+            None => update_descriptor,
+        }
+    };
+    let delete_descriptor = || {
+        mutation_descriptor(
+            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::Delete },
+            "delete",
+            delete_mutation_name,
+            delete_operation_description,
+            quote! { #result_type },
+            delete_operation_authorization,
+        )
+    };
     if !mutations_disabled && entity_meta.append_only {
         if generates_public_create {
             operation_descriptors.push(create_descriptor());
         }
+    } else if !mutations_disabled && composite_graphql_writes {
+        // Composite-key entities generate only key-addressed single-row writes.
+        if generates_public_create {
+            operation_descriptors.push(create_descriptor());
+        }
+        if generates_public_update {
+            operation_descriptors.push(update_descriptor());
+        }
+        operation_descriptors.push(delete_descriptor());
     } else if !mutations_disabled
         && backend_writable
         && !schema_policy_read_only
@@ -688,23 +738,7 @@ pub(super) fn emit_operation_metadata_and_federation(
             ));
         }
         if generates_public_update {
-            let update_descriptor = mutation_descriptor(
-                quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::Update },
-                "update",
-                update_mutation_name,
-                update_operation_description,
-                quote! { #result_type },
-                update_operation_authorization,
-            );
-            // Only an entity declaring a selector records one, so every other
-            // descriptor and fingerprint is unchanged (#851).
-            operation_descriptors.push(match entity_meta.update_assurance.as_ref() {
-                Some(selector) => {
-                    let levels = &selector.levels;
-                    quote! { #update_descriptor.with_conditional_assurance(&[#(#levels),*]) }
-                }
-                None => update_descriptor,
-            });
+            operation_descriptors.push(update_descriptor());
             operation_descriptors.push(mutation_descriptor(
                 quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::UpdateMany },
                 "update_many",
@@ -714,14 +748,7 @@ pub(super) fn emit_operation_metadata_and_federation(
                 update_many_operation_authorization,
             ));
         }
-        operation_descriptors.push(mutation_descriptor(
-            quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::Delete },
-            "delete",
-            delete_mutation_name,
-            delete_operation_description,
-            quote! { #result_type },
-            delete_operation_authorization,
-        ));
+        operation_descriptors.push(delete_descriptor());
         operation_descriptors.push(mutation_descriptor(
             quote! { ::graphql_orm::graphql::orm::GeneratedGraphqlOperationCategory::DeleteMany },
             "delete_many",

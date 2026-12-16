@@ -1349,3 +1349,224 @@ mod static_sql_template_tests {
         }
     }
 }
+
+/// Generated GraphQL create, update and delete of a composite key (#1617).
+mod composite_graphql_write_tests {
+    use super::generate_graphql_operations;
+
+    fn extract_const_str(generated: &str, const_name: &str) -> String {
+        let needle = format!("const {const_name} : & 'static str = ");
+        let start = generated
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in generated output"))
+            + needle.len();
+        let rest = &generated[start..];
+        let end = rest
+            .find(" ;")
+            .unwrap_or_else(|| panic!("unterminated literal for `{const_name}`"));
+        syn::parse_str::<syn::LitStr>(&rest[..end])
+            .unwrap_or_else(|err| panic!("failed to parse `{const_name}` literal: {err}"))
+            .value()
+    }
+
+    fn body_of<'a>(generated: &'a str, signature: &str) -> &'a str {
+        let start = generated
+            .find(signature)
+            .unwrap_or_else(|| panic!("generated code missing `{signature}`"));
+        let rest = &generated[start..];
+        let end = rest[signature.len()..]
+            .find("async fn ")
+            .map_or(rest.len(), |next| next + signature.len());
+        &rest[..end]
+    }
+
+    fn lanes() -> Vec<(&'static str, &'static str, &'static str)> {
+        let lanes: Vec<(&str, &str, &str)> = vec![
+            #[cfg(feature = "sqlite")]
+            ("sqlite", "", "batch_lines"),
+            #[cfg(feature = "postgres")]
+            ("postgres", "", "batch_lines"),
+            #[cfg(feature = "mssql")]
+            (
+                "mssql",
+                r#", schema_policy = "external_writable""#,
+                "dbo.batch_lines",
+            ),
+        ];
+        assert!(!lanes.is_empty());
+        lanes
+    }
+
+    fn generated(backend: &str, policy: &str, table: &str, options: &str) -> String {
+        let input: syn::DeriveInput = syn::parse_str(&format!(
+            r#"
+            #[graphql_entity(
+                backend = "{backend}",
+                table = "{table}",
+                plural = "BatchLines",
+                default_sort = "batch_no ASC, line_no ASC"
+                {policy}
+                {options}
+            )]
+            struct BatchLine {{
+                #[primary_key]
+                #[sortable]
+                batch_no: String,
+                #[primary_key]
+                #[sortable]
+                line_no: i64,
+                note: String,
+                #[graphql_orm(version = "managed", default = "0")]
+                version: i64,
+            }}
+            "#
+        ))
+        .unwrap();
+        generate_graphql_operations(&input)
+            .unwrap_or_else(|error| panic!("{backend}: {error}"))
+            .to_string()
+    }
+
+    #[test]
+    fn selected_shapes_emit_key_addressed_resolvers_and_exact_key_sql() {
+        for (backend, policy, table) in lanes() {
+            let generated = generated(
+                backend,
+                policy,
+                table,
+                r#", mutation_shapes = "create,update,delete""#,
+            );
+            let (insert, select_for_update, created_readback, delete, update_prefix, update_where) =
+                match backend {
+                    "sqlite" => (
+                        "INSERT INTO batch_lines (version, batch_no, line_no, note) VALUES (0, ?, ?, ?)",
+                        "SELECT \"batch_no\", \"line_no\", \"note\", \"version\" FROM \"batch_lines\" WHERE \"batch_no\" = ? AND \"line_no\" = ?",
+                        "SELECT \"batch_no\", \"line_no\", \"note\", \"version\" FROM \"batch_lines\" WHERE \"batch_no\" = ? AND \"line_no\" = ?",
+                        "DELETE FROM \"batch_lines\" WHERE \"batch_no\" = ? AND \"line_no\" = ?",
+                        "UPDATE \"batch_lines\" SET ",
+                        " WHERE \"batch_no\" = ? AND \"line_no\" = ? AND \"version\" < 9223372036854775807",
+                    ),
+                    "postgres" => (
+                        "INSERT INTO batch_lines (version, batch_no, line_no, note) VALUES (0, $1, $2, $3)",
+                        "SELECT \"batch_no\", \"line_no\", \"note\", \"version\" FROM \"batch_lines\" WHERE \"batch_no\" = $1 AND \"line_no\" = $2 FOR UPDATE",
+                        "SELECT \"batch_no\", \"line_no\", \"note\", \"version\" FROM \"batch_lines\" WHERE \"batch_no\" = $1 AND \"line_no\" = $2",
+                        "DELETE FROM \"batch_lines\" WHERE \"batch_no\" = $1 AND \"line_no\" = $2",
+                        "UPDATE \"batch_lines\" SET ",
+                        " WHERE \"batch_no\" = ? AND \"line_no\" = ? AND \"version\" < 9223372036854775807",
+                    ),
+                    _ => (
+                        "INSERT INTO [dbo].[batch_lines] ([version], [batch_no], [line_no], [note]) VALUES (0, @P1, @P2, @P3)",
+                        "SELECT [batch_no], [line_no], [note], [version] FROM [dbo].[batch_lines] WITH (UPDLOCK, HOLDLOCK) WHERE [batch_no] = @P1 AND [line_no] = @P2",
+                        "SELECT [batch_no], [line_no], [note], [version] FROM [dbo].[batch_lines] WITH (UPDLOCK, HOLDLOCK) WHERE [batch_no] = @P1 AND [line_no] = @P2",
+                        "DELETE FROM [dbo].[batch_lines] WHERE [batch_no] = @P1 AND [line_no] = @P2",
+                        "UPDATE [dbo].[batch_lines] SET ",
+                        " WHERE [batch_no] = ? AND [line_no] = ? AND [version] < 9223372036854775807",
+                    ),
+                };
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_INSERT_SQL"),
+                insert,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL"),
+                select_for_update,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_SELECT_BY_KEY_CREATED_SQL"),
+                created_readback,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_DELETE_BY_KEY_SQL"),
+                delete,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_COMPOSITE_UPDATE_PREFIX_SQL"),
+                update_prefix,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_COMPOSITE_UPDATE_WHERE_SQL"),
+                update_where,
+                "{backend}"
+            );
+
+            let update = body_of(&generated, "async fn update (");
+            assert!(update.contains("key : BatchLineKey"), "{backend}: {update}");
+            assert!(
+                update.contains("__run_generated_composite_update ::"),
+                "{backend}: {update}"
+            );
+            let delete = body_of(&generated, "async fn delete (");
+            assert!(delete.contains("key : BatchLineKey"), "{backend}: {delete}");
+            assert!(
+                delete.contains("__run_generated_composite_delete ::"),
+                "{backend}: {delete}"
+            );
+            let create = body_of(&generated, "async fn create (");
+            assert!(
+                create.contains("__composite_fetch_by_key_locking ::")
+                    && create.contains("RowLockMode :: CreatedRowReadback"),
+                "{backend}: {create}"
+            );
+            for absent in [
+                "async fn upsert (",
+                "async fn update_many (",
+                "async fn delete_many (",
+                "WritesUnavailable",
+                "GeneratedSingleKeyRepository for BatchLine",
+            ] {
+                assert!(!generated.contains(absent), "{backend}: {absent}");
+            }
+            assert!(generated.contains("GeneratedCompositeUpdate for BatchLine"));
+            assert!(generated.contains("GeneratedCompositeDelete for BatchLine"));
+            assert!(generated.contains("GeneratedCompositeKeyRepository for BatchLine"));
+        }
+    }
+
+    #[test]
+    fn composite_write_keys_cover_the_complete_key() {
+        for (backend, policy, table) in lanes() {
+            for options in ["", r#", mutation_shapes = "delete""#] {
+                let generated = generated(backend, policy, table, options);
+                let start = generated
+                    .find("fn __gom_write_key (& self)")
+                    .unwrap_or_else(|| panic!("{backend}: write key"));
+                let body = &generated[start..start + 400];
+                assert!(
+                    body.contains("composite_key_id")
+                        && body.contains("batch_no : entity . batch_no . clone ()")
+                        && body.contains("line_no : entity . line_no . clone ()"),
+                    "{backend}{options}: {body}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn omitted_shapes_keep_composite_entities_without_graphql_writes() {
+        for (backend, policy, table) in lanes() {
+            for options in ["", ", repository_mutations = true"] {
+                let generated = generated(backend, policy, table, options);
+                for absent in [
+                    "async fn create (",
+                    "async fn update (",
+                    "async fn delete (",
+                    "GeneratedCompositeUpdate for",
+                    "GeneratedCompositeDelete for",
+                ] {
+                    assert!(!generated.contains(absent), "{backend}{options}: {absent}");
+                }
+                if backend != "mssql" {
+                    assert!(
+                        generated.contains("gomBatchLineWritesUnavailable"),
+                        "{backend}{options}"
+                    );
+                }
+            }
+        }
+    }
+}
