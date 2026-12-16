@@ -24,8 +24,9 @@ for historical context.
   error types and codes, never driver text, SQL, names or values; `detail` still
   needs the opt-in, and client responses are unchanged.
   `OrmPublicError::cause` returns the same class. A `TransactionError::Retryable`
-  raised by a failed begin or commit now reports `is_retryable()` on its public
-  error too. New `Database::with_transaction_observer` and
+  raised by a failed begin now reports `is_retryable()` on its public error too;
+  after a failed commit the outcome is unknown, so its public error never does.
+  New `Database::with_transaction_observer` and
   `DatabaseBuilder::transaction_observer` report each ORM-managed write
   transaction's mode, lock wait, hold time, outcome and a host operation label
   (`with_transaction_operation`, or the root field via the

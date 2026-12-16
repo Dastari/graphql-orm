@@ -257,7 +257,10 @@ them. `OrmPublicError::cause` returns the same class.
 `retryable` is `true` when the whole transaction may be run again.
 `outcome = "unknown"` marks a commit of `Database::transaction` or
 `Database::retention_transaction` that failed, so the write may or may not
-have been kept. To see which transaction held a SQLite write lock, install a
+have been kept. Such an event always has `retryable = false`, and
+`OrmPublicError::is_retryable()` is `false` for it even inside
+`TransactionError::Retryable`: retrying could apply non-idempotent work twice.
+A transaction refused and rolled back before `COMMIT` carries no `outcome`. To see which transaction held a SQLite write lock, install a
 [transaction observer](runtime-and-writes.md#observing-transaction-lock-timing).
 
 ## Authorization refusals keep their code

@@ -172,10 +172,11 @@ impl InternalErrorCause {
     /// Classify a database or pool error by its type and code alone.
     pub fn of_sqlx(error: &sqlx::Error) -> Self {
         match error {
-            sqlx::Error::Decode(inner) => inner
-                .downcast_ref::<PublicErrorCarrier>()
-                .and_then(|carrier| carrier.0.cause)
-                .unwrap_or(Self::Driver),
+            // A carried public error without a class is not a driver failure.
+            sqlx::Error::Decode(inner) => match inner.downcast_ref::<PublicErrorCarrier>() {
+                Some(carrier) => carrier.0.cause.unwrap_or(Self::Other),
+                None => Self::Driver,
+            },
             sqlx::Error::PoolTimedOut => Self::PoolTimeout,
             sqlx::Error::PoolClosed => Self::PoolClosed,
             _ => mssql_cause(error)
@@ -412,6 +413,13 @@ impl OrmPublicError {
     }
 
     /// Whether retrying the complete transaction is safe and recommended.
+    ///
+    /// Always `false` after a failed commit of
+    /// [`Database::transaction`](crate::db::Database::transaction) or
+    /// [`Database::retention_transaction`](crate::db::Database::retention_transaction):
+    /// the server may have kept the write, so the outcome is unknown, even
+    /// when the transaction error is
+    /// [`TransactionError::Retryable`](crate::graphql::orm::TransactionError::Retryable).
     pub const fn is_retryable(&self) -> bool {
         self.retryable
     }
@@ -435,9 +443,20 @@ impl OrmPublicError {
     }
 
     /// Record what a failed commit left behind, for the internal-error event.
+    ///
+    /// An unknown outcome is never safe to retry: the server may have kept
+    /// the write, so retrying could run non-idempotent work twice.
     pub(crate) fn with_commit_outcome(mut self, outcome: MutationOutcome) -> Self {
+        if outcome == MutationOutcome::Unknown {
+            self.retryable = false;
+        }
         self.commit_outcome = Some(outcome);
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn commit_outcome(&self) -> Option<MutationOutcome> {
+        self.commit_outcome
     }
 
     /// Convenience constructors.
@@ -1409,6 +1428,46 @@ mod tests {
             OrmPublicError::with_message(OrmErrorCode::Forbidden, "no").into_graphql_error(),
         );
         assert_eq!(refusal.cause(), None);
+    }
+
+    /// A carried public error without a classified cause is an internal
+    /// failure of another kind, not a driver failure.
+    #[test]
+    fn a_carried_public_error_without_a_cause_is_other() {
+        for public in [
+            OrmPublicError::internal("private diagnostic"),
+            OrmPublicError::new(OrmErrorCode::Conflict),
+            OrmPublicError::forbidden(),
+        ] {
+            assert_eq!(
+                InternalErrorCause::of_sqlx(&sqlx_error_from_public(public)),
+                InternalErrorCause::Other
+            );
+        }
+        let classified =
+            OrmPublicError::internal("lock").with_cause(InternalErrorCause::LockTimeout);
+        assert_eq!(
+            InternalErrorCause::of_sqlx(&sqlx_error_from_public(classified)),
+            InternalErrorCause::LockTimeout
+        );
+        // A decode error from the driver is still a driver failure.
+        assert_eq!(
+            InternalErrorCause::of_sqlx(&sqlx::Error::Decode("bad column".into())),
+            InternalErrorCause::Driver
+        );
+    }
+
+    /// An unknown commit outcome is never reported as safe to retry.
+    #[test]
+    fn an_unknown_commit_outcome_is_never_retryable() {
+        let error = OrmPublicError::new(OrmErrorCode::ServiceUnavailable)
+            .with_internal("commit failed")
+            .with_cause(InternalErrorCause::LockTimeout)
+            .retryable()
+            .with_commit_outcome(MutationOutcome::Unknown);
+        assert!(!error.is_retryable());
+        assert_eq!(error.commit_outcome(), Some(MutationOutcome::Unknown));
+        assert_eq!(error.cause(), Some(InternalErrorCause::LockTimeout));
     }
 
     #[test]

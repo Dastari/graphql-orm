@@ -657,3 +657,305 @@ async fn a_panicking_observer_never_changes_the_transaction() {
     .unwrap();
     assert_eq!(notes(&db).await, 2);
 }
+
+// ---------------------------------------------------------------------------
+// Review follow-ups (#1622)
+// ---------------------------------------------------------------------------
+
+/// A commit SQLite refuses reports `CommitFailed`, and its internal-error
+/// event says the outcome is unknown and never that it is safe to retry.
+#[tokio::test]
+async fn a_failed_commit_is_observed_and_never_retryable() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = file
+        .database(Duration::from_secs(30), Some(&observed))
+        .await;
+    sqlx::raw_sql(
+        "CREATE TABLE commit_parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE commit_child (
+             id INTEGER PRIMARY KEY,
+             parent_id INTEGER NOT NULL
+                 REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED
+         );",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    for mode in [TransactionMode::StateMachine, TransactionMode::Default] {
+        let result = with_transaction_operation("deferred-check", async {
+            db.transaction(mode, |tx| {
+                Box::pin(async move {
+                    // The deferred foreign key fails only at `COMMIT`.
+                    tx.execute(
+                        "INSERT INTO commit_child (id, parent_id) VALUES (1, 404)",
+                        &[],
+                    )
+                    .await
+                    .map_err(OrmPublicError::from)?;
+                    Ok(())
+                })
+            })
+            .await
+        })
+        .await;
+        let error = match result {
+            Err(
+                graphql_orm::graphql::orm::TransactionError::Failed(error)
+                | graphql_orm::graphql::orm::TransactionError::Retryable(error),
+            ) => error,
+            other => panic!("expected a failed commit: {:?}", other.err()),
+        };
+        assert!(!error.is_retryable(), "{error:?}");
+        assert_eq!(error.cause(), Some(InternalErrorCause::Driver));
+
+        let observation = observed.only();
+        assert_eq!(observation.outcome, TransactionOutcome::CommitFailed);
+        assert_eq!(observation.mode, mode);
+        assert_eq!(observation.cause, Some(InternalErrorCause::Driver));
+        assert!(observation.hold_duration.is_some(), "{observation:?}");
+        assert_eq!(observation.operation.as_deref(), Some("deferred-check"));
+
+        let capture = Capture::default();
+        let _ = {
+            let _guard = capture.install();
+            error.into_graphql_error()
+        };
+        let event = capture.only();
+        assert_classified(&event, "INTERNAL_ERROR", "driver", false);
+        assert_eq!(
+            event.get("outcome").map(String::as_str),
+            Some("unknown"),
+            "{event:?}"
+        );
+    }
+    let children: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM commit_child")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(children, 0);
+}
+
+/// The builder installs the observer, and `has_transaction_observer` reports it.
+#[tokio::test]
+async fn the_builder_installs_a_transaction_observer() {
+    let file = File::new().await;
+    let pool = file.pool(Duration::from_secs(30), 2).await;
+    assert!(!Database::new(pool.clone()).has_transaction_observer());
+
+    let observed = Observed::default();
+    let db = Database::builder(pool)
+        .transaction_observer(observed.observer())
+        .build();
+    assert!(db.has_transaction_observer());
+    assert!(db.clone().has_transaction_observer());
+
+    let response = schema(&db).finish().execute(create("built")).await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    let observation = observed.only();
+    assert_eq!(observation.outcome, TransactionOutcome::Committed);
+    assert_eq!(observation.operation, None);
+}
+
+/// The label is the schema's field name: never the client's alias, its
+/// arguments or the query text.
+#[tokio::test]
+async fn operation_labels_use_the_schema_field_name_not_the_alias() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = file
+        .database(Duration::from_secs(30), Some(&observed))
+        .await;
+    let response = schema(&db)
+        .extension(TransactionOperationLabels)
+        .finish()
+        .execute(format!(
+            r#"mutation {{ clientChosenAlias: createObservedNote(input: {{ id: "aliased", label: "{SECRET_LABEL}" }}) {{ success }} }}"#
+        ))
+        .await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    let observation = observed.only();
+    assert_eq!(observation.operation.as_deref(), Some("createObservedNote"));
+    let rendered = format!("{observation:?}");
+    for private in ["clientChosenAlias", "aliased", SECRET_LABEL, "mutation"] {
+        assert!(!rendered.contains(private), "{private} leaked: {rendered}");
+    }
+}
+
+/// A Before hook whose statement or host connection keeps the write open
+/// until the caller gives up.
+enum StallingHook {
+    /// Run an ORM statement that takes the write lock, then stall.
+    Statement(&'static str),
+    /// Take the host connection, then stall.
+    Executor,
+}
+
+impl MutationHook for StallingHook {
+    fn on_mutation<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        tx: &'a mut MutationContext<'_>,
+        event: &'a MutationEvent,
+    ) -> BoxFuture<'a, async_graphql::Result<()>> {
+        Box::pin(async move {
+            if event.phase != MutationPhase::Before {
+                return Ok(());
+            }
+            match self {
+                Self::Statement(sql) => {
+                    tx.execute(sql, &[]).await.map_err(OrmPublicError::from)?;
+                }
+                Self::Executor => {
+                    tx.executor().map_err(OrmPublicError::from)?;
+                }
+            }
+            std::future::pending::<()>().await;
+            Ok(())
+        })
+    }
+}
+
+/// A count over a recursive CTE that runs for roughly `target` on this
+/// machine, measured on a scratch connection.
+async fn slow_statement(pool: &SqlitePool, target: Duration) -> &'static str {
+    const PROBE: u64 = 200_000;
+    let started = std::time::Instant::now();
+    let _: i64 = sqlx::query_scalar(&format!(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {PROBE}) \
+         SELECT COUNT(*) FROM c"
+    ))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let per_row = started.elapsed().as_secs_f64() / PROBE as f64;
+    let rows = ((target.as_secs_f64() / per_row) as u64).clamp(PROBE, 500_000_000);
+    Box::leak(
+        format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {rows}) \
+             SELECT COUNT(*) FROM c"
+        )
+        .into_boxed_str(),
+    )
+}
+
+/// A leased write cancelled while `BEGIN IMMEDIATE` waits for a competing
+/// writer reports the wait it spent.
+#[tokio::test]
+async fn a_write_cancelled_while_waiting_for_the_lock_reports_its_wait() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = file
+        .database(Duration::from_secs(30), Some(&observed))
+        .await;
+    let holder = file.pool(Duration::from_secs(30), 1).await;
+    let held = hold_write_lock(&holder).await;
+
+    let cancelled =
+        tokio::time::timeout(HOLD, schema(&db).finish().execute(create("never-locked"))).await;
+    assert!(cancelled.is_err(), "the write must still be waiting");
+    held.rollback().await.unwrap();
+
+    let observation = observed.only();
+    assert_eq!(observation.outcome, TransactionOutcome::Dropped);
+    assert!(observation.lock_wait >= HOLD / 2, "{observation:?}");
+    assert_eq!(observation.hold_duration, None, "{observation:?}");
+    assert_eq!(notes(&db).await, 0);
+}
+
+/// A leased write cancelled while its first statement runs under the lock
+/// reports the lock wait before it and the hold since.
+#[tokio::test]
+async fn a_write_cancelled_mid_statement_reports_its_wait_and_hold() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let scratch = file.pool(Duration::from_secs(30), 1).await;
+    let sql = slow_statement(&scratch, Duration::from_secs(3)).await;
+    scratch.close().await;
+    let mut db = file
+        .database(Duration::from_secs(30), Some(&observed))
+        .await;
+    db.set_mutation_hook(StallingHook::Statement(sql));
+    let holder = file.pool(Duration::from_secs(30), 1).await;
+    let held = hold_write_lock(&holder).await;
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(HOLD).await;
+        held.rollback().await.unwrap();
+    });
+
+    // Cancelled after the lock was taken, while the statement still runs.
+    let running = Duration::from_millis(300);
+    let cancelled = tokio::time::timeout(
+        HOLD + running,
+        schema(&db).finish().execute(create("mid-statement")),
+    )
+    .await;
+    assert!(cancelled.is_err(), "the statement must still be running");
+    release.await.unwrap();
+
+    let observation = observed.only();
+    assert_eq!(observation.outcome, TransactionOutcome::Dropped);
+    assert!(observation.lock_wait >= HOLD / 2, "{observation:?}");
+    let held_for = observation.hold_duration.expect("the lock was held");
+    assert!(held_for >= running / 3, "{observation:?}");
+}
+
+/// A leased write whose hook took the host connection holds its transaction
+/// from when it opened, also when it is cancelled.
+#[tokio::test]
+async fn a_write_cancelled_after_taking_the_executor_reports_its_hold() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let mut db = file
+        .database(Duration::from_secs(30), Some(&observed))
+        .await;
+    db.set_mutation_hook(StallingHook::Executor);
+    let stalled = Duration::from_millis(200);
+    let cancelled =
+        tokio::time::timeout(stalled, schema(&db).finish().execute(create("executor"))).await;
+    assert!(cancelled.is_err());
+
+    let observation = observed.only();
+    assert_eq!(observation.outcome, TransactionOutcome::Dropped);
+    let held_for = observation
+        .hold_duration
+        .expect("the host held the transaction");
+    assert!(held_for >= stalled / 2, "{observation:?}");
+}
+
+/// A transaction cancelled before it opened is still observed.
+#[tokio::test]
+async fn a_transaction_cancelled_while_beginning_is_observed() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = file
+        .database(Duration::from_secs(30), Some(&observed))
+        .await;
+    let holder = file.pool(Duration::from_secs(30), 1).await;
+    let held = hold_write_lock(&holder).await;
+
+    let cancelled = tokio::time::timeout(
+        HOLD,
+        with_transaction_operation("cancelled-begin", async {
+            db.transaction(TransactionMode::StateMachine, |_| {
+                Box::pin(async { Ok::<_, OrmPublicError>(()) })
+            })
+            .await
+        }),
+    )
+    .await;
+    assert!(
+        cancelled.is_err(),
+        "`BEGIN IMMEDIATE` must still be waiting"
+    );
+    held.rollback().await.unwrap();
+
+    let observation = observed.only();
+    assert_eq!(observation.outcome, TransactionOutcome::Dropped);
+    assert_eq!(observation.mode, TransactionMode::StateMachine);
+    assert_eq!(observation.cause, None);
+    assert_eq!(observation.hold_duration, None, "{observation:?}");
+    assert!(observation.lock_wait >= HOLD / 2, "{observation:?}");
+    assert_eq!(observation.operation.as_deref(), Some("cancelled-begin"));
+}

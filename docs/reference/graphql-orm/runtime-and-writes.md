@@ -712,7 +712,7 @@ snapshots, migrations, backup and restore are not observed.
 | --- | --- |
 | `mode` | The `TransactionMode` the transaction was begun with. |
 | `lock_wait` | Time spent opening the transaction and taking its write lock, including waiting for a pooled connection. On SQLite, the wait for `BEGIN IMMEDIATE` at begin (`StateMachine`) or at the first statement of a standalone generated or repository write. |
-| `hold_duration` | Time from holding the lock (or, where the ORM cannot see it, from opening) to the end of the commit or rollback, or to the drop. `None` when the lock was never held. |
+| `hold_duration` | Time from holding the lock (or, where the ORM cannot see it, from opening) to the end of the commit or rollback, or to the drop. `None` when the lock was never held, including when the caller was cancelled while the transaction was still opening. |
 | `outcome` | `Committed`, `CommitFailed`, `RolledBack`, `RollbackFailed`, `BeginFailed` or `Dropped`. |
 | `cause` | The `InternalErrorCause` of a failed begin, commit or rollback. |
 | `operation` | The innermost `with_transaction_operation` label, or the root field name recorded by the `TransactionOperationLabels` schema extension. |
@@ -720,7 +720,10 @@ snapshots, migrations, backup and restore are not observed.
 A deferred SQLite `BEGIN`, as `Database::transaction` uses in `Default` mode,
 takes no lock, so a wait inside its statements counts towards
 `hold_duration`. PostgreSQL and SQL Server take no lock at `BEGIN`; there
-`lock_wait` is the time to open the transaction.
+`lock_wait` is the time to open the transaction. A cancelled caller is
+reported as `Dropped` with the timing as it stood: a standalone SQLite write
+cancelled during `BEGIN IMMEDIATE` or a statement keeps the wait and hold it
+had spent.
 
 ```rust,ignore
 use graphql_orm::db::{TransactionObservation, TransactionOperationLabels, with_transaction_operation};

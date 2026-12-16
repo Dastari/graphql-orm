@@ -135,8 +135,12 @@ GraphQL response, schema, migration or signature.
   `outcome = "unknown"`. Log pipelines that match on the exact field set of the
   event see the new fields; `detail` still appears only under the opt-in.
 - A `TransactionError::Retryable` returned because the transaction could not
-  begin or commit now holds a public error whose `is_retryable()` is `true`, as
-  one raised inside the callback already did.
+  begin now holds a public error whose `is_retryable()` is `true`, as one raised
+  inside the callback already did. After a failed commit the public error's
+  `is_retryable()` stays `false`, whatever the variant, and the event carries
+  `retryable = false` with `outcome = "unknown"`: the server may have kept the
+  write, so re-running non-idempotent work could apply it twice. A transaction
+  refused and rolled back before `COMMIT` has no `outcome` field.
 - To find long lock holders, install an observer and label the operations:
 
 ```rust

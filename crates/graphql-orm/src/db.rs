@@ -21,7 +21,7 @@ pub use postgres_hybrid_tls::verify_postgres_hybrid_tls;
 mod postgres_verify_ca;
 mod transaction_observer;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-pub(crate) use transaction_observer::{LeaseLockTiming, ProbeClock, TransactionProbe};
+pub(crate) use transaction_observer::{LeaseLockClock, ProbeClock, TransactionProbe};
 pub use transaction_observer::{
     TransactionObservation, TransactionObserver, TransactionOperationLabels, TransactionOutcome,
     current_transaction_operation, with_transaction_operation,
@@ -1715,8 +1715,11 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-    pub(crate) fn transaction_probe_clock(&self) -> ProbeClock {
-        ProbeClock::start(self.inner.transaction_observer.as_ref())
+    pub(crate) fn transaction_probe_clock(
+        &self,
+        mode: crate::graphql::orm::TransactionMode,
+    ) -> ProbeClock {
+        ProbeClock::start(self.inner.transaction_observer.as_ref(), mode)
     }
 
     pub(crate) fn observe_read(&self, sql: &str, rows: usize) {
@@ -2425,18 +2428,18 @@ where
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
                 let mode = crate::graphql::orm::TransactionMode::StateMachine;
-                let clock = self.transaction_probe_clock();
+                let clock = self.transaction_probe_clock(mode);
                 let mut lease = match B::acquire_write_lease(self.pool(), mode).await {
                     Ok(lease) => lease,
                     Err(error) => {
-                        clock.failed(mode, &error);
+                        clock.failed(&error);
                         return Err(classify_transaction_error::<B>(error));
                     }
                 };
                 let (result, post_commit, clean) = {
                     let begun = B::begin_on_write_lease(self.pool(), &mut lease, mode).await;
                     let (mut tx, probe) = clock
-                        .observe(mode, begun)
+                        .observe(begun)
                         .map_err(classify_transaction_error::<B>)?;
                     let setup = async {
                         B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
@@ -2490,7 +2493,7 @@ where
                             }
                             Ok(value) => match context.commit_only().await {
                                 Ok(post) => (Ok(value), Some(post), true),
-                                Err(error) => (Err(classify_commit_error::<B>(error)), None, false),
+                                Err(error) => (Err(error.classify::<B>()), None, false),
                             },
                         }
                     }
@@ -2695,18 +2698,18 @@ where
 
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
-                let clock = self.transaction_probe_clock();
+                let clock = self.transaction_probe_clock(mode);
                 let mut lease = match B::acquire_write_lease(self.pool(), mode).await {
                     Ok(lease) => lease,
                     Err(error) => {
-                        clock.failed(mode, &error);
+                        clock.failed(&error);
                         return Err(classify_transaction_error::<B>(error));
                     }
                 };
                 let (result, post_commit, clean) = {
                     let begun = B::begin_on_write_lease(self.pool(), &mut lease, mode).await;
                     let (mut tx, probe) = clock
-                        .observe(mode, begun)
+                        .observe(begun)
                         .map_err(classify_transaction_error::<B>)?;
                     let setup = async {
                         B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
@@ -2774,7 +2777,7 @@ where
                             }
                             Ok(value) => match context.commit_only().await {
                                 Ok(post) => (Ok(value), Some(post), true),
-                                Err(error) => (Err(classify_commit_error::<B>(error)), None, false),
+                                Err(error) => (Err(error.classify::<B>()), None, false),
                             },
                         }
                     }
@@ -2801,7 +2804,7 @@ pub fn log_failed_rollback(result: crate::Result<()>) {
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-fn classify_transaction_error<B: TransactionBackend>(
+pub(crate) fn classify_transaction_error<B: TransactionBackend>(
     error: sqlx::Error,
 ) -> crate::graphql::orm::TransactionError {
     use crate::graphql::errors::{InternalErrorCause, OrmErrorCode, OrmPublicError};
@@ -2824,9 +2827,10 @@ fn classify_transaction_error<B: TransactionBackend>(
 }
 
 /// [`classify_transaction_error`] for a failed commit, whose outcome the
-/// server cannot know.
+/// server cannot know. The transaction error keeps its variant, but its public
+/// error is never retryable: the write may have been kept.
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-fn classify_commit_error<B: TransactionBackend>(
+pub(crate) fn classify_commit_error<B: TransactionBackend>(
     error: sqlx::Error,
 ) -> crate::graphql::orm::TransactionError {
     use crate::graphql::errors::MutationOutcome;
