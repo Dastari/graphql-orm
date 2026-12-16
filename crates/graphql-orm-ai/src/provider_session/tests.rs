@@ -167,3 +167,76 @@ fn absence_proof_is_bound_to_the_exact_cleanup_request() {
     assert_eq!(proof.binding_id(), binding_id);
     assert_eq!(proof.cursor_fingerprint(), expected_cursor_fingerprint);
 }
+
+fn deletion_request(profile_id: &str) -> AiProviderSessionDeletionRequest {
+    AiProviderSessionDeletionRequest::new(
+        AiProviderSessionCleanupClaim {
+            binding_id: Uuid::new_v4(),
+            session_id: AiSessionId(Uuid::new_v4()),
+            scope: AiScope::new("workspace", "default"),
+            descriptor: AiProviderSessionDescriptor::new(
+                ProviderKind::LocalHarness,
+                profile_id,
+                "shared-model",
+                sha('a'),
+                "protocol-v1",
+                sha('b'),
+            )
+            .expect("test descriptor should validate"),
+            cleanup_worker_id: "cleanup-1".to_owned(),
+            cleanup_generation: 1,
+            cleanup_expires_at: OffsetDateTime::UNIX_EPOCH + Duration::hours(1),
+            row_version: 1,
+        },
+        AiProviderSessionCursor::new("harness.thread.v1", "thread-1")
+            .expect("test cursor should validate"),
+    )
+}
+
+#[derive(Default)]
+struct CountingDeletion(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl crate::AiProviderSessionDeletionService for CountingDeletion {
+    async fn delete_or_confirm_absent(
+        &self,
+        request: &AiProviderSessionDeletionRequest,
+    ) -> Result<AiProviderSessionAbsenceProof, crate::ProviderError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(AiProviderSessionAbsenceProof::for_request(
+            request,
+            OffsetDateTime::UNIX_EPOCH,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn deletion_router_reaches_only_the_adapter_of_the_binding() {
+    use crate::{AiProviderSessionDeletionService as _, ProviderAdapterId, ProviderError};
+    let harness = |profile: &str| {
+        ProviderAdapterId::for_profile(ProviderKind::LocalHarness, profile)
+            .expect("test profile should validate")
+    };
+    let first = std::sync::Arc::new(CountingDeletion::default());
+    let second = std::sync::Arc::new(CountingDeletion::default());
+    let router = crate::AiProviderSessionDeletionRouter::new()
+        .with_service(harness("first"), first.clone())
+        .and_then(|router| router.with_service(harness("second"), second.clone()))
+        .expect("two harness services");
+    let calls =
+        || [&first, &second].map(|service| service.0.load(std::sync::atomic::Ordering::SeqCst));
+    router
+        .delete_or_confirm_absent(&deletion_request("second"))
+        .await
+        .expect("owning service");
+    assert_eq!(calls(), [0, 1]);
+    // An unknown profile is refused and no other service is asked.
+    assert!(matches!(
+        router
+            .delete_or_confirm_absent(&deletion_request("retired"))
+            .await,
+        Err(ProviderError::UnknownAdapter)
+    ));
+    assert_eq!(calls(), [0, 1]);
+    assert!(router.with_service(harness("first"), second).is_err());
+}

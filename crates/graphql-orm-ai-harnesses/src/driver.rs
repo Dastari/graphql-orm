@@ -1,10 +1,10 @@
 //! Narrow crate-local driver trait, reviewed CLI command table, and registry
 //! seam.
 //!
-//! This registry is intentionally local to `graphql-orm-ai-harnesses` and
-//! decoupled from `graphql-orm-ai`'s runtime provider adapters so future
-//! multi-harness consolidation (`#1036`) can adopt or replace this seam
-//! without changing Phase 1 control-plane contracts.
+//! This registry is intentionally local to `graphql-orm-ai-harnesses`. It
+//! manages installed CLIs and is separate from the provider adapters that an
+//! `AiRuntime` routes turns to, which are keyed by
+//! [`graphql_orm_ai::ProviderAdapterId`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -94,8 +94,8 @@ pub struct DriverAuthStepResult {
 
 /// Narrow crate-local contract implemented by each local-CLI harness driver.
 ///
-/// Kept intentionally small and crate-local so `#1036` can later consolidate
-/// driver registries without breaking `graphql-orm-ai`'s Phase 1 traits.
+/// Kept intentionally small and crate-local. It runs no turns and grants no
+/// provider, tool or egress authority.
 #[async_trait]
 pub trait LocalHarnessDriver: Send + Sync {
     /// Returns the validated [`AiHarnessDriverKind`] handled by this driver.

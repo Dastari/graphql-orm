@@ -230,7 +230,7 @@ impl AiReadOnlyAgentCoordinator {
     }
 }
 
-pub(super) enum ProviderTurnFailure {
+pub(crate) enum ProviderTurnFailure {
     Provider(&'static str),
     BudgetDenied,
     PreTransportProvider,
@@ -254,7 +254,7 @@ pub(super) enum ProviderTurnFailure {
 /// executor has committed authoritative usage and proven that no answer or
 /// admitted host tool effect exists. Every other executor error keeps the
 /// fail-closed uncertain classification.
-const fn classify_provider_turn_failure(error: &AiError) -> ProviderTurnFailure {
+pub(crate) const fn classify_provider_turn_failure(error: &AiError) -> ProviderTurnFailure {
     match error {
         AiError::PreTransportBudgetDenied => ProviderTurnFailure::BudgetDenied,
         AiError::PreTransportProviderFailed | AiError::PreTransportToolSourceUnavailable => {

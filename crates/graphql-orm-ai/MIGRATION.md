@@ -10,6 +10,215 @@ supersedes: []
 
 # Migration Guide
 
+## 0.423.0 to 0.423.1: harness tolerance and retained-turn adapter-lookup follow-ups (#1615)
+
+**No action.** There is no Rust API, GraphQL SDL, feature/default, or
+persistence change (`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`), and no data
+migration is needed.
+
+- Known JSON Lines events now refuse any `"id"` key (including `"id": null`),
+  matching unknown JSON Lines events, Codex, and Grok.
+- Harness tolerance discriminator checks now catch
+  `finishReason: "content_filter"`, `status: "rate_limited"`,
+  `status: "ratelimited"`, `severity: "fatal"`, `filters`, and versioned
+  discriminator keys such as `statusV2: "failed"` while keeping benign fields
+  such as `finishReason: "length"`, `mimeType: "text/plain"`, and
+  `status: "thinking"` accepted. Unknown field or notification names containing
+  `filter`, `filters`, `limited`, or `fatal` (such as `filterName`,
+  `activeFilter`, `isLimited`, `rateLimited`, `fatal`, or `ui/filter`) are now
+  refused by the heuristic whereas `0.423.0` accepted them.
+- Retained-session turns for an unregistered provider kind/profile now record
+  `ProviderError::UnknownAdapter` and return
+  `AiError::PreTransportProviderFailed` before session creation or binding
+  (matching stateless turns), so coordinators classify the failure as
+  not-started/retryable rather than uncertain (`RecoveryRequired`).
+
+## 0.421.0 to 0.423.0: provider adapters by identity and neutral provider errors (#1036)
+
+From 0.419.0, first follow
+[0.419.0 to 0.420.0](#04190-to-04200-retry-evidence-and-parked-ordinary-approvals-1586-1600-1601)
+and [0.420.0 to 0.421.0](#04200-to-04210-answers-recorded-on-the-run-row-1606),
+which include AI schema module `0.95.0`.
+
+**Action needed** if your code does one of these:
+
+- implements `AiProvider`;
+- calls a provider method of `AiRuntime` with a `ProviderKind`;
+- matches on `ProviderError::CodexVersionRefused`, `NewlyBoundTurnRejected` or
+  `RetainedTurnRejected`, or stores or alerts on their diagnostic codes;
+- registers a Codex or Grok adapter (check the profile IDs, step 2);
+- drives `AiCodexAppServerProtocolActor` from its own process adapter (step 5).
+
+Nothing changes in the database beyond 0.421.0. `AI_SCHEMA_MODULE_VERSION` stays
+`"0.95.0"`, existing rows and protected payloads keep their meaning, and backups
+restore as before. The GraphQL schema is the same. You can go back to 0.421.0 at any
+time, as long as the runtime holds at most one local harness again.
+
+### 1. Adapter identity
+
+`AiProvider::adapter_id` replaces `provider_kind`. Return
+`ProviderAdapterId::for_kind` when your adapter is the only one of its kind. That is
+the previous behaviour.
+
+```rust
+// Before
+fn provider_kind(&self) -> ProviderKind {
+    ProviderKind::OpenAiCompatible
+}
+
+// After
+fn adapter_id(&self) -> ProviderAdapterId {
+    ProviderAdapterId::for_kind(ProviderKind::OpenAiCompatible)
+}
+```
+
+An adapter that wraps another one returns the inner `adapter_id()`. An adapter that
+serves one profile, next to others of the same kind, stores
+`ProviderAdapterId::for_profile(kind, profile_id)?` and returns a clone.
+
+These `AiRuntime` methods take `&ProviderAdapterId` in place of `&ProviderKind`:
+`provider_capabilities`, `stream_provider`, `dispatch_provider`,
+`stream_provider_with_dynamic_tools`, `dispatch_provider_with_dynamic_tools`,
+`interrupt_provider_run`, `close_provider_run`, `submit_provider_background` and
+`retrieve_provider_background`. Resolve the identity from the values that the call
+already has, and refuse when there is none:
+
+```rust
+// Before
+runtime.interrupt_provider_run(&ProviderKind::LocalHarness, &binding).await?;
+
+// After
+let adapter = runtime
+    .provider_adapter(&ProviderKind::LocalHarness, descriptor.provider_profile_id())
+    .ok_or(ProviderError::UnknownAdapter)?;
+runtime.interrupt_provider_run(adapter, &binding).await?;
+```
+
+Hosts that run turns only through `AiProviderCallExecutor`, the coordinators or the
+background services have no call to change.
+
+### 2. Profile IDs of Codex and Grok
+
+`AiCodexAppServerProvider` and `AiGrokAcpProvider` are now registered under the
+`provider_profile_id` of their registration. The `provider_profile_id` in the egress
+manifest and in the session descriptor must be the same string. These adapters
+already refused a manifest with another profile; the refusal now comes before the
+budget reservation, as `AiError::PreTransportProviderFailed`.
+
+`provider_with_compaction_admission` refuses a profile that differs from the one the
+adapter is bound to.
+
+### 3. Optional: several harnesses in one runtime
+
+```rust
+// Before: the second registration failed with AiError::AlreadyExists,
+// so each harness needed its own runtime.
+let runtime = builder.provider(Arc::new(codex))?.build()?;
+
+// After
+let runtime = builder
+    .provider(Arc::new(codex))? // registration profile "codex-local"
+    .provider(Arc::new(grok))?  // registration profile "grok-local"
+    .build()?;
+```
+
+When you add a second harness, also check the following:
+
+- **Routing names.** If the `profile_id` of your `AiSessionExecutionSelection` values
+  is not itself the provider profile, add
+  `.execution_route("fast", ProviderAdapterId::for_profile(ProviderKind::LocalHarness, "grok-local")?)?`.
+  Without a route, turns and tool calls of such a session are refused once two
+  harnesses are registered.
+- **Run selection reader.** With two adapters of one kind, every turn of that kind
+  is checked against the adapter that the run's selection routes to, before a
+  budget is reserved and before a retained session is created or bound. Install
+  the reader on the executor; without it those turns are refused as not started,
+  with `AiError::PreTransportProviderFailed`:
+
+  ```rust
+  let executor = AiProviderCallExecutor::new(/* as before */)
+      .with_context_compaction_selection_reader(Arc::new(
+          OrmAiRunExecutionSelectionReader::new(/* as for compaction */),
+      ));
+  ```
+
+  A run without a selection is not compared. Context compaction does not use
+  execution routes: a routed selection whose name is not a provider profile cannot
+  compact and fails closed.
+- **Session cleanup.** Give the cleanup worker one router in place of one deletion
+  service. With a single harness, the single service still works:
+
+  ```rust
+  let deletion = AiProviderSessionDeletionRouter::new()
+      .with_service(codex_id, Arc::new(codex_deletion))?
+      .with_service(grok_id, Arc::new(grok_deletion))?;
+  ```
+- **JSON Lines harnesses.** `AiLocalHarnessProvider` serves every profile by default
+  and then refuses company. Bind it with `.with_provider_profile("my-harness")?`.
+- **Prices and budgets** are kept per provider kind and model, as before. Use
+  different logical model names or pricing policy versions if two harnesses must not
+  share them.
+- **Never reuse a profile ID** for another harness, account or state directory.
+
+### 4. Provider errors
+
+| Before | After |
+| --- | --- |
+| `AiCodexBoundTurnRejection` | `AiProviderBoundTurnRejection`, same variants |
+| `AiCodexRetainedTurnRejection` | `AiProviderRetainedTurnRejection`, same variants |
+| `ProviderError::CodexVersionRefused(readiness)` | `ProviderError::LaunchRefused(refusal)` with `AiProviderLaunchRefusal` |
+| `ProviderError::Unsupported` for an unregistered kind | `ProviderError::UnknownAdapter` |
+
+```rust
+// Before
+Err(ProviderError::CodexVersionRefused(readiness)) => alert(readiness.reason_code()),
+
+// After
+Err(ProviderError::LaunchRefused(refusal)) => alert(refusal.as_str()),
+```
+
+These diagnostic codes changed. They appear in the text of the error and in what an
+`AiProviderFailureDiagnosticSink` receives. They are in no row that this crate
+writes and not on GraphQL, so only your own alerts or stored diagnostics can depend
+on them:
+
+| Before | After |
+| --- | --- |
+| `codex_bound_turn_*` (12 codes) | `provider_bound_turn_*`, same endings |
+| `codex_retained_turn_request_validation`, `_process_admission`, `_resume_lifecycle`, `_preparation` | `provider_retained_turn_*`, same endings |
+| `codex_version_unsupported` in a launch refusal | `provider_launch_version_unsupported` |
+| `codex_version_missing` in a launch refusal | `provider_launch_evidence_missing` |
+| `codex_version_unparseable` in a launch refusal | `provider_launch_version_unreadable` |
+| `codex_version_probe_failed` in a launch refusal | `provider_launch_probe_failed` |
+| `codex_version_identity_mismatch` in a launch refusal | `provider_launch_identity_mismatch` |
+
+`AiCodexAppServerVersionReadiness::reason_code()` keeps the `codex_version_*` codes
+for readiness checks; its new `launch_refusal()` gives the neutral value. All
+`AiProviderFailureCategory` codes, which are stored as the safe error code of a run
+and shown to clients, are unchanged.
+
+### 5. Unknown protocol content of a harness
+
+The Codex, Grok and JSON Lines adapters now drop unknown fields and notifications
+that are informational by name, where they ended the turn before. Names are compared
+token by token, so `createdAt` or `contextWindow` is dropped. Everything whose name
+could report an effect, model output, an outcome, accounting or a reference to
+another object is still refused, as is an outcome such as `timeout` under a
+discriminator key, an unknown token counter, and a JSON Lines event whose type is a
+known type in another spelling. Unknown fields of known JSON Lines events now follow
+the rule too; before, they were ignored without a check. Read
+[the rule](docs/local-harness.md#unknown-protocol-content).
+
+The rule is a heuristic on names and discriminator values, not a proof. Keep
+admitting only reviewed harness versions: that remains the primary guard.
+
+If you drive `AiCodexAppServerProtocolActor` yourself, it can now return
+`AiCodexAppServerInbound::IgnoredNotification` without
+`with_ignored_read_state_notifications()`. Handle it as documented there: produce no
+event, do not reset a liveness timer, do not extend a deadline, and read the next
+frame. The usage notification that the actor returns now contains only the known
+counters.
+
 ## 0.420.0 to 0.421.0: answers recorded on the run row (#1606)
 
 **Action needed.** Apply AI schema module `0.95.0` (from `0.94.0`) before you

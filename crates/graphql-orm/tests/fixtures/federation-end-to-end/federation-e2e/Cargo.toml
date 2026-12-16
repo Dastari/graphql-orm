@@ -24,7 +24,7 @@ fixture-database = { path = "../fixture-database", default-features = false }
 graphql-orm = { path = "../../../../", default-features = false, features = ["router-protocol"] }
 graphql-orm-router = { path = "../../../../../graphql-orm-router" }
 graphql-orm-router-protocol = { path = "../../../../../graphql-orm-router-protocol" }
-ntex = "=3.12.3"
+ntex = "=4.11.1"
 readings-subgraph = { path = "../readings-subgraph", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "rustls"] }
 serde = { version = "1", features = ["derive"] }

@@ -15,10 +15,9 @@ use futures::{FutureExt as _, future::LocalBoxFuture};
 use hive_router::{
     http::StatusCode,
     ntex::{
-        SharedCfg,
+        Middleware,
         http::{ConnectionType, Request, Response},
-        service::{Middleware, Service, ServiceCtx},
-        web,
+        service::{Ctx, Service},
     },
 };
 
@@ -71,10 +70,10 @@ pub(crate) fn contain_now<T>(stage: &'static str, work: impl FnOnce() -> T) -> O
 /// after unwinding.
 pub(crate) struct OutermostLayer;
 
-impl<S> Middleware<S, SharedCfg> for OutermostLayer {
+impl<S, St> Middleware<S, St> for OutermostLayer {
     type Service = OutermostLayerService<S>;
 
-    fn create(&self, service: S, _cfg: SharedCfg) -> Self::Service {
+    fn create(&self, _: &St, service: S) -> Self::Service {
         OutermostLayerService { service }
     }
 }
@@ -83,42 +82,41 @@ pub(crate) struct OutermostLayerService<S> {
     service: S,
 }
 
-impl<S> OutermostLayerService<S>
-where
-    S: Service<Request, Response = web::WebResponse, Error = web::Error>,
-{
+impl<S> OutermostLayerService<S> {
     /// Keeps the large future of a whole request off the stack, where it would
     /// take room that Hive's recursion needs. A function of its own, so that
     /// its stack frame is gone before the future runs.
     #[inline(never)]
-    fn handle<'a>(
+    fn handle<'a, St>(
         &'a self,
         request: Request,
-        ctx: &'a ServiceCtx<'_, Self>,
-    ) -> LocalBoxFuture<'a, Result<web::WebResponse, web::Error>> {
+        ctx: &'a Ctx<'_, Self, St>,
+    ) -> LocalBoxFuture<'a, Result<Response, S::Error>>
+    where
+        S: Service<St, Request, Res = Response>,
+    {
         Box::pin(ctx.call(&self.service, request))
     }
 }
 
-impl<S> Service<Request> for OutermostLayerService<S>
+impl<S, St> Service<St, Request> for OutermostLayerService<S>
 where
-    S: Service<Request, Response = web::WebResponse, Error = web::Error>,
+    S: Service<St, Request, Res = Response>,
 {
-    type Response = Response;
+    type Res = Response;
     type Error = S::Error;
 
-    hive_router::ntex::forward_ready!(service);
+    hive_router::ntex::forward!(St, service);
 
     async fn call(
         &self,
         mut request: Request,
-        ctx: ServiceCtx<'_, Self>,
-    ) -> Result<Self::Response, Self::Error> {
+        ctx: Ctx<'_, Self, St>,
+    ) -> Result<Self::Res, Self::Error> {
         let body = RequestBody::watch(&mut request);
-        let mut response: Response = match contain("HTTP request", self.handle(request, &ctx)).await
-        {
+        let mut response = match contain("HTTP request", self.handle(request, &ctx)).await {
             // The connection closes after an error from here in any case.
-            Some(result) => result?.into(),
+            Some(result) => result?,
             None => internal_error_response(),
         };
         if !body.finish(response.status()).await {
@@ -132,7 +130,7 @@ where
 
 fn internal_error_response() -> Response {
     let (message, code) = INTERNAL_ERROR;
-    Response::build(StatusCode::INTERNAL_SERVER_ERROR).json(&serde_json::json!({
+    Response::builder(StatusCode::INTERNAL_SERVER_ERROR).json(&serde_json::json!({
         "errors": [{"message": message, "extensions": {"code": code}}]
     }))
 }

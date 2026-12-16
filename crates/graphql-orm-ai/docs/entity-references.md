@@ -496,7 +496,7 @@ async fn stream(
     context: ProviderRequestContext,
 ) -> Result<ProviderEventStream, ProviderError> {
     let (request, references) = dispatch.into_parts();
-    context.validate_request(&self.provider_kind(), &request)?;
+    context.validate_request(self.adapter_id().kind(), &request)?;
     // `request` is handle-only: validate it, hash it, log it.
     // Where the adapter serializes a JSON input block, in the current input
     // and in the replayed user messages of a stateless continuation:

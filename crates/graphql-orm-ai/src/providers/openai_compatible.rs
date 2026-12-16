@@ -338,8 +338,8 @@ impl OpenAiCompatibleProvider {
 
 #[async_trait]
 impl AiProvider for OpenAiCompatibleProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::OpenAiCompatible
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_kind(ProviderKind::OpenAiCompatible)
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

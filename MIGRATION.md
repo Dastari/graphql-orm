@@ -10,6 +10,120 @@ supersedes: []
 
 # Migration Guide
 
+## Breaking release (AI 0.423.0, unreleased)
+
+### Identify provider adapters by kind and profile (#1036)
+
+**Action needed** in `graphql-orm-ai` `0.423.0` for hosts that implement
+`AiProvider`, call a provider method of `AiRuntime` directly, or match on the
+Codex-named variants of `ProviderError` or their diagnostic codes. Adapters are
+identified by `ProviderAdapterId` (kind and provider profile), so one runtime can
+hold several local harnesses; `AiProvider::adapter_id` replaces `provider_kind`,
+and the errors have provider-neutral names and codes. A runtime with several
+adapters of one kind needs the run selection reader on its executor. Unknown
+informational fields and notifications of a harness no longer end the turn; the
+rule is a heuristic on names and discriminator values, and reviewed harness
+versions remain the primary guard. `graphql-orm-ai-harnesses` `0.11.0` follows with
+no action. No database, GraphQL schema or `AI_SCHEMA_MODULE_VERSION` change beyond
+the AI schema module `0.95.0` of AI 0.421.0. The
+[AI migration guide](crates/graphql-orm-ai/MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036)
+has the steps with before and after code.
+
+## Breaking release (router 0.38.0, unreleased)
+
+### 1. Move hosts that run the router themselves to ntex 4 (#1496)
+
+**Action needed** in `graphql-orm-router` `0.38.0` for a program that awaits
+`RouterConfig::prepare` or `PreparedRouter::run*` on its own ntex runtime. The
+router now uses `hive-router` 0.3.27 and ntex 4, so change that program's own
+dependency from `ntex = "3"` to `ntex = "=4.11.1"`. Otherwise it fails to compile
+or gets a `RouterErrorKind::Runtime` error that names the fix. A program that
+also depends on `hive-router` directly must move it to `=0.3.27`.
+
+`graphql_orm_router::run`, `run_with_listener` and the `graphql-orm-router`
+binary start the right runtime themselves. No configuration, Rust signature,
+database or AI schema module changes.
+
+Every router deployment should also check its HTTP clients, proxies, alerts and
+subgraph timeouts: the router refuses some malformed requests and invalid input
+that it accepted before, and some error codes and paths changed. Test your
+largest operations as well: a new limit on planning cost can refuse operations
+that nest selections on interfaces or unions several levels deep, and mutations
+with many root fields that each need several subgraph requests. A field with
+`@requires` on an entity type with more than one key, counted over all subgraphs,
+can no longer be selected; if you need one, change the keys first or stay on the
+0.37 releases. The
+[router migration guide](crates/graphql-orm-router/MIGRATION.md#0379-to-0380-hive-router-0327-and-ntex-4-1496)
+lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
+`subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
+coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
+
+## Breaking release (ORM 0.334.0, unreleased)
+
+### Run SQLite writes under the write lock from their first statement (#1564)
+
+**Action needed** only for hosts on SQLite whose mutation hooks or write
+transforms write through a second database connection, or do slow work, after
+they have used the write's own transaction (`MutationContext` in a hook,
+`WriteInputContext` in a transform). Everyone else: no action. PostgreSQL and SQL Server behave as before.
+
+**What changes.** Generated and repository writes, `compare_and_swap`, writes by
+composite key, search index rebuilds and migrations used to read first and ask
+SQLite for the write lock later. If another connection was writing, SQLite
+refused that at once with `database is locked`, whatever `busy_timeout` said.
+They now hold the write lock from their first statement, so they wait for up to
+the pool's `busy_timeout`.
+
+**What can break.** A `Before` hook on a create still runs before the create's
+first statement, and may write through another connection at that point. Once the
+hook or transform has used the write's transaction, the write holds the lock:
+
+- With a database file, the other connection waits for its `busy_timeout` and
+  then fails with `database is locked`. This combination already failed before,
+  either at that point or when the write itself ran.
+- With a shared in-memory database and more than one connection, it used to work.
+  SQLite now makes the second connection wait without a timeout, so the request
+  hangs until it is dropped.
+- Slow work in the hook, such as an HTTP call, now blocks other writers for as
+  long as it takes.
+
+**What to do.** Make the extra write part of the same transaction, or run it
+after the commit:
+
+```rust
+// Before: a second connection, after a read through the hook's own context.
+let rows = hook_ctx.fetch_rows("SELECT ...", &[]).await?;
+sqlx::query("INSERT INTO audit_log (note) VALUES (?)").bind(note).execute(&pool).await?;
+
+// Either: the same transaction. It commits and rolls back with the write.
+hook_ctx.execute("INSERT INTO audit_log (note) VALUES (?)", &[SqlValue::String(note)]).await?;
+
+// Or: after the commit, on any connection.
+hook_ctx.defer(move |db| async move {
+    sqlx::query("INSERT INTO audit_log (note) VALUES (?)")
+        .bind(note)
+        .execute(db.pool())
+        .await
+        .map(drop)
+});
+```
+
+Move slow work to `defer` as well, or do it before the mutation.
+
+**Also changed on SQLite, no action needed:**
+
+- A failed write finishes its `ROLLBACK` before it returns, so the lock is free
+  when the caller sees the error.
+- A write or migration that is cancelled, times out, meets a full database or a
+  `RAISE(ROLLBACK)` trigger never returns a connection to the pool with an open
+  transaction, a held lock or foreign keys switched off.
+- Reading the migration state, for example with `SchemaManager::current_version`,
+  takes no write lock and works on a read-only database, as long as the
+  migration history table exists in its current form.
+- `Database::transaction(TransactionMode::Default, ...)` is unchanged: it stays
+  deferred, so use `TransactionMode::StateMachine` when the callback reads before
+  it writes.
+
 ## 0.333.6: primary-key paging for in-transaction mutation queries (#1577)
 
 **No action** required for callers, schemas, or existing snapshots.

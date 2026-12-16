@@ -1,5 +1,5 @@
 //! Credential-free executable compatibility evidence, separate from model probes.
-use crate::ProviderError;
+use crate::{AiProviderLaunchRefusal, ProviderError};
 use std::collections::BTreeSet;
 
 /// Nonempty exact release allow-list, bounded to 64 input entries.
@@ -75,6 +75,18 @@ impl AiCodexAppServerVersionReadiness {
     /// Whether compatibility policy permits admission; undeclared preserves legacy behavior.
     pub const fn is_ready(self) -> bool {
         matches!(self, Self::NotDeclared | Self::Supported)
+    }
+    /// Neutral reason with which a launch is refused, or `None` when the
+    /// status admits the launch.
+    pub const fn launch_refusal(self) -> Option<AiProviderLaunchRefusal> {
+        match self {
+            Self::NotDeclared | Self::Supported => None,
+            Self::Unsupported => Some(AiProviderLaunchRefusal::VersionUnsupported),
+            Self::Missing => Some(AiProviderLaunchRefusal::EvidenceMissing),
+            Self::Unparseable => Some(AiProviderLaunchRefusal::VersionUnreadable),
+            Self::ProbeFailed => Some(AiProviderLaunchRefusal::ProbeFailed),
+            Self::IdentityMismatch => Some(AiProviderLaunchRefusal::IdentityMismatch),
+        }
     }
     /// Stable content-free code safe for metrics, logs and client errors.
     pub const fn reason_code(self) -> &'static str {

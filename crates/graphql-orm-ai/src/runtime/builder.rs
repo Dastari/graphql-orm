@@ -12,10 +12,11 @@ use crate::{
     AiDeploymentEgressBoundary, AiEgressPolicy, AiError, AiGeneratedGraphqlTargetPolicySet,
     AiProposalCatalog, AiProvider, AiSecretStore, AiToolAuthorizationPolicy, AiToolCatalog,
     AuthenticatedGraphqlExecutor, GraphqlExecutionTargetRegistry, GraphqlRequestContextFactory,
-    ProviderKind, ToolMaturity,
+    ProviderAdapterId, ToolMaturity,
 };
 
 use super::compaction::CompactionProviderAdmission;
+use super::provider_registry::ProviderRegistry;
 
 /// Runtime builder with fail-closed required dependencies.
 #[derive(Default)]
@@ -39,8 +40,8 @@ pub struct AiRuntimeBuilder {
     secret_store: Option<Arc<dyn AiSecretStore>>,
     content_protection_policy_resolver: Option<Arc<dyn AiContentProtectionPolicyResolver>>,
     content_protector: Option<Arc<dyn AiContentProtector>>,
-    providers: BTreeMap<ProviderKind, Arc<dyn AiProvider>>,
-    compaction_admission: BTreeMap<ProviderKind, CompactionProviderAdmission>,
+    providers: ProviderRegistry,
+    compaction_admission: BTreeMap<ProviderAdapterId, CompactionProviderAdmission>,
     entity_references: Option<crate::AiEntityReferenceRegistry>,
 }
 
@@ -218,15 +219,54 @@ impl AiRuntimeBuilder {
         self
     }
 
-    /// Registers a provider adapter.
+    /// Registers a provider adapter under its [`AiProvider::adapter_id`].
+    ///
+    /// Adapters of one provider kind can be registered together when each one
+    /// is bound to a different provider profile. Every call is then routed by
+    /// the provider kind and the provider profile ID of its egress manifest or
+    /// retained session, with no default adapter.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid capabilities, for an identity that is
+    /// already registered, and for a kind-wide adapter beside a profile-bound
+    /// adapter of the same kind.
     pub fn provider(mut self, provider: Arc<dyn AiProvider>) -> Result<Self, AiError> {
-        let kind = provider.provider_kind();
         provider.capabilities().validate().map_err(|_| {
             AiError::InvalidConfiguration("invalid provider capabilities".to_owned())
         })?;
-        if self.providers.insert(kind.clone(), provider).is_some() {
-            return Err(AiError::AlreadyExists(format!("provider {kind:?}")));
-        }
+        self.providers.insert(provider)?;
+        Ok(self)
+    }
+
+    /// Routes a session execution profile to one registered adapter.
+    ///
+    /// The profile ID of an [`crate::AiSessionExecutionSelection`] is a host
+    /// routing name. It needs no route when it equals the provider profile ID
+    /// of the adapter, or when the kind has a kind-wide adapter. A different
+    /// name needs a route as soon as several adapters of the kind are
+    /// registered; without one the selection resolves to no adapter.
+    ///
+    /// [`Self::build`] refuses a route to an unregistered adapter and a route
+    /// whose name is the profile of a different adapter.
+    ///
+    /// Context compaction does not use routes. It resolves the selection's
+    /// profile ID as a provider profile, so a routed selection whose name is
+    /// not the profile of a registered adapter cannot compact, and compaction
+    /// fails closed with [`AiError::SessionExecutionUnavailable`]. A turn of a
+    /// kind with several adapters must go to the routed adapter; see
+    /// [`crate::AiProviderCallExecutor::with_context_compaction_selection_reader`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a malformed profile ID or a second route for the
+    /// same provider kind and profile ID.
+    pub fn execution_route(
+        mut self,
+        profile_id: impl Into<String>,
+        adapter: ProviderAdapterId,
+    ) -> Result<Self, AiError> {
+        self.providers.insert_route(profile_id.into(), adapter)?;
         Ok(self)
     }
 
@@ -237,7 +277,8 @@ impl AiRuntimeBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid profile ID or provider registration.
+    /// Returns an error for an invalid profile ID or provider registration, and
+    /// for a profile-bound adapter whose own profile is not `profile_id`.
     pub fn provider_with_compaction_admission(
         self,
         provider: Arc<dyn AiProvider>,
@@ -254,10 +295,18 @@ impl AiRuntimeBuilder {
                 "invalid compaction provider profile".into(),
             ));
         }
-        let kind = provider.provider_kind();
+        let adapter_id = provider.adapter_id();
+        if adapter_id
+            .profile_id()
+            .is_some_and(|bound| bound != profile_id)
+        {
+            return Err(AiError::InvalidConfiguration(
+                "compaction provider profile does not match its adapter".into(),
+            ));
+        }
         let mut builder = self.provider(provider)?;
         builder.compaction_admission.insert(
-            kind,
+            adapter_id,
             CompactionProviderAdmission {
                 profile_id,
                 resolver,

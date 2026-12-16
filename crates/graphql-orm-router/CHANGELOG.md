@@ -10,6 +10,172 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.38.4
+
+- **No action (#1608).** Hive keeps the lists of object types that fields
+  return, and the values of enums, in one table, and finds each list again by
+  comparing it with every stored list of the same length, member by member
+  until one differs. The limit on planning cost did not count those
+  comparisons. When the graph is built, the router now works out for each
+  interface, union and enum how many members finding its list compares at most
+  with the other lists of the same length in the schema, and counts that in each
+  place where a field returns it, using the type that the field returns on the
+  type it is selected on. Graphs where many interfaces or enums list nearly the
+  same members take more steps for operations that return them in many places,
+  and some such operations that earlier 0.38 releases accepted are refused, at
+  the default `maxFields` as well as at a raised one; other graphs take the same
+  steps as before. The count stays the
+  same in every process and after every supergraph reload, and the limits are
+  unchanged.
+
+## Unreleased - 0.38.3
+
+- **No action (#1610).** No API, configuration, or dependency change.
+  - Queued subscription `next` frames that carry a router document refusal are
+    now restored to their `error` frame (and marked with `outcome: "refused"`
+    when `refusalOutcome` is enabled) before charging the per-connection
+    WebSocket result budget so the queued reservation matches the final
+    serialized frame size.
+  - Queued subscription `error` and `complete` frames now always charge their
+    re-serialized JSON length even when `refusalOutcome` is off, accounting for
+    non-canonical JSON forms.
+  - The WebSocket continuity watch now checks whether the connection phase is
+    already `Closed` before each lost subscription ID and returns early instead
+    of encoding frames after a `Close` frame.
+  - Documents in `MIGRATION.md` and `docs/configuration.md` that a
+    `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
+    per-connection result budget closes the socket with `1008` instead of being
+    buffered past it (behaviour since `0.38.2`).
+  [Migration](MIGRATION.md#0382-to-0383-websocket-result-budget-accounting-and-continuity-watch-follow-ups-1610)
+
+## Unreleased - 0.38.2
+
+- **No action (#1603).** No API, configuration, or dependency change.
+  - Queued subscription `error` and `complete` frames now charge the
+    per-connection WebSocket result budget using the JSON-escaped
+    client-visible operation ID length (including any `outcome: "refused"`
+    markers when `refusalOutcome` is enabled, plus the 16-byte WebSocket
+    frame-header margin) rather than the short internal operation ID length,
+    with charge and release using the same length.
+  - Their final pre-send budget check and the continuity watch's
+    `SUBSCRIPTION_CONTINUITY_LOST` sends now both enforce the per-connection
+    result budget and account for held one-shot `complete` reserves
+    (`reserved_complete_bytes`), so neither can be written into a held
+    one-shot `complete` reserve or push buffered bytes past the per-connection
+    budget (#1603).
+  - Adds a cheap byte pre-filter before JSON parsing in
+    `restored_document_refusal` so ordinary small `next` events keep the
+    zero-parse raw path.
+  [Migration](MIGRATION.md#0381-to-0382-account-for-public-ids-and-held-reserves-on-queued-subscription-terminal-frames-1603)
+
+## Unreleased - 0.38.1
+
+- **No action (#1598).** The limit on planning cost counted the object types
+  below a field again for every object type's copy of that field. Hive lists
+  them once for each field as selected, and again only where it merges two
+  selections of the field. The router now counts them the same way, so ordinary
+  operations on interfaces with hundreds of object types that select a field for
+  the interface and again for some of its object types take fewer steps. Some
+  that 0.38.0 refused at the default `maxFields` are accepted. Hive stores the
+  nested condition of each field in each place by comparing each part with every
+  part stored before it, so a field now also counts the square of the conditions
+  around it there; fields under many nested conditional fragments take more
+  steps. Each object type that a field returns counts three steps in each place
+  instead of two, for the lookups that Hive repeats there. The same operation
+  now takes the same number of steps in every process and after every supergraph
+  reload. The limits on steps and
+  memory, and the refusal of operations beyond them, are unchanged.
+
+## Unreleased - 0.38.0
+
+- **Action needed for hosts that run the router on their own ntex runtime, for
+  very large operations, for graphs with `@requires` on types with more than
+  one key, and for non-conforming clients (#1496).** Moves the pinned federation
+  engine from `hive-router` 0.2.19 to 0.3.27, which moves the
+  listeners from ntex 3 to ntex 4. Rust signatures, configuration and existing
+  defaults are unchanged from 0.37.9.
+  - **Carried over from 0.37.9:** `subscriptions.maxResultBytes`, the
+    per-connection WebSocket result budget with its `RESPONSE_TOO_LARGE`,
+    `RESPONSE_BUFFER_EXCEEDED` and close code `1008` outcomes, and the refusal
+    of untyped inline fragments in introspection selections work as in 0.37.9.
+  - **Embedding hosts:** a program that awaits `RouterConfig::prepare` or
+    `PreparedRouter::run*` on its own ntex runtime must move its `ntex`
+    dependency to 4. Otherwise the program fails to compile, or gets a
+    `RouterErrorKind::Runtime` error that says so. `prepare` also works on a
+    plain Tokio runtime. `run`, `run_with_listener` and the binary are
+    unaffected.
+  - **Kept as before:** Hive 0.3 and ntex 4 changed several defaults. The router
+    sets the earlier value for each one: literals in a client's operation are
+    not turned into subgraph variables, unknown input fields and large integers
+    are left to the subgraph, the listeners keep their buffer watermarks, long
+    `GET` targets, worker placement, time to send a request head and lack of a
+    response write timeout, and a client that disconnects still cancels its
+    subgraph requests.
+  - **Security:** ntex 4 reads any UTF-8 header value as text. The router checks
+    for visible ASCII itself, so a bearer token, internal secret or connection
+    token outside that range is still refused before it reaches an
+    authentication provider. This covers HTTP requests, byte routes and the
+    administrative API. The `connection_init` message of a WebSocket now follows
+    the same rule: such a token closes the connection with `4401`, not `1011`.
+  - **Stricter requests:** a missing, empty or repeated `Host`, an unencoded
+    non-ASCII request target, and unsupported transfer codings are refused. An
+    `Accept` header that rules out every response type gets `406`
+    `NOT_ACCEPTABLE`. A request target over the limit gets `414`, not `431`. A
+    missing required input field, a `@oneOf` input with the wrong number of
+    fields, and a nested scalar of the wrong type are refused by the router
+    instead of the subgraph.
+  - **Subgraph requests:** an operation that asks only for `__typename` is
+    answered without calling a subgraph, and one whose fields are all skipped
+    returns empty data instead of an error. Every subgraph request carries
+    `accept: application/graphql-response+json, application/json;q=0.9`.
+  - **Newly accepted requests:** a query or mutation sent with
+    `Accept: text/event-stream` or `multipart/mixed` now returns data. Valid
+    chunked trailers are accepted but never become headers, so an
+    `Authorization` trailer has no effect. A request line with a higher HTTP/1
+    minor version, such as `HTTP/1.2`, is served as HTTP/1.1.
+  - **Error paths:** an error from an entity fetch no longer has a `path`
+    beginning `_entities`. `extensions.affectedPath` still names the field.
+  - **Non-conforming clients (WebSocket parse-hook refusals):** a one-shot
+    operation refused by the router's parse hook (for example, exceeding
+    `maxFields` only after normalization) now receives a single terminal
+    `error` frame and no `complete`, instead of `next` with the error followed
+    by `complete` as in 0.37.9. `graphql-transport-ws` treats `error` as
+    terminal, so only non-conforming clients that wait for a trailing
+    `complete` are affected.
+  - **Dependencies:** the router no longer uses `jsonwebtoken` 11, `rsa` 0.9,
+    `crypto-bigint` 0.5, `curve25519-dalek` 4 or `quick-xml` 0.39. ntex 4 adds
+    `backoff` 0.4.0 and `instant` 0.1.13, both reported as unmaintained. The
+    workspace records both as accepted, with a review date.
+  - **Operation limits:** selecting `__typename` at the top of a query or
+    mutation no longer counts towards `maxFields`, because no subgraph answers
+    it. A new limit on planning cost counts the cost of fragments on interfaces
+    and unions before planning: the copies that are made for each object type,
+    including those that are dropped again, and comparing and merging the copies
+    that stay. An operation beyond it is refused with
+    `OPERATION_LIMIT_EXCEEDED`, before authorization and planning. It is 50
+    million steps by default and follows a `maxFields` above 500, by 100,000 for
+    each field, up to 150 million. The slowest operation that a raised
+    `maxFields` admits can therefore take up to about three times as long to plan
+    as at the default. A field that returns an enum also counts for each of the
+    enum's values. The router also estimates the memory that Hive 0.3 takes to
+    expand the fragments and to plan the response, and refuses an operation above
+    a fixed bound on either, whatever `maxFields` is. These limits apply to
+    default settings too, so test your largest operations. Three fixed limits are
+    new as well: one field can be
+    merged 1,000 times in one place, a mutation can have about 17 root fields
+    that each need two subgraph requests at the same time, and the object types
+    of nested interface and union fragments are limited.
+  - **`@requires` with more than one key:** an operation that selects a field
+    with `@requires` on an entity type with more than one key is refused with
+    `OPERATION_LIMIT_EXCEEDED`, because Hive 0.3.27 cannot plan these reliably.
+    Keys are counted over all subgraphs and compared as written.
+  - **Cached operations:** the estimate behind the 512 MiB budget includes what
+    Hive 0.3 prepares for each subgraph request.
+  - **Composition:** the composed graph now names the subgraphs of each union,
+    as Hive 0.3 requires to plan fields that return one. The fingerprint of a
+    graph with unions changes.
+  [Migration](MIGRATION.md#0379-to-0380-hive-router-0327-and-ntex-4-1496)
+
 ## Unreleased - 0.37.9
 
 - **Action needed if** WebSocket clients pipeline more than about 1 MiB of
@@ -55,13 +221,14 @@ supersedes: []
     a large result drains keeps its subscriptions and follow-up one-shots as
     long as the budget is not exceeded. Admitted one-shot operations hold a
     budget reservation for their trailing `complete` frame (released on
-    completion, error, cancellation, or close), and queued subscription frames
-    account for the JSON-escaped client-visible operation ID length. Exceeding
-    the budget refuses
-    over-budget one-shots with `RESPONSE_BUFFER_EXCEEDED`, retires
-    subscriptions with `SUBSCRIPTION_CONTINUITY_LOST`, and closes a stalled
-    socket at the hard budget with WebSocket close code `1008` (`"Response
-    buffer exceeded"`). Counting the gateway's result buffers (the result
+    completion, error, cancellation, or close), and queued subscription `next`
+    frames account for the JSON-escaped client-visible operation ID length
+    (queued subscription `error` and `complete` frames were fixed in 0.38.2).
+    Exceeding the budget refuses over-budget one-shots with
+    `RESPONSE_BUFFER_EXCEEDED`, retires subscriptions with
+    `SUBSCRIPTION_CONTINUITY_LOST`, and closes a stalled socket at the hard
+    budget with WebSocket close code `1008` (`"Response buffer exceeded"`).
+    Counting the gateway's result buffers (the result
     buffer budget plus the separate private read buffer ceiling, an approximate
     `2 × (maxResultBytes + 64 KiB)` steady-state per connection, excluding the
     public read buffer and growth slack, small unbudgeted control frames,

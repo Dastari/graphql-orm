@@ -14,6 +14,21 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.334.0
+
+- **Action needed (#1564)** for SQLite hosts whose hooks or write transforms use
+  their `MutationContext` and then write through another connection or do slow
+  work. On SQLite, generated and repository writes, `compare_and_swap`,
+  composite-key writes, search index rebuilds and migrations now hold the write
+  lock from their first statement. They wait for `busy_timeout` behind another
+  writer instead of failing at once with `database is locked`. Creates still run
+  their `Before` hooks before taking the lock. Failed writes finish their
+  rollback before returning, and cancelled or failed writes, sort-key rebuilds and
+  migrations no longer return a connection with an open transaction, a held lock
+  or suspended foreign keys. Reading the migration state takes no write lock.
+  PostgreSQL and SQL Server are unchanged.
+  [Migration](MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
+
 ## Unreleased - 0.333.6
 
 - **No action (#1577):** Added `MutationQuery::after_primary_key(&[SqlValue])`

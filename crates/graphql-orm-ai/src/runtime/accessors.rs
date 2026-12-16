@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::{
     AiAccessPolicy, AiContentProtectionPolicyResolver, AiContentProtector, AiProposalCatalog,
-    AiSecretStore, AiToolCatalog, ProviderKind, ToolMaturity,
+    AiSecretStore, AiToolCatalog, ProviderAdapterId, ToolMaturity,
 };
 
 use super::builder::AiRuntimeBuilder;
@@ -20,21 +20,22 @@ impl AiRuntime {
     /// the selected adapter does not support them.
     pub fn provider_capabilities(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: &ProviderAdapterId,
     ) -> Option<crate::ProviderCapabilities> {
-        self.providers.get(provider_kind).and_then(|provider| {
-            (provider.provider_kind() == *provider_kind).then(|| provider.capabilities())
-        })
+        self.providers
+            .get(adapter)
+            .ok()
+            .map(|provider| provider.capabilities())
     }
 
     /// Whether the exact registered provider freezes its retained-session tool surface.
     pub(crate) fn provider_freezes_session_tool_surface(
         &self,
-        provider_kind: &ProviderKind,
+        adapter: Option<&ProviderAdapterId>,
     ) -> bool {
-        self.providers.get(provider_kind).is_some_and(|provider| {
-            provider.provider_kind() == *provider_kind && provider.freezes_session_tool_surface()
-        })
+        adapter
+            .and_then(|adapter| self.providers.get(adapter).ok())
+            .is_some_and(|provider| provider.freezes_session_tool_surface())
     }
 
     /// Starts constructing a runtime.

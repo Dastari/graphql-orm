@@ -144,6 +144,8 @@ impl OrmAiApplicationToolCallService {
                 self.prepare_unapproved_request(lease, &context, id, &resolved, mode, invocation),
             )
             .await?;
+        self.runtime
+            .require_selected_adapter(session.execution_selection.as_deref(), provider_result)?;
         let provenance = if !generated_query && prepared_mutation.is_none() {
             Some(
                 crate::AiToolExecutionProvenance::from_provider_call(
@@ -166,8 +168,15 @@ impl OrmAiApplicationToolCallService {
         let provenance = self
             .bind_original_provider_cursor(lease, provenance)
             .await?;
-        self.runtime
-            .preflight_tool_result_media(&descriptor, provider_result.provider_kind())?;
+        self.runtime.preflight_tool_result_media(
+            &descriptor,
+            self.runtime.provider_adapter(
+                provider_result.provider_kind(),
+                &provider_result
+                    .model_inference_manifest()
+                    .provider_profile_id,
+            ),
+        )?;
         let protected_arguments = self
             .protect(
                 &policy,

@@ -10,6 +10,84 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.423.1
+
+**No action.** No schema, stored-data, GraphQL, or Rust API change
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`). See the
+[migration guide](MIGRATION.md#04230-to-04231-harness-tolerance-and-retained-turn-adapter-lookup-follow-ups-1615).
+
+- **Fixed (#1615): known JSON Lines events refuse any `"id"` key uniformly.**
+  `known_event` now rejects any `"id"` field (including `"id": null`) on known
+  JSON Lines events, matching `drop_unknown_event`, Codex (`_id: Absent`), and
+  Grok (`value.get("id").is_some()`).
+- **Fixed (#1615): harness tolerance catches additional discriminator outcomes
+  and versioned discriminator keys.** `harness_tolerance` now refuses
+  `finishReason: "content_filter"`, `status: "rate_limited"`,
+  `status: "ratelimited"`, `severity: "fatal"`, `filters`, and versioned
+  discriminator keys such as `statusV2: "failed"` (stripping trailing
+  version/digit tokens consistently with binding keys), while keeping benign
+  fields such as `finishReason: "length"`, `mimeType: "text/plain"`, and
+  `status: "thinking"` accepted. Unknown field or notification names containing
+  `filter`, `filters`, `limited`, or `fatal` (such as `filterName`,
+  `activeFilter`, `isLimited`, `rateLimited`, `fatal`, or `ui/filter`) are now
+  refused by the heuristic whereas `0.423.0` accepted them.
+- **Fixed (#1615): retained-session turns fail pre-transport for unregistered
+  adapters.** `prepare_retained_provider_turn` now records
+  `ProviderError::UnknownAdapter` and returns
+  `AiError::PreTransportProviderFailed` before session creation or binding when
+  no adapter is registered for the turn's kind and profile (matching stateless
+  turns), so coordinators classify the failure as not-started/retryable instead
+  of uncertain (`RecoveryRequired`).
+
+## Unreleased - 0.423.0 (breaking release)
+
+**Action needed** for hosts with their own `AiProvider`, with direct calls to the
+provider methods of `AiRuntime`, or with a `match` on the Codex-named variants of
+`ProviderError`. This release adds no schema, stored-data or GraphQL change to
+0.421.0; a host coming from 0.419.0 also follows 0.420.0 and 0.421.0 below, which
+include AI schema module `0.95.0`. See the
+[migration guide](MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036).
+
+- **Breaking (Rust, #1036): provider adapters have an identity.** A runtime kept
+  one adapter per `ProviderKind`, so it could hold only one local harness. It now
+  keeps them by `ProviderAdapterId`: the kind and, for an adapter that serves one
+  provider profile, the ID of that profile. Codex, Grok and other harnesses can be
+  registered together. `AiProvider::adapter_id` replaces `provider_kind`, and the
+  provider methods of `AiRuntime` take the identity.
+- **Added (#1036): exact routing.** A call goes to the one adapter that serves the
+  provider kind and profile ID of its egress manifest, and a retained session to
+  the one of its descriptor. An unknown profile is refused with
+  `ProviderError::UnknownAdapter` before anything is reserved or sent. Ambiguous
+  registrations are refused. There is no fallback to another adapter.
+  `AiRuntimeBuilder::execution_route` maps a session routing name to an adapter;
+  `AiRuntime::{provider_adapters, provider_adapter,
+  provider_adapter_for_selection}` show the result. With several adapters of one
+  kind, a turn must go to the adapter that its run selected: the executor reads
+  the selection with `with_context_compaction_selection_reader` and refuses a
+  mismatch, or a missing reader, as not started, before a budget is reserved or
+  a retained session is created.
+- **Added (#1036):** `AiProviderSessionDeletionRouter` sends each session deletion
+  to the adapter that owns the session.
+  `AiLocalHarnessProvider::with_provider_profile` binds a JSON Lines harness to one
+  profile, and `MockProvider::with_adapter_id` does so for tests.
+- **Breaking (Rust, #1036): provider errors are provider-neutral.**
+  `AiCodexBoundTurnRejection` is `AiProviderBoundTurnRejection`,
+  `AiCodexRetainedTurnRejection` is `AiProviderRetainedTurnRejection`, and
+  `ProviderError::CodexVersionRefused` is `ProviderError::LaunchRefused` with the
+  new `AiProviderLaunchRefusal`, which exists without the Codex feature too. Their
+  diagnostic codes changed their prefix. Codes in stored rows and over GraphQL are
+  unchanged.
+- **Changed (#1036): harness updates end fewer turns.** The Codex, Grok and JSON
+  Lines adapters drop unknown fields and notifications that are informational by
+  name. Unknown requests, and everything that could report an effect, a permission
+  or approval, a tool, model output, another destination or model, accounting, an
+  outcome, or a reference to another session, conversation or object, are refused
+  as before. Names are compared token by token, values only under discriminator
+  keys. Unknown token counters are refused, and unknown fields of known JSON Lines
+  events now follow the rule. Grok refuses an unknown notification that names a
+  session during a call that has no session to compare it with. Dropped content is in no event, error, log or row. See
+  [the rule](docs/local-harness.md#unknown-protocol-content).
+
 ## Unreleased - 0.421.0
 
 **Action needed:** apply AI schema module `0.95.0`, which adds one nullable

@@ -19,6 +19,8 @@ mod tests_protocol;
 mod tests_resolved_writes;
 #[cfg(test)]
 mod tests_support;
+#[cfg(test)]
+mod tests_tolerance;
 
 #[cfg(test)]
 pub(crate) mod tests {

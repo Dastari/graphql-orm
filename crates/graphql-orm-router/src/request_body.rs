@@ -108,10 +108,11 @@ impl WatchedBody {
         if self.0.failed.get() {
             return false;
         }
-        payload.is_eof()
-            || timeout(MAX_DISCARD_WAIT, discard(&payload))
-                .await
-                .unwrap_or(false)
+        // ntex 4 also marks a body as ended when reading it failed, so only
+        // reading to the end tells the two apart.
+        timeout(MAX_DISCARD_WAIT, discard(&payload))
+            .await
+            .unwrap_or(false)
     }
 }
 

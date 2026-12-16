@@ -34,8 +34,8 @@ impl AnthropicProvider {
 
 #[async_trait]
 impl AiProvider for AnthropicProvider {
-    fn provider_kind(&self) -> ProviderKind {
-        ProviderKind::Anthropic
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_kind(ProviderKind::Anthropic)
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

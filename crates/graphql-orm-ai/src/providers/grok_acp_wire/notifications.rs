@@ -2,9 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::process::{AiGrokAcpWireProcess, FIXED_TITLE, classified, classify_protocol, rejected};
+use crate::providers::harness_tolerance::{
+    MAXIMUM_UNKNOWN_NOTIFICATIONS, tolerates_unknown_fields, tolerates_unknown_notification,
+};
 use crate::{AiProviderFailureCategory as Failure, ProviderError};
 
 // Display notifications are not application execution authority. Grok registers
@@ -13,6 +16,7 @@ use crate::{AiProviderFailureCategory as Failure, ProviderError};
 pub(super) struct ToolNotifications {
     seen: BTreeSet<String>,
     unidentified: BTreeSet<String>,
+    unknown_notifications: u16,
     pub(super) awaiting_rejection: BTreeSet<String>,
 }
 
@@ -164,7 +168,7 @@ impl AiGrokAcpWireProcess {
                         }
                         Ok(None)
                     }
-                    _ => Err(classified(Failure::ProtocolUnknownNotification)),
+                    kind => Self::ignore_unknown_update(value, kind, session, tool_ids),
                 }
             }
             "_x.ai/session_notification" => {
@@ -204,7 +208,9 @@ impl AiGrokAcpWireProcess {
                     Some("compaction_started" | "compaction_completed") => {
                         Err(classified(Failure::ProtocolSideInference))
                     }
-                    _ => Err(classified(Failure::ProtocolUnknownNotification)),
+                    // Known status updates with their own place in the turn.
+                    Some("retry_state") => Err(classified(Failure::ProtocolUnknownNotification)),
+                    kind => Self::ignore_unknown_update(value, kind, session, tool_ids),
                 }
             }
             "_x.ai/mcp/servers_updated"
@@ -218,7 +224,81 @@ impl AiGrokAcpWireProcess {
             | "_x.ai/settings/update"
             | "_x.ai/announcements/update"
             | "_x.ai/session/prompt_complete" => Ok(None),
+            // The session field was compared above only when the caller
+            // knows its session.
+            _ => Self::ignore_unknown(
+                value,
+                method,
+                value["params"].as_object(),
+                if session.is_some() {
+                    &["sessionId"]
+                } else {
+                    &[]
+                },
+                tool_ids,
+            ),
+        }
+    }
+
+    /// Drops an unknown session update when its kind and fields are
+    /// informational. `session` is the session that the caller compared the
+    /// envelope with; without one, a `sessionId` in the envelope is refused.
+    fn ignore_unknown_update(
+        value: &Value,
+        kind: Option<&str>,
+        session: Option<&str>,
+        notifications: &mut ToolNotifications,
+    ) -> Result<Option<String>, ProviderError> {
+        let known: &[&str] = if session.is_some() {
+            &["sessionId", "update"]
+        } else {
+            &["update"]
+        };
+        let envelope_is_informational = value["params"]
+            .as_object()
+            .is_some_and(|params| tolerates_unknown_fields(params, known));
+        match kind {
+            Some(kind) if envelope_is_informational => Self::ignore_unknown(
+                value,
+                kind,
+                value["params"]["update"].as_object(),
+                &[],
+                notifications,
+            ),
             _ => Err(classified(Failure::ProtocolUnknownNotification)),
         }
+    }
+
+    /// The caller has refused a message with an `id` and one whose envelope
+    /// names another session. `checked` is that envelope's session field, when
+    /// `payload` is the envelope.
+    fn ignore_unknown(
+        value: &Value,
+        name: &str,
+        payload: Option<&Map<String, Value>>,
+        checked: &[&str],
+        notifications: &mut ToolNotifications,
+    ) -> Result<Option<String>, ProviderError> {
+        let envelope_is_informational = value.as_object().is_some_and(|envelope| {
+            !envelope.contains_key("result")
+                && !envelope.contains_key("error")
+                && tolerates_unknown_fields(envelope, &["jsonrpc", "method", "params"])
+        });
+        let session_is_readable = value["params"]
+            .get("sessionId")
+            .is_none_or(Value::is_string);
+        let frame_bytes = serde_json::to_vec(value).map_err(|_| rejected())?.len();
+        if !envelope_is_informational
+            || !session_is_readable
+            || notifications.unknown_notifications >= MAXIMUM_UNKNOWN_NOTIFICATIONS
+            || !payload.is_some_and(|payload| {
+                tolerates_unknown_notification(name, payload, checked, frame_bytes)
+            })
+        {
+            return Err(classified(Failure::ProtocolUnknownNotification));
+        }
+        notifications.unknown_notifications += 1;
+        tracing::debug!("dropped an unknown informational Grok notification");
+        Ok(None)
     }
 }

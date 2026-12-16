@@ -292,9 +292,12 @@ impl OrmAiConsequentialToolCallService {
                 return Err(AiError::Conflict);
             }
             if let Some(origin) = &provenance {
-                self.application_tools
-                    .runtime
-                    .preflight_tool_result_media(&descriptor, origin.provider_kind())?;
+                self.application_tools.runtime.preflight_tool_result_media(
+                    &descriptor,
+                    self.application_tools
+                        .runtime
+                        .provider_adapter(origin.provider_kind(), origin.provider_profile_id()),
+                )?;
             }
             if descriptor.result_media.is_some() && provenance.is_none() {
                 return Err(AiError::Forbidden);

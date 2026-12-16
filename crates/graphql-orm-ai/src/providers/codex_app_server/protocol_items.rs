@@ -1,7 +1,7 @@
 //! Inbound item lifecycles and their nested timing.
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::constants::{
     MAXIMUM_ITEM_TIMING_MS, MAXIMUM_TEXT_BLOCKS, MAXIMUM_WEB_SEARCH_FIELD_BYTES,
@@ -11,6 +11,7 @@ use super::protocol_types::AiCodexAppServerInbound;
 use super::validation::{direct_reference, valid_reference};
 use super::web_search::{parse_web_search_action, parse_web_search_results};
 use crate::ProviderError;
+use crate::providers::harness_tolerance::{DroppedFields, tolerates_unknown_fields};
 
 impl AiCodexAppServerProtocolActor {
     /// Validates an item's optional nested timing and binds its completion to the
@@ -47,9 +48,8 @@ impl AiCodexAppServerProtocolActor {
         } else {
             "completedAtMs"
         };
-        if params.keys().any(|key| {
-            !matches!(key.as_str(), "item" | "threadId" | "turnId") && key != timestamp_key
-        }) || params.get(timestamp_key).and_then(Value::as_i64).is_none()
+        if !tolerates_unknown_fields(params, &["item", "threadId", "turnId", timestamp_key])
+            || params.get(timestamp_key).and_then(Value::as_i64).is_none()
         {
             return Err(ProviderError::Rejected);
         }
@@ -68,22 +68,22 @@ impl AiCodexAppServerProtocolActor {
             .get("item")
             .and_then(Value::as_object)
             .ok_or(ProviderError::Rejected)?;
-        if item.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "arguments"
-                    | "completedAtMs"
-                    | "contentItems"
-                    | "durationMs"
-                    | "id"
-                    | "namespace"
-                    | "startedAtMs"
-                    | "status"
-                    | "success"
-                    | "tool"
-                    | "type"
-            )
-        }) || item.get("type").and_then(Value::as_str) != Some("dynamicToolCall")
+        if !tolerates_unknown_fields(
+            item,
+            &[
+                "arguments",
+                "completedAtMs",
+                "contentItems",
+                "durationMs",
+                "id",
+                "namespace",
+                "startedAtMs",
+                "status",
+                "success",
+                "tool",
+                "type",
+            ],
+        ) || item.get("type").and_then(Value::as_str) != Some("dynamicToolCall")
             || item.get("namespace").is_some_and(|value| !value.is_null())
         {
             return Err(ProviderError::Rejected);
@@ -157,9 +157,7 @@ impl AiCodexAppServerProtocolActor {
         } else {
             "startedAtMs"
         };
-        if object
-            .keys()
-            .any(|key| !matches!(key.as_str(), "item" | "threadId" | "turnId") && key != timestamp)
+        if !tolerates_unknown_fields(object, &["item", "threadId", "turnId", timestamp])
             || object
                 .get(timestamp)
                 .and_then(Value::as_i64)
@@ -168,18 +166,19 @@ impl AiCodexAppServerProtocolActor {
             return Err(ProviderError::Rejected);
         }
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        #[serde(rename_all = "camelCase")]
         struct SleepItem {
             id: String,
             #[serde(rename = "type")]
             kind: SleepKind,
-            #[serde(rename = "durationMs")]
-            _duration_ms: u64,
+            duration_ms: u64,
             // Validated below by `bind_item_timing`, which also reads absence.
             #[serde(default, rename = "startedAtMs")]
             _started_at_ms: Option<Value>,
             #[serde(default, rename = "completedAtMs")]
             _completed_at_ms: Option<Value>,
+            #[serde(flatten)]
+            _dropped: DroppedFields,
         }
         #[derive(Deserialize)]
         enum SleepKind {
@@ -203,9 +202,21 @@ impl AiCodexAppServerProtocolActor {
         )?;
         // Reuse exact turn/item identity and shared lifecycle flood accounting.
         self.accept_notification_binding(method, params)?;
+        // Only the reviewed display fields leave the actor.
+        let mut projected = json!({
+            "threadId": params["threadId"],
+            "turnId": params["turnId"],
+            (timestamp): params[timestamp],
+            "item": {"id": item.id, "type": "sleep", "durationMs": item.duration_ms},
+        });
+        for key in ["startedAtMs", "completedAtMs"] {
+            if let Some(value) = params["item"].get(key) {
+                projected["item"][key] = value.clone();
+            }
+        }
         Ok(AiCodexAppServerInbound::Notification {
             method: method.to_owned(),
-            params: params.clone(),
+            params: projected,
         })
     }
 
@@ -224,12 +235,11 @@ impl AiCodexAppServerProtocolActor {
         } else {
             "completedAtMs"
         };
-        if params.keys().any(|key| {
-            !matches!(key.as_str(), "item" | "threadId" | "turnId") && key != timestamp_key
-        }) || params
-            .get(timestamp_key)
-            .and_then(Value::as_i64)
-            .is_none_or(|timestamp| timestamp <= 0)
+        if !tolerates_unknown_fields(params, &["item", "threadId", "turnId", timestamp_key])
+            || params
+                .get(timestamp_key)
+                .and_then(Value::as_i64)
+                .is_none_or(|timestamp| timestamp <= 0)
         {
             return Err(ProviderError::Rejected);
         }
@@ -237,12 +247,17 @@ impl AiCodexAppServerProtocolActor {
             .get("item")
             .and_then(Value::as_object)
             .ok_or(ProviderError::Rejected)?;
-        if item.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "completedAtMs" | "content" | "id" | "startedAtMs" | "summary" | "type"
-            )
-        }) || item.get("type").and_then(Value::as_str) != Some("reasoning")
+        if !tolerates_unknown_fields(
+            item,
+            &[
+                "completedAtMs",
+                "content",
+                "id",
+                "startedAtMs",
+                "summary",
+                "type",
+            ],
+        ) || item.get("type").and_then(Value::as_str) != Some("reasoning")
             || item
                 .get("content")
                 .is_some_and(|content| content.as_array().is_none_or(|content| !content.is_empty()))
@@ -298,12 +313,11 @@ impl AiCodexAppServerProtocolActor {
         } else {
             "completedAtMs"
         };
-        if params.keys().any(|key| {
-            !matches!(key.as_str(), "item" | "threadId" | "turnId") && key != timestamp_key
-        }) || params
-            .get(timestamp_key)
-            .and_then(Value::as_i64)
-            .is_none_or(|timestamp| timestamp <= 0)
+        if !tolerates_unknown_fields(params, &["item", "threadId", "turnId", timestamp_key])
+            || params
+                .get(timestamp_key)
+                .and_then(Value::as_i64)
+                .is_none_or(|timestamp| timestamp <= 0)
         {
             return Err(ProviderError::Rejected);
         }
@@ -311,12 +325,18 @@ impl AiCodexAppServerProtocolActor {
             .get("item")
             .and_then(Value::as_object)
             .ok_or(ProviderError::Rejected)?;
-        if item.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "action" | "completedAtMs" | "id" | "query" | "results" | "startedAtMs" | "type"
-            )
-        }) || item.get("type").and_then(Value::as_str) != Some("webSearch")
+        if !tolerates_unknown_fields(
+            item,
+            &[
+                "action",
+                "completedAtMs",
+                "id",
+                "query",
+                "results",
+                "startedAtMs",
+                "type",
+            ],
+        ) || item.get("type").and_then(Value::as_str) != Some("webSearch")
         {
             return Err(ProviderError::Rejected);
         }

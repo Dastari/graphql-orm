@@ -249,12 +249,7 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
     // Browser-like HTML GET requests against /graphql and / must serve neither
     // Hive Laboratory nor GraphiQL while laboratory is disabled.
     for (path, accept, expected_status, expected_code) in [
-        (
-            "/graphql",
-            "text/html",
-            415,
-            Some("UNSUPPORTED_CONTENT_TYPE"),
-        ),
+        ("/graphql", "text/html", 406, Some("NOT_ACCEPTABLE")),
         (
             "/graphql",
             "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -459,12 +454,7 @@ fn executable_serves_neither_laboratory_nor_graphiql_to_browser_get() {
 
     wait_until_ready(router_address, &mut child);
     for (path, accept, expected_status, expected_code) in [
-        (
-            "/graphql",
-            "text/html",
-            415,
-            Some("UNSUPPORTED_CONTENT_TYPE"),
-        ),
+        ("/graphql", "text/html", 406, Some("NOT_ACCEPTABLE")),
         (
             "/graphql",
             "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",

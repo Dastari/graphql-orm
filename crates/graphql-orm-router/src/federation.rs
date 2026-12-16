@@ -207,7 +207,10 @@ pub(crate) fn build_active_graph(
     inputs: &[CandidateSubgraph],
     version: u64,
 ) -> Result<Arc<ActiveGraph>, FederationError> {
-    build_active_graph_with_options(inputs, version, SupergraphOptions::default(), None)
+    // As `build_graph_options` does: subgraphs receive literals as written.
+    let mut options = SupergraphOptions::default();
+    options.query_planner.arguments_to_variables = false;
+    build_active_graph_with_options(inputs, version, options, None)
 }
 
 /// Compose `inputs`, plus the router-hosted `Node` subgraph when node lookup is
@@ -300,7 +303,7 @@ pub(crate) fn build_active_graph_with_options(
             details: error.to_string(),
         })?;
 
-    let document_schema = Arc::new(DocumentSchema::new(&hive.planner));
+    let document_schema = Arc::new(DocumentSchema::new(&hive.planner, &hive.metadata));
 
     Ok(Arc::new(ActiveGraph {
         version,
@@ -460,9 +463,42 @@ fn adapt_composed_supergraph(
         }
     }
 
+    add_union_join_types(&mut document);
     add_authorization_security_links(&mut document)?;
 
     Ok(document)
+}
+
+/// Names the subgraphs that define each union. The composer names them only on
+/// the members, and the planner finds no path to a field that returns a union
+/// in a subgraph without `@join__type`.
+fn add_union_join_types(
+    document: &mut hive_router::graphql_tools::static_graphql::schema::Document,
+) {
+    for definition in &mut document.definitions {
+        let Definition::TypeDefinition(TypeDefinition::Union(union)) = definition else {
+            continue;
+        };
+        let graphs_of = |name: &str| {
+            union
+                .directives
+                .iter()
+                .filter(|directive| directive.name == name)
+                .filter_map(|directive| directive_enum_argument(directive, "graph"))
+                .collect::<BTreeSet<_>>()
+        };
+        let missing = graphs_of("join__unionMember")
+            .difference(&graphs_of("join__type"))
+            .cloned()
+            .collect::<Vec<_>>();
+        for graph in missing {
+            union.directives.push(Directive {
+                position: Default::default(),
+                name: "join__type".to_owned(),
+                arguments: vec![("graph".to_owned(), Value::Enum(graph))],
+            });
+        }
+    }
 }
 
 fn add_authorization_security_links(
@@ -743,7 +779,7 @@ mod tests {
 
     fn assert_plan_builds(graph: &ActiveGraph, operation: &str) {
         let parsed = safe_parse_operation(operation).expect("operation should parse");
-        let normalized = normalize_operation(&graph.hive.planner.supergraph, &parsed, None)
+        let normalized = normalize_operation(graph.hive.planner.supergraph(), &parsed, None)
             .expect("operation should normalize");
         graph
             .hive
@@ -773,6 +809,45 @@ mod tests {
         assert!(graph.supergraph_sdl.contains("type Query @join__type"));
         assert!(graph.supergraph_sdl.contains("type Mutation @join__type"));
         assert!(graph.warnings.is_empty());
+    }
+
+    #[test]
+    fn composed_graph_plans_fields_that_return_unions() {
+        let search = r#"
+            extend schema @link(url: "https://specs.apollo.dev/federation/v2.7", import: ["@key"])
+            type Query { found: Found, all: [Found!]! }
+            union Found = Book | Author
+            type Book @key(fields: "id") { id: ID!, title: String }
+            type Author { name: String }
+        "#;
+        let library = r#"
+            extend schema @link(url: "https://specs.apollo.dev/federation/v2.7", import: ["@key"])
+            type Query { newest: Found }
+            union Found = Book | Film
+            type Book @key(fields: "id") { id: ID!, pages: Int }
+            type Film { length: Int }
+        "#;
+        let input = |name, sdl| CandidateSubgraph::new(name, "http://127.0.0.1:4101/graphql", sdl);
+
+        let graph = build_active_graph(&[input("search", search)], 1).unwrap();
+        for operation in [
+            "{ found { __typename } }",
+            "{ found { ... on Book { id title } ... on Author { name } } }",
+            "{ all { __typename ... on Author { name } } }",
+        ] {
+            assert_plan_builds(&graph, operation);
+        }
+
+        let inputs = [input("search", search), input("library", library)];
+        let graph = build_active_graph(&inputs, 1).unwrap();
+        for operation in [
+            "{ found { ... on Book { title pages } ... on Author { name } } }",
+            "{ newest { ... on Book { title pages } ... on Film { length } } }",
+        ] {
+            assert_plan_builds(&graph, operation);
+        }
+        let union = &graph.hive.planner.supergraph().definitions["Found"];
+        assert_eq!(union.subgraphs(), ["LIBRARY", "SEARCH"]);
     }
 
     #[test]
@@ -936,14 +1011,17 @@ mod tests {
 
         let snapshot = graph.hive.snapshot();
         let Some(SupergraphDefinition::Object(query)) =
-            snapshot.planner.supergraph.definitions.get("Query")
+            snapshot.planner.supergraph().definitions.get("Query")
         else {
             panic!("composed graph should contain the Query object");
         };
         assert!(!query.fields["viewer"].authenticated.is_empty());
         assert!(!query.fields["reports"].requires_scopes.is_empty());
-        let Some(SupergraphDefinition::Object(subscription)) =
-            snapshot.planner.supergraph.definitions.get("Subscription")
+        let Some(SupergraphDefinition::Object(subscription)) = snapshot
+            .planner
+            .supergraph()
+            .definitions
+            .get("Subscription")
         else {
             panic!("composed graph should contain the Subscription object");
         };
@@ -1045,7 +1123,7 @@ mod tests {
 
     fn plan_text(graph: &ActiveGraph, operation: &str) -> String {
         let parsed = safe_parse_operation(operation).expect("operation should parse");
-        let normalized = normalize_operation(&graph.hive.planner.supergraph, &parsed, None)
+        let normalized = normalize_operation(graph.hive.planner.supergraph(), &parsed, None)
             .expect("operation should normalize");
         graph
             .hive

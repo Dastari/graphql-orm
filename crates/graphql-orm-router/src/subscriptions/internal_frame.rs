@@ -41,8 +41,9 @@ enum DrainState {
 
 /// Client-mode WebSocket codec for the private loopback connection to Hive.
 ///
-/// `hive-router` 0.2.19 (via `ntex::ws`) always encodes each `ws::Message::Text`
-/// as a single unfragmented frame and never sends continuation frames.
+/// `hive-router` 0.3.27 (via `ntex::ws`) always encodes each `ws::Message::Text`
+/// as a single unfragmented frame and never sends continuation frames. The
+/// private client offers no WebSocket extension, so reserved bits stay clear.
 /// Fragmented data frames or continuation frames from the private endpoint are
 /// rejected as a protocol error instead of being reassembled or drained across
 /// fragments.
@@ -55,7 +56,10 @@ pub(super) struct InternalWsCodec {
 impl InternalWsCodec {
     pub(super) fn new(max_frame_size: usize) -> Self {
         Self {
-            inner: ntex_ws::Codec::new().max_size(max_frame_size).client_mode(),
+            inner: ntex_ws::Codec::new()
+                .max_size(max_frame_size)
+                .max_message_size(max_frame_size)
+                .set_client_mode(),
             max_frame_size,
             state: RefCell::new(DrainState::Idle),
         }
@@ -66,8 +70,8 @@ impl Encoder for InternalWsCodec {
     type Item = ws::Message;
     type Error = ntex_ws::error::ProtocolError;
 
-    fn encodev(&self, item: Self::Item, dst: &mut BytePages) -> Result<(), Self::Error> {
-        self.inner.encodev(item, dst)
+    fn encode(&self, item: Self::Item, dst: &mut BytePages) -> Result<(), Self::Error> {
+        self.inner.encode(item, dst)
     }
 }
 
@@ -81,6 +85,10 @@ fn peek_unmasked_header(
         return Ok(None);
     }
     let fin = src[0] & 0x80 != 0;
+    let reserved = src[0] & 0x70;
+    if reserved != 0 {
+        return Err(ntex_ws::error::ProtocolError::ReservedBits(reserved >> 4));
+    }
     let opcode = src[0] & 0x0F;
     let masked = src[1] & 0x80 != 0;
     if masked {
@@ -95,9 +103,7 @@ fn peek_unmasked_header(
             }
             let len = u16::from_be_bytes([src[2], src[3]]);
             if len < 126 {
-                return Err(ntex_ws::error::ProtocolError::InvalidLength(usize::from(
-                    len,
-                )));
+                return Err(ntex_ws::error::ProtocolError::InvalidLengthEncoding);
             }
             (4, u64::from(len))
         }
@@ -111,8 +117,7 @@ fn peek_unmasked_header(
             // RFC 6455 §5.2 forbids the most significant bit of a 64-bit
             // payload length and requires minimal length encoding.
             if (len & (1 << 63)) != 0 || len <= u64::from(u16::MAX) {
-                let reported = usize::try_from(len).unwrap_or(usize::MAX);
-                return Err(ntex_ws::error::ProtocolError::InvalidLength(reported));
+                return Err(ntex_ws::error::ProtocolError::InvalidLengthEncoding);
             }
             (10, len)
         }
@@ -126,7 +131,11 @@ fn peek_unmasked_header(
             return Err(ntex_ws::error::ProtocolError::InvalidLength(reported));
         }
         if !fin {
-            return Err(ntex_ws::error::ProtocolError::BadOpCode);
+            let opcode = ntex_ws::OpCode::try_from(opcode)
+                .map_err(|()| ntex_ws::error::ProtocolError::InvalidOpcode(opcode))?;
+            return Err(ntex_ws::error::ProtocolError::FragmentedControlFrame(
+                opcode,
+            ));
         }
     }
     Ok(Some((header_len, fin, opcode, payload_len)))
@@ -584,7 +593,7 @@ mod tests {
         msb_set.extend_from_slice(&encode_unmasked_frame(0x1, true, b"after"));
         assert!(matches!(
             codec.decode(&mut msb_set),
-            Err(ntex_ws::error::ProtocolError::InvalidLength(_))
+            Err(ntex_ws::error::ProtocolError::InvalidLengthEncoding)
         ));
 
         // Non-minimal 16-bit encoding for length < 126.
@@ -594,7 +603,7 @@ mod tests {
         non_minimal_16.extend_from_slice(&[b'x'; 10]);
         assert!(matches!(
             codec.decode(&mut non_minimal_16),
-            Err(ntex_ws::error::ProtocolError::InvalidLength(10))
+            Err(ntex_ws::error::ProtocolError::InvalidLengthEncoding)
         ));
 
         // Non-minimal 64-bit encoding for length <= u16::MAX.
@@ -604,7 +613,7 @@ mod tests {
         non_minimal_64.extend_from_slice(&[b'x'; 200]);
         assert!(matches!(
             codec.decode(&mut non_minimal_64),
-            Err(ntex_ws::error::ProtocolError::InvalidLength(200))
+            Err(ntex_ws::error::ProtocolError::InvalidLengthEncoding)
         ));
 
         // Control frame (Ping) with payload > 125 bytes (RFC 6455 §5.5).
@@ -620,7 +629,25 @@ mod tests {
             BytesMut::from(encode_unmasked_frame(0x9, false, b"hb").as_slice());
         assert!(matches!(
             codec.decode(&mut fragmented_ping),
-            Err(ntex_ws::error::ProtocolError::BadOpCode)
+            Err(ntex_ws::error::ProtocolError::FragmentedControlFrame(
+                ntex_ws::OpCode::Ping
+            ))
+        ));
+
+        // Reserved bits without a negotiated extension, also on a frame
+        // that would otherwise be drained as oversized.
+        let mut reserved = BytesMut::from(encode_unmasked_frame(0x1, true, b"{}").as_slice());
+        reserved[0] |= 0x40;
+        assert!(matches!(
+            codec.decode(&mut reserved),
+            Err(ntex_ws::error::ProtocolError::ReservedBits(0b100))
+        ));
+        let mut reserved_oversized =
+            BytesMut::from(encode_unmasked_frame(0x1, true, &[b'a'; 256]).as_slice());
+        reserved_oversized[0] |= 0x10;
+        assert!(matches!(
+            codec.decode(&mut reserved_oversized),
+            Err(ntex_ws::error::ProtocolError::ReservedBits(0b001))
         ));
     }
 

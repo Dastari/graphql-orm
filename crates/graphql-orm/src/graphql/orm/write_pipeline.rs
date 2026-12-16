@@ -100,8 +100,8 @@ use super::{
     ChangeAction, DatabaseEntity, DatabaseRls, DbAuthContext, DependentDeleteGuard, Entity,
     EntityAccessKind, EntityAccessSurface, EntityMetadata, EntityQuery, FromSqlRow,
     GraphqlOperationKind, MutationContext, MutationPhase, OrmBackend, RepositoryFieldPolicyDef,
-    SqlValue, TransactionMode, WriteBackend, WriteInputContext, entity_state_for_entity,
-    mutation_changes,
+    SqlValue, TransactionMode, WriteBackend, WriteInputContext, core::WriteEnd,
+    entity_state_for_entity, mutation_changes,
 };
 use crate::db::Database;
 use crate::graphql::auth::ResolverAuthMode;
@@ -862,102 +862,110 @@ pub(crate) mod standalone_create {
         let entity = GeneratedWriteEntity::of::<T::Row>();
         let mut input = make_input();
         let client_supplied = T::__gom_create_client_supplied(&input)?;
-        let mut early_tx = if let Some(attach_transient) = attach_transient {
-            let mut tx = write.begin(TransactionMode::Default).await?;
-            attach_transient(&mut tx)?;
-            {
+        let mut tx = None;
+        let created = async {
+            if let Some(attach_transient) = attach_transient {
+                let tx = tx.insert(write.begin(TransactionMode::Default).await?);
+                attach_transient(tx)?;
                 let mut write_ctx =
-                    WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), &mut tx);
+                    WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), tx);
                 db.run_before_create_with_context(&mut write_ctx, &mut input)
                     .await
                     .map_err(graphql_error_from_callback)?;
+            } else {
+                db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
+                    .await
+                    .map_err(graphql_error_from_callback)?;
             }
-            Some(tx)
-        } else {
-            db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
+            let sql = T::__GOM_INSERT_SQL;
+            __apply_generated_create_fields::<B, T::Input>(
+                db,
+                ctx,
+                entity.entity_name(),
+                &mut input,
+                &client_supplied,
+                T::__GOM_CREATE_FIELDS,
+                GeneratedCreateFieldMode::Create { nested: false },
+            )
+            .await?;
+            let GeneratedCreateInsert { key, values } = T::__gom_build_create_insert(&input)?;
+            let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
+
+            // A create has no pre-existing target to admit or lock. Its authority is
+            // tied to this admission and the transaction it starts.
+            let tx = match &mut tx {
+                Some(tx) => tx,
+                None => tx.insert(write.begin(TransactionMode::Default).await?),
+            };
+            let authority = Some((ctx, write.authority()));
+            let action = ChangeAction::Created;
+            {
+                let (id, _key_state) = T::__gom_create_input_key_id(&key);
+                tx.__run_generated_write_hook(
+                    &entity,
+                    authority,
+                    MutationPhase::Before,
+                    action,
+                    id,
+                    changes.clone(),
+                    None,
+                    None,
+                )
                 .await
                 .map_err(graphql_error_from_callback)?;
-            None
-        };
-        let sql = T::__GOM_INSERT_SQL;
-        __apply_generated_create_fields::<B, T::Input>(
-            db,
-            ctx,
-            entity.entity_name(),
-            &mut input,
-            &client_supplied,
-            T::__GOM_CREATE_FIELDS,
-            GeneratedCreateFieldMode::Create { nested: false },
-        )
-        .await?;
-        let GeneratedCreateInsert { key, values } = T::__gom_build_create_insert(&input)?;
-        let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
+            }
 
-        // A create has no pre-existing target to admit or lock. Its authority is
-        // tied to this admission and the transaction it starts.
-        let mut tx = match early_tx.take() {
-            Some(tx) => tx,
-            None => write.begin(TransactionMode::Default).await?,
-        };
-        let authority = Some((ctx, write.authority()));
-        let action = ChangeAction::Created;
-        {
-            let (id, _key_state) = T::__gom_create_input_key_id(&key);
-            tx.__run_generated_write_hook(
-                &entity,
-                authority,
-                MutationPhase::Before,
-                action,
-                id,
-                changes.clone(),
-                None,
-                None,
+            outcome.write_attempted();
+            tx.execute(sql, &values)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+
+            let row = T::__gom_read_created_row(tx, &key)
+                .await
+                .map_err(graphql_error_from_sqlx)?
+                .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
+            tx.__ensure_written_row(
+                Some(ctx),
+                entity.entity_name(),
+                entity.write_policy(),
+                EntityAccessSurface::GraphqlMutation,
+                &row,
             )
             .await
             .map_err(graphql_error_from_callback)?;
+            let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
+            {
+                let (id, _key_state) = T::__gom_created_row_key_id(&row);
+                tx.__run_generated_write_hook(
+                    &entity,
+                    authority,
+                    MutationPhase::After,
+                    action,
+                    id,
+                    changes.clone(),
+                    None,
+                    Some(after),
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+            }
+
+            T::__gom_queue_create_event(&row, tx)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+            Ok((row, changes, values, sql, key))
         }
-
-        outcome.write_attempted();
-        tx.execute(sql, &values)
-            .await
-            .map_err(graphql_error_from_sqlx)?;
-
-        let row = T::__gom_read_created_row(&mut tx, &key)
-            .await
-            .map_err(graphql_error_from_sqlx)?
-            .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
-        tx.__ensure_written_row(
-            Some(ctx),
-            entity.entity_name(),
-            entity.write_policy(),
-            EntityAccessSurface::GraphqlMutation,
-            &row,
-        )
-        .await
-        .map_err(graphql_error_from_callback)?;
-        let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
-        {
-            let (id, _key_state) = T::__gom_created_row_key_id(&row);
-            tx.__run_generated_write_hook(
-                &entity,
-                authority,
-                MutationPhase::After,
-                action,
-                id,
-                changes.clone(),
-                None,
-                Some(after),
+        .await;
+        let Some(tx) = tx else {
+            return Err(created.err().unwrap_or_else(mismatch));
+        };
+        let (row, changes, values, sql, key) = tx
+            .finish_write(
+                created.map(WriteEnd::Commit),
+                Some(outcome),
+                graphql_error_from_sqlx,
             )
-            .await
-            .map_err(graphql_error_from_callback)?;
-        }
-
-        T::__gom_queue_create_event(&row, &mut tx)
-            .await
-            .map_err(graphql_error_from_sqlx)?;
-        tx.commit_and_emit_tracked(Some(outcome))
-            .await
-            .map_err(graphql_error_from_sqlx)?;
+            .await?;
         let state = GeneratedCreateState {
             _changes: changes,
             _values: values,
@@ -1885,127 +1893,211 @@ pub(crate) mod graphql_upsert {
         // binding refuses the mutation.
         let bound_keys = T::__gom_resolve_principal_keys(ctx)?;
         let write = request.__admit_entity(ctx).await?;
-        let authority = Some((ctx, write.authority()));
         let db = write.db();
         let mut input = make_input();
         T::__gom_assign_principal_keys(&bound_keys, &mut input)?;
         let client_supplied = T::__gom_upsert_client_supplied(&input)?;
         let mut hook_ctx = write.begin(TransactionMode::StateMachine).await?;
-        store_transient(&mut hook_ctx)?;
-        {
-            let mut write_ctx =
-                WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), &mut hook_ctx);
-            db.run_before_upsert_with_context(
-                &mut write_ctx,
-                &mut input as &mut (dyn Any + Send + Sync),
-            )
-            .await
-            .map_err(graphql_error_from_callback)?;
-        }
-        // The input transform cannot replace a principal-bound key.
-        T::__gom_assign_principal_keys(&bound_keys, &mut input)?;
-        T::Row::__gom_upsert_validate_input(&input).map_err(graphql_error_from_sqlx)?;
+        let upserted = async {
+            let authority = Some((ctx, write.authority()));
+            store_transient(&mut hook_ctx)?;
+            {
+                let mut write_ctx = WriteInputContext::graphql_in_transaction(
+                    ctx,
+                    entity.entity_name(),
+                    &mut hook_ctx,
+                );
+                db.run_before_upsert_with_context(
+                    &mut write_ctx,
+                    &mut input as &mut (dyn Any + Send + Sync),
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+            }
+            // The input transform cannot replace a principal-bound key.
+            T::__gom_assign_principal_keys(&bound_keys, &mut input)?;
+            T::Row::__gom_upsert_validate_input(&input).map_err(graphql_error_from_sqlx)?;
 
-        // Target admission. The runtime looks the conflict key up itself,
-        // locked, in this transaction.
-        let current_entity = write
-            .__lookup_upsert_target::<T::Row>(ctx, &mut hook_ctx, &input)
+            // Target admission. The runtime looks the conflict key up itself,
+            // locked, in this transaction.
+            let current_entity = write
+                .__lookup_upsert_target::<T::Row>(ctx, &mut hook_ctx, &input)
+                .await?;
+            // Before any policy callback, hook or statement.
+            if T::__GOM_HAS_BOUND_KEYS
+                && let Some(current) = current_entity.as_ref()
+                && !T::__gom_matches_principal_keys(&mut hook_ctx, &bound_keys, current).await?
+            {
+                return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
+            }
+            // The row write decision on the row the key found, if any.
+            write.__admit_upsert_target::<T::Row>(ctx).await?;
+            let denied_columns = __apply_generated_create_fields(
+                db,
+                ctx,
+                entity.entity_name(),
+                &mut input,
+                &client_supplied,
+                T::Row::__GOM_CREATE_FIELDS,
+                GeneratedCreateFieldMode::Upsert {
+                    current: current_entity.as_ref().map(|row| row as _),
+                },
+            )
             .await?;
-        // Before any policy callback, hook or statement.
-        if T::__GOM_HAS_BOUND_KEYS
-            && let Some(current) = current_entity.as_ref()
-            && !T::__gom_matches_principal_keys(&mut hook_ctx, &bound_keys, current).await?
-        {
-            return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
-        }
-        // The row write decision on the row the key found, if any.
-        write.__admit_upsert_target::<T::Row>(ctx).await?;
-        let denied_columns = __apply_generated_create_fields(
-            db,
-            ctx,
-            entity.entity_name(),
-            &mut input,
-            &client_supplied,
-            T::Row::__GOM_CREATE_FIELDS,
-            GeneratedCreateFieldMode::Upsert {
-                current: current_entity.as_ref().map(|row| row as _),
-            },
-        )
-        .await?;
 
-        let action = if current_entity.is_some() {
-            ChangeAction::Updated
-        } else {
-            ChangeAction::Created
-        };
-        let before_state = current_entity
-            .as_ref()
-            .map(T::Row::__gom_upsert_capture_state)
-            .transpose()
-            .map_err(graphql_error_from_sqlx)?;
-        let sql = if denied_columns.is_empty() {
-            std::borrow::Cow::Borrowed(T::Row::__GOM_UPSERT_SQL)
-        } else {
-            let update_columns: Vec<&'static str> = T::Row::__GOM_UPSERT_CHANGE_FIELDS
-                .iter()
-                .zip(T::Row::__GOM_UPSERT_UPDATE_COLUMNS.iter())
-                .filter(|(column, _)| !denied_columns.contains(column))
-                .map(|(_, rendered)| *rendered)
-                .collect();
-            std::borrow::Cow::Owned(crate::graphql::orm::query::render_numbered_upsert_sql(
-                B::DIALECT,
-                T::Row::TABLE_NAME,
-                T::Row::__GOM_UPSERT_INSERT_COLUMNS,
-                T::Row::__GOM_UPSERT_INSERT_VALUES,
-                T::Row::__GOM_UPSERT_CONFLICT_COLUMNS,
-                T::Row::__GOM_UPSERT_BOUND_COLUMNS,
-                &update_columns,
-                T::Row::__gom_upsert_clock(),
-                T::Row::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
-            ))
-        };
-        let (created_pk_id, bind_values) =
-            T::Row::__gom_prepare_upsert(&input).map_err(graphql_error_from_sqlx)?;
-        let event_id = current_entity
-            .as_ref()
-            .map(T::Row::__gom_upsert_entity_id)
-            .unwrap_or(created_pk_id);
-        let created_event_id =
-            (T::__GOM_HAS_BOUND_KEYS && current_entity.is_none()).then(|| event_id.clone());
-        let changes = if action == ChangeAction::Updated {
-            let change_binds = T::Row::__gom_upsert_update_change_binds(&input)
+            let action = if current_entity.is_some() {
+                ChangeAction::Updated
+            } else {
+                ChangeAction::Created
+            };
+            let before_state = current_entity
+                .as_ref()
+                .map(T::Row::__gom_upsert_capture_state)
+                .transpose()
                 .map_err(graphql_error_from_sqlx)?;
-            let mut changes = mutation_changes(T::Row::__GOM_UPSERT_CHANGE_FIELDS, &change_binds);
-            changes.retain(|change| !denied_columns.contains(&change.field.as_str()));
-            changes
-        } else {
-            mutation_changes(T::Row::__GOM_CREATE_MUTATION_FIELDS, &bind_values)
-        };
+            let sql = if denied_columns.is_empty() {
+                std::borrow::Cow::Borrowed(T::Row::__GOM_UPSERT_SQL)
+            } else {
+                let update_columns: Vec<&'static str> = T::Row::__GOM_UPSERT_CHANGE_FIELDS
+                    .iter()
+                    .zip(T::Row::__GOM_UPSERT_UPDATE_COLUMNS.iter())
+                    .filter(|(column, _)| !denied_columns.contains(column))
+                    .map(|(_, rendered)| *rendered)
+                    .collect();
+                std::borrow::Cow::Owned(crate::graphql::orm::query::render_numbered_upsert_sql(
+                    B::DIALECT,
+                    T::Row::TABLE_NAME,
+                    T::Row::__GOM_UPSERT_INSERT_COLUMNS,
+                    T::Row::__GOM_UPSERT_INSERT_VALUES,
+                    T::Row::__GOM_UPSERT_CONFLICT_COLUMNS,
+                    T::Row::__GOM_UPSERT_BOUND_COLUMNS,
+                    &update_columns,
+                    T::Row::__gom_upsert_clock(),
+                    T::Row::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
+                ))
+            };
+            let (created_pk_id, bind_values) =
+                T::Row::__gom_prepare_upsert(&input).map_err(graphql_error_from_sqlx)?;
+            let event_id = current_entity
+                .as_ref()
+                .map(T::Row::__gom_upsert_entity_id)
+                .unwrap_or(created_pk_id);
+            let created_event_id =
+                (T::__GOM_HAS_BOUND_KEYS && current_entity.is_none()).then(|| event_id.clone());
+            let changes = if action == ChangeAction::Updated {
+                let change_binds = T::Row::__gom_upsert_update_change_binds(&input)
+                    .map_err(graphql_error_from_sqlx)?;
+                let mut changes =
+                    mutation_changes(T::Row::__GOM_UPSERT_CHANGE_FIELDS, &change_binds);
+                changes.retain(|change| !denied_columns.contains(&change.field.as_str()));
+                changes
+            } else {
+                mutation_changes(T::Row::__GOM_CREATE_MUTATION_FIELDS, &bind_values)
+            };
 
-        let acknowledgement = (T::__GOM_UPSERT_ACKNOWLEDGE && current_entity.is_some())
-            .then(|| hook_ctx.__arm_write_acknowledgement());
-        let before_hook = hook_ctx
-            .__run_generated_write_hook(
-                &entity,
-                authority,
-                MutationPhase::Before,
-                action,
-                event_id,
-                changes.clone(),
-                before_state.clone(),
-                None,
-            )
-            .await
-            .map_err(graphql_error_from_callback);
-        let acknowledged = match acknowledgement {
-            Some(scope) => hook_ctx.__finish_write_acknowledgement(scope),
-            None => false,
-        };
-        before_hook?;
-        if let (true, Some(existing)) = (acknowledged, current_entity.as_ref()) {
-            let existing = existing.clone();
+            let acknowledgement = (T::__GOM_UPSERT_ACKNOWLEDGE && current_entity.is_some())
+                .then(|| hook_ctx.__arm_write_acknowledgement());
+            let before_hook = hook_ctx
+                .__run_generated_write_hook(
+                    &entity,
+                    authority,
+                    MutationPhase::Before,
+                    action,
+                    event_id,
+                    changes.clone(),
+                    before_state.clone(),
+                    None,
+                )
+                .await
+                .map_err(graphql_error_from_callback);
+            let acknowledged = match acknowledgement {
+                Some(scope) => hook_ctx.__finish_write_acknowledgement(scope),
+                None => false,
+            };
+            before_hook?;
+            if let (true, Some(existing)) = (acknowledged, current_entity.as_ref()) {
+                let existing = existing.clone();
+                let state = GeneratedUpsertState {
+                    _changes: changes,
+                    _values: bind_values,
+                    _sql: sql,
+                    _current: current_entity,
+                    _client_supplied: client_supplied,
+                    _input: input,
+                    _bound_keys: bound_keys,
+                    _admission: write,
+                };
+                return Ok((
+                    state,
+                    GeneratedUpsertOutcome::Unchanged { row: existing, db },
+                ));
+            }
+
+            if let Some(current) = current_entity.as_ref() {
+                current
+                    .__gom_upsert_require_version_headroom()
+                    .map_err(graphql_error_from_sqlx)?;
+            }
+            outcome.write_attempted();
             hook_ctx
-                .commit_and_emit_tracked(Some(outcome))
+                .execute(&sql, &bind_values)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+            let row = fetch_by_upsert::<T::Row, B>(&mut hook_ctx, &input)
+                .await
+                .map_err(graphql_error_from_sqlx)?
+                .ok_or_else(|| {
+                    if T::__GOM_HAS_BOUND_KEYS {
+                        hook_ctx.__refuse_principal_key_mismatch(outcome)
+                    } else {
+                        async_graphql::Error::new("Entity not found after upsert")
+                    }
+                })?;
+            if T::__GOM_HAS_BOUND_KEYS {
+                let written_id = row.__gom_upsert_entity_id();
+                let id_mismatch = match created_event_id.as_deref() {
+                    Some(expected) => {
+                        !T::__gom_matches_created_event_id(&mut hook_ctx, &written_id, expected)
+                            .await?
+                    }
+                    None => false,
+                };
+                if !T::__gom_matches_principal_keys(&mut hook_ctx, &bound_keys, &row).await?
+                    || id_mismatch
+                {
+                    return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
+                }
+            }
+            hook_ctx
+                .__ensure_written_row(
+                    Some(ctx),
+                    entity.entity_name(),
+                    entity.write_policy(),
+                    EntityAccessSurface::GraphqlMutation,
+                    &row as &(dyn Any + Send + Sync),
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+            T::Row::__gom_upsert_require_version_advanced(current_entity.as_ref(), &row)
+                .map_err(graphql_error_from_sqlx)?;
+            let after_state = Some(
+                row.__gom_upsert_capture_state()
+                    .map_err(graphql_error_from_sqlx)?,
+            );
+            hook_ctx
+                .__run_generated_write_hook(
+                    &entity,
+                    authority,
+                    MutationPhase::After,
+                    action,
+                    row.__gom_upsert_entity_id(),
+                    changes.clone(),
+                    before_state,
+                    after_state,
+                )
+                .await
+                .map_err(graphql_error_from_callback)?;
+            T::Row::__gom_upsert_queue_change(&mut hook_ctx, action, &row)
                 .await
                 .map_err(graphql_error_from_sqlx)?;
             let state = GeneratedUpsertState {
@@ -2018,93 +2110,16 @@ pub(crate) mod graphql_upsert {
                 _bound_keys: bound_keys,
                 _admission: write,
             };
-            return Ok((
-                state,
-                GeneratedUpsertOutcome::Unchanged { row: existing, db },
-            ));
+            Ok((state, GeneratedUpsertOutcome::Written { action, row, db }))
         }
-
-        if let Some(current) = current_entity.as_ref() {
-            current
-                .__gom_upsert_require_version_headroom()
-                .map_err(graphql_error_from_sqlx)?;
-        }
-        outcome.write_attempted();
+        .await;
         hook_ctx
-            .execute(&sql, &bind_values)
-            .await
-            .map_err(graphql_error_from_sqlx)?;
-        let row = fetch_by_upsert::<T::Row, B>(&mut hook_ctx, &input)
-            .await
-            .map_err(graphql_error_from_sqlx)?
-            .ok_or_else(|| {
-                if T::__GOM_HAS_BOUND_KEYS {
-                    hook_ctx.__refuse_principal_key_mismatch(outcome)
-                } else {
-                    async_graphql::Error::new("Entity not found after upsert")
-                }
-            })?;
-        if T::__GOM_HAS_BOUND_KEYS {
-            let written_id = row.__gom_upsert_entity_id();
-            let id_mismatch = match created_event_id.as_deref() {
-                Some(expected) => {
-                    !T::__gom_matches_created_event_id(&mut hook_ctx, &written_id, expected).await?
-                }
-                None => false,
-            };
-            if !T::__gom_matches_principal_keys(&mut hook_ctx, &bound_keys, &row).await?
-                || id_mismatch
-            {
-                return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
-            }
-        }
-        hook_ctx
-            .__ensure_written_row(
-                Some(ctx),
-                entity.entity_name(),
-                entity.write_policy(),
-                EntityAccessSurface::GraphqlMutation,
-                &row as &(dyn Any + Send + Sync),
+            .finish_write(
+                upserted.map(WriteEnd::Commit),
+                Some(outcome),
+                graphql_error_from_sqlx,
             )
             .await
-            .map_err(graphql_error_from_callback)?;
-        T::Row::__gom_upsert_require_version_advanced(current_entity.as_ref(), &row)
-            .map_err(graphql_error_from_sqlx)?;
-        let after_state = Some(
-            row.__gom_upsert_capture_state()
-                .map_err(graphql_error_from_sqlx)?,
-        );
-        hook_ctx
-            .__run_generated_write_hook(
-                &entity,
-                authority,
-                MutationPhase::After,
-                action,
-                row.__gom_upsert_entity_id(),
-                changes.clone(),
-                before_state,
-                after_state,
-            )
-            .await
-            .map_err(graphql_error_from_callback)?;
-        T::Row::__gom_upsert_queue_change(&mut hook_ctx, action, &row)
-            .await
-            .map_err(graphql_error_from_sqlx)?;
-        hook_ctx
-            .commit_and_emit_tracked(Some(outcome))
-            .await
-            .map_err(graphql_error_from_sqlx)?;
-        let state = GeneratedUpsertState {
-            _changes: changes,
-            _values: bind_values,
-            _sql: sql,
-            _current: current_entity,
-            _client_supplied: client_supplied,
-            _input: input,
-            _bound_keys: bound_keys,
-            _admission: write,
-        };
-        Ok((state, GeneratedUpsertOutcome::Written { action, row, db }))
     }
 }
 
@@ -2232,79 +2247,82 @@ where
         __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Delete, scope_arguments)?;
     let write = request.__admit_entity(ctx).await?;
     let mut tx = write.begin(TransactionMode::StateMachine).await?;
-    attach_transient(&mut tx)?;
+    let written = async {
+        attach_transient(&mut tx)?;
 
-    // The locking read and DML must use the same bound key.
-    let key = bind_key();
-    let target = EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
-    let Some(row) = write.__lock_target(ctx, &mut tx, target).await? else {
-        return Ok(GeneratedDeleteOutcome::NotFound);
-    };
-    if expected_version.is_some() && row.__gom_delete_version() != expected_version {
-        return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
-    }
-
-    let entity = GeneratedWriteEntity::of::<T>();
-    let authority = Some((ctx, write.authority()));
-    let before = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
-    let action = ChangeAction::Deleted;
-    tx.__run_generated_write_hook(
-        &entity,
-        authority,
-        MutationPhase::Before,
-        action,
-        row.__gom_write_key(),
-        Vec::new(),
-        Some(before.clone()),
-        None,
-    )
-    .await
-    .map_err(graphql_error_from_callback)?;
-
-    let version = T::__gom_delete_version_predicate(expected_version);
-    let sql = if version.is_empty() {
-        std::borrow::Cow::Borrowed(T::__GOM_DELETE_BY_ID_SQL)
-    } else {
-        std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_ID_SQL))
-    };
-    let values = [key];
-    outcome.write_attempted();
-    match tx.execute(&sql, &values).await {
-        Ok(result) if B::rows_affected(&result) == 1 => {}
-        Ok(_) => {
-            return Err(async_graphql::Error::new(
-                "authorized delete did not affect the exact locked row",
-            ));
+        // The locking read and DML must use the same bound key.
+        let key = bind_key();
+        let target =
+            EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
+        let Some(row) = write.__lock_target(ctx, &mut tx, target).await? else {
+            return Ok(WriteEnd::Rollback(GeneratedDeleteOutcome::NotFound));
+        };
+        if expected_version.is_some() && row.__gom_delete_version() != expected_version {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
         }
-        Err(error) => {
-            return Ok(GeneratedDeleteOutcome::WriteFailed(
-                graphql_error_from_sqlx(error),
-            ));
-        }
-    }
 
-    tx.__run_generated_write_hook(
-        &entity,
-        authority,
-        MutationPhase::After,
-        action,
-        row.__gom_write_key(),
-        Vec::new(),
-        Some(before),
-        None,
-    )
-    .await
-    .map_err(graphql_error_from_callback)?;
-    T::__gom_queue_change(&mut tx, ChangeAction::Deleted, &row)
+        let entity = GeneratedWriteEntity::of::<T>();
+        let authority = Some((ctx, write.authority()));
+        let before = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
+        let action = ChangeAction::Deleted;
+        tx.__run_generated_write_hook(
+            &entity,
+            authority,
+            MutationPhase::Before,
+            action,
+            row.__gom_write_key(),
+            Vec::new(),
+            Some(before.clone()),
+            None,
+        )
         .await
-        .map_err(graphql_error_from_sqlx)?;
-    tx.commit_and_emit_tracked(Some(outcome))
+        .map_err(graphql_error_from_callback)?;
+
+        let version = T::__gom_delete_version_predicate(expected_version);
+        let sql = if version.is_empty() {
+            std::borrow::Cow::Borrowed(T::__GOM_DELETE_BY_ID_SQL)
+        } else {
+            std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_ID_SQL))
+        };
+        let values = [key];
+        outcome.write_attempted();
+        match tx.execute(&sql, &values).await {
+            Ok(result) if B::rows_affected(&result) == 1 => {}
+            Ok(_) => {
+                return Err(async_graphql::Error::new(
+                    "authorized delete did not affect the exact locked row",
+                ));
+            }
+            Err(error) => {
+                return Ok(WriteEnd::Rollback(GeneratedDeleteOutcome::WriteFailed(
+                    graphql_error_from_sqlx(error),
+                )));
+            }
+        }
+
+        tx.__run_generated_write_hook(
+            &entity,
+            authority,
+            MutationPhase::After,
+            action,
+            row.__gom_write_key(),
+            Vec::new(),
+            Some(before),
+            None,
+        )
         .await
-        .map_err(graphql_error_from_sqlx)?;
-    Ok(GeneratedDeleteOutcome::Deleted {
-        row,
-        db: write.db(),
-    })
+        .map_err(graphql_error_from_callback)?;
+        T::__gom_queue_change(&mut tx, ChangeAction::Deleted, &row)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        Ok(WriteEnd::Commit(GeneratedDeleteOutcome::Deleted {
+            row,
+            db: write.db(),
+        }))
+    }
+    .await;
+    tx.finish_write(written, Some(outcome), graphql_error_from_sqlx)
+        .await
 }
 
 /// The entity-specific fields and SQL values of a generated update.
@@ -2469,130 +2487,136 @@ where
     let mut input = make_input();
     let client_supplied = T::__gom_validate_update(&input)?;
     let mut tx = write.begin(TransactionMode::StateMachine).await?;
-    attach_transient(&mut tx)?;
+    let written = async {
+        attach_transient(&mut tx)?;
 
-    // Bind once so target admission, DML, and readback share the selector.
-    let key = bind_key();
-    let target = EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
-    let Some(current) = write.__lock_target(ctx, &mut tx, target).await? else {
-        return Ok(GeneratedUpdateOutcome::NotFound);
-    };
-    if expected_version.is_some() && current.__gom_update_version() != expected_version {
-        return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
-    }
+        // Bind once so target admission, DML, and readback share the selector.
+        let key = bind_key();
+        let target =
+            EntityQuery::<T, B>::new().where_clause(T::__GOM_PK_PREDICATE_SQL, key.clone());
+        let Some(current) = write.__lock_target(ctx, &mut tx, target).await? else {
+            return Ok(WriteEnd::Rollback(GeneratedUpdateOutcome::NotFound));
+        };
+        if expected_version.is_some() && current.__gom_update_version() != expected_version {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+        }
 
-    let entity = GeneratedWriteEntity::of::<T>();
-    let authority = Some((ctx, write.authority()));
-    {
-        let mut write_ctx =
-            WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), &mut tx);
-        db.run_before_update_with_context(&mut write_ctx, Some(&current), &mut input)
+        let entity = GeneratedWriteEntity::of::<T>();
+        let authority = Some((ctx, write.authority()));
+        {
+            let mut write_ctx =
+                WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), &mut tx);
+            db.run_before_update_with_context(&mut write_ctx, Some(&current), &mut input)
+                .await
+                .map_err(graphql_error_from_callback)?;
+        }
+        T::__gom_reset_principal_key_update(&mut input);
+        __apply_generated_update_fields::<B, T::Input>(
+            db,
+            ctx,
+            entity.entity_name(),
+            &current as &(dyn Any + Send + Sync),
+            &mut input,
+            &client_supplied,
+            T::__GOM_UPDATE_FIELDS,
+        )
+        .await?;
+        let GeneratedUpdateAssignments {
+            set_clauses,
+            changed_fields,
+            mut values,
+        } = T::__gom_build_graphql_update_assignments(&input)?;
+        if set_clauses.is_empty() {
+            return Ok(WriteEnd::Rollback(GeneratedUpdateOutcome::NoFields));
+        }
+        current
+            .__gom_require_version_headroom()
+            .map_err(graphql_error_from_sqlx)?;
+        current.__gom_select_update_assurance(ctx, &input)?;
+
+        let before = entity_state_for_entity(&current).map_err(graphql_error_from_sqlx)?;
+        let changes = mutation_changes(&changed_fields, &values);
+        let action = ChangeAction::Updated;
+        tx.__run_generated_write_hook(
+            &entity,
+            authority,
+            MutationPhase::Before,
+            action,
+            current.__gom_write_key(),
+            changes.clone(),
+            Some(before.clone()),
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+
+        let assignments = set_clauses.join(", ");
+        let version = T::__gom_update_version_predicate(expected_version);
+        let raw_sql = format!(
+            "{}{assignments}{}{version}",
+            T::__GOM_UPDATE_PREFIX_SQL,
+            T::__GOM_UPDATE_WHERE_BASE_SQL,
+        );
+        let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1);
+        values.push(key.clone());
+        outcome.write_attempted();
+        match tx.execute(&sql, &values).await {
+            Ok(result) if B::rows_affected(&result) == 1 => {}
+            Ok(_) => {
+                return Err(async_graphql::Error::new(
+                    "authorized update did not affect the exact locked row",
+                ));
+            }
+            Err(error) => {
+                return Ok(WriteEnd::Rollback(GeneratedUpdateOutcome::WriteFailed(
+                    graphql_error_from_sqlx(error),
+                )));
+            }
+        }
+
+        let Some(row) = super::repository_write::fetch_by_bound_id::<T, B>(
+            &mut tx,
+            key,
+            super::repository_write::RowLockMode::ForUpdate,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?
+        else {
+            return Ok(WriteEnd::Rollback(GeneratedUpdateOutcome::ReadbackMissing));
+        };
+        tx.__ensure_written_row(
+            Some(ctx),
+            entity.entity_name(),
+            entity.write_policy(),
+            EntityAccessSurface::GraphqlMutation,
+            &row,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
+        tx.__run_generated_write_hook(
+            &entity,
+            authority,
+            MutationPhase::After,
+            action,
+            row.__gom_write_key(),
+            changes,
+            Some(before),
+            Some(after),
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        T::__gom_queue_change(&mut tx, ChangeAction::Updated, &row)
             .await
-            .map_err(graphql_error_from_callback)?;
+            .map_err(graphql_error_from_sqlx)?;
+        Ok(WriteEnd::Commit(GeneratedUpdateOutcome::Updated {
+            row,
+            db,
+        }))
     }
-    T::__gom_reset_principal_key_update(&mut input);
-    __apply_generated_update_fields::<B, T::Input>(
-        db,
-        ctx,
-        entity.entity_name(),
-        &current as &(dyn Any + Send + Sync),
-        &mut input,
-        &client_supplied,
-        T::__GOM_UPDATE_FIELDS,
-    )
-    .await?;
-    let GeneratedUpdateAssignments {
-        set_clauses,
-        changed_fields,
-        mut values,
-    } = T::__gom_build_graphql_update_assignments(&input)?;
-    if set_clauses.is_empty() {
-        return Ok(GeneratedUpdateOutcome::NoFields);
-    }
-    current
-        .__gom_require_version_headroom()
-        .map_err(graphql_error_from_sqlx)?;
-    current.__gom_select_update_assurance(ctx, &input)?;
-
-    let before = entity_state_for_entity(&current).map_err(graphql_error_from_sqlx)?;
-    let changes = mutation_changes(&changed_fields, &values);
-    let action = ChangeAction::Updated;
-    tx.__run_generated_write_hook(
-        &entity,
-        authority,
-        MutationPhase::Before,
-        action,
-        current.__gom_write_key(),
-        changes.clone(),
-        Some(before.clone()),
-        None,
-    )
-    .await
-    .map_err(graphql_error_from_callback)?;
-
-    let assignments = set_clauses.join(", ");
-    let version = T::__gom_update_version_predicate(expected_version);
-    let raw_sql = format!(
-        "{}{assignments}{}{version}",
-        T::__GOM_UPDATE_PREFIX_SQL,
-        T::__GOM_UPDATE_WHERE_BASE_SQL,
-    );
-    let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1);
-    values.push(key.clone());
-    outcome.write_attempted();
-    match tx.execute(&sql, &values).await {
-        Ok(result) if B::rows_affected(&result) == 1 => {}
-        Ok(_) => {
-            return Err(async_graphql::Error::new(
-                "authorized update did not affect the exact locked row",
-            ));
-        }
-        Err(error) => {
-            return Ok(GeneratedUpdateOutcome::WriteFailed(
-                graphql_error_from_sqlx(error),
-            ));
-        }
-    }
-
-    let Some(row) = super::repository_write::fetch_by_bound_id::<T, B>(
-        &mut tx,
-        key,
-        super::repository_write::RowLockMode::ForUpdate,
-    )
-    .await
-    .map_err(graphql_error_from_sqlx)?
-    else {
-        return Ok(GeneratedUpdateOutcome::ReadbackMissing);
-    };
-    tx.__ensure_written_row(
-        Some(ctx),
-        entity.entity_name(),
-        entity.write_policy(),
-        EntityAccessSurface::GraphqlMutation,
-        &row,
-    )
-    .await
-    .map_err(graphql_error_from_callback)?;
-    let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
-    tx.__run_generated_write_hook(
-        &entity,
-        authority,
-        MutationPhase::After,
-        action,
-        row.__gom_write_key(),
-        changes,
-        Some(before),
-        Some(after),
-    )
-    .await
-    .map_err(graphql_error_from_callback)?;
-    T::__gom_queue_change(&mut tx, ChangeAction::Updated, &row)
+    .await;
+    tx.finish_write(written, Some(outcome), graphql_error_from_sqlx)
         .await
-        .map_err(graphql_error_from_sqlx)?;
-    tx.commit_and_emit_tracked(Some(outcome))
-        .await
-        .map_err(graphql_error_from_sqlx)?;
-    Ok(GeneratedUpdateOutcome::Updated { row, db })
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]

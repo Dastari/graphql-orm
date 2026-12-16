@@ -70,7 +70,114 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.333.6; `graphql-orm-macros` 0.333.6; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.421.0; `graphql-orm-ai-harnesses` 0.9.2; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.37.9.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
+
+- **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
+  `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness
+  tolerance catches `finishReason: "content_filter"`, `status: "rate_limited"`,
+  `status: "ratelimited"`, `severity: "fatal"`, `filters`, and versioned
+  discriminator keys such as `statusV2: "failed"`, and retained-session turns
+  for an unregistered adapter record `ProviderError::UnknownAdapter` and fail
+  pre-transport before session creation so coordinators keep the run retryable
+  instead of `RecoveryRequired`. Unknown field or notification names containing
+  `filter`, `filters`, `limited`, or `fatal` (such as `filterName`,
+  `activeFilter`, `isLimited`, `rateLimited`, `fatal`, or `ui/filter`) are now
+  refused by the heuristic whereas `0.423.0` accepted them.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04230-to-04231-harness-tolerance-and-retained-turn-adapter-lookup-follow-ups-1615)
+- **No action** — router 0.38.4 (#1608). The limit on planning cost counts how
+  Hive compares the list of object types or enum values that a field returns
+  with the other stored lists of the same length. On graphs where many
+  interfaces, unions or enums of the same size list nearly the same members,
+  operations that return them in many places take more steps, and some can be
+  refused at the default `maxFields`; other graphs are unchanged. The limits
+  are unchanged.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0383-to-0384-count-comparing-returned-type-lists-1608)
+- **Action needed** (AI 0.423.0, #1036) for hosts that write their own
+  `AiProvider`, call the provider methods of `AiRuntime` directly, or match on the
+  Codex-named variants of `ProviderError`: adapters are now identified by
+  `ProviderAdapterId`, and those errors have provider-neutral names and codes. One
+  runtime can hold several local harnesses, each bound to its provider profile. A
+  Codex or Grok call whose manifest names another profile than the registration is
+  refused before a budget is reserved, and with several harnesses so is a turn
+  for another harness than the run selected. Unknown informational fields and
+  notifications of a harness no longer end the turn. Stored rows, backups and the
+  GraphQL schema are unchanged from AI 0.421.0, and there is no schema migration
+  beyond its module `0.95.0` (see the AI 0.421.0 entry below).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036)
+- **No action** (AI harnesses 0.11.0, #1036): follows `graphql-orm-ai` 0.423.0.
+  [Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#092-to-0110-follow-graphql-orm-ai-04230-1036)
+- **No action** (router 0.38.3, #1610). Queued subscription `next` frames
+  carrying a router document refusal are now restored to `error` (and marked
+  with `outcome: "refused"` when `refusalOutcome` is enabled) before charging
+  the per-connection WebSocket result budget, queued `error` and `complete`
+  frames always charge their re-serialized length even when `refusalOutcome` is
+  off, the continuity watch returns early when the connection is already
+  `Closed` between lost subscription IDs, and the migration notes document that
+  a `SUBSCRIPTION_CONTINUITY_LOST` frame that no longer fits in the
+  per-connection budget closes the socket with `1008` instead of being buffered
+  past it (behaviour since `0.38.2`).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0382-to-0383-websocket-result-budget-accounting-and-continuity-watch-follow-ups-1610)
+- **No action** (router 0.38.2, #1603). Queued subscription `error` and
+  `complete` frames now charge the per-connection WebSocket result budget with
+  the JSON-escaped client-visible operation ID length (including any
+  `refusalOutcome` markers), and both their final pre-send check and the
+  continuity watch's `SUBSCRIPTION_CONTINUITY_LOST` sends now enforce the
+  per-connection budget and held one-shot `complete` reserves so neither can be
+  written into a held reserve or exceed the per-connection budget; ordinary
+  small `next` events also skip JSON parsing in the document-refusal restore
+  path.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0381-to-0382-account-for-public-ids-and-held-reserves-on-queued-subscription-terminal-frames-1603)
+- **No action** — router 0.38.1 (#1598). The limit on planning cost counts the
+  object types below a field once for the field as selected, as Hive does, not
+  for each object type's copy of it. Some ordinary operations on interfaces with
+  hundreds of object types that 0.38.0 refused at the default `maxFields` are
+  accepted. Fields under many nested conditional fragments count with the
+  square of their conditions in each place, and returned object types count a
+  step more in each place. The count is the same in every process and
+  after every supergraph reload; the limits are unchanged.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0380-to-0381-count-listed-object-types-once-for-each-selected-field-1598)
+- **Action needed** for hosts that run the router on their own ntex runtime, for
+  very large operations, for graphs with `@requires` on types with more than
+  one key, and for non-conforming clients (router 0.38.0, #1496).
+  Moves the pinned engine to `hive-router` 0.3.27 and ntex 4. A host that awaits
+  `prepare()` or `PreparedRouter::run*` itself must move its own `ntex`
+  dependency to 4; otherwise it fails to compile or gets a
+  `RouterErrorKind::Runtime` error. Configuration and Rust signatures are
+  unchanged. Errors from entity fetches no longer carry a `path` beginning
+  `_entities`. The listeners refuse malformed HTTP/1 requests, an unsatisfiable
+  `Accept` header gets `406`, and the router refuses some invalid input values
+  that a subgraph refused before. `subgraphRequestTimeoutMs` also covers the
+  wait for a connection and reading the response body. An operation that asks
+  only for `__typename` no longer calls a subgraph, one whose fields are all
+  skipped returns empty data instead of an error, and every subgraph request
+  carries an explicit `accept` header. Queries and mutations with
+  `Accept: text/event-stream` or `multipart/mixed` now return data.
+  Chunked trailers are accepted and dropped, and `HTTP/1.2` request lines are
+  served as HTTP/1.1. An
+  over-long request target gets `414` instead of `431`. A new limit on planning
+  cost, which includes the copies of fragments on interfaces and unions for each
+  object type, applies to default settings too: test operations that nest selections on
+  interfaces or unions several levels deep, and raise `requestLimits.maxFields`
+  if a needed one is refused with `OPERATION_LIMIT_EXCEEDED`. A raised
+  `maxFields` can let the slowest accepted operation take up to about three
+  times as long to plan; the bound on planning memory stays fixed. A mutation can
+  have about 17 root fields that each need two subgraph requests at the same
+  time. An operation that selects a field with `@requires` on an entity type with
+  more than one key, counted over all subgraphs, is refused; give the type one
+  key, or stay on the 0.37 releases. `__typename` at the top of a query or
+  mutation no longer counts towards `maxFields`, and a graph with unions gets a
+  new fingerprint. Audits lose the `jsonwebtoken` 11
+  and `quick-xml` 0.39 findings and gain two unmaintained notices (`backoff`,
+  `instant`). Everything router 0.37.9 added, including
+  `subscriptions.maxResultBytes`, carries over unchanged.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0379-to-0380-hive-router-0327-and-ntex-4-1496)
+- **Action needed** (ORM/macros 0.334.0, #1564) on SQLite, only if a mutation hook
+  or write transform uses its `MutationContext` and then writes through another
+  connection or does slow work: use the same context for the extra write, or move
+  it to `MutationContext::defer`. Writes and migrations now hold the write lock
+  from their first statement, so they wait for `busy_timeout` instead of failing
+  at once with `database is locked`. PostgreSQL and SQL Server are unchanged.
+  [Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564)
 
 ### workspace-2026.12.15.2
 

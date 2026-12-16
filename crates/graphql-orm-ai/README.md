@@ -10,6 +10,24 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.423.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
+refuses `"id": null` on known JSON Lines events uniformly with Codex and Grok,
+tightens harness-tolerance discriminator and name matching (`content_filter`,
+`filters`, `rate_limited`, `ratelimited`, `fatal`, and versioned discriminator
+keys such as `statusV2`), and records `ProviderError::UnknownAdapter` with
+`AiError::PreTransportProviderFailed` before retained-session creation when no
+adapter is registered for a turn's kind and profile (#1615). See the
+[migration guide](MIGRATION.md#04230-to-04231-harness-tolerance-and-retained-turn-adapter-lookup-follow-ups-1615).
+
+AI 0.423.0 (**Action needed** for custom `AiProvider` implementations, direct
+provider calls and matches on Codex-named errors; `AI_SCHEMA_MODULE_VERSION` remains
+`"0.95.0"`) identifies provider adapters by kind and provider profile, so one
+runtime can hold several local harnesses, makes provider errors provider-neutral,
+and drops unknown informational fields and notifications of a harness (#1036). See
+the
+[migration guide](MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036)
+and [several harnesses in one runtime](docs/local-harness.md#several-harnesses-in-one-runtime).
+
 AI 0.421.0 (**Action needed:** apply AI schema module `0.95.0`, which adds one
 nullable column to `graphql_orm_ai_runs`) records a stored assistant answer on the
 run row, so `retryAiRun` refuses, and owner cancellation leaves alone, a run that
@@ -1944,9 +1962,11 @@ let mut actor = AiCodexAppServerProtocolActor::new(maximum_frame_bytes)?
 let ignored = actor.ignored_notification_count();
 ```
 
-Only the closed `thread/readState/changed` read-marker shape qualifies. Unknown
-methods, requests, item kinds, moderation metadata and malformed frames still
-reject; cleanup stays strict. The lifetime cap is 32 ignored frames, with
+Only the closed `thread/readState/changed` read-marker shape qualifies for this
+opt-in. Unknown requests, item kinds, moderation metadata and malformed frames
+reject; cleanup stays strict. Unknown informational notifications and fields
+follow the shared
+[rule for unknown protocol content](docs/local-harness.md#unknown-protocol-content). The lifetime cap is 32 ignored frames, with
 method-only tracing warnings and a bounded counter. Initialization bytes,
 budgets, effect replay and version readiness (Related to #333) are unchanged.
 No data migration. See the [migration guide](MIGRATION.md) and

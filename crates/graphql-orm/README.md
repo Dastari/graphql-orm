@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.334.0 runs SQLite writes and migrations under the write lock from their
+first statement, so they wait for `busy_timeout` behind another writer instead of
+failing at once with `database is locked` (#1564; **Action needed** for some hooks).
+[Migration](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564).
+
 Version 0.333.6 adds `MutationQuery::after_primary_key` for constant-size
 primary-key paging inside a `MutationContext` transaction with keyset-aligned
 value binding and collation handling across SQLite, PostgreSQL, and SQL Server,

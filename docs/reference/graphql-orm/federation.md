@@ -3,7 +3,7 @@ title: "Federation entities, keys, and operation roots"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-20
+last_reviewed: 2026-12-12
 review_by: 2027-03-01
 supersedes: []
 ---
@@ -215,7 +215,7 @@ async fn zone(&self) -> Option<ZoneReference> { Some(ZoneReference { id: self.zo
 { "data": { "readings": { "edges": [
       { "node": { "label": "inlet", "zone": null } },
       { "node": { "label": "outlet", "zone": null } } ] } },
-  "errors": [ { "message": "Unexpected error", "path": ["_entities"],
+  "errors": [ { "message": "Unexpected error",
       "extensions": { "code": "DOWNSTREAM_SERVICE_ERROR", "service": "zones",
                       "affectedPath": "readings.edges.@.node.zone" } } ] }
 ```
@@ -227,7 +227,7 @@ a reference hung off an ORM-generated list **the nearest nullable ancestor is
 `data` itself** and the caller loses the referencing subgraph's own fields too:
 
 ```json
-{ "data": null, "errors": [ { "message": "Unexpected error", "path": ["_entities"],
+{ "data": null, "errors": [ { "message": "Unexpected error",
       "extensions": { "code": "DOWNSTREAM_SERVICE_ERROR", "service": "zones",
                       "affectedPath": "readings.edges.@.node.zone" } } ] }
 ```
@@ -241,8 +241,10 @@ cannot guarantee.
 Two further details hold in both shapes:
 
 - the error carries `extensions.code = "DOWNSTREAM_SERVICE_ERROR"`,
-  `extensions.service = "<owning subgraph>"`, an `extensions.affectedPath`
-  naming the reference field, and a path beginning `_entities`;
+  `extensions.service = "<owning subgraph>"`, and an `extensions.affectedPath`
+  naming the reference field. It has no `path`, because the client never asked
+  for the router's `_entities` fetch. Before router 0.38.0 the path began with
+  `_entities`;
 - the subgraph's own error **message is replaced** with a generic one. A client
   cannot read the owning subgraph's wording through the router, so operational
   detail must come from the subgraph's own logs.

@@ -404,6 +404,21 @@ fn rejects_documents_with_too_many_conflicts() {
     assert!(response.to_string().len() <= 128 * 1_024);
 }
 
+#[test]
+fn reports_a_bounded_number_of_validation_errors() {
+    let router = Router::start(HELLO.to_owned(), None);
+    for (unknown, reported) in [(2, 2), (150, 100)] {
+        let fields = (0..unknown)
+            .map(|index| format!("missing{index} "))
+            .collect::<String>();
+        let body = json!({"query": format!("{{ {fields} }}")}).to_string();
+        let (status, response) = router.answer("unknown fields", "POST", "/graphql", &body);
+        assert_eq!(status, 200, "{response}");
+        let errors = response["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), reported, "{unknown} unknown fields");
+    }
+}
+
 /// The types that the ordinary operations select from.
 fn ordinary_types() -> String {
     let fields = (0..40)
@@ -618,7 +633,7 @@ fn accepts_selections_that_constant_conditions_drop() {
         for query in [
             format!(
                 "{{ item {} }}",
-                related(9, &format!("... on Book {{ id {condition} }}"))
+                related(7, &format!("... on Book {{ id {condition} }}"))
             ),
             format!(
                 "{{ hello item {condition} {} }}",
@@ -628,6 +643,15 @@ fn accepts_selections_that_constant_conditions_drop() {
             router.assert_accepted(condition, &query, None);
         }
     }
+    // What is dropped still takes work when there are very many copies around it.
+    router.assert_operation_refused(
+        &format!(
+            "{{ item {} }}",
+            related(9, "... on Book { id @skip(if: true) }")
+        ),
+        "GraphQL operation exceeds the size limit for expanded fragments",
+        "OPERATION_LIMIT_EXCEEDED",
+    );
     // The same operation counts in full when the condition keeps it.
     router.assert_operation_refused(
         &format!("{{ hello item @skip(if: false) {} }}", related(9, "id")),

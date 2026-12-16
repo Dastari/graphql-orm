@@ -13,8 +13,8 @@ use graphql_orm_ai::{
     AiLocalHarnessProvider, AiLocalHarnessRegistration, AiLocalHarnessRegistry, AiProvider,
     AiRunId, AiScope, AiSessionId, AiSourceTrust, DataClassification, ModelContinuation,
     ModelContinuationMode, ModelConversationMessage, ModelConversationToolCall, ModelInputBlock,
-    ModelRequest, ModelToolDefinition, ProviderCapabilities, ProviderError, ProviderEvent,
-    ProviderKind, ProviderRequestContext,
+    ModelRequest, ModelToolDefinition, ProviderAdapterId, ProviderCapabilities, ProviderError,
+    ProviderEvent, ProviderKind, ProviderRequestContext,
 };
 
 #[derive(Default)]
@@ -628,6 +628,184 @@ async fn unknown_model_and_forbidden_process_events_fail_closed() {
     let state = state.lock().expect("fake state should lock");
     assert!(state.terminated);
     assert!(!state.dropped_before_exit);
+}
+
+/// Runs one reviewed answer with `extra` frames before its usage event.
+async fn run_with_extra_frames(
+    extra: &[u8],
+) -> (
+    Result<Vec<ProviderEvent>, ProviderError>,
+    Arc<Mutex<FakeState>>,
+) {
+    let mut output = encoded_events(&[ProviderEvent::ResponseStarted { response_id: None }]);
+    output.extend_from_slice(extra);
+    output.extend(encoded_events(&[
+        ProviderEvent::Usage {
+            input_tokens: 5,
+            output_tokens: 2,
+            cached_input_tokens: 0,
+        },
+        ProviderEvent::ResponseCompleted { response_id: None },
+    ]));
+    let (launcher, state) = FakeLauncher::new(vec![
+        AiLocalHarnessProcessOutput::Stdout(output),
+        AiLocalHarnessProcessOutput::Exited { success: true },
+    ]);
+    let provider = AiLocalHarnessProvider::new(
+        AiLocalHarnessRegistry::new([registration("local/synthetic")])
+            .expect("registry should validate"),
+        Arc::new(AiJsonLinesLocalHarnessDriver::new(launcher)),
+    );
+    let model_request = request("local/synthetic");
+    let events = provider
+        .stream(model_request.clone().into(), context(&model_request))
+        .await
+        .expect("fake process should start")
+        .try_collect::<Vec<_>>()
+        .await;
+    (events, state)
+}
+
+#[tokio::test]
+async fn unknown_informational_events_are_dropped_within_a_limit() {
+    let label = b"{\"type\":\"display_label\",\"label\":\"peer-canary\"}\n";
+    let (events, _) = run_with_extra_frames(label).await;
+    let events = events.expect("a label changes nothing");
+    assert_eq!(events.len(), 3, "the host sees only reviewed events");
+    assert!(!format!("{events:?}").contains("peer-canary"));
+    // An added field of a known event is dropped as well.
+    let (events, _) = run_with_extra_frames(
+        b"{\"type\":\"text_delta\",\"text\":\"x\",\"displayLabel\":\"peer-canary\"}\n",
+    )
+    .await;
+    assert!(!format!("{:?}", events.expect("a label changes nothing")).contains("peer-canary"));
+
+    let (events, state) = run_with_extra_frames(&label.repeat(257)).await;
+    assert!(matches!(events, Err(ProviderError::Rejected)));
+    assert!(state.lock().expect("fake state should lock").terminated);
+}
+
+#[tokio::test]
+async fn model_output_outcomes_and_references_under_unknown_types_are_refused() {
+    let mut dropped = Vec::new();
+    for frame in [
+        // Casing/alias of the known `text_delta`: model output.
+        r#"{"type":"TextDelta","text":"peer-canary answer"}"#,
+        r#"{"type":"textDelta","text":"peer-canary answer"}"#,
+        r#"{"type":"text-delta","text":"peer-canary answer"}"#,
+        r#"{"type":"message_delta","delta":"peer-canary answer"}"#,
+        r#"{"type":"assistant_message","message":"peer-canary answer"}"#,
+        // Outcome, approval and accounting under words outside the lists.
+        r#"{"type":"display_label","outcome":"failed"}"#,
+        r#"{"type":"display_label","decision":"approved"}"#,
+        r#"{"type":"display_label","price":3}"#,
+        r#"{"type":"display_label","inputtokens":5}"#,
+        // Another conversation.
+        r#"{"type":"display_label","conversationId":"other"}"#,
+    ] {
+        let (events, _) = run_with_extra_frames(format!("{frame}\n").as_bytes()).await;
+        if events.is_ok() {
+            dropped.push(frame);
+        }
+    }
+    assert!(dropped.is_empty(), "silently dropped: {dropped:#?}");
+}
+
+#[tokio::test]
+async fn unknown_fields_of_known_events_follow_the_same_rule() {
+    let mut dropped = Vec::new();
+    for frame in [
+        r#"{"type":"text_delta","text":"x","toolCall":{"name":"sh"},"approvalRequired":true,"outcome":"failed","priceUsd":50,"conversationId":"other","id":7}"#,
+        r#"{"type":"text_delta","text":"x","toolCall":{"name":"sh"}}"#,
+        r#"{"type":"text_delta","text":"x","approvalRequired":true}"#,
+        r#"{"type":"text_delta","text":"x","outcome":"failed"}"#,
+        r#"{"type":"text_delta","text":"x","priceUsd":50}"#,
+        r#"{"type":"text_delta","text":"x","conversationId":"other"}"#,
+        r#"{"type":"text_delta","text":"x","id":7}"#,
+        r#"{"type":"text_delta","text":"x","id":null}"#,
+        r#"{"type":"text_delta","text":"x","stopReason":"timeout"}"#,
+    ] {
+        let (events, _) = run_with_extra_frames(format!("{frame}\n").as_bytes()).await;
+        if events.is_ok() {
+            dropped.push(frame);
+        }
+    }
+    assert!(dropped.is_empty(), "silently dropped: {dropped:#?}");
+
+    let labelled =
+        br#"{"type":"text_delta","text":"answer","createdAt":1,"displayLabel":"Thinking"}"#;
+    let (events, _) = run_with_extra_frames(&[labelled.as_slice(), b"\n"].concat()).await;
+    let events = events.expect("informational fields of a known event are dropped");
+    assert!(events.contains(&ProviderEvent::TextDelta {
+        text: "answer".to_owned()
+    }));
+}
+
+#[tokio::test]
+async fn unknown_events_with_a_possible_effect_terminate_the_process() {
+    for frame in [
+        r#"{"type":"tool_progress"}"#,
+        r#"{"type":"approval_needed"}"#,
+        r#"{"type":"command_output"}"#,
+        r#"{"type":"turn_interrupted"}"#,
+        r#"{"type":"display_label","toolName":"peer-canary"}"#,
+        r#"{"type":"display_label","status":"waitingOnApproval"}"#,
+        // It expects an answer.
+        r#"{"type":"display_label","id":1}"#,
+        r#"{"type":"display_label","id":null}"#,
+        // A known type with a missing field is malformed, not unknown.
+        r#"{"type":"text_delta"}"#,
+        r#"{"label":"peer-canary"}"#,
+        r#"[]"#,
+    ] {
+        let (events, state) = run_with_extra_frames(format!("{frame}\n").as_bytes()).await;
+        let error = events.expect_err("an unknown effect must not be dropped");
+        assert!(matches!(error, ProviderError::Rejected), "{frame}");
+        assert!(!format!("{error:?} {error}").contains("peer-canary"));
+        assert!(state.lock().expect("fake state should lock").terminated);
+    }
+}
+
+#[tokio::test]
+async fn a_profile_bound_harness_launches_only_for_its_own_profile() {
+    let provider = |profile: &str| {
+        let (launcher, state) = FakeLauncher::new(vec![
+            AiLocalHarnessProcessOutput::Stdout(encoded_events(&[
+                ProviderEvent::ResponseStarted { response_id: None },
+            ])),
+            AiLocalHarnessProcessOutput::Exited { success: true },
+        ]);
+        let provider = AiLocalHarnessProvider::new(
+            AiLocalHarnessRegistry::new([registration("local/synthetic")])
+                .expect("registry should validate"),
+            Arc::new(AiJsonLinesLocalHarnessDriver::new(launcher)),
+        )
+        .with_provider_profile(profile)
+        .expect("profile should validate");
+        (provider, state)
+    };
+    let model_request = request("local/synthetic");
+    let (other, state) = provider("another-local-profile");
+    assert_eq!(
+        other.adapter_id(),
+        ProviderAdapterId::for_profile(ProviderKind::LocalHarness, "another-local-profile")
+            .expect("profile should validate")
+    );
+    assert!(matches!(
+        other
+            .stream(model_request.clone().into(), context(&model_request))
+            .await,
+        Err(ProviderError::EgressDenied)
+    ));
+    assert_eq!(state.lock().expect("fake state should lock").launches, 0);
+
+    let (own, state) = provider("installed-local-profile");
+    assert!(
+        own.stream(model_request.clone().into(), context(&model_request))
+            .await
+            .is_ok()
+    );
+    assert_eq!(state.lock().expect("fake state should lock").launches, 1);
 }
 
 #[tokio::test]

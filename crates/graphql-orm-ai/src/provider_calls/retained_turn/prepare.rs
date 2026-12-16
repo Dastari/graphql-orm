@@ -29,9 +29,10 @@ impl AiProviderCallExecutor {
         // A per-turn-share admission is redeemable only when the registered adapter freezes
         // its retained tool surface; refuse before any session claim or thread creation.
         if plan.frozen_tool_surface_admission
-            && !self
-                .runtime
-                .provider_freezes_session_tool_surface(&plan.provider_kind)
+            && !self.runtime.provider_freezes_session_tool_surface(
+                self.runtime
+                    .provider_adapter(&plan.provider_kind, plan.provider_profile_id()),
+            )
         {
             return Err(AiError::PreTransportBudgetDenied);
         }
@@ -54,6 +55,17 @@ impl AiProviderCallExecutor {
             return Err(classify_unstarted_provider_error(AiError::Conflict));
         }
         let lease = lease_state.lock().await.clone();
+        // No registered adapter serves the authorized kind and profile, and a
+        // mismatched harness must never create or bind a session.
+        let Some(adapter) = self
+            .runtime
+            .provider_adapter(&plan.provider_kind, plan.provider_profile_id())
+            .cloned()
+        else {
+            self.record_provider_error(&ProviderError::UnknownAdapter);
+            return Err(AiError::PreTransportProviderFailed);
+        };
+        self.require_run_selected_adapter(&lease, &adapter).await?;
         let binding = crate::AiProviderRunBinding::from_lease(&lease)
             .map_err(classify_unstarted_provider_error)?;
         if let Some(context) = &plan.task_context {
@@ -99,7 +111,6 @@ impl AiProviderCallExecutor {
             crate::AiProviderSessionRunDisposition::New => {
                 let cursor = heap_future(|| {
                     self.runtime.create_empty_provider_session(
-                        session_plan.descriptor().provider_kind(),
                         &binding,
                         session_plan.descriptor(),
                         &plan.request,
@@ -129,7 +140,6 @@ impl AiProviderCallExecutor {
                     Err(error) => {
                         let _ = crate::orm_support::heap_future(|| {
                             self.runtime.discard_empty_provider_session(
-                                session_plan.descriptor().provider_kind(),
                                 &binding,
                                 session_plan.descriptor(),
                                 &cursor,
@@ -143,7 +153,6 @@ impl AiProviderCallExecutor {
             crate::AiProviderSessionRunDisposition::RebindAllowed(authorization) => {
                 let cursor = heap_future(|| {
                     self.runtime.create_empty_provider_session(
-                        session_plan.descriptor().provider_kind(),
                         &binding,
                         session_plan.descriptor(),
                         &plan.request,
@@ -179,7 +188,6 @@ impl AiProviderCallExecutor {
                         );
                         let _ = crate::orm_support::heap_future(|| {
                             self.runtime.discard_empty_provider_session(
-                                session_plan.descriptor().provider_kind(),
                                 &binding,
                                 session_plan.descriptor(),
                                 &cursor,
@@ -315,7 +323,6 @@ impl AiProviderCallExecutor {
                 if let Some(cursor) = &newly_bound_cursor {
                     let _ = crate::orm_support::heap_future(|| {
                         self.runtime.discard_empty_provider_session(
-                            session_plan.descriptor().provider_kind(),
                             &binding,
                             session_plan.descriptor(),
                             cursor,
@@ -335,7 +342,6 @@ impl AiProviderCallExecutor {
                 Err(error) => {
                     let _ = crate::orm_support::heap_future(|| {
                         self.runtime.discard_empty_provider_session(
-                            session_plan.descriptor().provider_kind(),
                             &binding,
                             session_plan.descriptor(),
                             cursor,

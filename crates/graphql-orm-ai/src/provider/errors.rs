@@ -58,15 +58,18 @@ pub enum ProviderError {
     StatelessNativeItemRejected,
     /// A newly bound empty retained thread failed a closed activation check.
     #[error("provider newly-bound turn rejected: {0}")]
-    NewlyBoundTurnRejected(AiCodexBoundTurnRejection),
+    NewlyBoundTurnRejected(AiProviderBoundTurnRejection),
     /// A retained thread failed before business input crossed the turn boundary.
     #[error("provider retained turn rejected before dispatch: {0}")]
-    RetainedTurnRejected(AiCodexRetainedTurnRejection),
-    /// Fresh executable evidence refused a Codex launch before any thread/model operation.
-    /// Carries only a closed content-free compatibility status.
-    #[cfg(feature = "provider-codex-app-server")]
-    #[error("provider launch refused: {}", .0.reason_code())]
-    CodexVersionRefused(crate::providers::AiCodexAppServerVersionReadiness),
+    RetainedTurnRejected(AiProviderRetainedTurnRejection),
+    /// Fresh executable evidence refused a local harness launch before any
+    /// session or model operation. Carries only a closed content-free reason.
+    #[error("provider launch refused: {0}")]
+    LaunchRefused(AiProviderLaunchRefusal),
+    /// No registered adapter serves the requested provider kind and profile.
+    /// Nothing was sent, and no other adapter was tried.
+    #[error("provider adapter is not registered")]
+    UnknownAdapter,
     /// Stream was cancelled.
     #[error("provider stream cancelled")]
     Cancelled,
@@ -83,9 +86,9 @@ impl ProviderError {
     /// credentials, cursors, endpoints, or authorization details.
     pub const fn safe_category(&self) -> AiProviderFailureCategory {
         match self {
-            #[cfg(feature = "provider-codex-app-server")]
-            Self::CodexVersionRefused(_) => AiProviderFailureCategory::ProviderRejection,
-            Self::InvalidConfiguration(_)
+            Self::LaunchRefused(_)
+            | Self::UnknownAdapter
+            | Self::InvalidConfiguration(_)
             | Self::InvalidEndpointPath(_)
             | Self::InvalidRequest
             | Self::CredentialUnavailable
@@ -202,7 +205,7 @@ impl AiProviderFailureCategory {
 /// payloads and is safe for host metrics and ordinary errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum AiCodexBoundTurnRejection {
+pub enum AiProviderBoundTurnRejection {
     /// The opened session was not marked as a newly bound empty thread.
     ActivationNotNewlyBound,
     /// The opened session claim did not match the exact run binding or
@@ -231,42 +234,85 @@ pub enum AiCodexBoundTurnRejection {
     ActivationUnavailable,
 }
 
-impl AiCodexBoundTurnRejection {
+impl AiProviderBoundTurnRejection {
     /// Stable bounded machine code.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::ActivationNotNewlyBound => "codex_bound_turn_activation_not_newly_bound",
-            Self::OpenedSessionMismatch => "codex_bound_turn_opened_session_mismatch",
-            Self::ModelMismatch => "codex_bound_turn_model_mismatch",
-            Self::ProcessBindingMissing => "codex_bound_turn_process_binding_missing",
-            Self::RegistrationIdentityMismatch => "codex_bound_turn_registration_identity_mismatch",
-            Self::ProcessPoisoned => "codex_bound_turn_process_poisoned",
-            Self::TurnAlreadyActive => "codex_bound_turn_already_active",
-            Self::CursorFingerprintMismatch => "codex_bound_turn_cursor_fingerprint_mismatch",
-            Self::BootstrapFingerprintMismatch => "codex_bound_turn_bootstrap_fingerprint_mismatch",
-            Self::ReasoningEffortMismatch => "codex_bound_turn_reasoning_effort_mismatch",
-            Self::FrozenDefinitionMismatch => "codex_bound_turn_frozen_definition_mismatch",
-            Self::ActivationUnavailable => "codex_bound_turn_activation_unavailable",
+            Self::ActivationNotNewlyBound => "provider_bound_turn_activation_not_newly_bound",
+            Self::OpenedSessionMismatch => "provider_bound_turn_opened_session_mismatch",
+            Self::ModelMismatch => "provider_bound_turn_model_mismatch",
+            Self::ProcessBindingMissing => "provider_bound_turn_process_binding_missing",
+            Self::RegistrationIdentityMismatch => {
+                "provider_bound_turn_registration_identity_mismatch"
+            }
+            Self::ProcessPoisoned => "provider_bound_turn_process_poisoned",
+            Self::TurnAlreadyActive => "provider_bound_turn_already_active",
+            Self::CursorFingerprintMismatch => "provider_bound_turn_cursor_fingerprint_mismatch",
+            Self::BootstrapFingerprintMismatch => {
+                "provider_bound_turn_bootstrap_fingerprint_mismatch"
+            }
+            Self::ReasoningEffortMismatch => "provider_bound_turn_reasoning_effort_mismatch",
+            Self::FrozenDefinitionMismatch => "provider_bound_turn_frozen_definition_mismatch",
+            Self::ActivationUnavailable => "provider_bound_turn_activation_unavailable",
         }
     }
 }
 
-impl fmt::Display for AiCodexBoundTurnRejection {
+impl fmt::Display for AiProviderBoundTurnRejection {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }
 }
 
-/// Content-free phase that rejected a retained Codex turn before business input.
+/// Closed reason why a local harness launch was refused before any session or
+/// model operation.
 ///
-/// A process adapter may emit this proof only before it writes the `turn/start`
-/// request containing user input. Loading a protected thread with
-/// `thread/resume` is included because that request contains no user input or
-/// application-tool request. Failures during or after `turn/start` must remain
-/// ordinary uncertain provider errors.
+/// The value is neutral between harnesses. An adapter maps its own executable
+/// evidence to it and never includes a path, raw output, or version text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum AiCodexRetainedTurnRejection {
+pub enum AiProviderLaunchRefusal {
+    /// The observed release is outside the reviewed allow-list.
+    VersionUnsupported,
+    /// The launcher supplied no fresh executable evidence.
+    EvidenceMissing,
+    /// The version output did not have the strict reviewed format.
+    VersionUnreadable,
+    /// The probe or the launch failed or exceeded its deadline.
+    ProbeFailed,
+    /// The observed image differs from the reviewed registration.
+    IdentityMismatch,
+}
+
+impl AiProviderLaunchRefusal {
+    /// Stable bounded machine code.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::VersionUnsupported => "provider_launch_version_unsupported",
+            Self::EvidenceMissing => "provider_launch_evidence_missing",
+            Self::VersionUnreadable => "provider_launch_version_unreadable",
+            Self::ProbeFailed => "provider_launch_probe_failed",
+            Self::IdentityMismatch => "provider_launch_identity_mismatch",
+        }
+    }
+}
+
+impl fmt::Display for AiProviderLaunchRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Content-free phase that rejected a retained turn before business input.
+///
+/// A process adapter may emit this proof only before it writes the request
+/// that contains user input. Loading a protected provider session is included
+/// because that request contains no user input or application-tool request.
+/// Failures during or after the turn request must remain ordinary uncertain
+/// provider errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AiProviderRetainedTurnRejection {
     /// The opened session, model, or frozen registration did not match locally.
     RequestValidation,
     /// A bounded local process or concurrency admission failed before resume.
@@ -277,19 +323,19 @@ pub enum AiCodexRetainedTurnRejection {
     TurnPreparation,
 }
 
-impl AiCodexRetainedTurnRejection {
+impl AiProviderRetainedTurnRejection {
     /// Stable bounded machine code.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::RequestValidation => "codex_retained_turn_request_validation",
-            Self::ProcessAdmission => "codex_retained_turn_process_admission",
-            Self::ResumeLifecycle => "codex_retained_turn_resume_lifecycle",
-            Self::TurnPreparation => "codex_retained_turn_preparation",
+            Self::RequestValidation => "provider_retained_turn_request_validation",
+            Self::ProcessAdmission => "provider_retained_turn_process_admission",
+            Self::ResumeLifecycle => "provider_retained_turn_resume_lifecycle",
+            Self::TurnPreparation => "provider_retained_turn_preparation",
         }
     }
 }
 
-impl fmt::Display for AiCodexRetainedTurnRejection {
+impl fmt::Display for AiProviderRetainedTurnRejection {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }
@@ -311,24 +357,24 @@ pub trait AiProviderFailureDiagnosticSink: Send + Sync {
     /// Records one bounded provider failure category.
     fn record(&self, category: AiProviderFailureCategory);
 
-    /// Records the closed phase that rejected a newly bound empty Codex turn.
+    /// Records the closed phase that rejected a newly bound empty turn.
     ///
     /// The default records only [`AiProviderFailureCategory::ProviderRejection`].
     /// Hosts may override this method to distinguish activation, binding,
     /// cursor, bootstrap, and frozen-definition failures without observing
     /// cursors, prompts, tools, arguments, results, or provider payloads.
-    fn record_newly_bound_turn_rejection(&self, reason: AiCodexBoundTurnRejection) {
+    fn record_newly_bound_turn_rejection(&self, reason: AiProviderBoundTurnRejection) {
         let _ = reason;
         self.record(AiProviderFailureCategory::ProviderRejection);
     }
 
-    /// Records the closed pre-dispatch phase that rejected a retained Codex turn.
+    /// Records the closed pre-dispatch phase that rejected a retained turn.
     ///
     /// The default records only
     /// [`AiProviderFailureCategory::RetainedResumeRejection`]. Hosts may
     /// override this method to retain the closed phase without observing
     /// cursors, prompts, tools, arguments, results, or provider payloads.
-    fn record_retained_turn_rejection(&self, reason: AiCodexRetainedTurnRejection) {
+    fn record_retained_turn_rejection(&self, reason: AiProviderRetainedTurnRejection) {
         let _ = reason;
         self.record(AiProviderFailureCategory::RetainedResumeRejection);
     }

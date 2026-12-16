@@ -133,8 +133,10 @@ ordered sequence of:
 Every line, total stdout, discarded stderr, frame count, startup, turn, and
 shutdown is bounded. A partial line, malformed JSON, excessive counter,
 duplicate/out-of-order terminal or tool event, unknown/unoffered tool ID,
-response ID, reasoning event, citation, built-in request, unknown event, output
-overrun, timeout, or unsuccessful exit fails closed. Raw stderr and
+response ID, reasoning event, citation, built-in request, output overrun,
+timeout, or unsuccessful exit fails closed. An event of an unknown type ends the
+turn too, unless it is informational by the rule in
+[Unknown protocol content](#unknown-protocol-content). Raw stderr and
 process/request content are never placed in a `ProviderError`.
 
 Tool-capable registrations must set both `custom_tools` and
@@ -197,9 +199,146 @@ let provider = AiLocalHarnessProvider::new(registry, driver);
 # }
 ```
 
-Register the provider under `ProviderKind::LocalHarness`. The request model is
+Register the provider with `AiRuntimeBuilder::provider`. As built above it is the
+only `ProviderKind::LocalHarness` adapter of its runtime; see
+[Several harnesses in one runtime](#several-harnesses-in-one-runtime) for more
+than one. The request model is
 the logical registration name, never an executable path. Do not expose the
 registration getters to GraphQL or model-authored configuration.
+
+## Several harnesses in one runtime
+
+Every adapter has a `ProviderAdapterId`: its provider kind and, for an adapter
+that serves one provider profile, the ID of that profile. One runtime can hold
+any number of local harnesses when each is bound to its own profile:
+
+| Adapter | Identity |
+| --- | --- |
+| `AiCodexAppServerProvider` | `LocalHarness` and the `provider_profile_id` of its registration |
+| `AiGrokAcpProvider` | `LocalHarness` and the `provider_profile_id` of its registration |
+| `AiLocalHarnessProvider::new(..)` | `LocalHarness` for every profile; the only harness of its runtime |
+| `AiLocalHarnessProvider::new(..).with_provider_profile(id)?` | `LocalHarness` and `id` |
+| The HTTP adapters | their kind for every profile |
+
+```rust,ignore
+let runtime = AiRuntime::builder()
+    // ... policies, executor and egress as before ...
+    .provider(Arc::new(codex))?   // registration profile "codex-local"
+    .provider(Arc::new(grok))?    // registration profile "grok-local"
+    // Only for a session routing name that is not itself a provider profile:
+    .execution_route("fast", grok_id)?
+    .build()?;
+```
+
+**How a call finds its adapter.** The egress manifest of a call and the
+descriptor of a retained session already carry the provider kind and the provider
+profile ID. The runtime looks up the adapter with exactly these two values. There
+is no default, no order of preference and no second try:
+
+- A profile that no adapter serves is refused with `ProviderError::UnknownAdapter`
+  before a budget is reserved or a request is sent. The executor reports
+  `AiError::PreTransportProviderFailed`.
+- Two adapters with one identity, or a kind-wide adapter beside a profile-bound
+  one of the same kind, are refused when they are registered.
+- The profile of an `AiSessionExecutionSelection` is a host routing name. When it
+  differs from the provider profile and several harnesses are registered, give it
+  a route with `execution_route`. `AiRuntime::provider_adapter_for_selection`
+  returns the adapter of a selection.
+- With several adapters of one kind, a turn of that kind must go to the adapter
+  that the run's selection routes to. The executor reads the selection through
+  `with_context_compaction_selection_reader` (the ORM reader is
+  `OrmAiRunExecutionSelectionReader`) and refuses a mismatch, or a missing
+  reader, before a budget is reserved. A run without a selection is not compared.
+  A tool call whose turn came from another adapter than the one that its session
+  selected is refused with `AiError::Conflict`.
+- Context compaction does not use routes. A routed selection whose name is not
+  itself a provider profile cannot compact and fails closed.
+
+**A retained session stays with its adapter.** The binding row holds the profile
+of the adapter that created the session. After a restart the same profile resolves
+to the same adapter, in whatever order adapters are registered. A turn that is
+planned for another profile does not resume the session: the binding goes to
+cleanup and the turn is deferred, as for any changed descriptor. Pass the cleanup
+worker an `AiProviderSessionDeletionRouter` with one deletion service per adapter,
+so that each session is deleted by the harness that owns it. A session whose
+adapter is no longer configured stays in cleanup; it is never sent to another one.
+
+**What is not per adapter.** Budgets, pricing, usage rows and rollups, telemetry
+and the model catalogue keep the provider kind and model, so two harnesses that
+offer the same model name share those figures. Give each harness its own logical
+model names, or at least its own pricing policy version, when they must be told
+apart. Provider profiles, egress manifests and audit facts already name the
+profile.
+
+Never reuse a profile ID for another harness, state directory or account. Stored
+sessions would then resolve to it, and only the registration fingerprint would
+refuse them.
+
+## Unknown protocol content
+
+Harnesses gain fields and notifications between releases. The Codex app-server
+adapter, the Grok ACP adapter and the JSON Lines adapter share one rule for what
+they do not know:
+
+1. **A message that expects an answer is refused** when the adapter does not know
+   it, whatever it is called. An unknown field in a known tool request is refused
+   too. (For Grok this is the strict broker contract, for Codex `item/tool/call`.)
+2. **An unknown field of a known message is dropped when its name is
+   informational**, for example `displayLabel`, `createdAt` or `emittedBy`. A
+   name is split into tokens at case changes, separators and digits, and each
+   token is compared whole, so `createdAt` is `created` and `at`, and
+   `contextWindow` contains no `text`. A short list of one-word compounds, such
+   as `inputtokens`, `threadid` or `toolcall`, is split as well. The field is
+   refused when a token of its name, or of a name nested in it, is a word for an
+   effect, a tool, a permission or approval, model input or output, a
+   destination, a model or configuration change, accounting, an outcome, or a
+   turn or item. It is refused as well when it is a reference, such as `fooId`,
+   `fooKey`, `fooRef`, `fooCursor` or `threadIdV2`, or names a thread, session,
+   conversation or chat, such as `parentConversation`. Values are free text and
+   are not read, except under a discriminator key (`type`, `kind`, `status`,
+   `state`, `phase`, `outcome`, `stopReason`, `finishReason` and similar,
+   including versioned forms such as `statusV2` after stripping trailing version
+   and digit tokens): such a value is refused when it names an effect, a
+   permission, accounting or an outcome, so `status: "timeout"`,
+   `status: "rate_limited"`, `finishReason: "content_filter"`,
+   `severity: "fatal"`, `statusV2: "failed"` or `stopReason: "safety"` ends the
+   turn while `mimeType: "text/plain"`, `finishReason: "length"` and
+   `status: "thinking"` do not. `null` counts as absent, except that any `"id"`
+   key (including `"id": null`) on a JSON Lines event (known or unknown) is
+   refused just as in Codex and Grok. This holds for unknown fields of known
+   JSON Lines events too. Unknown fields have no limit of their own: they are
+   bounded by the frame limit of the adapter.
+3. **An unknown notification is dropped under the same rule**, when it is at most
+   8 KiB, has an object payload, names no other thread or session, and its name
+   says nothing about a turn, an item, or the start or end of an activity. A
+   notification that names a session while the adapter has none to compare it
+   with, as during Grok session setup, is refused. At most 256 unknown
+   notifications are dropped in one turn (for Grok, in one prompt or setup call);
+   the next one ends it. A JSON Lines event whose type is a known type in another
+   spelling, such as `TextDelta` for `text_delta`, is malformed, not unknown.
+4. **Everything that is known keeps its reviewed rule.** Unknown item types,
+   unknown values of a known status, notifications that the adapter opted out of,
+   and Codex thread deletion and absence proofs are refused as before. The read
+   marker of Codex still needs its
+   [own opt-in](provider-sessions-and-hosted-activity.md#optional-read-marker-notification-policy).
+
+**An unknown token counter is refused.** Its name has the token `tokens`, and
+nothing proves that the reported total contains it, so a Codex usage breakdown
+with a new counter ends the turn until this crate knows the counter.
+
+**What the rule cannot do.** It is a heuristic on names and on discriminator
+values. It cannot see meaning in a name whose tokens are not on its lists, such
+as a new `widget` field that in fact carries model output, nor in a one-word
+compound that is not on the compound list. The primary guard is the pinned and
+admitted harness version: a release is admitted only after review, and this rule
+only keeps a reviewed release from ending runs over display metadata. A false
+refusal costs one turn; a new harness release can therefore still need a new
+version of this crate. The rule does not replace executable pinning, version
+admission, isolation or the tool and egress checks, all of which are unchanged.
+
+Dropped content goes nowhere. Events, errors, logs and stored rows contain neither
+the name nor the value. The Codex and Grok adapters log a fixed line at debug
+level when they drop a notification; the JSON Lines adapter logs nothing.
 
 ## Deterministic conformance
 

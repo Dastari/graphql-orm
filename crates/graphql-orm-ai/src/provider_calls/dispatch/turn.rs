@@ -25,6 +25,37 @@ use crate::{
 };
 
 impl AiProviderCallExecutor {
+    /// With several adapters of the plan's kind, a turn must go to the one
+    /// that the run's frozen selection routes to. It is checked before a
+    /// retained session is created or bound and before anything is reserved.
+    /// A run without a selection has nothing to compare, as for tool calls.
+    /// Without a reader the selection is unknown, and the turn is refused as
+    /// not started.
+    pub(in crate::provider_calls) async fn require_run_selected_adapter(
+        &self,
+        lease: &AiRunLease,
+        adapter: &crate::ProviderAdapterId,
+    ) -> Result<(), AiError> {
+        if self.runtime.provider_adapter_count(adapter.kind()) <= 1 {
+            return Ok(());
+        }
+        let reader = self
+            .compaction_selection
+            .as_ref()
+            .ok_or(AiError::SessionExecutionUnavailable)
+            .map_err(classify_unstarted_provider_error)?;
+        match reader.selection_for_run(lease).await {
+            Ok(selection)
+                if self.runtime.provider_adapter_for_selection(&selection) == Some(adapter) =>
+            {
+                Ok(())
+            }
+            Ok(_) => Err(classify_unstarted_provider_error(AiError::Conflict)),
+            Err(AiError::SessionExecutionUnbound) => Ok(()),
+            Err(error) => Err(classify_unstarted_provider_error(error)),
+        }
+    }
+
     pub(in crate::provider_calls) async fn execute_inner(
         &self,
         lease_state: Arc<Mutex<AiRunLease>>,
@@ -45,11 +76,15 @@ impl AiProviderCallExecutor {
         crate::withhold_request_entity_references(&mut plan.request);
         // Without a bound retained session the whole surface may travel with this turn, so a
         // per-turn-share admission is refused here, before any reservation or transport.
+        let adapter = self
+            .runtime
+            .provider_adapter(&plan.provider_kind, plan.provider_profile_id())
+            .cloned();
         if plan.frozen_tool_surface_admission
             && (provider_session.is_none()
                 || !self
                     .runtime
-                    .provider_freezes_session_tool_surface(&plan.provider_kind))
+                    .provider_freezes_session_tool_surface(adapter.as_ref()))
         {
             return Err(AiError::PreTransportBudgetDenied);
         }
@@ -102,6 +137,14 @@ impl AiProviderCallExecutor {
         if !scope_access.is_allowed() || !session_access.is_allowed() {
             return Err(classify_unstarted_provider_error(AiError::Forbidden));
         }
+
+        // No registered adapter serves the authorized kind and profile. There
+        // is no other adapter to fall back to, so nothing is reserved.
+        let Some(adapter) = adapter else {
+            self.record_provider_error(&ProviderError::UnknownAdapter);
+            return Err(AiError::PreTransportProviderFailed);
+        };
+        self.require_run_selected_adapter(&lease, &adapter).await?;
 
         let reservation = match crate::orm_support::heap_future(|| {
             self.budget_service.reserve(&principal, plan.budget.clone())
@@ -491,13 +534,13 @@ impl AiProviderCallExecutor {
         // OpenAI adapter sends `store` equal to this declaration.
         let provider_retains_responses = self
             .runtime
-            .provider_capabilities(&plan.provider_kind)
+            .provider_capabilities(&adapter)
             .is_some_and(|capabilities| capabilities.provider_retained_continuation);
         let dispatch = if let Some(responder) = &dynamic_responder {
             let responder: Arc<dyn ProviderDynamicToolResponder> = responder.clone();
             heap_future(|| {
                 self.runtime.dispatch_provider_request_with_dynamic_tools(
-                    &plan.provider_kind,
+                    &adapter,
                     dispatch_request,
                     context,
                     responder,
@@ -506,11 +549,8 @@ impl AiProviderCallExecutor {
             .await
         } else {
             heap_future(|| {
-                self.runtime.dispatch_provider_request(
-                    &plan.provider_kind,
-                    dispatch_request,
-                    context,
-                )
+                self.runtime
+                    .dispatch_provider_request(&adapter, dispatch_request, context)
             })
             .await
         };

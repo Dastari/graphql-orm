@@ -133,7 +133,7 @@ fn ignored_read_state_refuses_unproven_payloads_and_methods() {
         "approval/future",
         "account/rateLimits/updated",
         "turn/moderationMetadata",
-        "thread/readState/future",
+        "thread/readState/failed",
         "thread/readState/changed\nforged",
         &"x".repeat(10000),
     ] {

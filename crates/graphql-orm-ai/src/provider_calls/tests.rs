@@ -3,6 +3,8 @@
 //! They run on SQLite. The fixtures build on every backend, and
 //! `run_takeover_tests` runs on all of them.
 
+#[cfg(feature = "sqlite")]
+mod adapter_identity_tests;
 #[cfg(all(feature = "sqlite", feature = "provider-openai-core"))]
 mod background_fixtures;
 #[cfg(all(feature = "sqlite", feature = "provider-openai-core"))]

@@ -3,12 +3,19 @@ title: "graphql-orm-ai-harnesses migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.9.2 to 0.11.0: follow `graphql-orm-ai` 0.423.0 (#1036)
+
+**No action** for this package: its API and behaviour are unchanged. It requires
+`graphql-orm-ai` `0.423.0`, so a host that also uses that package directly follows
+its
+[migration guide](../graphql-orm-ai/MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036).
 
 ## 0.9.1 to 0.9.2: inherit workspace dependencies (#1539)
 
