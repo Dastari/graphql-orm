@@ -64,6 +64,9 @@ struct HostRules {
     revoked: Arc<Mutex<BTreeSet<String>>>,
     unavailable: Arc<AtomicBool>,
     panics: Arc<AtomicBool>,
+    /// Subjects for which the matcher fails, or panics.
+    unavailable_for: Arc<Mutex<BTreeSet<String>>>,
+    panics_for: Arc<Mutex<BTreeSet<String>>>,
     calls: Arc<AtomicUsize>,
 }
 
@@ -92,10 +95,13 @@ impl ScopeMatcher for HostRules {
     fn matches(&self, request: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert!(!request.required_scope().is_empty());
-        if self.panics.load(Ordering::SeqCst) {
+        let subject = request.subject().subject();
+        if self.panics.load(Ordering::SeqCst) || self.panics_for.lock().unwrap().contains(subject) {
             panic!("test matcher failure");
         }
-        if self.unavailable.load(Ordering::SeqCst) {
+        if self.unavailable.load(Ordering::SeqCst)
+            || self.unavailable_for.lock().unwrap().contains(subject)
+        {
             return Err(ScopeMatchError::unavailable());
         }
         if self
@@ -546,5 +552,298 @@ fn catalogues_record_host_custom_from_the_same_declarations() {
     assert_eq!(
         composed.scope_matching,
         GraphqlScopeMatchingMode::HostCustom
+    );
+}
+
+/// A host matcher that grants every scope it is asked about.
+struct GrantsEverything;
+
+impl ScopeMatcher for GrantsEverything {
+    fn matches(&self, _: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError> {
+        Ok(true)
+    }
+}
+
+/// An exact database must not be served with a host matcher that its schema
+/// or request data carries: that matcher would decide every generated scope
+/// while the database and its exported catalogues declare exact matching.
+#[tokio::test]
+async fn an_exact_database_refuses_a_host_matcher_in_schema_or_request_data() {
+    let Fixture { db, reads } = fixture(ScopeMatching::exact()).await;
+    let nobody = || subject("nobody", "t1", &[]);
+
+    // A hand-built schema carrying a host matcher the database does not use.
+    let hand_built = Schema::build(
+        QueryRoot::default(),
+        MutationRoot::default(),
+        SubscriptionRoot::default(),
+    )
+    .extension(graphql_orm::graphql::input_validation::GeneratedInputValidation)
+    .data(db.clone())
+    .data(ScopeMatching::host_custom(GrantsEverything))
+    .finish();
+    let refused = read(&hand_built, "r1", nobody()).await;
+    assert_eq!(
+        code(&refused).as_deref(),
+        Some("AUTHORIZATION_MISCONFIGURED"),
+        "{refused:?}"
+    );
+    let refused = create(&hand_built, "r5", "t1", nobody()).await;
+    assert_eq!(
+        code(&refused).as_deref(),
+        Some("AUTHORIZATION_MISCONFIGURED"),
+        "{refused:?}"
+    );
+
+    // Request data shadows the generated schema's exact value.
+    let generated = schema_builder(db.clone()).finish();
+    let refused = generated
+        .execute(
+            Request::new("{ hostScopeRecord(id: \"r1\") { id } }")
+                .data(nobody())
+                .data(ScopeMatching::host_custom(GrantsEverything)),
+        )
+        .await;
+    assert_eq!(
+        code(&refused).as_deref(),
+        Some("AUTHORIZATION_MISCONFIGURED"),
+        "{refused:?}"
+    );
+    assert_eq!(reads.0.load(Ordering::SeqCst), 0, "no SQL may run");
+
+    // The exact value, by hand or absent, still serves an exact database.
+    for scope_matching in [None, Some(ScopeMatching::exact())] {
+        let builder = Schema::build(
+            QueryRoot::default(),
+            MutationRoot::default(),
+            SubscriptionRoot::default(),
+        )
+        .extension(graphql_orm::graphql::input_validation::GeneratedInputValidation)
+        .data(db.clone());
+        let builder = match scope_matching {
+            Some(scope_matching) => builder.data(scope_matching),
+            None => builder,
+        };
+        let served = read(
+            &builder.finish(),
+            "r1",
+            subject("reader", "t1", &["org.records.read"]),
+        )
+        .await;
+        assert_eq!(read_id(&served).as_deref(), Some("r1"));
+    }
+}
+
+/// A matcher whose panic payload carries a marker that must never reach a
+/// client.
+struct PanicsWithSecret;
+
+const PANIC_MARKER: &str = "SECRET_MATCHER_PANIC_TOKEN";
+
+impl ScopeMatcher for PanicsWithSecret {
+    fn matches(&self, _: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError> {
+        panic!("{PANIC_MARKER}");
+    }
+}
+
+#[tokio::test]
+async fn a_matcher_panic_payload_never_reaches_the_response() {
+    let Fixture { db, reads } = fixture(ScopeMatching::host_custom(PanicsWithSecret)).await;
+    let schema = schema_builder(db).finish();
+    for response in [
+        read(
+            &schema,
+            "r1",
+            subject("reader", "t1", &["org.records.read"]),
+        )
+        .await,
+        create(&schema, "r7", "t1", writer("t1")).await,
+    ] {
+        assert_eq!(
+            code(&response).as_deref(),
+            Some("AUTHORIZATION_MISCONFIGURED")
+        );
+        let rendered = serde_json::to_string(&response).unwrap();
+        assert!(!rendered.contains(PANIC_MARKER), "{rendered}");
+        assert!(!rendered.contains("panicked"), "{rendered}");
+        assert!(!format!("{:?}", response.errors).contains(PANIC_MARKER));
+    }
+    let mut stream = Box::pin(schema.execute_stream(
+        Request::new("subscription { hostScopeRecordChanged { id } }").data(subject(
+            "reader",
+            "t1",
+            &["org.read"],
+        )),
+    ));
+    let refused = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        code(&refused).as_deref(),
+        Some("AUTHORIZATION_MISCONFIGURED")
+    );
+    assert!(
+        !serde_json::to_string(&refused)
+            .unwrap()
+            .contains(PANIC_MARKER)
+    );
+    assert_eq!(reads.0.load(Ordering::SeqCst), 0, "no SQL may run");
+}
+
+/// A matcher that fails or panics while a `Changed` stream is open withholds
+/// the next event and ends the stream with a continuity loss, not a refusal.
+#[tokio::test]
+async fn a_failing_or_panicking_matcher_ends_an_open_changed_subscription() {
+    for panics in [false, true] {
+        let rules = HostRules::default();
+        let Fixture { db, .. } = fixture(ScopeMatching::host_custom(rules.clone())).await;
+        let schema = schema_builder(db).finish();
+        let mut stream = Box::pin(schema.execute_stream(
+            Request::new("subscription { hostScopeRecordChanged { id } }").data(subject(
+                "reader",
+                "t1",
+                &["org.read"],
+            )),
+        ));
+        registered(&mut stream).await;
+        let created = create(&schema, "before", "t1", writer("t1")).await;
+        assert!(created.errors.is_empty(), "{:?}", created.errors);
+        let delivered = timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("a held scope delivers")
+            .unwrap();
+        assert_eq!(changed_id(&delivered), "before");
+
+        // The matcher now fails for the subscriber only; the writer still
+        // publishes an event, which must be withheld.
+        let failing = if panics {
+            &rules.panics_for
+        } else {
+            &rules.unavailable_for
+        };
+        failing.lock().unwrap().insert("reader".to_owned());
+        let created = create(&schema, "after", "t1", writer("t1")).await;
+        assert!(created.errors.is_empty(), "{:?}", created.errors);
+        let ended = timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("the authority recheck ends the stream")
+            .unwrap();
+        assert_eq!(
+            code(&ended).as_deref(),
+            Some("SUBSCRIPTION_CONTINUITY_LOST"),
+            "panics: {panics}, {ended:?}"
+        );
+        assert!(
+            !serde_json::to_string(&ended).unwrap().contains("after"),
+            "{ended:?}"
+        );
+        assert!(
+            timeout(Duration::from_secs(5), stream.next())
+                .await
+                .expect("an ended stream stays ended")
+                .is_none()
+        );
+    }
+}
+
+/// The directive names on each generated root field of `sdl`.
+fn root_directives(sdl: &str) -> Vec<(String, Vec<String>)> {
+    use async_graphql::parser::types::{TypeKind, TypeSystemDefinition};
+    let document = async_graphql::parser::parse_schema(sdl).unwrap();
+    let mut fields = Vec::new();
+    for definition in &document.definitions {
+        let TypeSystemDefinition::Type(definition) = definition else {
+            continue;
+        };
+        if !matches!(
+            definition.node.name.node.as_str(),
+            "Query" | "Mutation" | "Subscription"
+        ) {
+            continue;
+        }
+        let TypeKind::Object(object) = &definition.node.kind else {
+            continue;
+        };
+        for field in &object.fields {
+            if field.node.name.node.starts_with("hostScopeRecord")
+                || field.node.name.node == "createHostScopeRecord"
+            {
+                fields.push((
+                    field.node.name.node.to_string(),
+                    field
+                        .node
+                        .directives
+                        .iter()
+                        .map(|directive| directive.node.name.node.to_string())
+                        .collect(),
+                ));
+            }
+        }
+    }
+    fields
+}
+
+#[tokio::test]
+async fn host_matched_federation_sdl_keeps_authentication_and_drops_exact_scopes() {
+    use graphql_orm::graphql::federation::federation_sdl_with_scope_matching;
+
+    let Fixture { db, .. } = fixture(ScopeMatching::host_custom(HostRules::default())).await;
+    let sdl = schema_builder(db.clone())
+        .enable_subscription_in_federation()
+        .finish()
+        .sdl_with_options(async_graphql::SDLExportOptions::new().federation());
+    let declared = [
+        "createHostScopeRecord",
+        "hostScopeRecord",
+        "hostScopeRecordChanged",
+        "hostScopeRecords",
+    ];
+    let generated = root_directives(&sdl);
+    for name in declared {
+        let (_, directives) = generated
+            .iter()
+            .find(|(field, _)| field == name)
+            .unwrap_or_else(|| panic!("{name} in {sdl}"));
+        assert!(
+            directives
+                .iter()
+                .any(|directive| directive.ends_with("equiresScopes")),
+            "{name}: {directives:?}"
+        );
+    }
+
+    // An exact catalogue publishes the generated SDL unchanged.
+    let exact = graphql_orm_operation_catalog();
+    assert_eq!(
+        federation_sdl_with_scope_matching(&sdl, exact).unwrap(),
+        sdl
+    );
+
+    let host = exact.clone().with_scope_matching(db.scope_matching_mode());
+    let published = federation_sdl_with_scope_matching(&sdl, &host).unwrap();
+    assert!(!published.contains("org.records"), "{published}");
+    let rewritten = root_directives(&published);
+    assert_eq!(rewritten.len(), generated.len());
+    for (field, directives) in rewritten {
+        if declared.contains(&field.as_str()) {
+            assert_eq!(
+                directives,
+                vec!["federation__authenticated".to_owned()],
+                "{field}"
+            );
+        } else {
+            // Undeclared categories are not host-matched and keep their SDL.
+            assert!(
+                generated.contains(&(field.clone(), directives.clone())),
+                "{field}: {directives:?}"
+            );
+        }
+    }
+    assert_eq!(
+        published
+            .matches("directive @federation__authenticated on")
+            .count(),
+        1
     );
 }

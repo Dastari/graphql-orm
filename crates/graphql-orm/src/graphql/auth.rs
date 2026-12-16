@@ -740,13 +740,16 @@ pub trait ScopeMatcher: Send + Sync + 'static {
 /// The generated schema builders add the serving database's value to the
 /// schema data. A schema built by hand must add
 /// [`Database::scope_matching`](crate::db::Database::scope_matching) itself:
-/// a request whose schema data disagrees with its database's host matcher is
-/// refused with `AUTHORIZATION_MISCONFIGURED` before any SQL runs.
+/// a request whose schema or request data disagrees with its database's
+/// value, in either direction, is refused with `AUTHORIZATION_MISCONFIGURED`
+/// at its first generated entity access, before any SQL runs.
 ///
 /// Declare the same mode on the exported catalogues with
 /// [`GraphqlOperationCatalog::with_scope_matching`](crate::graphql::orm::GraphqlOperationCatalog::with_scope_matching)
-/// and [`Self::mode`], so routers and AI brokers never apply exact matching to
-/// host-matched requirements.
+/// and [`Self::mode`], and publish the Federation SDL through
+/// [`federation_sdl_with_scope_matching`](crate::graphql::federation::federation_sdl_with_scope_matching),
+/// so routers and AI brokers never apply exact matching to host-matched
+/// requirements.
 #[derive(Clone, Default)]
 pub struct ScopeMatching {
     matcher: Option<Arc<dyn ScopeMatcher>>,
@@ -870,23 +873,26 @@ impl ScopeMatching {
         ctx.data_opt::<Self>().unwrap_or(&EXACT_SCOPE_MATCHING)
     }
 
-    /// Refuse a request whose schema data does not carry this database
-    /// value. Only a host matcher is checked: an exact database accepts the
-    /// schema's value, which [`Self::of_request`] reads.
+    /// Refuse a request that [`Self::of_request`] would not match with this
+    /// database value.
+    ///
+    /// The request's schema or request data must carry this same value. An
+    /// exact database also accepts a request that carries none, since
+    /// [`Self::of_request`] then reads exact matching; it refuses one that
+    /// carries a host matcher, which would otherwise decide its declared
+    /// scopes while the database and its catalogues declare exact matching.
     pub(crate) fn admit_request(
         &self,
         ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<()> {
-        if self.matcher.is_none() {
-            return Ok(());
-        }
-        match ctx.data_opt::<Self>() {
-            Some(request) if request.is_same(self) => Ok(()),
+        match (&self.matcher, ctx.data_opt::<Self>()) {
+            (None, None) => Ok(()),
+            (_, Some(request)) if request.is_same(self) => Ok(()),
             _ => Err(crate::graphql::errors::OrmPublicError::new(
                 crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
             )
             .with_internal(
-                "the database declares a host scope matcher that the request's schema data does not carry; add Database::scope_matching() to the schema data",
+                "the request's scope matching disagrees with the database's; add Database::scope_matching() to the schema data and none to the request data",
             )
             .into_graphql_error()),
         }
@@ -939,10 +945,20 @@ pub fn enforce_resolver_scopes(
 /// operation, it never follows the schema-level [`ResolverAuthConfig`]: a
 /// declared requirement is enforced whatever the schema default is.
 ///
+/// Scopes are matched by [`ScopeMatching::of_request`]: the value in the
+/// schema data, or exact matching when the schema has none. This function has
+/// no database handle, so it cannot tell whether that value is the serving
+/// database's. Generated schema builders add it. On a schema built by hand, a
+/// resolver that reaches non-ORM resources (a pool, a repository, another
+/// service) without a generated entity access must call
+/// [`Database::admit_scope_matching`](crate::db::Database::admit_scope_matching)
+/// first, or a missing host matcher silently falls back to exact matching.
+///
 /// # Errors
 ///
-/// Returns `UNAUTHENTICATED` without a subject and `FORBIDDEN` when no scope
-/// alternative is satisfied.
+/// Returns `UNAUTHENTICATED` without a subject, `FORBIDDEN` when no scope
+/// alternative is satisfied, and `AUTHORIZATION_MISCONFIGURED` when a host
+/// matcher fails.
 pub fn enforce_declared_authorization(
     ctx: &async_graphql::Context<'_>,
     alternatives: &[&[&str]],
@@ -958,7 +974,11 @@ pub fn enforce_declared_authorization(
 /// root that declares authorization.
 ///
 /// It runs [`enforce_declared_authorization`] before the operation-assurance
-/// guard, any host guard and the resolver body.
+/// guard, any host guard and the resolver body. It matches scopes with the
+/// schema's [`ScopeMatching`] and does not check that value against a
+/// database; see [`enforce_declared_authorization`] for the hand-built schema
+/// boundary and
+/// [`Database::admit_scope_matching`](crate::db::Database::admit_scope_matching).
 #[derive(Clone, Copy, Debug)]
 pub struct DeclaredAuthorizationGuard {
     alternatives: &'static [&'static [&'static str]],

@@ -98,7 +98,10 @@ Matching is exact by default. A subject with `tickets.*` does not satisfy `ticke
 host installs a `ScopeMatcher` with `DatabaseBuilder::scope_matching`. That hook decides only whether
 a subject holds one declared scope; the ORM keeps the requirement's shape, refuses empty requirements,
 and leaves row, tenant, field and RLS policy independent of it. Exported catalogues then declare
-`scope_matching: "host_custom"`, so routers and AI brokers never assume exact matching. See
+`scope_matching: "host_custom"`, and a Federation subgraph publishes its SDL with
+`federation_sdl_with_scope_matching`, which replaces host-matched root `@requiresScopes` with
+`@federation__authenticated`; routers and AI brokers therefore never assume exact matching, and
+routers still refuse unauthenticated callers. See
 [Host Scope Matching](../reference/graphql-orm/strict-authorization.md#host-scope-matching).
 
 ## PostgreSQL RLS

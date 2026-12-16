@@ -11,15 +11,20 @@ supersedes: []
 # `graphql-orm`
 
 Version 0.337.0 adds host scope matching for generated operation authorization
-(#207; **No action**). `DatabaseBuilder::scope_matching(ScopeMatching::host_custom(..))`
-installs a `ScopeMatcher` that decides each declared scope of generated
-operations, described custom roots and `ScopeEntityPolicy`; exact matching
-stays the default. The ORM keeps the any-of/all-of shape and every row,
-tenant, field and RLS policy, failures deny with
-`AUTHORIZATION_MISCONFIGURED`, and open `Changed` subscriptions follow the
-current matcher. See
+(#207; breaking release: **Action needed** only for `GraphqlSemanticCatalog`
+struct literals, which gain the `scope_matching` field).
+`DatabaseBuilder::scope_matching(ScopeMatching::host_custom(..))` installs a
+`ScopeMatcher` that decides each declared scope of generated operations,
+described custom roots and `ScopeEntityPolicy`; exact matching stays the
+default. The ORM keeps the any-of/all-of shape and every row, tenant, field
+and RLS policy, failures and mismatched schema data deny with
+`AUTHORIZATION_MISCONFIGURED`, `Database::admit_scope_matching` guards
+handwritten resolvers on hand-built schemas, and open `Changed` subscriptions
+follow the current matcher. A Federation subgraph publishes its SDL with
+`federation_sdl_with_scope_matching`, so routers keep refusing
+unauthenticated callers while the subgraph decides host-matched scopes. See
 [Host scope matching](../../docs/reference/graphql-orm/strict-authorization.md#host-scope-matching)
-and [the migration note](../../MIGRATION.md#03370-host-scope-matching-for-generated-operation-authorization-207).
+and [the migration note](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207).
 
 Version 0.335.0 ships four opt-in changes (**No action**).
 

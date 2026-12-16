@@ -14,27 +14,37 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - 0.337.0
+## Unreleased - 0.337.0 (breaking release)
 
-- **No action (#207):** A host can decide declared operation scopes with its
-  own matching rules, such as hierarchical scopes or an administrator scope,
-  by installing a `ScopeMatcher` with `DatabaseBuilder::scope_matching(
-  ScopeMatching::host_custom(..))`. Exact, case-sensitive matching stays the
-  default. The matcher is asked only whether the subject holds one declared
-  scope: the ORM keeps the any-of/all-of shape, refuses empty requirements,
-  and leaves entity, row and field policies, tenant restrictions, assurance and
-  database RLS unchanged. A matcher error or panic, or a request served
-  without its database's matcher, is refused with
-  `AUTHORIZATION_MISCONFIGURED` before any SQL runs. Open `Changed`
-  subscriptions consult the current matcher at every event and authority
-  recheck, so revocation applies to them. `graphql-orm-operation-catalog`
-  0.25.0 records the mode: `GraphqlOperationCatalog::with_scope_matching`
-  marks scope-declaring operations `host_custom`, the semantic catalogue
-  serializes `scope_matching: "host_custom"`, and the router-protocol export
-  describes those requirements as subgraph-owned custom policy, so a router or
-  AI broker never applies exact string matching to them. Exact catalogues keep
-  every fingerprint and byte. `graphql-orm-macros` 0.337.0 moves in lockstep.
-  [Migration](MIGRATION.md#03370-host-scope-matching-for-generated-operation-authorization-207)
+- **Breaking (Action needed, #207):** A host can decide declared operation
+  scopes with its own matching rules, such as hierarchical scopes or an
+  administrator scope, by installing a `ScopeMatcher` with
+  `DatabaseBuilder::scope_matching(ScopeMatching::host_custom(..))`. Exact,
+  case-sensitive matching stays the default. **Action needed** only for code
+  that constructs `GraphqlSemanticCatalog` with a struct literal: it gains the
+  public `scope_matching` field (`GraphqlScopeMatchingMode::Exact`), a Rust
+  source break in `graphql-orm-operation-catalog` 0.25.0. Hosts using the
+  `compose*` constructors or the generated catalogues need no action. The
+  matcher is asked only whether the subject holds one declared scope: the ORM
+  keeps the any-of/all-of shape, refuses empty requirements, and leaves
+  entity, row and field policies, tenant restrictions, assurance and database
+  RLS unchanged. A matcher error or panic, or a request whose schema or request
+  data disagrees with its database's scope matching (in either direction), is
+  refused with `AUTHORIZATION_MISCONFIGURED` before any SQL runs;
+  `Database::admit_scope_matching` gives handwritten resolvers on hand-built
+  schemas the same check. Open `Changed` subscriptions consult the current
+  matcher at every event and authority recheck, so revocation applies to them.
+  `GraphqlOperationCatalog::with_scope_matching` marks scope-declaring
+  operations `host_custom`, the semantic catalogue serializes
+  `scope_matching: "host_custom"`, and the router-protocol export describes
+  those requirements as subgraph-owned custom policy. The new
+  `graphql_orm::graphql::federation::federation_sdl_with_scope_matching`
+  publishes the matching Federation SDL: host-matched root fields carry
+  `@federation__authenticated` instead of `@requiresScopes`, so a router still
+  refuses unauthenticated callers and the subgraph decides the scopes. Exact
+  catalogues keep every fingerprint and byte, and the generated SDL is
+  unchanged. `graphql-orm-macros` 0.337.0 moves in lockstep.
+  [Migration](MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207)
 
 ## Unreleased - 0.335.0
 

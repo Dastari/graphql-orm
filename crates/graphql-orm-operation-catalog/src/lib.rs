@@ -236,9 +236,18 @@ fn default_argument_description(value: &str) -> String {
 /// A consumer that enforces scopes outside the serving host, such as a router
 /// or an AI broker, must not apply exact string matching to a
 /// [`Self::HostCustom`] requirement. The router-protocol adapter therefore
-/// exports those requirements as subgraph-owned policy, so the router never
-/// infers or refuses permission from them, and the serving host remains
-/// authoritative.
+/// exports those requirements as subgraph-owned policy, so a router's
+/// descriptor check neither infers nor refuses permission from them, and the
+/// serving host remains authoritative.
+///
+/// The descriptor is only half of what a Federation router reads: generated
+/// root fields also carry their fixed scopes as `@requiresScopes` in the
+/// subgraph SDL, and a router enforces those composed directives with its own
+/// matcher. A host-matched subgraph must therefore also publish its SDL
+/// through `graphql_orm::graphql::federation::federation_sdl_with_scope_matching`
+/// with the same catalogue, which replaces those directives on host-matched
+/// root fields with `@federation__authenticated`. Published unchanged, the SDL
+/// makes the router refuse callers that only the host matcher admits.
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
 )]
@@ -1501,7 +1510,8 @@ impl GraphqlOperationCatalog {
     ///   [`GraphqlResolverOperationDescriptor::scope_matching`];
     /// - the semantic catalogue composed from this catalogue records it;
     /// - the router-protocol export describes those operations as
-    ///   subgraph-owned policy, never as exact scopes;
+    ///   subgraph-owned policy, never as exact scopes (publish the matching
+    ///   Federation SDL as [`GraphqlScopeMatchingMode`] describes);
     /// - the authorization and router-export fingerprints change, while the
     ///   discovery [`Self::fingerprint`] does not.
     ///
@@ -1651,7 +1661,9 @@ pub const GRAPHQL_HOST_CUSTOM_SCOPE_MATCHING_DETAIL: &str =
 
 /// A scope requirement whose matching belongs to the host is subgraph-owned:
 /// a router comparing scope strings exactly would refuse callers the host
-/// admits, so it must neither infer nor refuse permission from them.
+/// admits, so its descriptor check must neither infer nor refuse permission
+/// from them. The subgraph's Federation SDL must drop the same scopes from
+/// these root fields; see [`GraphqlScopeMatchingMode`].
 #[cfg(feature = "router-protocol")]
 fn host_custom_protocol_authorization() -> graphql_orm_router_protocol::AuthorizationRequirement {
     graphql_orm_router_protocol::AuthorizationRequirement::SubgraphOnly {

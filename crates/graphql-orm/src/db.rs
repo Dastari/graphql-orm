@@ -998,6 +998,29 @@ impl<B: OrmBackend> Database<B> {
         self.inner.scope_matching.mode()
     }
 
+    /// Refuse a request that is not served with this handle's
+    /// [`Self::scope_matching`].
+    ///
+    /// Every generated entity access runs this check before any SQL. A
+    /// handwritten resolver on a schema built by hand, such as a
+    /// `#[graphql_orm_custom_operations]` root, that reaches the pool, a
+    /// repository or another resource without a generated entity access should
+    /// call it first: its declared scopes were matched with the request's
+    /// schema data ([`ScopeMatching::of_request`](crate::graphql::auth::ScopeMatching::of_request)),
+    /// which falls back to exact matching when that data is missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns `AUTHORIZATION_MISCONFIGURED` when the request's schema or
+    /// request data carries a different value, or none while this handle uses
+    /// a host matcher.
+    pub fn admit_scope_matching(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<()> {
+        self.inner.scope_matching.admit_request(ctx)
+    }
+
     /// Set [`DatabaseBuilder::scope_matching`] on this handle.
     pub fn set_scope_matching(&mut self, scope_matching: crate::graphql::auth::ScopeMatching) {
         self.inner_mut().scope_matching = scope_matching;
@@ -3670,12 +3693,20 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// The generated schema builders add this value to the schema data. A
     /// schema built by hand must add [`Database::scope_matching`] too:
     /// otherwise every generated entity access is refused with
-    /// `AUTHORIZATION_MISCONFIGURED` before any SQL runs. `compose_schema_roots!`
-    /// requires every root set to install the same value.
+    /// `AUTHORIZATION_MISCONFIGURED` before any SQL runs, as is a request whose
+    /// schema or request data carries any other value. `compose_schema_roots!`
+    /// requires every root set to install the same value. A handwritten
+    /// resolver on a hand-built schema that bypasses generated entity access
+    /// should call [`Database::admit_scope_matching`] before it reaches other
+    /// resources.
     ///
-    /// Exported catalogues must declare the mode as well, so a router or AI
-    /// broker never applies exact matching to these requirements:
-    /// `graphql_orm_operation_catalog().clone().with_scope_matching(db.scope_matching_mode())`.
+    /// Exported catalogues and Federation SDL must declare the mode as well,
+    /// so a router or AI broker never applies exact matching to these
+    /// requirements:
+    /// `graphql_orm_operation_catalog().clone().with_scope_matching(db.scope_matching_mode())`
+    /// for the catalogues, and
+    /// [`federation_sdl_with_scope_matching`](crate::graphql::federation::federation_sdl_with_scope_matching)
+    /// with that catalogue for the SDL.
     pub fn scope_matching(mut self, scope_matching: crate::graphql::auth::ScopeMatching) -> Self {
         self.database.inner_mut().scope_matching = scope_matching;
         self
