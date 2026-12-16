@@ -10,6 +10,39 @@ supersedes: []
 
 # Migration Guide
 
+## 0.424.0 to 0.424.1: preserve current-principal outages through tool admission (#1640)
+
+**No action.** There is no breaking Rust API, GraphQL SDL, feature/default, or
+persistence change (`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`), and no data
+migration is needed.
+
+- When a host's `CurrentPrincipalResolver` returns an explicit transient
+  availability error (`AuthError::AuthServiceUnavailable`, `AuthError::Store`,
+  `AuthError::AuthThrottled`, or `AuthError::AuthLocked`) during tool
+  execution, preauthorization (`AiRuntime::preauthorize_tool`,
+  `AiRuntime::preauthorize_prepared_mutation`), or approved execution
+  (`AiRuntime::execute_approved_tool`,
+  `AiRuntime::execute_approved_prepared_mutation`), `AuthenticatedToolBridge`
+  now preserves it as `ToolExecutionError::AuthorityUnavailable` rather than
+  collapsing it into `ToolExecutionError::Reauthorization`.
+- Without durable provenance, runtime callers receive
+  `AiError::ToolAuthorityUnavailable` (`AI_TOOL_AUTHORITY_UNAVAILABLE`) without
+  needing a substitute principal, and the model receives the retryable
+  `temporarily_unavailable` failure envelope. With durable provenance, the
+  bridge attests `ToolPreExecutionRejectionReason::TemporarilyUnavailable`
+  (`not_started_temporarily_unavailable`) with zero host context-factory or
+  executor calls and without replaying consumed one-shot approvals.
+- Genuine refusals, expired `PrincipalReference` deadlines (checked before
+  invoking the host resolver), expired `ResolvedPrincipal` values, delegated or
+  narrowed stored references, and changed bindings remain denials
+  (`ReauthorizationFailed` / `AuthenticationRequired` / `Forbidden`), never
+  `ToolAuthorityUnavailable`.
+- `AiRuntime::preauthorize_prepared_mutation` now maps bridge errors through
+  `AiRuntime::map_tool_execution_error`, matching `preauthorize_tool`:
+  identity-service outages return `AiError::ToolAuthorityUnavailable`,
+  reauthorization failures return `AiError::ReauthorizationFailed`, and policy
+  denials continue to return `AiError::Forbidden`.
+
 ## 0.423.1 to 0.424.0: retryable authority outages and policy-safe read-only projections (#1631, #184)
 
 **No action.** There is no breaking Rust API, existing GraphQL SDL, feature/default,

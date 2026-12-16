@@ -10,6 +10,18 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.424.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
+preserves explicit transient current-principal resolver outages
+(`AuthServiceUnavailable`, `Store`, `AuthThrottled`, `AuthLocked`) as
+`ToolExecutionError::AuthorityUnavailable` /
+`AiError::ToolAuthorityUnavailable` (without provenance) or
+`ToolPreExecutionRejectionReason::TemporarilyUnavailable` (with provenance)
+across tool execution, preauthorization, and approved execution, while keeping
+genuine refusals, expired references, delegated references, and changed
+bindings as denials with zero executor calls and no mutation replay (#1640).
+See the
+[migration guide](MIGRATION.md#04240-to-04241-preserve-current-principal-outages-through-tool-admission-1640).
+
 AI 0.424.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
 reports an authority service that gave no answer as a retryable outage instead
 of a denial (`ToolExecutionError::AuthorityUnavailable` maps to

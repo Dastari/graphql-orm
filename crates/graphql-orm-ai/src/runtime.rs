@@ -18,6 +18,8 @@ mod types;
 mod dependent_effect_guard_tests;
 #[cfg(test)]
 mod mutation_binding_tests;
+#[cfg(test)]
+mod principal_outage_tests;
 
 pub use builder::AiRuntimeBuilder;
 pub(crate) use compaction::CompactionDispatchAdmission;
