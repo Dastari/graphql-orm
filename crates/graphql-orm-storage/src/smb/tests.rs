@@ -2608,3 +2608,225 @@ async fn dropped_mid_pipeline_cleanup_recovers_connection_without_waiting_for_st
     .await;
     assert_eq!(close_fail_recoveries.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn smb_full_size_capacity_uses_caller_available_not_actual_available() {
+    let info = smb::FileFsFullSizeInformation {
+        total_allocation_units: 10_000,
+        caller_available_allocation_units: 1_250,
+        actual_available_allocation_units: 7_500,
+        sectors_per_allocation_unit: 8,
+        bytes_per_sector: 512,
+    };
+
+    let capacity = smb_full_size_to_capacity(&info).expect("valid FileFsFullSizeInformation");
+    assert_eq!(capacity.caller_available_bytes, 1_250 * 4_096);
+    assert_eq!(capacity.physical_free_bytes, 7_500 * 4_096);
+    assert_eq!(capacity.total_bytes, 10_000 * 4_096);
+    assert_ne!(
+        capacity.caller_available_bytes,
+        capacity.physical_free_bytes
+    );
+}
+
+#[test]
+fn smb_full_size_capacity_rejects_zero_unit_size_and_overflow() {
+    let zero_sector = smb::FileFsFullSizeInformation {
+        total_allocation_units: 100,
+        caller_available_allocation_units: 50,
+        actual_available_allocation_units: 50,
+        sectors_per_allocation_unit: 8,
+        bytes_per_sector: 0,
+    };
+    let err = smb_full_size_to_capacity(&zero_sector).expect_err("zero sector size rejected");
+    assert_eq!(
+        provider_error_kind(&err),
+        Some(StorageProviderErrorKind::Protocol)
+    );
+    assert!(!err.is_retryable());
+
+    let zero_sectors_per_unit = smb::FileFsFullSizeInformation {
+        sectors_per_allocation_unit: 0,
+        bytes_per_sector: 512,
+        ..zero_sector
+    };
+    let err = smb_full_size_to_capacity(&zero_sectors_per_unit)
+        .expect_err("zero sectors per allocation unit rejected");
+    assert_eq!(
+        provider_error_kind(&err),
+        Some(StorageProviderErrorKind::Protocol)
+    );
+
+    let overflow = smb::FileFsFullSizeInformation {
+        total_allocation_units: u64::MAX,
+        caller_available_allocation_units: u64::MAX,
+        actual_available_allocation_units: u64::MAX,
+        sectors_per_allocation_unit: 8,
+        bytes_per_sector: 512,
+    };
+    let err = smb_full_size_to_capacity(&overflow).expect_err("overflow rejected");
+    assert_eq!(
+        provider_error_kind(&err),
+        Some(StorageProviderErrorKind::Protocol)
+    );
+    assert!(!err.is_retryable());
+}
+
+#[test]
+fn smb_full_size_capacity_rejects_negative_signed_units_and_inconsistent_totals() {
+    // MS-FSCC FileFsFullSizeInformation uses signed 64-bit LARGE_INTEGER fields.
+    // Even with a 1-byte allocation unit, a negative signed value must fail closed.
+    let negative_values = [(-1_i64) as u64, i64::MIN as u64];
+    for negative in negative_values {
+        let cases = [
+            smb::FileFsFullSizeInformation {
+                total_allocation_units: negative,
+                caller_available_allocation_units: 10,
+                actual_available_allocation_units: 10,
+                sectors_per_allocation_unit: 1,
+                bytes_per_sector: 1,
+            },
+            smb::FileFsFullSizeInformation {
+                total_allocation_units: 1_000,
+                caller_available_allocation_units: negative,
+                actual_available_allocation_units: 10,
+                sectors_per_allocation_unit: 1,
+                bytes_per_sector: 1,
+            },
+            smb::FileFsFullSizeInformation {
+                total_allocation_units: 1_000,
+                caller_available_allocation_units: 10,
+                actual_available_allocation_units: negative,
+                sectors_per_allocation_unit: 1,
+                bytes_per_sector: 1,
+            },
+        ];
+        for info in cases {
+            let err = smb_full_size_to_capacity(&info)
+                .expect_err("negative LARGE_INTEGER allocation unit must fail closed");
+            assert_eq!(
+                provider_error_kind(&err),
+                Some(StorageProviderErrorKind::Protocol)
+            );
+            assert!(!err.is_retryable());
+        }
+    }
+
+    // available_bytes > total_bytes must fail closed.
+    let available_gt_total = smb::FileFsFullSizeInformation {
+        total_allocation_units: 100,
+        caller_available_allocation_units: 101,
+        actual_available_allocation_units: 50,
+        sectors_per_allocation_unit: 8,
+        bytes_per_sector: 512,
+    };
+    let err = smb_full_size_to_capacity(&available_gt_total)
+        .expect_err("caller_available > total must fail closed");
+    assert_eq!(
+        provider_error_kind(&err),
+        Some(StorageProviderErrorKind::Protocol)
+    );
+    assert!(!err.is_retryable());
+
+    // physical_free_bytes > total_bytes must fail closed.
+    let physical_gt_total = smb::FileFsFullSizeInformation {
+        total_allocation_units: 100,
+        caller_available_allocation_units: 50,
+        actual_available_allocation_units: 101,
+        sectors_per_allocation_unit: 8,
+        bytes_per_sector: 512,
+    };
+    let err = smb_full_size_to_capacity(&physical_gt_total)
+        .expect_err("actual_available > total must fail closed");
+    assert_eq!(
+        provider_error_kind(&err),
+        Some(StorageProviderErrorKind::Protocol)
+    );
+    assert!(!err.is_retryable());
+}
+
+#[test]
+fn smb_unsupported_fs_info_statuses_are_distinguished_from_failures() {
+    for status in [
+        Status::NotSupported as u32,
+        Status::InvalidInfoClass as u32,
+        Status::NotImplemented as u32,
+        Status::DeviceFeatureNotSupported as u32,
+    ] {
+        assert!(is_unsupported_fs_info_error(
+            &smb::Error::UnexpectedMessageStatus(status)
+        ));
+        assert!(is_unsupported_fs_info_error(
+            &smb::Error::ReceivedErrorMessage(
+                status,
+                smb::ErrorResponse {
+                    error_data: Vec::new(),
+                }
+            )
+        ));
+    }
+
+    for status in [
+        Status::AccessDenied as u32,
+        Status::BadNetworkName as u32,
+        Status::ObjectNameNotFound as u32,
+        Status::LogonFailure as u32,
+    ] {
+        assert!(!is_unsupported_fs_info_error(
+            &smb::Error::UnexpectedMessageStatus(status)
+        ));
+    }
+}
+
+#[test]
+fn smb_capacity_binding_tracks_destination_account_guid_and_never_leaks_password() {
+    let guid_a = Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("uuid");
+    let guid_b = Uuid::parse_str("22222222-2222-4222-8222-222222222222").expect("uuid");
+    let mut base = SmbStorageConfig::new(
+        "Files.Example.Test",
+        "backups",
+        "svc-storage",
+        SecretString::from("super-secret-smb-password-123"),
+    );
+    base.domain = Some("CORP".to_string());
+    base.root_prefix = Some("repo/alpha".to_string());
+
+    let binding = smb_capacity_binding(&base, guid_a, false);
+    assert_eq!(binding.backend, StorageBackend::Smb);
+    assert_eq!(
+        binding.destination,
+        "smb://files.example.test:445/backups/repo/alpha"
+    );
+    assert_eq!(binding.account_identity, r"smb:CORP\svc-storage");
+    assert_eq!(
+        binding.placement_identity.as_deref(),
+        Some("smb-server-guid:11111111-1111-4111-8111-111111111111")
+    );
+    assert_eq!(binding.config_digest.len(), 64);
+
+    let debug = format!("{binding:?}");
+    let json = serde_json::to_string(&binding).expect("serialize smb binding");
+    assert!(!debug.contains("super-secret-smb-password-123"));
+    assert!(!json.contains("super-secret-smb-password-123"));
+
+    // Rotating only the password does not change or leak into config_digest.
+    let mut rotated = base.clone();
+    rotated.password = SecretString::from("completely-different-password-456");
+    assert_eq!(binding, smb_capacity_binding(&rotated, guid_a, false));
+
+    // Changing destination, account, server GUID, or policy changes binding.
+    let mut other_prefix = base.clone();
+    other_prefix.root_prefix = Some("repo/beta".to_string());
+    assert_ne!(binding, smb_capacity_binding(&other_prefix, guid_a, false));
+
+    let mut other_user = base.clone();
+    other_user.username = "svc-other".to_string();
+    assert_ne!(binding, smb_capacity_binding(&other_user, guid_a, false));
+
+    assert_ne!(binding, smb_capacity_binding(&base, guid_b, false));
+    assert_ne!(binding, smb_capacity_binding(&base, guid_a, true));
+
+    let mut encrypted = base.clone();
+    encrypted.require_encryption = true;
+    assert_ne!(binding, smb_capacity_binding(&encrypted, guid_a, false));
+}

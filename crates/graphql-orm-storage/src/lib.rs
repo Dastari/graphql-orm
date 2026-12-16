@@ -35,6 +35,7 @@
 mod azure;
 mod backend;
 mod blob;
+mod capacity;
 mod checksum;
 mod error;
 mod key;
@@ -63,6 +64,10 @@ pub use blob::{
     BoxedStorageStream, StorageByteStream, collect_storage_stream, validate_blob_key,
     validate_canonical_blob_key, validate_portable_blob_key,
 };
+pub use capacity::{
+    DEFAULT_CAPACITY_OBSERVATION_TTL, StorageCapacityBinding, StorageCapacityInvalidationReason,
+    StorageCapacityObservation, StorageCapacitySemantics,
+};
 pub use checksum::sha256_hex;
 pub use error::{StorageError, StorageProviderErrorKind, io_error_is_retryable};
 pub use key::{build_storage_key, file_extension};
@@ -78,7 +83,7 @@ pub use object::{
     StoredObject,
 };
 #[cfg(feature = "s3")]
-pub use s3::{S3StorageBackend, S3StorageConfig};
+pub use s3::{S3CapacityMode, S3StorageBackend, S3StorageConfig};
 pub use service::{ObjectStorage, StorageService};
 #[cfg(feature = "smb")]
 pub use smb::{

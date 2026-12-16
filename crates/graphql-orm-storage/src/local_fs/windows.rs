@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Dir, Entry, Info, Kind, LINK, check_readable, refused};
+use super::{Dir, Entry, Info, Kind, LINK, LocalCapacityStats, check_readable, refused};
 
 const FILE_SHARE_READ: u32 = 0x1;
 const FILE_SHARE_WRITE: u32 = 0x2;
@@ -74,6 +74,225 @@ pub(super) fn open_root_nofollow(root: &Path) -> io::Result<Handle> {
 pub(super) fn directory_identity(handle: &Handle) -> io::Result<(u64, u64)> {
     let (volume, index, _) = identity(handle.last())?;
     Ok((volume, index))
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Win32 provides caller-available disk capacity via GetDiskFreeSpaceExW"
+)]
+pub(super) fn capacity_stats(dir: &Dir, canonical_path: &Path) -> io::Result<LocalCapacityStats> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    check_intact(dir)?;
+    let (volume_serial, file_index, _) = identity(dir.handle.last())?;
+    let wide: Vec<u16> = canonical_path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut caller_available_bytes: u64 = 0;
+    let mut total_bytes: u64 = 0;
+    let mut physical_free_bytes: u64 = 0;
+    // SAFETY: `wide` is a live, NUL-terminated UTF-16 string and each out-pointer
+    // refers to a valid, properly aligned local `u64`.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut caller_available_bytes,
+            &mut total_bytes,
+            &mut physical_free_bytes,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    check_intact(dir)?;
+    // Re-verify that `canonical_path` still resolves (without following reparse
+    // points) to the same held directory handle after querying capacity by path.
+    let reopened = open_root_nofollow(canonical_path)?;
+    if directory_identity(&reopened)? != (volume_serial, file_index) {
+        return Err(refused(LINK));
+    }
+    crate::capacity::validate_reported_capacity_bytes(
+        caller_available_bytes,
+        total_bytes,
+        physical_free_bytes,
+    )
+    .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+    let user_sid = current_token_user_sid()?;
+    Ok(LocalCapacityStats {
+        caller_available_bytes,
+        total_bytes,
+        physical_free_bytes,
+        placement_identity: format!(
+            "windows-vol:serial={volume_serial:08x}:index={file_index:016x}"
+        ),
+        account_identity: format!("windows:sid:{user_sid}"),
+    })
+}
+
+/// Resolves the effective Windows security token's user SID string (honoring
+/// thread impersonation when active, otherwise falling back to the process
+/// token).
+#[expect(
+    unsafe_code,
+    reason = "Win32 exposes the effective thread/process token user SID via OpenThreadToken, OpenProcessToken, GetTokenInformation, and ConvertSidToStringSidW"
+)]
+fn current_token_user_sid() -> io::Result<String> {
+    use std::ptr;
+
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, HANDLE, LocalFree},
+        Security::{
+            Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER,
+            TokenUser,
+        },
+        System::Threading::{
+            GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+        },
+    };
+
+    struct OwnedToken(HANDLE);
+    impl Drop for OwnedToken {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is an open Win32 token handle owned exclusively by this guard.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    struct LocalSidString(*mut u16);
+    impl Drop for LocalSidString {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `ConvertSidToStringSidW` via `LocalAlloc`.
+                unsafe {
+                    let _ = LocalFree(self.0.cast());
+                }
+            }
+        }
+    }
+
+    let mut raw_token: HANDLE = ptr::null_mut();
+    // SAFETY: `GetCurrentThread()` returns a pseudo-handle; `raw_token` is a valid out-pointer.
+    let opened_thread =
+        unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw_token) };
+    if opened_thread == 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(ERROR_NO_TOKEN.cast_signed()) {
+            return Err(err);
+        }
+        // SAFETY: `GetCurrentProcess()` returns a pseudo-handle; `raw_token` is a valid out-pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let token = OwnedToken(raw_token);
+
+    let mut needed: u32 = 0;
+    // SAFETY: Querying required buffer size with a null buffer and zero length is documented by Win32.
+    let probe = unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut needed) };
+    if probe != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected zero-length TokenUser response",
+        ));
+    }
+    let probe_err = io::Error::last_os_error();
+    if probe_err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER.cast_signed()) {
+        return Err(probe_err);
+    }
+    let min_bytes = size_of::<TOKEN_USER>();
+    let needed_usize = usize::try_from(needed).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidData, "TokenUser buffer size overflow")
+    })?;
+    if needed_usize < min_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "TokenUser buffer smaller than header",
+        ));
+    }
+
+    // Allocate as `Vec<usize>` so the buffer is properly aligned for `TOKEN_USER`.
+    let word_count = needed_usize.div_ceil(size_of::<usize>());
+    let mut buffer = vec![0_usize; word_count];
+    let buffer_bytes = u32::try_from(word_count * size_of::<usize>()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "TokenUser buffer length overflow",
+        )
+    })?;
+    let mut returned: u32 = 0;
+    // SAFETY: `buffer` is valid for `buffer_bytes` writable bytes and aligned to `usize`,
+    // which satisfies `TOKEN_USER` alignment.
+    if unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            buffer_bytes,
+            &mut returned,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if usize::try_from(returned).unwrap_or(0) < min_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated TokenUser response",
+        ));
+    }
+
+    // SAFETY: `buffer` holds an initialized `TOKEN_USER` written by `GetTokenInformation`
+    // and is aligned to at least `align_of::<TOKEN_USER>()`.
+    let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    if sid.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows token user SID was null",
+        ));
+    }
+
+    let mut sid_wide: *mut u16 = ptr::null_mut();
+    // SAFETY: `sid` points into `buffer` for the duration of this call and `sid_wide` is a valid out-pointer.
+    if unsafe { ConvertSidToStringSidW(sid, &mut sid_wide) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if sid_wide.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows returned null SID string",
+        ));
+    }
+    let sid_guard = LocalSidString(sid_wide);
+
+    // Bounded scan for the NUL terminator (standard Windows string SIDs are well under 256 UTF-16 code units).
+    const MAX_SID_WIDE_LEN: usize = 1024;
+    let mut len = 0;
+    while len < MAX_SID_WIDE_LEN {
+        // SAFETY: `ConvertSidToStringSidW` returns a NUL-terminated UTF-16 string; we stop at the first 0.
+        if unsafe { *sid_guard.0.add(len) } == 0 {
+            break;
+        }
+        len += 1;
+    }
+    if len == 0 || len == MAX_SID_WIDE_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows returned an invalid SID string",
+        ));
+    }
+    // SAFETY: `sid_guard.0` points to `len` initialized `u16` elements before the NUL terminator.
+    let slice = unsafe { std::slice::from_raw_parts(sid_guard.0, len) };
+    String::from_utf16(slice).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows SID string was not valid UTF-16",
+        )
+    })
 }
 
 pub(super) fn try_clone(handle: &Handle) -> io::Result<Handle> {

@@ -545,7 +545,13 @@ NON_IMAGE_TEST_LITERALS.update(
  # Storage keys with the SMB stream separator, refused by key validation.
  'crates/graphql-orm-storage/tests/storage_core/blob.rs': ['a:b', 'dir/file:stream'],
  # A portable-key property regression: `:` is refused on SMB and Windows.
- 'crates/graphql-orm-storage/tests/storage_core/key_properties.rs': ['a:b']}
+ 'crates/graphql-orm-storage/tests/storage_core/key_properties.rs': ['a:b'],
+ # Capacity-binding principal and server-GUID test identifiers (not container images).
+ 'crates/graphql-orm-storage/tests/storage_core/capacity.rs': [
+     'smb-server-guid:11111111-1111-4111-8111-111111111111',
+     'smb:svc-a',
+     'smb:svc-b',
+ ]}
 )
 TEST_IMAGE = re.compile('(?:(?:[a-z0-9]+(?:[._-][a-z0-9]+)*)(?::[0-9]+)?/)*[a-z0-9]+(?:[._-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]*(?:@sha256:[a-f0-9]{64})?')
 

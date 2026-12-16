@@ -1777,6 +1777,312 @@ impl BlobStore for SmbStorageBackend {
         validate_blob_key(key)?;
         self.remove_file(key).await
     }
+
+    async fn observe_capacity(&self) -> Result<crate::StorageCapacityObservation, StorageError> {
+        self.observe_capacity_inner().await
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SmbCapacityBytes {
+    caller_available_bytes: u64,
+    total_bytes: u64,
+    physical_free_bytes: u64,
+}
+
+fn smb_capacity_binding(
+    config: &SmbStorageConfig,
+    server_guid: Uuid,
+    canonical_keys: bool,
+) -> crate::StorageCapacityBinding {
+    let server = config.server.trim().to_ascii_lowercase();
+    let share = config.share.trim();
+    let destination = match config.root_prefix.as_deref() {
+        Some(prefix) => format!("smb://{server}:{}/{share}/{prefix}", config.port),
+        None => format!("smb://{server}:{}/{share}", config.port),
+    };
+    let account_identity = format!("smb:{}", config.authenticated_username());
+    let placement_identity = Some(format!("smb-server-guid:{server_guid}"));
+    let min_dialect = match config.min_dialect {
+        SmbDialect::Smb2_0_2 => "2.0.2",
+        SmbDialect::Smb2_1 => "2.1",
+        SmbDialect::Smb3_0 => "3.0",
+        SmbDialect::Smb3_0_2 => "3.0.2",
+        SmbDialect::Smb3_1_1 => "3.1.1",
+    };
+    let require_encryption = if config.require_encryption {
+        "true"
+    } else {
+        "false"
+    };
+    let portable_keys = if config.portable_keys {
+        "true"
+    } else {
+        "false"
+    };
+    let canonical_keys = if canonical_keys { "true" } else { "false" };
+    crate::StorageCapacityBinding::new(
+        StorageBackend::Smb,
+        destination,
+        account_identity,
+        placement_identity,
+        &[
+            ("min_dialect", min_dialect),
+            ("require_encryption", require_encryption),
+            ("portable_keys", portable_keys),
+            ("canonical_keys", canonical_keys),
+        ],
+    )
+}
+
+fn smb_full_size_to_capacity(
+    info: &smb::FileFsFullSizeInformation,
+) -> Result<SmbCapacityBytes, StorageError> {
+    if info.bytes_per_sector == 0 || info.sectors_per_allocation_unit == 0 {
+        return Err(remote_error(
+            StorageProviderErrorKind::Protocol,
+            "observe_capacity",
+            "server reported zero sector or allocation unit size",
+            false,
+        ));
+    }
+    // MS-FSCC FileFsFullSizeInformation encodes allocation unit counts as signed
+    // 64-bit LARGE_INTEGERs. Reject negative values (sign bit set) before
+    // converting to byte counts.
+    let total_units = validate_non_negative_smb_units(
+        info.total_allocation_units,
+        "server reported negative total allocation units",
+    )?;
+    let caller_available_units = validate_non_negative_smb_units(
+        info.caller_available_allocation_units,
+        "server reported negative caller-available allocation units",
+    )?;
+    let actual_available_units = validate_non_negative_smb_units(
+        info.actual_available_allocation_units,
+        "server reported negative actual-available allocation units",
+    )?;
+    let allocation_unit_bytes = u64::from(info.sectors_per_allocation_unit)
+        .checked_mul(u64::from(info.bytes_per_sector))
+        .ok_or_else(|| {
+            remote_error(
+                StorageProviderErrorKind::Protocol,
+                "observe_capacity",
+                "SMB allocation unit byte size overflowed",
+                false,
+            )
+        })?;
+    let caller_available_bytes = caller_available_units
+        .checked_mul(allocation_unit_bytes)
+        .ok_or_else(|| {
+            remote_error(
+                StorageProviderErrorKind::Protocol,
+                "observe_capacity",
+                "SMB caller-available capacity overflowed",
+                false,
+            )
+        })?;
+    let physical_free_bytes = actual_available_units
+        .checked_mul(allocation_unit_bytes)
+        .ok_or_else(|| {
+            remote_error(
+                StorageProviderErrorKind::Protocol,
+                "observe_capacity",
+                "SMB physical free capacity overflowed",
+                false,
+            )
+        })?;
+    let total_bytes = total_units
+        .checked_mul(allocation_unit_bytes)
+        .ok_or_else(|| {
+            remote_error(
+                StorageProviderErrorKind::Protocol,
+                "observe_capacity",
+                "SMB total capacity overflowed",
+                false,
+            )
+        })?;
+    crate::capacity::validate_reported_capacity_bytes(
+        caller_available_bytes,
+        total_bytes,
+        physical_free_bytes,
+    )
+    .map_err(|reason| {
+        remote_error(
+            StorageProviderErrorKind::Protocol,
+            "observe_capacity",
+            reason,
+            false,
+        )
+    })?;
+    Ok(SmbCapacityBytes {
+        caller_available_bytes,
+        total_bytes,
+        physical_free_bytes,
+    })
+}
+
+fn validate_non_negative_smb_units(raw: u64, message: &'static str) -> Result<u64, StorageError> {
+    if i64::try_from(raw).is_err() {
+        return Err(remote_error(
+            StorageProviderErrorKind::Protocol,
+            "observe_capacity",
+            message,
+            false,
+        ));
+    }
+    Ok(raw)
+}
+
+fn is_unsupported_fs_info_error(error: &smb::Error) -> bool {
+    matches!(
+        smb_status(error),
+        Some(status)
+            if status == Status::NotSupported as u32
+                || status == Status::InvalidInfoClass as u32
+                || status == Status::NotImplemented as u32
+                || status == Status::DeviceFeatureNotSupported as u32
+    )
+}
+
+impl SmbStorageBackend {
+    async fn observe_capacity_inner(
+        &self,
+    ) -> Result<crate::StorageCapacityObservation, StorageError> {
+        let target = match self.inner.config.root_prefix.as_deref() {
+            Some(prefix) => self.share_path()?.with_path(prefix),
+            None => self.share_path()?.with_path(""),
+        };
+        let open_args = list_directory_open_args();
+        let binding = smb_capacity_binding(
+            &self.inner.config,
+            self.inner.server_guid,
+            self.canonical_keys,
+        );
+
+        for attempt in 0..2 {
+            let snapshot = self.client_snapshot().await;
+            let resource = match self
+                .with_timeout(
+                    "observe_capacity",
+                    snapshot.client.create_file(&target, &open_args),
+                )
+                .await
+            {
+                Ok(resource) => resource,
+                Err(error) if error.is_retryable() => {
+                    self.reconnect_after(snapshot.generation).await?;
+                    if attempt == 1 {
+                        return Err(error);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let directory = match resource {
+                Resource::Directory(directory) => directory,
+                other => {
+                    let _ = self.with_timeout("close", close_resource(other)).await;
+                    return Err(remote_error(
+                        StorageProviderErrorKind::Protocol,
+                        "observe_capacity",
+                        "configured SMB destination is not a directory",
+                        false,
+                    ));
+                }
+            };
+            let basic: Result<FileBasicInformation, _> = self
+                .with_timeout("observe_capacity", directory.query_info())
+                .await;
+            let basic = match basic {
+                Ok(basic) => basic,
+                Err(error) => {
+                    let _ = self.with_timeout("close", directory.close()).await;
+                    if error.is_retryable() {
+                        self.reconnect_after(snapshot.generation).await?;
+                        if attempt == 1 {
+                            return Err(error);
+                        }
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
+            if let Err(error) =
+                reject_reparse_point("observe_capacity", basic.file_attributes.reparse_point())
+            {
+                let _ = self.with_timeout("close", directory.close()).await;
+                return Err(error);
+            }
+            if !basic.file_attributes.directory() {
+                let _ = self.with_timeout("close", directory.close()).await;
+                return Err(remote_error(
+                    StorageProviderErrorKind::Protocol,
+                    "observe_capacity",
+                    "configured SMB destination is not a directory",
+                    false,
+                ));
+            }
+            let fs_info_result = tokio::time::timeout(
+                self.inner.config.operation_timeout,
+                directory.query_fs_info::<smb::FileFsFullSizeInformation>(),
+            )
+            .await;
+            let close_result = self.with_timeout("close", directory.close()).await;
+            if let Err(close_err) = &close_result
+                && close_err.is_retryable()
+            {
+                self.recover_connection(snapshot.generation).await;
+            }
+            match fs_info_result {
+                Ok(Ok(fs_info)) => {
+                    let bytes = smb_full_size_to_capacity(&fs_info)?;
+                    let observed_at = OffsetDateTime::now_utc();
+                    let expires_at = Some(crate::capacity::default_expires_at(observed_at));
+                    return Ok(crate::StorageCapacityObservation::caller_available(
+                        bytes.caller_available_bytes,
+                        Some(bytes.total_bytes),
+                        Some(bytes.physical_free_bytes),
+                        binding,
+                        observed_at,
+                        expires_at,
+                    ));
+                }
+                Ok(Err(error)) if is_unsupported_fs_info_error(&error) => {
+                    let observed_at = OffsetDateTime::now_utc();
+                    let expires_at = Some(crate::capacity::default_expires_at(observed_at));
+                    return Ok(crate::StorageCapacityObservation::unsupported(
+                        binding,
+                        observed_at,
+                    )
+                    .with_expires_at(expires_at));
+                }
+                Ok(Err(error)) => {
+                    let mapped = map_smb_error("observe_capacity", error);
+                    if mapped.is_retryable() {
+                        self.reconnect_after(snapshot.generation).await?;
+                        if attempt == 1 {
+                            return Err(mapped);
+                        }
+                        continue;
+                    }
+                    return Err(mapped);
+                }
+                Err(_) => {
+                    let timeout_err = remote_error(
+                        StorageProviderErrorKind::Timeout,
+                        "observe_capacity",
+                        "operation timed out",
+                        true,
+                    );
+                    self.reconnect_after(snapshot.generation).await?;
+                    if attempt == 1 {
+                        return Err(timeout_err);
+                    }
+                }
+            }
+        }
+        unreachable!("SMB capacity observation loop always returns")
+    }
 }
 
 /// Why a link request did not create the link.

@@ -3,12 +3,51 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.36.0
+
+- **No action (#172):** Adds read-only, destination- and account-bound capacity
+  observations through a backwards-compatible default
+  `BlobStore::observe_capacity` method (and `StorageService::observe_capacity`
+  delegation), `StorageCapacityObservation`, `StorageCapacityBinding`,
+  `StorageCapacitySemantics`, `StorageCapacityInvalidationReason`,
+  `DEFAULT_CAPACITY_OBSERVATION_TTL`, and `S3CapacityMode`:
+  - `LocalStorageBackend` inspects the exact existing destination root without
+    following a symlink or reparse point at the root, keeping `total_bytes` and
+    `physical_free_bytes` distinct and rejecting inconsistent counts
+    (`available_bytes > total_bytes` or `physical_free_bytes > total_bytes`).
+    On Unix, it queries `fstatvfs` (`f_bavail * f_frsize`) for non-privileged
+    filesystem free space excluding root-reserved blocks (distinct from
+    `f_bfree`; it does not query per-user/per-group Linux `quotactl` disk
+    quotas), bound to the canonical root path (and raw path digest),
+    `euid`/`egid`, and device/filesystem/root-inode placement. On Windows, it
+    queries `GetDiskFreeSpaceExW` (`lpFreeBytesAvailableToCaller`), bound to the
+    effective token user SID (`windows:sid:<SID>`) and volume serial / root file
+    index.
+  - `SmbStorageBackend` queries `FileFsFullSizeInformation` on the exact
+    configured share or `root_prefix` directory (refusing reparse points),
+    reporting `caller_available_allocation_units` distinct from
+    `actual_available_allocation_units` with signed-unit, total-bound, and
+    overflow-checked arithmetic, returning explicit `Unsupported` when the
+    server rejects the info class, and binding to server, port, share, prefix,
+    authenticated username/domain, pinned server GUID, and non-secret policy
+    without ever including passwords.
+  - `S3StorageBackend` enforces transport, endpoint URL (rejecting endpoints
+    containing userinfo, query strings, or fragments), and prefix validation and
+    defaults to explicit `Unsupported` (or opt-in
+    `S3CapacityMode::ProviderManaged`), never fabricating byte counts or falling
+    back to local disk, bound to normalized endpoint, bucket, prefix, region,
+    path-style mode, and `access_key_id` without ever including
+    `secret_access_key`.
+  - Custom `BlobStore` implementations that do not override `observe_capacity`
+    keep compiling and fail closed as `StorageCapacitySemantics::Unsupported`.
+  [Migration](MIGRATION.md#0352-to-0360-destination-and-account-bound-capacity-observations-172)
 
 ## Unreleased - 0.35.2
 
