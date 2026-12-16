@@ -112,6 +112,7 @@ pub struct RelationReadScope {
 
 impl RelationReadScope {
     /// Construct a relation read scope descriptor.
+    #[doc(hidden)]
     #[allow(clippy::too_many_arguments)]
     pub const fn new(
         parent_entity: &'static str,

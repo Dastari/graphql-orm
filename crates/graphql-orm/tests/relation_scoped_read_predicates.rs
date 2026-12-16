@@ -33,6 +33,7 @@ struct RequestScope {
     force_hook_error: bool,
     force_wrong_entity_predicate: bool,
     force_over_budget_predicate: bool,
+    force_combined_budget_overflow: bool,
     callback_only_child_policy: bool,
     prefilter_child_policy: bool,
 }
@@ -48,10 +49,34 @@ impl RequestScope {
             force_hook_error: false,
             force_wrong_entity_predicate: false,
             force_over_budget_predicate: false,
+            force_combined_budget_overflow: false,
             callback_only_child_policy: false,
             prefilter_child_policy: false,
         }
     }
+}
+
+fn build_within_budget_related_conjunction(
+    tenant_id: &str,
+    relation_count: u32,
+) -> async_graphql::Result<ReadPredicate> {
+    let base = ReadPredicate::column::<Backend, ObservationRecord>(
+        "tenant_id",
+        ReadPredicateOp::Eq,
+        SqlValue::String(tenant_id.to_owned()),
+    )?;
+    let mut pred: Option<ReadPredicate> = None;
+    for _ in 0..relation_count {
+        let rel = ReadPredicate::related::<Backend, ObservationRecord, ObservationRecord>(
+            &[("id", "id")],
+            base.clone(),
+        )?;
+        pred = Some(match pred {
+            Some(existing) => existing.and(rel)?,
+            None => rel,
+        });
+    }
+    Ok(pred.expect("relation_count must be at least 1"))
 }
 
 #[derive(
@@ -202,6 +227,7 @@ schema_roots! {
 #[derive(Default)]
 struct ScopedAuthState {
     relation_hook_calls: AtomicUsize,
+    hook_returned_ok_predicate_calls: AtomicUsize,
     can_read_row_calls: AtomicUsize,
     saw_expected_relation_graphql_name: AtomicBool,
 }
@@ -308,6 +334,18 @@ impl RowPolicy<Backend> for ScopedAuthPolicy {
                     SqlValue::String(scope.tenant_id.clone()),
                 )?)),
                 "ObservationRecord" => {
+                    if scope.force_combined_budget_overflow {
+                        let half_plus_one = READ_PREDICATE_MAX_RELATIONS / 2 + 1;
+                        let child_pred = build_within_budget_related_conjunction(
+                            &scope.tenant_id,
+                            half_plus_one,
+                        )?;
+                        return if scope.prefilter_child_policy {
+                            Ok(ReadVisibility::Prefilter(child_pred))
+                        } else {
+                            Ok(ReadVisibility::Complete(child_pred))
+                        };
+                    }
                     if scope.callback_only_child_policy {
                         return Ok(ReadVisibility::CallbackOnly);
                     }
@@ -385,6 +423,15 @@ impl RowPolicy<Backend> for ScopedAuthPolicy {
                     )?;
                 }
                 return Ok(Some(pred));
+            }
+            if req.force_combined_budget_overflow {
+                let half_plus_one = READ_PREDICATE_MAX_RELATIONS / 2 + 1;
+                let hook_pred =
+                    build_within_budget_related_conjunction(&req.tenant_id, half_plus_one)?;
+                self.state
+                    .hook_returned_ok_predicate_calls
+                    .fetch_add(1, Ordering::SeqCst);
+                return Ok(Some(hook_pred));
             }
 
             // Fact 1: selected active source head (tenant, policy, selected_revision, head_version)
@@ -962,6 +1009,29 @@ async fn relation_scoped_predicate_intersects_four_states_without_altering_histo
 async fn relation_scoped_predicate_applies_to_relation_filters_and_count_ordering() {
     let _guard = QUERY_COUNT_LOCK.lock().await;
     let (db, _policy) = setup_fixture().await;
+
+    // Seed 3 extra current (matching) observations for pol-2 so that:
+    // - pol-1 has MORE total visible observations (10 vs 5)
+    // - pol-2 has MORE current (relation-narrowed) observations (4 vs 3)
+    // Ordering by currentObservationsCount vs allObservationsCount must therefore
+    // return strictly opposite orders!
+    for (id, rank) in [
+        ("obs-a2-match-2", 12_i32),
+        ("obs-a2-match-3", 13_i32),
+        ("obs-a2-match-4", 14_i32),
+    ] {
+        graphql_orm::sqlx::query(
+            "INSERT INTO rel_scope_observations
+             (id, tenant_id, policy_id, policy_revision, head_version, node_id, generation, observed_epoch, rank, status, visible)
+             VALUES (?, 'tenant-a', 'pol-2', 1, 10, 'node-2', 7, 700, ?, 'pass', 1)",
+        )
+        .bind(id)
+        .bind(rank)
+        .execute(db.pool())
+        .await
+        .expect("insert extra pol-2 current observation");
+    }
+
     let schema = schema_builder(db).finish();
     let scope = RequestScope::for_tenant("tenant-a", "owner-alpha");
 
@@ -979,6 +1049,12 @@ async fn relation_scoped_predicate_applies_to_relation_filters_and_count_orderin
                 {edges} {{ {node} {{ {policy_id} }} }}
             }}
             orderedByCurrentAsc: {heads}({order_arg}: {{ currentObservationsCount: ASC }}) {{
+                {edges} {{ {node} {{ {policy_id} }} }}
+            }}
+            orderedByAllDesc: {heads}({order_arg}: {{ allObservationsCount: DESC }}) {{
+                {edges} {{ {node} {{ {policy_id} }} }}
+            }}
+            orderedByAllAsc: {heads}({order_arg}: {{ allObservationsCount: ASC }}) {{
                 {edges} {{ {node} {{ {policy_id} }} }}
             }}
         }}"#,
@@ -1005,21 +1081,27 @@ async fn relation_scoped_predicate_applies_to_relation_filters_and_count_orderin
         1,
         "historical allObservations relation filter must still see retained 'fail' row"
     );
-    let desc: Vec<&str> = data["orderedByCurrentDesc"][f("edges")]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e[f("node")][f("policyId")].as_str().unwrap())
-        .collect();
-    let asc: Vec<&str> = data["orderedByCurrentAsc"][f("edges")]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e[f("node")][f("policyId")].as_str().unwrap())
-        .collect();
-    // pol-1 has 3 current observations; pol-2 has 1.
-    assert_eq!(desc, vec!["pol-1", "pol-2"]);
-    assert_eq!(asc, vec!["pol-2", "pol-1"]);
+    let extract_policy_ids = |field: &str| -> Vec<&str> {
+        data[field][f("edges")]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e[f("node")][f("policyId")].as_str().unwrap())
+            .collect()
+    };
+    let current_desc = extract_policy_ids("orderedByCurrentDesc");
+    let current_asc = extract_policy_ids("orderedByCurrentAsc");
+    let all_desc = extract_policy_ids("orderedByAllDesc");
+    let all_asc = extract_policy_ids("orderedByAllAsc");
+
+    // pol-2 has 4 current observations vs pol-1's 3 current observations:
+    assert_eq!(current_desc, vec!["pol-2", "pol-1"]);
+    assert_eq!(current_asc, vec!["pol-1", "pol-2"]);
+    // pol-1 has 10 total visible observations vs pol-2's 5 total visible observations:
+    assert_eq!(all_desc, vec!["pol-1", "pol-2"]);
+    assert_eq!(all_asc, vec!["pol-2", "pol-1"]);
+    assert_ne!(current_desc, all_desc);
+    assert_ne!(current_asc, all_asc);
 }
 
 #[tokio::test]
@@ -1659,6 +1741,119 @@ async fn concurrent_requests_and_bounded_batching_isolate_predicates_and_bound_s
     );
 }
 
+#[tokio::test]
+async fn combined_budget_overflow_inside_read_visibility_narrow_fails_closed_before_sql() {
+    let _guard = QUERY_COUNT_LOCK.lock().await;
+    let (db, policy) = setup_fixture().await;
+    let schema = schema_builder(db).finish();
+
+    let parent_only_query = format!(
+        r#"{{
+            {heads}({where_arg}: {{ {policy_id}: {{ {eq}: "pol-1" }} }}) {{
+                {edges} {{ {node} {{ {policy_id} }} }}
+            }}
+        }}"#,
+        heads = r("policyHeads"),
+        where_arg = a("where"),
+        policy_id = f("policyId"),
+        eq = f("eq"),
+        edges = f("edges"),
+        node = f("node"),
+    );
+    let relation_query = format!(
+        r#"{{
+            {heads}({where_arg}: {{ {policy_id}: {{ {eq}: "pol-1" }} }}) {{
+                {edges} {{
+                    {node} {{
+                        {current} {{
+                            {edges} {{ {node} {{ {id} }} }}
+                            {page_info} {{ {total_count} }}
+                        }}
+                    }}
+                }}
+            }}
+        }}"#,
+        heads = r("policyHeads"),
+        where_arg = a("where"),
+        policy_id = f("policyId"),
+        eq = f("eq"),
+        edges = f("edges"),
+        node = f("node"),
+        current = f("currentObservations"),
+        id = f("id"),
+        page_info = f("pageInfo"),
+        total_count = f("totalCount"),
+    );
+    let root_obs_query = format!(
+        r#"{{
+            {obs_root} {{
+                {page_info} {{ {total_count} }}
+            }}
+        }}"#,
+        obs_root = r("observationRecords"),
+        page_info = f("pageInfo"),
+        total_count = f("totalCount"),
+    );
+
+    reset_query_count();
+    let _ = execute_json(
+        &schema,
+        &parent_only_query,
+        Some(RequestScope::for_tenant("tenant-a", "owner-alpha")),
+    )
+    .await;
+    let parent_only_queries = query_count();
+
+    // 1. Prove the child's own ReadPredicate (READ_PREDICATE_MAX_RELATIONS / 2 + 1 relations)
+    //    is within budget on its own: root query succeeds without error.
+    let mut overflow_scope = RequestScope::for_tenant("tenant-a", "owner-alpha");
+    overflow_scope.force_combined_budget_overflow = true;
+    let root_data = execute_json(&schema, &root_obs_query, Some(overflow_scope.clone())).await;
+    // All 13 tenant-a rows (including visible=false, since the synthetic child predicate filters only tenant_id).
+    assert_eq!(
+        root_data[r("observationRecords")][f("pageInfo")][f("totalCount")],
+        json!(13),
+        "child ReadPredicate must succeed on its own within budget"
+    );
+
+    // 2. When combined with the hook's own within-budget ReadPredicate inside
+    //    ReadVisibility::narrow (both Complete and Prefilter), the AND exceeds
+    //    READ_PREDICATE_MAX_RELATIONS and fails closed BEFORE any child SQL executes.
+    for prefilter in [false, true] {
+        let mut scope = overflow_scope.clone();
+        scope.prefilter_child_policy = prefilter;
+        policy
+            .hook_returned_ok_predicate_calls
+            .store(0, Ordering::SeqCst);
+        reset_query_count();
+        let resp = schema
+            .execute(Request::new(&relation_query).data(scope))
+            .await;
+        assert_eq!(
+            policy
+                .hook_returned_ok_predicate_calls
+                .load(Ordering::SeqCst),
+            1,
+            "prefilter={prefilter}: relation_read_predicate must succeed on its own so overflow happens inside ReadVisibility::narrow"
+        );
+        assert_eq!(
+            query_count(),
+            parent_only_queries,
+            "prefilter={prefilter}: combined-budget overflow in ReadVisibility::narrow must execute zero child SQL"
+        );
+        assert!(!resp.errors.is_empty());
+        assert_eq!(
+            resp.errors[0]
+                .extensions
+                .as_ref()
+                .and_then(|ext| ext.get("code")),
+            Some(&async_graphql::Value::String(
+                "AUTHORIZATION_MISCONFIGURED".to_owned()
+            ))
+        );
+    }
+}
+
 #[test]
 fn read_visibility_narrow_preserves_residual_checks_and_rejects_mismatched_entities() {
     let obs_pred = ReadPredicate::column::<Backend, ObservationRecord>(
@@ -1709,4 +1904,27 @@ fn read_visibility_narrow_preserves_residual_checks_and_rejects_mismatched_entit
             "AUTHORIZATION_MISCONFIGURED".to_owned()
         ))
     );
+
+    // Combined-budget overflow inside ReadVisibility::narrow: each predicate is
+    // within READ_PREDICATE_MAX_RELATIONS alone, but their AND exceeds it.
+    let half_plus_one = READ_PREDICATE_MAX_RELATIONS / 2 + 1;
+    let half_pred = build_within_budget_related_conjunction("tenant-a", half_plus_one)
+        .expect("half-budget predicate must build on its own");
+    for base in [
+        ReadVisibility::Complete(half_pred.clone()),
+        ReadVisibility::Prefilter(half_pred.clone()),
+    ] {
+        let budget_err = base
+            .narrow::<ObservationRecord, Backend>(half_pred.clone())
+            .expect_err("combined relation budget overflow must be rejected inside narrow");
+        assert_eq!(
+            budget_err
+                .extensions
+                .as_ref()
+                .and_then(|ext| ext.get("code")),
+            Some(&async_graphql::Value::String(
+                "AUTHORIZATION_MISCONFIGURED".to_owned()
+            ))
+        );
+    }
 }

@@ -909,6 +909,14 @@ relations and child root queries unchanged — can override the opt-in
 - **Fail closed:** Missing context, denied entity/field access, hook errors,
   mismatched-entity predicates, and over-budget predicates fail closed with
   sanitized error codes before any child SQL executes.
+- **Scope boundaries and client metadata:** Published client-metadata
+  relationship key mappings describe the static join keys rather than
+  runtime relation-scoped predicates, so replaying a relation as a keyed root
+  read sees the target entity's global root audience instead of the
+  relation-narrowed predicate; callers that require relation-narrowed results
+  must query the relation field directly. Search relation documents
+  (`#[relation(search_fields)]`) likewise use the target entity's global read
+  authorization and do not invoke `relation_read_predicate`.
 
 ## Denied generated field writes
 
