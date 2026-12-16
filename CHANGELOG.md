@@ -60,6 +60,26 @@ for historical context.
   `mutation_shapes` are unchanged.
   [Migration](MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617)
 
+## Unreleased - 0.337.0
+
+- **No action (#1622):** Every `graphql_orm::internal_error` event now carries
+  `cause` (`lock_timeout`, `transaction_conflict`, `pool_timeout`, `pool_closed`,
+  `driver`, `callback` or `other`) and `retryable`, and a failed commit of
+  `Database::transaction` also carries `outcome = "unknown"`, whether or not
+  `GRAPHQL_ORM_LOG_INTERNAL_ERRORS` is set. They are fixed values derived from
+  error types and codes, never driver text, SQL, names or values; `detail` still
+  needs the opt-in, and client responses are unchanged.
+  `OrmPublicError::cause` returns the same class. A `TransactionError::Retryable`
+  raised by a failed begin now reports `is_retryable()` on its public error too;
+  after a failed commit the outcome is unknown, so its public error never does.
+  New `Database::with_transaction_observer` and
+  `DatabaseBuilder::transaction_observer` report each ORM-managed write
+  transaction's mode, lock wait, hold time, outcome and a host operation label
+  (`with_transaction_operation`, or the root field via the
+  `TransactionOperationLabels` schema extension). Without an observer nothing is
+  timed.
+  [Migration](MIGRATION.md#03370-classify-internal-error-causes-and-observe-transaction-lock-timing-1622)
+
 ## Unreleased - 0.334.0
 
 - **Action needed (#1564)** for SQLite hosts whose hooks or write transforms use

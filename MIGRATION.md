@@ -226,6 +226,50 @@ Move slow work to `defer` as well, or do it before the mutation.
   deferred, so use `TransactionMode::StateMachine` when the callback reads before
   it writes.
 
+## 0.337.0: classify internal-error causes and observe transaction lock timing (#1622)
+
+**No action.** `graphql-orm` and `graphql-orm-macros` `0.337.0` change no
+GraphQL response, schema, migration or signature.
+
+- Every `graphql_orm::internal_error` event now has the fields `cause` and
+  `retryable`, also without `GRAPHQL_ORM_LOG_INTERNAL_ERRORS`. A failed commit
+  of `Database::transaction` or `Database::retention_transaction` adds
+  `outcome = "unknown"`. Log pipelines that match on the exact field set of the
+  event see the new fields; `detail` still appears only under the opt-in.
+- A `TransactionError::Retryable` returned because the transaction could not
+  begin now holds a public error whose `is_retryable()` is `true`, as one raised
+  inside the callback already did. After a failed commit the public error's
+  `is_retryable()` stays `false`, whatever the variant, and the event carries
+  `retryable = false` with `outcome = "unknown"`: the server may have kept the
+  write, so re-running non-idempotent work could apply it twice. A transaction
+  refused and rolled back before `COMMIT` has no `outcome` field.
+- To find long lock holders, install an observer and label the operations:
+
+```rust
+use graphql_orm::db::{TransactionObservation, TransactionOperationLabels, with_transaction_operation};
+use std::time::Duration;
+
+let db = db.with_transaction_observer(|observation: &TransactionObservation| {
+    if observation.hold_duration > Some(Duration::from_millis(500)) {
+        tracing::warn!(
+            operation = observation.operation.as_deref(),
+            outcome = observation.outcome.as_str(),
+            lock_wait_ms = observation.lock_wait.as_millis() as u64,
+            hold_ms = observation.hold_duration.map(|held| held.as_millis() as u64),
+            "long write transaction"
+        );
+    }
+});
+let schema = schema_builder(db.clone())
+    .extension(TransactionOperationLabels)
+    .finish();
+with_transaction_operation("nightly-import", run_import(&db)).await;
+```
+
+The observer runs inline when each transaction ends; keep it fast and
+non-blocking. See
+[runtime and writes](docs/reference/graphql-orm/runtime-and-writes.md#observing-transaction-lock-timing).
+
 ## 0.333.6: primary-key paging for in-transaction mutation queries (#1577)
 
 **No action** required for callers, schemas, or existing snapshots.

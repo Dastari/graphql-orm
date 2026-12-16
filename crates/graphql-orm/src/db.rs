@@ -19,6 +19,13 @@ mod postgres_hybrid_tls;
 pub use postgres_hybrid_tls::verify_postgres_hybrid_tls;
 #[cfg(feature = "postgres")]
 mod postgres_verify_ca;
+mod transaction_observer;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) use transaction_observer::{LeaseLockClock, ProbeClock, TransactionProbe};
+pub use transaction_observer::{
+    TransactionObservation, TransactionObserver, TransactionOperationLabels, TransactionOutcome,
+    current_transaction_operation, with_transaction_operation,
+};
 
 #[derive(Default)]
 struct EventSenders {
@@ -380,6 +387,7 @@ struct DatabaseInner<B: OrmBackend> {
     scan_config: Option<crate::graphql::orm::AuthorizedScanConfig>,
     page_config: Option<Arc<crate::graphql::orm::AuthorizedPageConfig>>,
     read_observer: Option<Arc<dyn crate::graphql::orm::ReadQueryObserver>>,
+    transaction_observer: Option<Arc<dyn TransactionObserver>>,
     subscription_key_limit: usize,
     subscription_authority_recheck_interval: std::time::Duration,
     /// The named system access this handle presents to policies, if any.
@@ -433,6 +441,7 @@ impl<B: OrmBackend> DatabaseInner<B> {
             scan_config: self.scan_config.clone(),
             page_config: self.page_config.clone(),
             read_observer: self.read_observer.clone(),
+            transaction_observer: self.transaction_observer.clone(),
             subscription_key_limit: self.subscription_key_limit,
             subscription_authority_recheck_interval: self.subscription_authority_recheck_interval,
             system_access: self.system_access.clone(),
@@ -559,6 +568,7 @@ impl<B: OrmBackend> Database<B> {
                 scan_config: None,
                 page_config: None,
                 read_observer: None,
+                transaction_observer: None,
                 subscription_key_limit: DEFAULT_SUBSCRIPTION_KEY_LIMIT,
                 subscription_authority_recheck_interval:
                     DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
@@ -1825,6 +1835,33 @@ impl<B: OrmBackend> Database<B> {
         self
     }
 
+    /// Report the lifecycle timing of every ORM-managed write transaction
+    /// begun through this handle and its clones to `observer`; see
+    /// [`TransactionObserver`]. Replaces any observer installed before.
+    ///
+    /// The observer runs inline when each transaction ends, so keep it fast
+    /// and non-blocking. Without one, transactions are not timed.
+    pub fn with_transaction_observer(
+        mut self,
+        observer: impl TransactionObserver + 'static,
+    ) -> Self {
+        self.inner_mut().transaction_observer = Some(Arc::new(observer));
+        self
+    }
+
+    /// Whether a [`TransactionObserver`] is installed on this handle.
+    pub fn has_transaction_observer(&self) -> bool {
+        self.inner.transaction_observer.is_some()
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    pub(crate) fn transaction_probe_clock(
+        &self,
+        mode: crate::graphql::orm::TransactionMode,
+    ) -> ProbeClock {
+        ProbeClock::start(self.inner.transaction_observer.as_ref(), mode)
+    }
+
     pub(crate) fn observe_read(&self, sql: &str, rows: usize) {
         if let Some(observer) = &self.inner.read_observer {
             observer.on_read(sql, rows);
@@ -2600,12 +2637,18 @@ where
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
                 let mode = crate::graphql::orm::TransactionMode::StateMachine;
-                let mut lease = B::acquire_write_lease(self.pool(), mode)
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
+                let clock = self.transaction_probe_clock(mode);
+                let mut lease = match B::acquire_write_lease(self.pool(), mode).await {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        clock.failed(&error);
+                        return Err(classify_transaction_error::<B>(error));
+                    }
+                };
                 let (result, post_commit, clean) = {
-                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode)
-                        .await
+                    let begun = B::begin_on_write_lease(self.pool(), &mut lease, mode).await;
+                    let (mut tx, probe) = clock
+                        .observe(begun)
                         .map_err(classify_transaction_error::<B>)?;
                     let setup = async {
                         B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
@@ -2615,12 +2658,20 @@ where
                     .await;
                     if let Err(error) = setup {
                         let rollback = B::rollback_write_transaction(tx).await;
+                        if let Some(probe) = probe {
+                            probe.finish_with(
+                                &rollback,
+                                TransactionOutcome::RolledBack,
+                                TransactionOutcome::RollbackFailed,
+                            );
+                        }
                         let clean = rollback.is_ok();
                         log_failed_rollback(rollback);
                         (Err(classify_transaction_error::<B>(error)), None, clean)
                     } else {
                         let mutation =
-                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode);
+                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode)
+                                .with_probe(probe);
                         let mut context = crate::graphql::orm::RetentionContext::new(mutation);
                         match callback(&mut context).await {
                             Err(error) => {
@@ -2651,9 +2702,7 @@ where
                             }
                             Ok(value) => match context.commit_only().await {
                                 Ok(post) => (Ok(value), Some(post), true),
-                                Err(error) => {
-                                    (Err(classify_transaction_error::<B>(error)), None, false)
-                                }
+                                Err(error) => (Err(error.classify::<B>()), None, false),
                             },
                         }
                     }
@@ -2858,12 +2907,18 @@ where
 
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
-                let mut lease = B::acquire_write_lease(self.pool(), mode)
-                    .await
-                    .map_err(classify_transaction_error::<B>)?;
+                let clock = self.transaction_probe_clock(mode);
+                let mut lease = match B::acquire_write_lease(self.pool(), mode).await {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        clock.failed(&error);
+                        return Err(classify_transaction_error::<B>(error));
+                    }
+                };
                 let (result, post_commit, clean) = {
-                    let mut tx = B::begin_on_write_lease(self.pool(), &mut lease, mode)
-                        .await
+                    let begun = B::begin_on_write_lease(self.pool(), &mut lease, mode).await;
+                    let (mut tx, probe) = clock
+                        .observe(begun)
                         .map_err(classify_transaction_error::<B>)?;
                     let setup = async {
                         B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
@@ -2872,12 +2927,20 @@ where
                     .await;
                     if let Err(error) = setup {
                         let rollback = B::rollback_write_transaction(tx).await;
+                        if let Some(probe) = probe {
+                            probe.finish_with(
+                                &rollback,
+                                TransactionOutcome::RolledBack,
+                                TransactionOutcome::RollbackFailed,
+                            );
+                        }
                         let clean = rollback.is_ok();
                         log_failed_rollback(rollback);
                         (Err(classify_transaction_error::<B>(error)), None, clean)
                     } else {
                         let mut context =
-                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode);
+                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode)
+                                .with_probe(probe);
                         match callback(&mut context).await {
                             Err(error) => {
                                 let classified = if error.is_retryable() {
@@ -2923,9 +2986,7 @@ where
                             }
                             Ok(value) => match context.commit_only().await {
                                 Ok(post) => (Ok(value), Some(post), true),
-                                Err(error) => {
-                                    (Err(classify_transaction_error::<B>(error)), None, false)
-                                }
+                                Err(error) => (Err(error.classify::<B>()), None, false),
                             },
                         }
                     }
@@ -2952,19 +3013,47 @@ pub fn log_failed_rollback(result: crate::Result<()>) {
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-fn classify_transaction_error<B: TransactionBackend>(
+pub(crate) fn classify_transaction_error<B: TransactionBackend>(
     error: sqlx::Error,
 ) -> crate::graphql::orm::TransactionError {
-    use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+    use crate::graphql::errors::{InternalErrorCause, OrmErrorCode, OrmPublicError};
     let internal = error.to_string();
+    let cause = InternalErrorCause::of_sqlx(&error);
     if B::is_retryable_write_error(&error) {
         crate::graphql::orm::TransactionError::Retryable(
-            OrmPublicError::new(OrmErrorCode::ServiceUnavailable).with_internal(internal),
+            OrmPublicError::new(OrmErrorCode::ServiceUnavailable)
+                .with_internal(internal)
+                .with_cause(cause)
+                .retryable(),
         )
     } else {
         crate::graphql::orm::TransactionError::Failed(
-            OrmPublicError::new(OrmErrorCode::InternalError).with_internal(internal),
+            OrmPublicError::new(OrmErrorCode::InternalError)
+                .with_internal(internal)
+                .with_cause(cause),
         )
+    }
+}
+
+/// [`classify_transaction_error`] for a failed commit, whose outcome the
+/// server cannot know. The transaction error keeps its variant, but its public
+/// error is never retryable: the write may have been kept.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) fn classify_commit_error<B: TransactionBackend>(
+    error: sqlx::Error,
+) -> crate::graphql::orm::TransactionError {
+    use crate::graphql::errors::MutationOutcome;
+    use crate::graphql::orm::TransactionError;
+    match classify_transaction_error::<B>(error) {
+        TransactionError::Retryable(error) => {
+            TransactionError::Retryable(error.with_commit_outcome(MutationOutcome::Unknown))
+        }
+        TransactionError::Failed(error) => {
+            TransactionError::Failed(error.with_commit_outcome(MutationOutcome::Unknown))
+        }
+        TransactionError::Rejected(error) => {
+            TransactionError::Rejected(error.with_commit_outcome(MutationOutcome::Unknown))
+        }
     }
 }
 
@@ -3510,6 +3599,13 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// Set the authorization policy enforcement mode.
     pub fn authorization_mode(mut self, authorization_mode: AuthorizationMode) -> Self {
         self.database.inner_mut().authorization_mode = authorization_mode;
+        self
+    }
+
+    /// Report the lifecycle timing of ORM-managed write transactions to
+    /// `observer`; see [`Database::with_transaction_observer`].
+    pub fn transaction_observer(mut self, observer: impl TransactionObserver + 'static) -> Self {
+        self.database = self.database.with_transaction_observer(observer);
         self
     }
 

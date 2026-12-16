@@ -24,6 +24,10 @@ Version 0.336.0 lets `mutation_shapes` select `create`, `update` and `delete`
 on a composite-key entity (#1617; **No action**). See
 [ORM 0.336.0](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617).
 
+Version 0.337.0 aligns the proc-macro crate version with `graphql-orm` 0.337.0
+(#1622; no macro code changes). See
+[ORM 0.337.0](../../MIGRATION.md#03370-classify-internal-error-causes-and-observe-transaction-lock-timing-1622).
+
 Version 0.334.0 aligns the proc-macro crate version with `graphql-orm` 0.334.0
 (#1564; no macro code changes). See
 [ORM 0.334.0](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564).

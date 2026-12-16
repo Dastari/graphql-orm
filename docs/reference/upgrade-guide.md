@@ -94,6 +94,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   require a registered `EntityPolicy` provider. Composite entities without
   `mutation_shapes` are unchanged.
   [Migration](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617)
+- **No action** (ORM and macros 0.337.0, #1622). Internal-error events carry a
+  non-sensitive `cause` and `retryable` without `GRAPHQL_ORM_LOG_INTERNAL_ERRORS`,
+  and an optional transaction observer on `Database` reports lock wait, hold
+  time, outcome and an operation label for ORM-managed write transactions.
+  Client responses are unchanged.
+  [Migration](../../MIGRATION.md#03370-classify-internal-error-causes-and-observe-transaction-lock-timing-1622)
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
   `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness
   tolerance catches `finishReason: "content_filter"`, `status: "rate_limited"`,

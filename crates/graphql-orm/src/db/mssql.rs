@@ -3027,9 +3027,36 @@ mod tests {
         }
     }
 
+    /// #1622: a failover or busy service at `COMMIT` may have kept the write,
+    /// so its public error is never retryable, unlike the same error at begin.
+    #[test]
+    fn a_transient_commit_failure_is_unknown_and_not_retryable() {
+        use crate::graphql::orm::{MssqlBackend, TransactionError};
+        let error = || sqlx::Error::Database(Box::new(MssqlServerError::new(40501, 1, 20, "busy")));
+        let TransactionError::Retryable(begin) =
+            crate::db::classify_transaction_error::<MssqlBackend>(error())
+        else {
+            panic!("a busy service at begin is retryable");
+        };
+        assert!(begin.is_retryable());
+        for number in [40501, 40197, 40613, 1205] {
+            let commit = crate::db::classify_commit_error::<MssqlBackend>(sqlx::Error::Database(
+                Box::new(MssqlServerError::new(number, 1, 20, "transient")),
+            ));
+            let TransactionError::Retryable(commit) = commit else {
+                panic!("{number}: the transaction error variant is unchanged");
+            };
+            assert!(!commit.is_retryable(), "{number}");
+            assert_eq!(
+                commit.commit_outcome(),
+                Some(crate::graphql::errors::MutationOutcome::Unknown)
+            );
+        }
+    }
+
     #[test]
     fn public_errors_classify_server_errors_by_number() {
-        use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+        use crate::graphql::errors::{InternalErrorCause, OrmErrorCode, OrmPublicError};
         let public = |number, message: &str| {
             OrmPublicError::from_sqlx(&sqlx::Error::Database(Box::new(MssqlServerError::new(
                 number, 1, 14, message,
@@ -3052,7 +3079,23 @@ mod tests {
             let error = public(number, "not transient");
             assert_eq!(error.code, OrmErrorCode::InternalError);
             assert!(!error.is_retryable());
+            assert_eq!(error.cause(), Some(InternalErrorCause::Driver));
         }
+        // The logged cause comes from the number, never the message (#1622).
+        assert_eq!(
+            public(1222, "deadlock").cause(),
+            Some(InternalErrorCause::LockTimeout)
+        );
+        for number in [1205, 3960, 41302] {
+            assert_eq!(
+                public(number, "lock request time out").cause(),
+                Some(InternalErrorCause::TransactionConflict)
+            );
+        }
+        assert_eq!(
+            public(40501, "lock").cause(),
+            Some(InternalErrorCause::Driver)
+        );
     }
 
     #[test]

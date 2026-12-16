@@ -34,6 +34,14 @@ composite-key entities that list them in `mutation_shapes`, addressed by the
 complete key (#1617; **No action**).
 [Migration](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617).
 
+Version 0.337.0 adds a non-sensitive `cause` (`lock_timeout`, `pool_timeout`,
+`driver`, `callback` and others) and `retryable` to every
+`graphql_orm::internal_error` event without the detail opt-in, and an optional
+`TransactionObserver` on `Database` that reports each ORM-managed write
+transaction's lock wait, hold time, outcome and operation label (#1622;
+**No action**).
+[Migration](../../MIGRATION.md#03370-classify-internal-error-causes-and-observe-transaction-lock-timing-1622).
+
 Version 0.334.0 runs SQLite writes and migrations under the write lock from their
 first statement, so they wait for `busy_timeout` behind another writer instead of
 failing at once with `database is locked` (#1564; **Action needed** for some hooks).
