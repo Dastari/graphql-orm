@@ -607,6 +607,45 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Explicitly authorize disclosure of a committed relation transition to
+    /// its former target.
+    ///
+    /// When a generated update moves a source row away from a relation
+    /// target, a generated `Changed` subscription on that former target may
+    /// receive one propagated invalidation for it, after commit. The ORM asks
+    /// this method only once the transition's commit receipt is sealed, the
+    /// subscriber holds the source's `Changed` operation authority and
+    /// assurance, and the current source row and former target are each
+    /// readable under entity, read-visibility (including SQL and RLS) and row
+    /// policies, with their keys, mapped relation fields and the source's
+    /// relation field passing the field policy. Every later hop, the former
+    /// target's own `Changed` operation and selected fields are still checked
+    /// afterwards, and the whole release, including this method, runs again
+    /// after the payload is prepared.
+    ///
+    /// The default denies, so no former target learns of a historical
+    /// association unless the host opts in. Reading the current rows is not
+    /// enough on its own: a past tuple can disclose an association that the
+    /// subscriber's current authority over either row no longer covers (a
+    /// moved tenant or owner, a field policy that depends on record values,
+    /// or database RLS). Implementations decide with the current request
+    /// context. `transition` is issued only by the committing transaction;
+    /// `source_row` is the current source row and `former_target_row` the
+    /// current former target, each as `&dyn Any` of its entity type.
+    /// `Ok(false)` or an error suppresses that invalidation only; the new
+    /// target's invalidation is authorized independently.
+    fn can_read_relation_transition<'a>(
+        &'a self,
+        _ctx: Option<&'a async_graphql::Context<'_>>,
+        _db: &'a crate::db::Database<B>,
+        _surface: EntityAccessSurface,
+        _transition: &'a super::relation_transition::RelationTransition,
+        _source_row: &'a (dyn std::any::Any + Send + Sync),
+        _former_target_row: &'a (dyn std::any::Any + Send + Sync),
+    ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Whether the caller may write `row` of `entity_name` on `surface`.
     ///
     /// For an update or delete `row` is the existing row. The ORM also checks the
@@ -679,7 +718,8 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     /// under. The default ignores `authority` and calls [`Self::can_write_row`].
     /// The default post-image check also calls this method.
     ///
-    /// [`Self::can_read_deleted_preimage`] and
+    /// [`Self::can_read_deleted_preimage`],
+    /// [`Self::can_read_relation_transition`] and
     /// [`Self::write_target_prefilter`] have no such form: they are asked
     /// only for a GraphQL request or subscription, which presents its `ctx`.
     #[allow(clippy::too_many_arguments)]

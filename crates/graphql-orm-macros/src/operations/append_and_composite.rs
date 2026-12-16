@@ -583,6 +583,12 @@ pub(super) fn emit_composite_mutation_surface(
                 is_repository_entity,
                 changed_replay,
             );
+        let composite_queue_change_with_before =
+            super::repository_extensions::queue_change_with_before_override(
+                has_propagation,
+                backend_marker,
+                quote! { __gom_queue_change_with_before },
+            );
         let composite_queue_change_future =
             super::repository_extensions::queue_changed_event_future_expr(
                 queue_changed_event_is_async,
@@ -873,6 +879,8 @@ pub(super) fn emit_composite_mutation_surface(
                 ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
                     #composite_queue_change_future
                 }
+
+                #composite_queue_change_with_before
             }
 
             impl ::graphql_orm::graphql::orm::MutationContextInsert<#backend_marker> for #struct_name {

@@ -14,6 +14,30 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.340.0
+
+- **No action (#255):** A generated update that moves a source row away from a
+  propagated (`propagate_change = "up"`) relation target now also invalidates
+  the former target, after commit. It covers GraphQL `update`, `updateMany`
+  and composite-key updates, repository `update_by_id`, `update_where`,
+  composite updates, `compare_and_swap`, upserts that update and updates inside
+  `Database::transaction`. Every such update queues a commit-witnessed
+  `RelationTransition` that only its own transaction can issue; a rollback,
+  refused commit or failed `COMMIT` releases neither parent, and a transaction
+  that issues one holds all its events until commit. The new parent is
+  authorized exactly as before. The former parent additionally needs the
+  current source row and former parent to be readable with their key, mapped
+  relation and relation fields, the source's `Changed` operation scope and
+  assurance, and the new default-deny
+  `RowPolicy::can_read_relation_transition` opt-in; each parent is decided
+  independently, and every check repeats after the payload is prepared. An
+  unchanged tuple still emits one invalidation, repeated moves inside one
+  transaction report only the committed former parent, and the former parent's
+  ancestors are invalidated through the usual hop and fan-out bounds. Without
+  the opt-in no historical edge is disclosed. `graphql-orm-macros` 0.340.0
+  moves in lockstep.
+  [Migration](MIGRATION.md#03400-former-parent-invalidation-for-committed-relation-transitions-255)
+
 ## Unreleased - 0.336.0
 
 - **No action (#222):** `PolicyAuthority::policy_clock` and

@@ -4,7 +4,7 @@ use crate::db::Database;
 use crate::graphql::errors::{OrmPublicError, graphql_error_from_sqlx};
 use crate::graphql::orm::{
     DbAuthContext, DefaultBackend, Entity, EntityAccessKind, EntityAccessSurface, EntityQuery,
-    FromSqlRow, OrmBackend, ReadVisibility, SqlDialect, SqlValue,
+    FromSqlRow, OrmBackend, ReadVisibility, RelationTransition, SqlDialect, SqlValue,
 };
 use async_graphql::Context;
 use futures::future::BoxFuture;
@@ -125,6 +125,14 @@ type RelationSourceCheck<B> = for<'a, 'ctx> fn(
     &'a [(&'static str, &'static str)],
 ) -> BoxFuture<'a, async_graphql::Result<()>>;
 
+type RelationTransitionCheck<B> = for<'a, 'ctx> fn(
+    &'a Database<B>,
+    &'a Context<'ctx>,
+    &'a RelationTransition,
+    &'a [SqlValue],
+    &'a [(&'static str, &'static str)],
+) -> BoxFuture<'a, async_graphql::Result<()>>;
+
 /// Server-only source identity. It retains typed keys, never source snapshots.
 #[doc(hidden)]
 #[derive(Clone)]
@@ -138,6 +146,7 @@ pub struct SubscriptionEventSource<B: OrmBackend = DefaultBackend> {
     source_field: &'static str,
     relation_fields: Vec<(&'static str, &'static str)>,
     relation_check: Option<RelationSourceCheck<B>>,
+    transition: Option<(Arc<RelationTransition>, RelationTransitionCheck<B>)>,
     check: SourceCheck<B>,
     deleted_origin: bool,
 }
@@ -185,6 +194,7 @@ impl<B: OrmBackend> SubscriptionEventSource<B> {
             source_field,
             relation_fields: Vec::new(),
             relation_check: None,
+            transition: None,
             check: check_source::<T, B>,
             deleted_origin: false,
         }
@@ -221,6 +231,34 @@ impl<B: OrmBackend> SubscriptionEventSource<B> {
         let mut source = Self::new::<S>(keys, relation, "", operation_authority);
         source.relation_fields = fields;
         source.relation_check = Some(check_relation_source::<S, T, B>);
+        source
+    }
+
+    /// Bind the first hop of a former target's invalidation to the committed
+    /// relation transition its transaction issued.
+    ///
+    /// Only a [`MutationContext`](crate::graphql::orm::MutationContext) issues
+    /// a [`RelationTransition`]. Release requires its commit receipt, the
+    /// current source row and former target, and
+    /// [`RowPolicy::can_read_relation_transition`](crate::graphql::orm::RowPolicy::can_read_relation_transition).
+    pub fn new_relation_transition<S, T>(
+        transition: RelationTransition,
+        fields: Vec<(&'static str, &'static str)>,
+        operation_authority: for<'ctx> fn(&Context<'ctx>) -> async_graphql::Result<()>,
+    ) -> Self
+    where
+        S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+        T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    {
+        let relation = transition.relation();
+        let mut source = Self::new::<S>(
+            transition.source_keys().to_vec(),
+            relation,
+            "",
+            operation_authority,
+        );
+        source.relation_fields = fields;
+        source.transition = Some((Arc::new(transition), check_relation_transition::<S, T, B>));
         source
     }
 }
@@ -303,7 +341,9 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
                 .get(index + 1)
                 .map_or(self.keys.as_slice(), |next| next.keys.as_slice());
             (source.operation_authority)(ctx)?;
-            if let Some(check) = source.relation_check {
+            if let Some((transition, check)) = &source.transition {
+                check(db, ctx, transition, target_keys, &source.relation_fields).await?;
+            } else if let Some(check) = source.relation_check {
                 check(
                     db,
                     ctx,
@@ -734,6 +774,95 @@ where
         authorize_subscription_keys::<T, B>(db, ctx, &target).await?;
         for field in target_fields {
             check_field::<T, B>(db, ctx, Some(&target), field).await?;
+        }
+        Ok(())
+    })
+}
+
+/// Release check for the first hop of a former target's invalidation.
+///
+/// The former edge no longer exists, so the current-edge predicate cannot
+/// prove it. Instead require the transaction's commit receipt; that the hop
+/// names exactly the transition's source, relation and former target; the
+/// current source row and former target, each readable under entity,
+/// visibility and row policies, with key, mapped-field and relation-field
+/// policies; that the former target still holds the former tuple; and the
+/// host's explicit, default-deny historical-edge decision.
+fn check_relation_transition<'a, 'ctx, S, T, B>(
+    db: &'a Database<B>,
+    ctx: &'a Context<'ctx>,
+    transition: &'a RelationTransition,
+    target_keys: &'a [SqlValue],
+    fields: &'a [(&'static str, &'static str)],
+) -> BoxFuture<'a, async_graphql::Result<()>>
+where
+    B: OrmBackend,
+    S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    Box::pin(async move {
+        let denied = || OrmPublicError::forbidden().into_graphql_error();
+        if !transition.is_committed()
+            || transition.source_entity() != S::entity_name()
+            || transition.target_entity() != T::entity_name()
+            || fields.is_empty()
+            || fields.len() > S::columns().len()
+            || fields.len() != transition.former_tuple().len()
+            || target_keys.is_empty()
+            || target_keys.len() != T::PRIMARY_KEYS.len()
+            || target_keys != transition.former_target_keys()
+        {
+            return Err(denied());
+        }
+        let mut source_fields = Vec::new();
+        let mut target_fields = Vec::new();
+        let mut former_link = Vec::new();
+        for (source, target) in fields {
+            let source = S::columns()
+                .iter()
+                .find(|column| column.rust_name == *source)
+                .ok_or_else(denied)?;
+            let target = T::columns()
+                .iter()
+                .find(|column| column.rust_name == *target)
+                .ok_or_else(denied)?;
+            former_link.push(format!(
+                "{} = ?",
+                B::DIALECT.quote_identifier_path(target.name)
+            ));
+            source_fields.push(source.api_name);
+            target_fields.push(target.api_name);
+        }
+        let source = authorize_subscription_row::<S, B>(db, ctx, transition.source_keys(), None)
+            .await?
+            .ok_or_else(denied)?;
+        authorize_subscription_keys::<S, B>(db, ctx, &source).await?;
+        for field in source_fields {
+            check_field::<S, B>(db, ctx, Some(&source), field).await?;
+        }
+        check_field::<S, B>(db, ctx, Some(&source), transition.relation()).await?;
+        let target = authorize_subscription_row_matching::<T, B>(
+            db,
+            ctx,
+            target_keys,
+            None,
+            Some((
+                former_link.join(" AND "),
+                transition.former_tuple().to_vec(),
+            )),
+        )
+        .await?
+        .ok_or_else(denied)?;
+        authorize_subscription_keys::<T, B>(db, ctx, &target).await?;
+        for field in target_fields {
+            check_field::<T, B>(db, ctx, Some(&target), field).await?;
+        }
+        if !db
+            .can_read_relation_transition(Some(ctx), transition, &source, &target)
+            .await
+            .map_err(crate::graphql::errors::graphql_error_from_callback)?
+        {
+            return Err(denied());
         }
         Ok(())
     })

@@ -215,6 +215,20 @@ where
         action: ChangeAction,
         entity: &'a Self,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+
+    /// [`Self::__gom_queue_change`] for a write that knows the row's
+    /// before-image. An update that moves a propagated relation also queues
+    /// the commit-witnessed invalidation of its former target. The default
+    /// ignores `before`.
+    fn __gom_queue_change_with_before<'a>(
+        hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
+        action: ChangeAction,
+        before: Option<&'a Self>,
+        entity: &'a Self,
+    ) -> impl Future<Output = crate::Result<()>> + Send + 'a {
+        let _ = before;
+        Self::__gom_queue_change(hook_ctx, action, entity)
+    }
 }
 
 /// Fetch a single row by bound primary key inside a mutation transaction.
@@ -601,7 +615,13 @@ where
         .await
         .map_err(sqlx_error_from_graphql)?;
 
-    T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
+    T::__gom_queue_change_with_before(
+        hook_ctx,
+        ChangeAction::Updated,
+        Some(&current_entity),
+        &entity,
+    )
+    .await?;
     Ok(Some(entity))
 }
 
@@ -786,7 +806,13 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
+        T::__gom_queue_change_with_before(
+            hook_ctx,
+            ChangeAction::Updated,
+            Some(&previous),
+            &entity,
+        )
+        .await?;
         if collect_committed_rows {
             committed_rows.push(entity);
         }
@@ -1857,6 +1883,19 @@ where
         action: ChangeAction,
         entity: &'a Self,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+
+    /// [`Self::__gom_upsert_queue_change`] with the existing row's
+    /// before-image, when the upsert updated one. The default ignores
+    /// `before`.
+    fn __gom_upsert_queue_change_with_before<'a>(
+        hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
+        action: ChangeAction,
+        before: Option<&'a Self>,
+        entity: &'a Self,
+    ) -> impl Future<Output = crate::Result<()>> + Send + 'a {
+        let _ = before;
+        Self::__gom_upsert_queue_change(hook_ctx, action, entity)
+    }
 }
 
 /// Fetch a single row by bound upsert conflict-key values inside a mutation transaction.
@@ -2071,7 +2110,13 @@ where
             .await
             .map_err(sqlx_error_from_graphql)?;
 
-        T::__gom_upsert_queue_change(hook_ctx, action, &entity).await?;
+        T::__gom_upsert_queue_change_with_before(
+            hook_ctx,
+            action,
+            current_entity.as_ref(),
+            &entity,
+        )
+        .await?;
         Ok(UpsertOutcome { action, entity })
     }
     .await;
@@ -2486,7 +2531,12 @@ where
                 )
                 .await
                 .map_err(sqlx_error_from_graphql)?;
-            T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
+            T::__gom_queue_change_with_before(
+                hook_ctx,
+                ChangeAction::Updated,
+                current_entity.as_ref(),
+                &entity,
+            ).await?;
             cas_release_savepoint(hook_ctx).await?;
             Ok(ConditionalUpdateOutcome::Updated(entity))
         }
@@ -2799,6 +2849,20 @@ where
         action: ChangeAction,
         entity: &'a Self,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+
+    /// [`Self::__gom_queue_change`] for a write that knows the row's
+    /// before-image. An update that moves a propagated relation also queues
+    /// the commit-witnessed invalidation of its former target. The default
+    /// ignores `before`.
+    fn __gom_queue_change_with_before<'a>(
+        hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
+        action: ChangeAction,
+        before: Option<&'a Self>,
+        entity: &'a Self,
+    ) -> impl Future<Output = crate::Result<()>> + Send + 'a {
+        let _ = before;
+        Self::__gom_queue_change(hook_ctx, action, entity)
+    }
 }
 
 /// Hook event ID of a composite-key row. SQL Server can store a temporal key in
@@ -3263,7 +3327,13 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
+        T::__gom_queue_change_with_before(
+            hook_ctx,
+            ChangeAction::Updated,
+            Some(&current_entity),
+            &entity,
+        )
+        .await?;
         Ok(Some(entity))
     }
     .await;
@@ -3674,7 +3744,13 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        T::__gom_queue_change(hook_ctx, ChangeAction::Updated, &entity).await?;
+        T::__gom_queue_change_with_before(
+            hook_ctx,
+            ChangeAction::Updated,
+            Some(&current_entity),
+            &entity,
+        )
+        .await?;
         Ok(PredicateUpdateOutcome::Updated(entity))
     }
     .await;

@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.336.0**; **`graphql-orm-macros` 0.336.0**; `graphql-orm-operation-catalog` 0.24.1; **`graphql-orm-storage` 0.36.0**; `graphql-orm-backup` 0.45.4; **`graphql-orm-ai-tool-profiles` 0.54.0**; **`graphql-orm-ai` 0.424.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **No action** (ORM/macros 0.340.0, #255). An update that moves a child away
+  from a propagated parent also invalidates the former parent after commit,
+  across GraphQL, repository, composite, compare-and-swap, upsert, bulk and
+  transaction updates. The former parent needs current source and parent
+  authority plus the new default-deny `RowPolicy::can_read_relation_transition`
+  opt-in; without it delivery is unchanged. Rollbacks and failed commits
+  release neither parent.
+  [Migration](../../MIGRATION.md#03400-former-parent-invalidation-for-committed-relation-transitions-255)
 - **No action** (AI tool profiles 0.54.0, AI 0.424.0, #1631). An authority
   service that gave no answer is now reported as a retryable outage, not a
   denial. Issuers and request-context factories may return

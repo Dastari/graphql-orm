@@ -1451,6 +1451,7 @@ fn generate_graphql_operations_unfiltered(
             upsert_change_binds_repo: &upsert_change_binds_repo,
             repository_upsert_entity_id: &repository_upsert_entity_id,
             queue_changed_event_is_async,
+            has_propagation,
         });
     let (cas_helper_methods, cas_trait_impl) = emit_cas_surface(
         backend,

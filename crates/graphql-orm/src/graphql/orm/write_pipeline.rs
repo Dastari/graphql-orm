@@ -2161,9 +2161,14 @@ pub(crate) mod graphql_upsert {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
-            T::Row::__gom_upsert_queue_change(&mut hook_ctx, action, &row)
-                .await
-                .map_err(graphql_error_from_sqlx)?;
+            T::Row::__gom_upsert_queue_change_with_before(
+                &mut hook_ctx,
+                action,
+                current_entity.as_ref(),
+                &row,
+            )
+            .await
+            .map_err(graphql_error_from_sqlx)?;
             let state = GeneratedUpsertState {
                 _changes: changes,
                 _values: bind_values,
@@ -2670,7 +2675,7 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        T::__gom_queue_change(&mut tx, ChangeAction::Updated, &row)
+        T::__gom_queue_change_with_before(&mut tx, ChangeAction::Updated, Some(&current), &row)
             .await
             .map_err(graphql_error_from_sqlx)?;
         Ok(WriteEnd::Commit(GeneratedUpdateOutcome::Updated {
@@ -2973,7 +2978,7 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        T::__gom_queue_change(&mut tx, ChangeAction::Updated, &row)
+        T::__gom_queue_change_with_before(&mut tx, ChangeAction::Updated, Some(&current), &row)
             .await
             .map_err(graphql_error_from_sqlx)?;
         Ok(WriteEnd::Commit(GeneratedUpdateOutcome::Updated {
@@ -3881,7 +3886,7 @@ pub(crate) mod dependent_delete {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
-                T::__gom_queue_change(tx, ChangeAction::Updated, &row)
+                T::__gom_queue_change_with_before(tx, ChangeAction::Updated, Some(&current), &row)
                     .await
                     .map_err(graphql_error_from_sqlx)?;
                 let notification = T::__GOM_HAS_NOTIFY.then(|| {

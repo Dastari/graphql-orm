@@ -196,6 +196,37 @@ struct CommitOnlyEventKeys(
 #[derive(Default)]
 struct HoldEventsUntilCommit;
 
+/// The commit receipt shared by the relation transitions this transaction
+/// issued.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+struct RelationTransitionReceipt(super::CommitReceipt);
+
+/// The relation tuples each source row had when this transaction first
+/// changed them, and the source rows it created.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+#[derive(Default)]
+struct RelationTransitionOrigins {
+    created: std::collections::HashSet<(&'static str, String)>,
+    #[allow(clippy::type_complexity)]
+    origins: std::collections::HashMap<(&'static str, String, &'static str), Option<Vec<SqlValue>>>,
+}
+
+/// Seals this transaction's relation transition receipt. Queued before every
+/// transition witness and emitted only after a successful commit.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+struct SealOnCommit(super::CommitReceipt);
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+impl<B: OrmBackend> DeferredEventEmitter<B> for SealOnCommit {
+    fn requires_commit(&self) -> bool {
+        true
+    }
+
+    fn emit(self: Box<Self>, _db: &crate::db::Database<B>) {
+        self.0.seal();
+    }
+}
+
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(in super::super) enum WriteTransaction<'tx, B: WriteBackend> {
     Borrowed(B::Transaction<'tx>),
@@ -1190,6 +1221,99 @@ where
     pub fn __hold_events_until_commit(&mut self) {
         self.extensions
             .get_or_insert_default::<HoldEventsUntilCommit>();
+    }
+
+    /// Record that this transaction created `source_keys` of `source_entity`,
+    /// so no later update in it reports a former relation target.
+    #[doc(hidden)]
+    pub fn __note_relation_source_created(
+        &mut self,
+        _token: super::super::repository_write::GeneratedCallToken,
+        source_entity: &'static str,
+        source_keys: &[SqlValue],
+    ) {
+        let id = super::sql_value::composite_key_id(source_keys);
+        self.extensions
+            .get_or_insert_default::<RelationTransitionOrigins>()
+            .created
+            .insert((source_entity, id));
+    }
+
+    /// The relation tuple a source row had when this transaction first changed
+    /// that relation: `before` on the first call, the recorded tuple after.
+    /// `None` for a source row this transaction created, or one that had no
+    /// complete tuple.
+    #[doc(hidden)]
+    pub fn __relation_transition_origin(
+        &mut self,
+        _token: super::super::repository_write::GeneratedCallToken,
+        source_entity: &'static str,
+        source_keys: &[SqlValue],
+        relation: &'static str,
+        before: Option<Vec<SqlValue>>,
+    ) -> Option<Vec<SqlValue>> {
+        let id = super::sql_value::composite_key_id(source_keys);
+        let origins = self
+            .extensions
+            .get_or_insert_default::<RelationTransitionOrigins>();
+        if origins.created.contains(&(source_entity, id.clone())) {
+            return None;
+        }
+        origins
+            .origins
+            .entry((source_entity, id, relation))
+            .or_insert(before)
+            .clone()
+    }
+
+    /// Issue a relation transition on this transaction.
+    ///
+    /// Its commit receipt is sealed only after this transaction commits, and
+    /// every event queued on this transaction from now on waits for that
+    /// commit, so neither the former nor the new target hears of an
+    /// uncommitted move.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn __issue_relation_transition<S: Entity, T: Entity>(
+        &mut self,
+        _token: super::super::repository_write::GeneratedCallToken,
+        relation: &'static str,
+        source_keys: Vec<SqlValue>,
+        former_tuple: Vec<SqlValue>,
+        new_tuple: Option<Vec<SqlValue>>,
+        former_target_keys: Vec<SqlValue>,
+        new_target_keys: Option<Vec<SqlValue>>,
+    ) -> super::RelationTransition {
+        let receipt = match self.extensions.get::<RelationTransitionReceipt>() {
+            Some(receipt) => receipt.0.clone(),
+            None => {
+                let receipt = super::CommitReceipt::pending();
+                // A refused queue never seals: its transitions release nothing.
+                if super::super::ensure_write_allowed().is_ok() {
+                    self.deferred_events
+                        .push(Box::new(SealOnCommit(receipt.clone())));
+                }
+                self.extensions
+                    .insert(RelationTransitionReceipt(receipt.clone()));
+                receipt
+            }
+        };
+        self.__hold_events_until_commit();
+        super::RelationTransition::issue(
+            super::RelationTransitionParts {
+                source_entity: S::entity_name(),
+                source_policy_key: S::metadata().read_policy,
+                relation,
+                target_entity: T::entity_name(),
+                target_policy_key: T::metadata().read_policy,
+                source_keys,
+                former_tuple,
+                new_tuple,
+                former_target_keys,
+                new_target_keys,
+            },
+            receipt,
+        )
     }
 
     /// Emit the queued events now, before the transaction commits.
