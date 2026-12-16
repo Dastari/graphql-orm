@@ -15,8 +15,9 @@ use crate::graphql::{
     input_validation::require_generated_input_validation,
     loaders::{RelationKey, relation_authorization_error},
     orm::{
-        ChangeAction, ChangeKind, Entity, EntityAccessKind, EntityAccessSurface, FromSqlRow,
-        GraphqlOperationKind, OrmBackend, SqlValue, SubscriptionFilterInput,
+        BackupValueKind, ChangeAction, ChangeKind, ColumnDef, DatabaseBackend, Entity,
+        EntityAccessKind, EntityAccessSurface, FromSqlRow, GraphqlOperationKind, OrmBackend,
+        SqlDialect, SqlValue, SubscriptionFilterInput,
     },
 };
 use async_graphql::{Context, OutputType, Result};
@@ -563,4 +564,604 @@ where
         buffered_errors::clear(ctx);
     }
     result
+}
+
+/// Static literal compared by a conditional upward propagation predicate.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PropagationConditionValue {
+    String(&'static str),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+impl PropagationConditionValue {
+    pub(super) fn matches_sql_value(self, actual: &SqlValue) -> bool {
+        match (self, actual) {
+            (Self::String(expected), SqlValue::String(actual)) => actual == expected,
+            (Self::Int(expected), SqlValue::Int(actual)) => *actual == expected,
+            (Self::Float(expected), SqlValue::Float(actual)) => *actual == expected,
+            (Self::Bool(expected), SqlValue::Bool(actual)) => *actual == expected,
+            _ => false,
+        }
+    }
+
+    pub(super) fn matches_logical_type(self, logical_type: BackupValueKind) -> bool {
+        matches!(
+            (self, logical_type),
+            (Self::String(_), BackupValueKind::String)
+                | (Self::Int(_), BackupValueKind::Integer)
+                | (Self::Float(_), BackupValueKind::Float)
+                | (Self::Bool(_), BackupValueKind::Bool)
+        )
+    }
+
+    pub(super) fn to_sql_value_for_column<T: Entity, B: OrmBackend>(
+        self,
+        column: &ColumnDef,
+    ) -> SqlValue {
+        let value = match self {
+            Self::String(value) => SqlValue::String(value.to_owned()),
+            Self::Int(value) => SqlValue::Int(value),
+            Self::Float(value) => SqlValue::Float(value),
+            Self::Bool(value) => SqlValue::Bool(value),
+        };
+        if B::DIALECT == DatabaseBackend::Mssql
+            && let Some(sql_type) = crate::graphql::orm::mssql_parameter_type::<T>(column.name)
+        {
+            value.with_mssql_type(sql_type)
+        } else {
+            value
+        }
+    }
+}
+
+/// Static column-equality predicate retained by conditional propagation witnesses.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropagationCondition {
+    /// Rust field name for `source_condition`, or normalized physical column name for `target_condition`.
+    pub member: &'static str,
+    /// Expected scalar literal.
+    pub value: PropagationConditionValue,
+}
+
+/// Extract a scalar field value for runtime `source_condition` evaluation.
+///
+/// Missing (`None`) or out-of-range values return `None` and fail closed.
+#[doc(hidden)]
+pub trait ToPropagationSqlValue {
+    fn to_propagation_sql_value(&self) -> Option<SqlValue>;
+}
+
+impl ToPropagationSqlValue for String {
+    fn to_propagation_sql_value(&self) -> Option<SqlValue> {
+        Some(SqlValue::String(self.clone()))
+    }
+}
+
+impl ToPropagationSqlValue for bool {
+    fn to_propagation_sql_value(&self) -> Option<SqlValue> {
+        Some(SqlValue::Bool(*self))
+    }
+}
+
+impl ToPropagationSqlValue for f32 {
+    fn to_propagation_sql_value(&self) -> Option<SqlValue> {
+        Some(SqlValue::Float(f64::from(*self)))
+    }
+}
+
+impl ToPropagationSqlValue for f64 {
+    fn to_propagation_sql_value(&self) -> Option<SqlValue> {
+        Some(SqlValue::Float(*self))
+    }
+}
+
+macro_rules! impl_propagation_int_sql_value {
+    ($($ty:ty),* $(,)?) => {
+        $(impl ToPropagationSqlValue for $ty {
+            fn to_propagation_sql_value(&self) -> Option<SqlValue> {
+                i64::try_from(*self).ok().map(SqlValue::Int)
+            }
+        })*
+    };
+}
+
+impl_propagation_int_sql_value!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+
+impl<T: ToPropagationSqlValue> ToPropagationSqlValue for Option<T> {
+    fn to_propagation_sql_value(&self) -> Option<SqlValue> {
+        self.as_ref()
+            .and_then(ToPropagationSqlValue::to_propagation_sql_value)
+    }
+}
+
+fn unquote_column_identity(dialect: DatabaseBackend, name: &str) -> std::borrow::Cow<'_, str> {
+    if name.len() >= 2 {
+        if name.starts_with('"') && name.ends_with('"') {
+            return std::borrow::Cow::Owned(name[1..name.len() - 1].replace("\"\"", "\""));
+        }
+        if dialect != DatabaseBackend::Postgres && name.starts_with('[') && name.ends_with(']') {
+            return std::borrow::Cow::Owned(name[1..name.len() - 1].replace("]]", "]"));
+        }
+        if dialect == DatabaseBackend::Sqlite && name.starts_with('`') && name.ends_with('`') {
+            return std::borrow::Cow::Owned(name[1..name.len() - 1].replace("``", "`"));
+        }
+    }
+    std::borrow::Cow::Borrowed(name)
+}
+
+fn find_source_column<S: Entity>(member: &str) -> Option<&'static ColumnDef> {
+    S::columns()
+        .iter()
+        .find(|column| !column.api_name.is_empty() && column.rust_name == member)
+}
+
+fn find_target_condition_column<T: Entity, B: OrmBackend>(
+    member: &str,
+) -> Option<&'static ColumnDef> {
+    let target_identity = unquote_column_identity(B::DIALECT, member);
+    T::columns().iter().find(|column| {
+        if column.api_name.is_empty() {
+            return false;
+        }
+        let col_identity = unquote_column_identity(B::DIALECT, column.name);
+        if B::DIALECT == DatabaseBackend::Postgres {
+            col_identity.as_ref() == target_identity.as_ref()
+        } else {
+            col_identity.eq_ignore_ascii_case(target_identity.as_ref())
+        }
+    })
+}
+
+fn find_target_join_column<T: Entity, B: OrmBackend>(member: &str) -> Option<&'static ColumnDef> {
+    T::columns()
+        .iter()
+        .find(|column| !column.api_name.is_empty() && column.rust_name == member)
+        .or_else(|| find_target_condition_column::<T, B>(member))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_delete_target_conditional<'a, 'ctx, S, T, B>(
+    db: &'a Database<B>,
+    ctx: &'a Context<'ctx>,
+    keys: &'a [SqlValue],
+    _: &'a [SqlValue],
+    _: &'static str,
+    _: &'static str,
+    source_condition: Option<PropagationCondition>,
+    target_condition: Option<PropagationCondition>,
+) -> BoxFuture<'a, Result<()>>
+where
+    B: OrmBackend,
+    S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    Box::pin(async move {
+        let denied = || OrmPublicError::forbidden().into_graphql_error();
+        if let Some(condition) = source_condition {
+            let source_col = find_source_column::<S>(condition.member).ok_or_else(denied)?;
+            if !condition
+                .value
+                .matches_logical_type(source_col.logical_type)
+            {
+                return Err(denied());
+            }
+            super::check_field::<S, B>(db, ctx, None, source_col.api_name).await?;
+        }
+        check_delete_target::<T, B>(db, ctx, keys, &[], "", "", None, target_condition).await
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_delete_target<'a, 'ctx, T, B>(
+    db: &'a Database<B>,
+    ctx: &'a Context<'ctx>,
+    keys: &'a [SqlValue],
+    _: &'a [SqlValue],
+    _: &'static str,
+    _: &'static str,
+    _: Option<PropagationCondition>,
+    target_condition: Option<PropagationCondition>,
+) -> BoxFuture<'a, Result<()>>
+where
+    B: OrmBackend,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    Box::pin(async move {
+        let denied = || OrmPublicError::forbidden().into_graphql_error();
+        let (target_link, target_condition_field) = match target_condition {
+            Some(condition) => {
+                let col =
+                    find_target_condition_column::<T, B>(condition.member).ok_or_else(denied)?;
+                if !condition.value.matches_logical_type(col.logical_type) {
+                    return Err(denied());
+                }
+                (
+                    Some((
+                        format!("{} = ?", B::DIALECT.quote_identifier_path(col.name)),
+                        vec![condition.value.to_sql_value_for_column::<T, B>(col)],
+                    )),
+                    Some(col.api_name),
+                )
+            }
+            None => (None, None),
+        };
+        let row =
+            super::authorize_subscription_row_matching::<T, B>(db, ctx, keys, None, target_link)
+                .await?
+                .ok_or_else(denied)?;
+        authorize_subscription_keys::<T, B>(db, ctx, &row).await?;
+        if let Some(field) = target_condition_field {
+            super::check_field::<T, B>(db, ctx, Some(&row), field).await?;
+        }
+        Ok(())
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_relation_source<'a, 'ctx, S, T, B>(
+    db: &'a Database<B>,
+    ctx: &'a Context<'ctx>,
+    keys: &'a [SqlValue],
+    target_keys: &'a [SqlValue],
+    relation: &'static str,
+    fields: &'a [(&'static str, &'static str)],
+    source_condition: Option<PropagationCondition>,
+    target_condition: Option<PropagationCondition>,
+) -> BoxFuture<'a, Result<()>>
+where
+    B: OrmBackend,
+    S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    Box::pin(async move {
+        let denied = || OrmPublicError::forbidden().into_graphql_error();
+        if fields.is_empty()
+            || fields.len() > S::columns().len()
+            || target_keys.len() != T::PRIMARY_KEYS.len()
+            || target_keys.is_empty()
+        {
+            return Err(denied());
+        }
+        let mut predicates = T::PRIMARY_KEYS
+            .iter()
+            .map(|column| {
+                format!(
+                    "__gom_propagation_target.{} = ?",
+                    B::DIALECT.render_identifier_path(column)
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut bind_values = target_keys.to_vec();
+        let mut source_fields = Vec::new();
+        let mut target_fields = Vec::new();
+        for (source, target) in fields {
+            let source = find_source_column::<S>(source).ok_or_else(denied)?;
+            let target = find_target_join_column::<T, B>(target).ok_or_else(denied)?;
+            predicates.push(format!(
+                "__gom_propagation_target.{} = {}.{}",
+                B::DIALECT.quote_identifier_path(target.name),
+                B::DIALECT.render_table_identifier_path(S::TABLE_NAME),
+                B::DIALECT.quote_identifier_path(source.name)
+            ));
+            source_fields.push(source.api_name);
+            target_fields.push(target.api_name);
+        }
+        let target_condition_col = if let Some(condition) = target_condition {
+            let col = find_target_condition_column::<T, B>(condition.member).ok_or_else(denied)?;
+            if !condition.value.matches_logical_type(col.logical_type) {
+                return Err(denied());
+            }
+            predicates.push(format!(
+                "__gom_propagation_target.{} = ?",
+                B::DIALECT.quote_identifier_path(col.name)
+            ));
+            bind_values.push(condition.value.to_sql_value_for_column::<T, B>(col));
+            target_fields.push(col.api_name);
+            Some((col, condition))
+        } else {
+            None
+        };
+        let mut outer_predicates = vec![format!(
+            "EXISTS (SELECT 1 FROM {} AS __gom_propagation_target WHERE {})",
+            B::DIALECT.render_table_identifier_path(T::TABLE_NAME),
+            predicates.join(" AND ")
+        )];
+        if let Some(condition) = source_condition {
+            let col = find_source_column::<S>(condition.member).ok_or_else(denied)?;
+            if !condition.value.matches_logical_type(col.logical_type) {
+                return Err(denied());
+            }
+            outer_predicates.push(format!(
+                "{}.{} = ?",
+                B::DIALECT.render_table_identifier_path(S::TABLE_NAME),
+                B::DIALECT.quote_identifier_path(col.name)
+            ));
+            bind_values.push(condition.value.to_sql_value_for_column::<S, B>(col));
+            source_fields.push(col.api_name);
+        }
+        let clause = outer_predicates.join(" AND ");
+        let row = super::authorize_subscription_row_matching::<S, B>(
+            db,
+            ctx,
+            keys,
+            None,
+            Some((clause, bind_values)),
+        )
+        .await?
+        .ok_or_else(denied)?;
+        authorize_subscription_keys::<S, B>(db, ctx, &row).await?;
+        for field in source_fields {
+            super::check_field::<S, B>(db, ctx, Some(&row), field).await?;
+        }
+        super::check_field::<S, B>(db, ctx, Some(&row), relation).await?;
+        let target_link = target_condition_col.map(|(col, condition)| {
+            (
+                format!("{} = ?", B::DIALECT.quote_identifier_path(col.name)),
+                vec![condition.value.to_sql_value_for_column::<T, B>(col)],
+            )
+        });
+        let target = super::authorize_subscription_row_matching::<T, B>(
+            db,
+            ctx,
+            target_keys,
+            None,
+            target_link,
+        )
+        .await?
+        .ok_or_else(denied)?;
+        authorize_subscription_keys::<T, B>(db, ctx, &target).await?;
+        for field in target_fields {
+            super::check_field::<T, B>(db, ctx, Some(&target), field).await?;
+        }
+        Ok(())
+    })
+}
+
+/// Static descriptor for one upward `Changed` propagation relation edge.
+#[doc(hidden)]
+pub struct PropagationEdge {
+    pub relation: &'static str,
+    pub parent_action: ChangeAction,
+    pub fields: &'static [(&'static str, &'static str)],
+    pub source_condition: Option<PropagationCondition>,
+    pub target_condition: Option<PropagationCondition>,
+    pub source_authority: for<'ctx> fn(&Context<'ctx>) -> Result<()>,
+    pub target_authority: for<'ctx> fn(&Context<'ctx>) -> Result<()>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+type QueueTargetFn<T, K, B> = for<'b, 'tx> fn(
+    &'b mut crate::graphql::orm::MutationContext<'tx, B>,
+    ChangeAction,
+    ChangeAction,
+    K,
+    Option<&'b T>,
+    &'b str,
+    &'b str,
+    Vec<String>,
+    Vec<super::SubscriptionEventSource<B>>,
+);
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+type PropagateTargetFn<T, B> = for<'b, 'tx> fn(
+    &'b mut crate::graphql::orm::MutationContext<'tx, B>,
+    ChangeAction,
+    &'b T,
+    &'b str,
+    &'b str,
+    Vec<String>,
+    &'b mut std::collections::HashSet<String>,
+    &'b [super::SubscriptionEventSource<B>],
+) -> BoxFuture<'b, crate::Result<()>>;
+
+/// Entity-level function pointers for one hoisted upward propagation hop.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+#[doc(hidden)]
+pub struct PropagationHooks<S, T, K, B: crate::graphql::orm::WriteBackend> {
+    pub source_keys: fn(&S) -> Vec<SqlValue>,
+    pub target_keys: fn(&T) -> Vec<SqlValue>,
+    pub target_key: fn(&T) -> K,
+    pub queue_target: QueueTargetFn<T, K, B>,
+    pub propagate_target: PropagateTargetFn<T, B>,
+}
+
+/// Read bounded propagation targets on the same pinned mutation transaction,
+/// optionally requiring a declared `target_condition` equality predicate.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(super) async fn propagation_targets_matching<T, B>(
+    context: &mut crate::graphql::orm::MutationContext<'_, B>,
+    fields: &[&str],
+    values: &[SqlValue],
+    target_condition: Option<PropagationCondition>,
+    remaining: usize,
+) -> crate::Result<Vec<T>>
+where
+    B: crate::graphql::orm::WriteBackend,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    if fields.is_empty()
+        || fields.len() != values.len()
+        || remaining == 0
+        || remaining > super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS
+    {
+        return Err(sqlx::Error::Protocol(
+            "invalid generated propagation tuple/budget".into(),
+        ));
+    }
+    let mut query = crate::graphql::orm::EntityQuery::<T, B>::new();
+    for (field, value) in fields.iter().zip(values) {
+        let column = find_target_join_column::<T, B>(field).ok_or_else(|| {
+            sqlx::Error::Protocol("unknown generated propagation target column".into())
+        })?;
+        query = query.where_clause(
+            &format!("{} = ?", B::DIALECT.quote_identifier_path(column.name)),
+            value.clone(),
+        );
+    }
+    if let Some(condition) = target_condition {
+        let column = find_target_condition_column::<T, B>(condition.member).ok_or_else(|| {
+            sqlx::Error::Protocol("unknown generated propagation target condition column".into())
+        })?;
+        if !condition.value.matches_logical_type(column.logical_type) {
+            return Ok(Vec::new());
+        }
+        query = query.where_clause(
+            &format!("{} = ?", B::DIALECT.quote_identifier_path(column.name)),
+            condition.value.to_sql_value_for_column::<T, B>(column),
+        );
+    }
+    // One lookahead detects a fanout that cannot be represented completely.
+    let rows = query
+        .paginate(&crate::graphql::orm::PageInput {
+            limit: Some(remaining.min(super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS) as i64 + 1),
+            offset: Some(0),
+        })
+        .fetch_all_in_transaction(context)
+        .await?;
+    if rows.len() > remaining {
+        return Err(sqlx::Error::Protocol(
+            "generated propagation target budget exceeded".into(),
+        ));
+    }
+    Ok(rows)
+}
+
+/// Evaluate one upward propagation relation hop inside the pinned mutation transaction.
+///
+/// Hoisted out of macro expansions to keep per-entity generated code minimal (#677).
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub async fn propagate_relation_hop<'a, S, T, K, B>(
+    hook_ctx: &'a mut crate::graphql::orm::MutationContext<'_, B>,
+    action: ChangeAction,
+    entity: &'a S,
+    source_entity: &'a str,
+    source_id: &'a str,
+    path: &'a [String],
+    visited: &'a mut std::collections::HashSet<String>,
+    provenance: &'a [super::SubscriptionEventSource<B>],
+    edge: &PropagationEdge,
+    source_condition_value: Option<SqlValue>,
+    bind_values: Option<Vec<SqlValue>>,
+    hooks: PropagationHooks<S, T, K, B>,
+) -> crate::Result<()>
+where
+    B: crate::graphql::orm::WriteBackend,
+    S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    if let Some(condition) = edge.source_condition
+        && !source_condition_value
+            .as_ref()
+            .is_some_and(|actual| condition.value.matches_sql_value(actual))
+    {
+        return Ok(());
+    }
+    let Some(bind_values) = bind_values else {
+        return Ok(());
+    };
+    if provenance.len() >= super::MAX_SUBSCRIPTION_PROVENANCE_HOPS
+        || visited.len() >= super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS
+    {
+        return Ok(());
+    }
+    let target_fields: Vec<&str> = edge.fields.iter().map(|(_, target)| *target).collect();
+    let parent_entities = propagation_targets_matching::<T, B>(
+        hook_ctx,
+        &target_fields,
+        &bind_values,
+        edge.target_condition,
+        super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS - visited.len(),
+    )
+    .await?;
+    if parent_entities.is_empty() {
+        return Ok(());
+    }
+    let source_keys = (hooks.source_keys)(entity);
+    let source_id_key = crate::graphql::orm::composite_key_id(&source_keys);
+    for parent_entity in parent_entities {
+        if visited.len() >= super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS {
+            break;
+        }
+        let parent_id = (hooks.target_key)(&parent_entity);
+        let parent_keys = (hooks.target_keys)(&parent_entity);
+        let parent_id_string = crate::graphql::orm::composite_key_id(&parent_keys);
+        // Reject cycles within this path, without discarding a
+        // different path with different authorization witnesses.
+        if provenance.iter().any(|source| {
+            let (entity, id, _) = source.propagation_identity();
+            entity == T::entity_name() && id == parent_id_string
+        }) || (S::entity_name() == T::entity_name() && source_id_key == parent_id_string)
+        {
+            continue;
+        }
+        let mut next_path = path.to_vec();
+        next_path.push(edge.relation.to_string());
+        let mut next_provenance = provenance.to_vec();
+        if action == ChangeAction::Deleted && provenance.is_empty() {
+            // The FK tuple came from the deleted preimage inside this transaction.
+            // Retain only the surviving parent's identity, conditions, and authority.
+            next_provenance.push(
+                super::SubscriptionEventSource::<B>::new_delete_target_conditional::<S, T>(
+                    parent_keys.clone(),
+                    edge.relation,
+                    edge.source_condition,
+                    edge.target_condition,
+                    edge.target_authority,
+                ),
+            );
+        } else {
+            next_provenance.push(
+                super::SubscriptionEventSource::<B>::new_relation_conditional::<S, T>(
+                    source_keys.clone(),
+                    edge.relation,
+                    edge.fields.to_vec(),
+                    edge.source_condition,
+                    edge.target_condition,
+                    edge.source_authority,
+                ),
+            );
+        }
+        let dedupe_key = serde_json::to_string(&(
+            T::entity_name(),
+            parent_id_string,
+            source_entity,
+            source_id,
+            next_provenance
+                .iter()
+                .map(|source| source.propagation_identity())
+                .collect::<Vec<_>>(),
+        ))
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+        if visited.insert(dedupe_key) {
+            (hooks.queue_target)(
+                hook_ctx,
+                edge.parent_action,
+                action,
+                parent_id,
+                Some(&parent_entity),
+                source_entity,
+                source_id,
+                next_path.clone(),
+                next_provenance.clone(),
+            );
+            (hooks.propagate_target)(
+                hook_ctx,
+                action,
+                &parent_entity,
+                source_entity,
+                source_id,
+                next_path,
+                visited,
+                &next_provenance,
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }

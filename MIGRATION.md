@@ -168,6 +168,50 @@ let sdl = federation_sdl_with_scope_matching(
 No database or AI schema module change. The generated SDL is unchanged; only
 the opt-in host-matched export rewrites it.
 
+### Conditional relation discriminators in Changed propagation witnesses (#211)
+
+**Action needed — Breaking** (`next/breaking`, unreleased) if any entity
+declares either of two previously accepted shapes on an upward-propagated
+relation (`propagate_change = "up"`):
+
+1. A `read = false` relation with `propagate_change = "up"` whose local or
+   target join keys are unreadable/private (now rejected at compile time).
+2. A conditional `propagate_change = "up"` relation whose `source_condition` or
+   `target_condition` column is `subscribe = false`, `#[graphql(skip)]`, or
+   uses a custom subscription resolver (now rejected at compile time).
+
+To migrate affected entities, either make the join key / discriminator column
+statically GraphQL-readable and subscribable or remove `propagate_change = "up"`
+from that relation. Hosts without those two shapes require no action:
+`graphql-orm` and `graphql-orm-macros` 0.337.0 move in lockstep and preserve
+existing unconditional `Changed` propagation.
+
+- Upward relations (`#[relation(..., propagate_change = "up")]`) that also
+  declare `source_condition(field = "...", equals = ...)` and/or
+  `target_condition(column = "...", equals = ...)` now carry those static
+  predicates in compact `PropagationEdge` descriptors and server-only
+  `SubscriptionEventSource` provenance witnesses.
+- At write/queue time, hoisted runtime helpers (`propagate_relation_hop`) check
+  `source_condition` against the source row and apply `target_condition` when
+  selecting candidate parents inside the mutation transaction. False, null, or
+  unmatched discriminators suppress the hop cleanly without inferring parent
+  ownership from colliding keys.
+- At subscriber release time, `authorize_provenance` re-proves `source_condition`
+  and `target_condition` against the current committed source and target rows
+  and checks `RowPolicy` and `FieldPolicy` (including condition columns and
+  delete-origin `target_condition` and `source_condition` field authority).
+  Mutating a discriminator, changing the target column, deleting the source row,
+  rolling back the transaction, or revoking authorization between queueing and
+  release suppresses delivery.
+- Compile-time checks reject unknown, type-mismatched, private, unreadable, or
+  unsubscribable condition columns on upward-propagated relations, and preserve
+  existing `server_only_key` and `internal_key` propagation refusals.
+- Read-only external parents (`schema_policy = "external_read_only"`) remain
+  strictly read-only with no schema or target writes. See
+  [Conditional Polymorphic Relations](docs/reference/graphql-orm/entities-and-relations.md#conditional-polymorphic-relations)
+  and
+  [Subscription release authorization](docs/reference/graphql-orm/entities-and-relations.md#subscription-release-authorization).
+
 ## Breaking release (AI 0.423.0, unreleased)
 
 ### Identify provider adapters by kind and profile (#1036)

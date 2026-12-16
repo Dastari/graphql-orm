@@ -103,6 +103,18 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   the router export treats those requirements as subgraph-owned, and
   `federation_sdl_with_scope_matching` publishes the agreeing Federation SDL.
   [Migration](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207)
+- **Action needed — Breaking** (ORM/macros 0.337.0, #211, unreleased on
+  `next/breaking`). Upward `Changed` propagation (`propagate_change = "up"`)
+  preserves `source_condition` and `target_condition` discriminators in
+  server-only provenance witnesses, evaluating them in hoisted runtime helpers
+  before queueing and re-proving them against current committed rows and
+  `RowPolicy`/`FieldPolicy` before release. Compile-time checks now reject
+  `read = false` upward-propagated relations using unreadable/private keys and
+  conditional upward-propagated relations whose discriminator is
+  `subscribe = false`, `#[graphql(skip)]`, or a custom subscription resolver;
+  make those columns readable and subscribable or remove
+  `propagate_change = "up"`.
+  [Migration](../../MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211)
 - **No action** (AI tool profiles 0.54.0, AI 0.424.0, #1631). An authority
   service that gave no answer is now reported as a retryable outage, not a
   denial. Issuers and request-context factories may return

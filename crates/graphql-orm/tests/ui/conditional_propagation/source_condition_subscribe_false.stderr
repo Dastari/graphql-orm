@@ -1,0 +1,11 @@
+error: propagate_change source_condition field `kind` must be statically GraphQL-readable and subscribable; remove private/input_only/graphql(skip) and keep read = true and subscribe = true
+  --> tests/ui/conditional_propagation/source_condition_subscribe_false.rs:22:5
+   |
+22 | /     #[graphql(skip)]
+23 | |     #[relation(
+24 | |         target = "Target",
+25 | |         from = "target_id",
+...  |
+30 | |     )]
+31 | |     target: Option<Target>,
+   | |__________________________^

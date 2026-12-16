@@ -1445,7 +1445,9 @@ an external write made outside the ORM is not automatically observed.
 The runtime uses request-local event senders attached to `Database`. Subscriptions observe changes emitted by generated write paths.
 
 `#[relation(propagate_change = "up")]` also delivers a `PROPAGATED` event to the parent's `Changed`
-subscribers when a child is created, updated or deleted. Delete release differs:
+subscribers when a child is created, updated or deleted. Declared `source_condition` and
+`target_condition` discriminators are checked before queueing each hop and re-proved against
+the current committed rows and field policies before release. Delete release differs:
 
 - A direct `DELETED` event reaches a GraphQL subscriber only when the host grants
   `RowPolicy::can_read_deleted_preimage`, which denies by default. See

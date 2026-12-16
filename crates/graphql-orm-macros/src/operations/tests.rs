@@ -1806,3 +1806,160 @@ mod create_acknowledge_tests {
         }
     }
 }
+
+mod conditional_propagation_expansion {
+    use super::*;
+
+    #[test]
+    fn conditional_propagation_hoists_hop_logic_and_normalizes_target_conditions_per_backend() {
+        let lanes: &[(&str, &str, &str, &str)] = &[
+            #[cfg(feature = "sqlite")]
+            ("sqlite", "", "\"TIER_CODE\"", "false"),
+            #[cfg(feature = "postgres")]
+            ("postgres", "", "\"tier_code\"", "true"),
+            #[cfg(feature = "mssql")]
+            (
+                "mssql",
+                ", schema_policy = \"external_writable\"",
+                "\"TIER_CODE\"",
+                "false",
+            ),
+        ];
+        assert!(!lanes.is_empty());
+        for &(backend, policy, expected_target_member, expected_case_sensitive) in lanes {
+            let input: syn::DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(
+                    backend = "{backend}",
+                    table = "cond_items",
+                    plural = "CondItems"
+                    {policy}
+                )]
+                struct CondItem {{
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = false)]
+                    #[sortable]
+                    id: i32,
+                    parent_id: i32,
+                    kind: i32,
+                    #[graphql(skip)]
+                    #[relation(
+                        target = "CondParent",
+                        from = "parent_id",
+                        to = "id",
+                        source_condition(field = "kind", equals = 2),
+                        target_condition(column = "TIER_CODE", equals = "gold"),
+                        propagate_change = "up",
+                        emit_fk = false
+                    )]
+                    parent: Option<CondParent>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_operations(&input)
+                .unwrap_or_else(|error| panic!("{backend}: {error}"))
+                .to_string();
+            for present in [
+                "PropagationEdge",
+                "propagate_relation_hop",
+                "PropagationCondition",
+                "PropagationConditionValue :: Int (2i64)",
+                "PropagationConditionValue :: String (\"gold\")",
+                "ToPropagationSqlValue :: to_propagation_sql_value (& entity . kind)",
+                expected_target_member,
+                expected_case_sensitive,
+            ] {
+                assert!(
+                    generated.contains(present),
+                    "{backend}: missing `{present}` in:\n{generated}"
+                );
+            }
+            assert!(
+                !generated.contains("for parent_entity in"),
+                "{backend}: propagation loop must stay hoisted in runtime helper (#677)"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_or_hidden_source_condition_for_upward_propagation() {
+        let (backend, policy) = if cfg!(feature = "sqlite") {
+            ("sqlite", "")
+        } else if cfg!(feature = "postgres") {
+            ("postgres", "")
+        } else {
+            ("mssql", ", schema_policy = \"external_writable\"")
+        };
+        for (fields, expected) in [
+            (
+                r#"
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: i32,
+                parent_id: i32,
+                #[graphql(skip)]
+                #[relation(target = "Parent", from = "parent_id", to = "id", source_condition(field = "missing", equals = 1), propagate_change = "up", emit_fk = false)]
+                parent: Option<Parent>,
+                "#,
+                "references unknown field 'missing'",
+            ),
+            (
+                r#"
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: i32,
+                parent_id: i32,
+                kind: i32,
+                #[graphql(skip)]
+                #[relation(target = "Parent", from = "parent_id", to = "id", source_condition(field = "kind", equals = "bad"), propagate_change = "up", emit_fk = false)]
+                parent: Option<Parent>,
+                "#,
+                "does not match the source field type",
+            ),
+            (
+                r#"
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: i32,
+                parent_id: i32,
+                #[graphql_orm(private)]
+                kind: i32,
+                #[graphql(skip)]
+                #[relation(target = "Parent", from = "parent_id", to = "id", source_condition(field = "kind", equals = 1), propagate_change = "up", emit_fk = false)]
+                parent: Option<Parent>,
+                "#,
+                "must be statically GraphQL-readable and subscribable",
+            ),
+            (
+                r#"
+                #[primary_key]
+                #[graphql_orm(auto_generated = false)]
+                id: i32,
+                parent_id: i32,
+                #[graphql_orm(subscribe = false)]
+                kind: i32,
+                #[graphql(skip)]
+                #[relation(target = "Parent", from = "parent_id", to = "id", source_condition(field = "kind", equals = 1), propagate_change = "up", emit_fk = false)]
+                parent: Option<Parent>,
+                "#,
+                "must be statically GraphQL-readable and subscribable",
+            ),
+        ] {
+            let input: syn::DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(backend = "{backend}", table = "items", plural = "Items" {policy})]
+                struct Item {{ {fields} }}
+                "#
+            ))
+            .unwrap();
+            let error = generate_graphql_operations(&input)
+                .expect_err("expected refusal")
+                .to_string();
+            assert!(
+                error.contains(expected),
+                "expected `{expected}`, got `{error}`"
+            );
+        }
+    }
+}

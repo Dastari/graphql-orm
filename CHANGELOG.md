@@ -69,6 +69,26 @@ for historical context.
   catalogues keep every fingerprint and byte, and the generated SDL is
   unchanged. `graphql-orm-macros` 0.337.0 moves in lockstep.
   [Migration](MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207)
+- **Action needed — Breaking (#211):** Upward `Changed` propagation (`propagate_change = "up"`)
+  now preserves declared `source_condition` and `target_condition` predicates
+  inside server-only provenance witnesses. Before queueing a hop, the hoisted
+  runtime propagation helper evaluates `source_condition` against the source row
+  and filters candidate targets with `target_condition`; before releasing an
+  event to any subscriber, release-time provenance verification re-proves both
+  predicates against the current committed rows together with row, key,
+  relation, and condition-column field policies. False, missing, null, or
+  changed discriminators fail closed and suppress the hop rather than inferring
+  parent ownership from matching keys alone. Compile-time checks now reject two
+  previously compiling shapes: (1) `read = false` relations with
+  `propagate_change = "up"` that reference unreadable local or target keys, and
+  (2) conditional `propagate_change = "up"` relations whose discriminator column
+  is `subscribe = false`, `#[graphql(skip)]`, or served via a custom
+  subscription resolver (as well as unknown, type-mismatched, private, or
+  unreadable condition columns), while keeping `server_only_key` and
+  `internal_key` propagation refusals intact. Per-relation hop execution is hoisted into shared
+  runtime helpers to avoid per-entity macro state-machine growth (#677).
+  `graphql-orm-macros` 0.337.0 moves in lockstep.
+  [Migration](MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211)
 
 ## Unreleased - 0.336.0
 

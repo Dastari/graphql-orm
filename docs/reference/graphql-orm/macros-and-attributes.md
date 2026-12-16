@@ -957,8 +957,11 @@ The reverse collection uses
 accept string, integer, float, and boolean literals. `source_condition` names a
 persisted scalar Rust field and must match its type; `target_condition` names a
 physical target column. Either condition requires `emit_fk = false`. Fixed
-conditions are always bound parameters and apply to every resolver and
-batch-preload path.
+conditions are always bound parameters and apply to every resolver,
+batch-preload, and `propagate_change = "up"` witness path. On upward-propagated
+relations, `source_condition` and `target_condition` columns must be statically
+GraphQL-readable and subscribable and are re-proved against current committed
+rows before release.
 
 A generated to-many relationship exposes nullable `Where`, `OrderBy`, and
 `Page` objects. In particular, its ordering contract is one nullable

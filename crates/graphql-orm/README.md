@@ -11,7 +11,8 @@ supersedes: []
 # `graphql-orm`
 
 Version 0.337.0 (unreleased on `next/breaking`) ships breaking changes across
-private repository predicates (#215) and host scope matching (#207):
+private repository predicates (#215), host scope matching (#207), and
+conditional relation discriminators in `Changed` propagation witnesses (#211):
 
 - **Separate private repository predicates from public GraphQL filters (#215;
   Action needed — Breaking):** Filterable/sortable columns marked
@@ -43,6 +44,19 @@ private repository predicates (#215) and host scope matching (#207):
   unauthenticated callers while the subgraph decides host-matched scopes. See
   [Host scope matching](../../docs/reference/graphql-orm/strict-authorization.md#host-scope-matching)
   and [Migration](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207).
+- **Conditional relation discriminators in `Changed` propagation witnesses
+  (#211; Action needed — Breaking if an upward-propagated relation uses
+  `read = false` with unreadable keys or a `subscribe = false` /
+  `#[graphql(skip)]` discriminator):** Preserves `source_condition` and
+  `target_condition` discriminators in generated upward `Changed` propagation
+  witnesses. Hoisted runtime helpers evaluate source and target predicates
+  before queueing each hop and re-prove them against current committed rows and
+  `RowPolicy`/`FieldPolicy` before releasing any event, suppressing false, null,
+  or mutated discriminators even across colliding parent keys. See
+  [Conditional Polymorphic Relations](../../docs/reference/graphql-orm/entities-and-relations.md#conditional-polymorphic-relations),
+  [Subscription release authorization](../../docs/reference/graphql-orm/entities-and-relations.md#subscription-release-authorization),
+  and
+  [Migration](../../MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211).
 
 Version 0.336.0 exposes verified request and authenticated cursor-bound
 `PolicyClock` values (`CursorPolicyClock`) to `RowPolicy` callbacks through

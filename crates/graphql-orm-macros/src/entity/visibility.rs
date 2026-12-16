@@ -633,7 +633,8 @@ pub(crate) fn validate_graphql_relation_keys(
     disclosures: &[RelationKeyDisclosure],
     certified: &RelationCertifiedColumns,
 ) -> syn::Result<()> {
-    if !metadata.graphql_readable() {
+    let propagates_up = metadata.relation_propagate_change.as_deref() == Some("up");
+    if !metadata.graphql_readable() && !propagates_up {
         return Ok(());
     }
     let same = |left: &str, right: &str| {
@@ -682,12 +683,16 @@ pub(crate) fn validate_graphql_relation_keys(
             }) {
                 matched = true;
                 if !key.meta.graphql_readable() {
-                    return Err(syn::Error::new_spanned(
-                        field,
+                    let message = if metadata.graphql_readable() {
                         format!(
                             "readable relation uses unreadable {side} `{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or remove private/input_only and set read = true on the key"
-                        ),
-                    ));
+                        )
+                    } else {
+                        format!(
+                            "propagate_change relation uses unreadable {side} `{column}`; remove private/input_only and set read = true on the key"
+                        )
+                    };
+                    return Err(syn::Error::new_spanned(field, message));
                 }
             }
             if physical && !matched {
@@ -860,7 +865,8 @@ pub(crate) fn graphql_relation_target_checks(
     target_columns: &[String],
     disclosures: &[RelationKeyDisclosure],
 ) -> syn::Result<proc_macro2::TokenStream> {
-    if !metadata.graphql_readable() {
+    let propagates_up = metadata.relation_propagate_change.as_deref() == Some("up");
+    if !metadata.graphql_readable() && !propagates_up {
         return Ok(quote! {});
     }
     let target_name = metadata.relation_target.as_deref().unwrap_or("Unknown");
@@ -953,9 +959,15 @@ pub(crate) fn graphql_relation_target_checks(
         );
     let assertions = columns.map(|(column, role)| {
         let identity = relation_column_identity(backend, column, true);
-        let message = format!(
-            "readable relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column"
-        );
+        let message = if metadata.graphql_readable() {
+            format!(
+                "readable relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column"
+            )
+        } else {
+            format!(
+                "propagate_change relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column"
+            )
+        };
         quote! {
             const _: () = assert!(
                 ::graphql_orm::graphql::orm::generated_relation_column_is_readable(
