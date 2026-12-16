@@ -489,6 +489,8 @@ NON_IMAGE_TEST_LITERALS = {'crates/graphql-orm-ai/src/orm_restore/tests/schema_c
                                                         'supervised_initial_plan_phase_invalid:conflict'],
  'crates/graphql-orm-ai/tests/orm_session_triage.rs': ['ai:chat'],
  'crates/graphql-orm-ai/tests/orm_sessions.rs': ['sha256:reviewed-document'],
+ 'crates/graphql-orm-ai/tests/policy_safe_projections.rs': ['api_token:integration',
+                                                            'sha256:reviewed-document'],
  'crates/graphql-orm-ai/tests/principal_projection.rs': ['host:a',
                                                          'host:admin-clients',
                                                          'host:b',

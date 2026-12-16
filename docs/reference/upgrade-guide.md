@@ -80,6 +80,18 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   (`AI_TOOL_AUTHORITY_UNAVAILABLE`) and the model sees the retryable
   `temporarily_unavailable` tool failure. A mutation executor that claims the
   outage after transport still fails as uncertain.
+  [AI tool profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0540-retryable-authority-unavailable-errors-1631) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04231-to-04240-retryable-authority-outages-1631)
+- **No action** (AI 0.424.0, #184). Hosts can list the new read-only
+  `AiSessionSummary`, `AiRunSummary`, `AiMessageSummary` and
+  `AiAttachmentSummary` projections in their own `schema_roots!`, or as an
+  `external_read_only` root set beside a `managed` one on the same backend,
+  and wrap their entity and row policies with `AiProjectionPolicy::install`.
+  The projections expose only safe columns, generate no writes or `Changed`
+  subscriptions, enforce owner, tenant and `AiAccessPolicy` row decisions, and
+  fail closed under partial wiring or `LegacyPermissive`; nothing changes for
+  hosts that do not opt in, and `AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04231-to-04240-policy-safe-read-only-projections-184)
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`

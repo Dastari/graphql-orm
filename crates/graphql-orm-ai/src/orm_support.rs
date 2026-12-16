@@ -156,7 +156,7 @@ pub(crate) fn pricing_scope(record: &AiPricingPolicyRecord) -> AiScope {
     )
 }
 
-fn stored_scope(kind: &str, id: &str, tenant_id: Option<&str>) -> AiScope {
+pub(crate) fn stored_scope(kind: &str, id: &str, tenant_id: Option<&str>) -> AiScope {
     AiScope {
         kind: kind.to_owned(),
         id: id.to_owned(),
