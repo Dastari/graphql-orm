@@ -193,7 +193,7 @@ pub(in crate::operations) fn update(
                 if let ::std::result::Result::Err(__gom_err) =
                     ::graphql_orm::graphql::orm::__refuse_transient_variable_defaults(ctx, #name)
                 {
-                    return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                    return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                 }
             }
         });
@@ -202,7 +202,7 @@ pub(in crate::operations) fn update(
                 if let ::std::result::Result::Err(__gom_err) =
                     ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)
                 {
-                    return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                    return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                 }
                 #transient_default_check
             },
@@ -241,7 +241,7 @@ pub(in crate::operations) fn update(
         let __gom_expected_version: ::std::option::Option<i64> = #expected_version_binding;
         match #run_update {
             ::std::result::Result::Err(__gom_err) => {
-                __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
+                __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
             }
             ::std::result::Result::Ok(::graphql_orm::graphql::orm::GeneratedUpdateOutcome::NotFound) => ::std::result::Result::Ok(#result_type::__gom_refusal(
                 ::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found",
@@ -370,7 +370,7 @@ pub(in crate::operations) fn update(
                     &__gom_outcome,
                 ).await {
                     ::std::result::Result::Err(__gom_err) => {
-                        __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
+                        __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
                     }
                     ::std::result::Result::Ok(::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::EmptyFilter(message)) => {
                         ::std::result::Result::Ok(#update_many_result_type::__gom_refusal(

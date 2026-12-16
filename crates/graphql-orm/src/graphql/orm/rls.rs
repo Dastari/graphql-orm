@@ -110,10 +110,38 @@ where
     if B::DIALECT != DatabaseBackend::Postgres || T::rls_metadata().is_none() {
         return Ok(());
     }
-    let mode = ctx
-        .data_opt::<crate::db::Database<B>>()
+    let mode = crate::db::request_database_opt::<B>(ctx)
         .map(crate::db::Database::authorization_mode)
         .unwrap_or_default();
+    rls_request_context_by_mode(ctx, entity_name, mode)
+}
+
+/// [`ensure_rls_request_context`] under the authorization mode of the
+/// database that serves entity `T` itself, which is the only database a
+/// schema serving several root sets on one backend has for it.
+#[doc(hidden)]
+pub fn __ensure_entity_rls_request_context<T, B>(
+    ctx: &async_graphql::Context<'_>,
+    entity_name: &'static str,
+) -> async_graphql::Result<()>
+where
+    T: super::DatabaseRls + 'static,
+    B: super::OrmBackend,
+{
+    if B::DIALECT != DatabaseBackend::Postgres || T::rls_metadata().is_none() {
+        return Ok(());
+    }
+    let mode = crate::db::request_entity_database_opt::<T, B>(ctx)
+        .map(crate::db::Database::authorization_mode)
+        .unwrap_or_default();
+    rls_request_context_by_mode(ctx, entity_name, mode)
+}
+
+fn rls_request_context_by_mode(
+    ctx: &async_graphql::Context<'_>,
+    entity_name: &'static str,
+    mode: crate::graphql::auth::AuthorizationMode,
+) -> async_graphql::Result<()> {
     if mode == crate::graphql::auth::AuthorizationMode::LegacyPermissive
         || ctx.data_opt::<super::DbAuthContext>().is_some()
         || ctx

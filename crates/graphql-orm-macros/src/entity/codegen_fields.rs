@@ -1514,7 +1514,7 @@ fn collect_persisted_field(
                 &self,
                 ctx: &::graphql_orm::async_graphql::Context<'_>,
             ) -> ::graphql_orm::async_graphql::Result<#return_type> {
-                let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+                let db = ::graphql_orm::db::request_record_database::<_, #backend_marker>(ctx, #policy_record)?;
                 #subscribe_check
                 #policy_check
                 #return_expr
@@ -1540,7 +1540,7 @@ fn collect_persisted_field(
                     &self,
                     ctx: &::graphql_orm::async_graphql::Context<'_>,
                 ) -> ::graphql_orm::async_graphql::Result<#return_type> {
-                    let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+                    let db = ::graphql_orm::db::request_record_database::<_, #backend_marker>(ctx, #policy_record)?;
                     #subscribe_check
                     #policy_check
                     #return_expr

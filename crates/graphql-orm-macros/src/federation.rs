@@ -390,7 +390,7 @@ pub(crate) fn federation_entity_resolver_tokens(
                         ctx,
                         #resolver_auth_mode,
                     )?;
-            ::graphql_orm::graphql::orm::ensure_rls_request_context::<#struct_name, #backend_marker>(
+            ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<#struct_name, #backend_marker>(
                 ctx,
                 <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(),
             )?;
@@ -513,7 +513,7 @@ pub(crate) fn node_id_entity_resolver_tokens(
                 ctx,
                 #resolver_auth_mode,
             )?;
-            ::graphql_orm::graphql::orm::ensure_rls_request_context::<#struct_name, #backend_marker>(
+            ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<#struct_name, #backend_marker>(
                 ctx,
                 <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(),
             )?;
@@ -581,7 +581,7 @@ fn entity_read_body(
             ctx,
             ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
         )?;
-        let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+        let db = ::graphql_orm::db::request_entity_database::<#struct_name, #backend_marker>(ctx)?;
         let auth_context = ctx
             .data_opt::<::graphql_orm::graphql::orm::DbAuthContext>()
             .cloned();
@@ -817,7 +817,7 @@ pub(crate) fn node_id_field_tokens(
             &self,
             ctx: &::graphql_orm::async_graphql::Context<'_>,
         ) -> ::graphql_orm::async_graphql::Result<::graphql_orm::async_graphql::ID> {
-            let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+            let db = ::graphql_orm::db::request_record_database::<_, #backend_marker>(ctx, #record)?;
             ::graphql_orm::graphql::federation::authorize_node_id_fields(
                 db,
                 ctx,

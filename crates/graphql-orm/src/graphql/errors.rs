@@ -181,8 +181,19 @@ impl MutationOutcomeTracker {
     }
 
     /// Whether the request's database has opted into `extensions.outcome`.
+    ///
+    /// A schema whose backend serves several root sets has no request-wide
+    /// database; use [`Self::enabled_for`] there.
     pub fn enabled<B: crate::graphql::orm::OrmBackend>(ctx: &async_graphql::Context<'_>) -> bool {
-        ctx.data_opt::<crate::db::Database<B>>()
+        crate::db::request_database_opt::<B>(ctx)
+            .is_some_and(crate::db::Database::mutation_error_outcome_enabled)
+    }
+
+    /// Whether the database of entity `E` has opted into `extensions.outcome`.
+    pub fn enabled_for<E: 'static, B: crate::graphql::orm::OrmBackend>(
+        ctx: &async_graphql::Context<'_>,
+    ) -> bool {
+        crate::db::request_entity_database_opt::<E, B>(ctx)
             .is_some_and(crate::db::Database::mutation_error_outcome_enabled)
     }
 
@@ -197,6 +208,24 @@ impl MutationOutcomeTracker {
     ) -> async_graphql::Result<T> {
         result.map_err(|mut error| {
             if Self::enabled::<B>(ctx) {
+                error
+                    .extensions
+                    .get_or_insert_with(Default::default)
+                    .set("outcome", self.outcome().as_str());
+            }
+            error
+        })
+    }
+
+    /// [`Self::finish`] under the opt-in of entity `E`'s database.
+    #[doc(hidden)]
+    pub fn finish_for<E: 'static, T, B: crate::graphql::orm::OrmBackend>(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        result: async_graphql::Result<T>,
+    ) -> async_graphql::Result<T> {
+        result.map_err(|mut error| {
+            if Self::enabled_for::<E, B>(ctx) {
                 error
                     .extensions
                     .get_or_insert_with(Default::default)

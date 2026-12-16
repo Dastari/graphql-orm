@@ -190,15 +190,131 @@ pub const DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(30);
 
 /// Retrieve the database registered for a generated resolver request.
+///
+/// This looks the handle up by backend type alone. A schema whose backend
+/// `B` serves two or more composed root sets carries no such handle, and this
+/// lookup refuses there even when a host added one to the schema data:
+/// resolve through the entity ([`request_entity_database`]) or the root set
+/// ([`request_root_set_database`](crate::graphql::orm::request_root_set_database))
+/// instead.
 #[doc(hidden)]
 pub fn request_database<'ctx, B: OrmBackend>(
     ctx: &async_graphql::Context<'ctx>,
 ) -> async_graphql::Result<&'ctx Database<B>> {
+    if ctx.data_opt::<MultiSourceBackend<B>>().is_some() {
+        return Err(multi_source_backend_lookup_error());
+    }
     ctx.data_opt::<Database<B>>().ok_or_else(|| {
         crate::graphql::errors::graphql_internal_error(
             "graphql-orm Database runtime not registered; build the schema with schema_builder(database) or add Database to schema data",
         )
     })
+}
+
+/// The backend-typed handle of a request, or `None` when the schema has none
+/// or its backend `B` serves several root sets (see [`request_database`]).
+#[doc(hidden)]
+pub fn request_database_opt<'ctx, B: OrmBackend>(
+    ctx: &async_graphql::Context<'ctx>,
+) -> Option<&'ctx Database<B>> {
+    if ctx.data_opt::<MultiSourceBackend<B>>().is_some() {
+        return None;
+    }
+    ctx.data_opt::<Database<B>>()
+}
+
+fn multi_source_backend_lookup_error() -> async_graphql::Error {
+    crate::graphql::errors::graphql_internal_error(
+        "graphql-orm: this schema serves several root sets on one backend; a Database cannot be looked up by backend type alone",
+    )
+}
+
+/// The database of root-set entity `E` on backend `B`, registered by
+/// [`compose_schema_roots!`](crate::compose_schema_roots) when two or more
+/// root sets share `B`.
+///
+/// Every entity of one root set shares one handle, so the handle identity
+/// that binds a generated write's authority is the same for the whole set.
+#[doc(hidden)]
+pub struct EntityDatabase<E: 'static, B: OrmBackend> {
+    database: Arc<Database<B>>,
+    _entity: PhantomData<fn() -> E>,
+}
+
+impl<E: 'static, B: OrmBackend> EntityDatabase<E, B> {
+    /// Bind entity `E` to its root set's shared handle.
+    #[doc(hidden)]
+    pub fn __generated(database: Arc<Database<B>>) -> Self {
+        Self {
+            database,
+            _entity: PhantomData,
+        }
+    }
+
+    /// The bound handle.
+    pub fn database(&self) -> &Database<B> {
+        &self.database
+    }
+}
+
+/// Schema data marking backend `B` as shared by two or more composed root
+/// sets. While it is present no generated resolver falls back to a handle
+/// looked up by backend type.
+#[doc(hidden)]
+pub struct MultiSourceBackend<B: OrmBackend>(PhantomData<fn() -> B>);
+
+impl<B: OrmBackend> MultiSourceBackend<B> {
+    #[doc(hidden)]
+    pub fn __generated() -> Self {
+        Self(PhantomData)
+    }
+}
+
+/// Retrieve the database of entity `E` for a generated resolver request.
+///
+/// The entity's own root-set binding comes first. A schema whose backend `B`
+/// serves several root sets refuses an entity bound to none of them, and
+/// never substitutes a handle looked up by backend type. Any other schema
+/// uses its single `Database<B>`.
+#[doc(hidden)]
+pub fn request_entity_database<'ctx, E: 'static, B: OrmBackend>(
+    ctx: &async_graphql::Context<'ctx>,
+) -> async_graphql::Result<&'ctx Database<B>> {
+    if let Some(bound) = ctx.data_opt::<EntityDatabase<E, B>>() {
+        return Ok(bound.database());
+    }
+    if ctx.data_opt::<MultiSourceBackend<B>>().is_some() {
+        return Err(crate::graphql::errors::graphql_internal_error(format!(
+            "graphql-orm: entity {} is not bound to a root set of this schema, whose backend serves several root sets",
+            std::any::type_name::<E>(),
+        )));
+    }
+    request_database::<B>(ctx)
+}
+
+/// [`request_entity_database`] for the entity type of `_record`.
+///
+/// Generated field resolvers name their record (`self`, or the record a
+/// generated wrapper object holds) rather than the entity type, which is
+/// not always in scope where the resolver is expanded.
+#[doc(hidden)]
+pub fn request_record_database<'ctx, E: 'static, B: OrmBackend>(
+    ctx: &async_graphql::Context<'ctx>,
+    _record: &E,
+) -> async_graphql::Result<&'ctx Database<B>> {
+    request_entity_database::<E, B>(ctx)
+}
+
+/// [`request_entity_database`], or `None` when the request has no database
+/// for `E`.
+#[doc(hidden)]
+pub fn request_entity_database_opt<'ctx, E: 'static, B: OrmBackend>(
+    ctx: &async_graphql::Context<'ctx>,
+) -> Option<&'ctx Database<B>> {
+    if let Some(bound) = ctx.data_opt::<EntityDatabase<E, B>>() {
+        return Some(bound.database());
+    }
+    request_database_opt::<B>(ctx)
 }
 
 // The infallible pool accessor uses this private marker to return control to
@@ -273,6 +389,9 @@ struct DatabaseInner<B: OrmBackend> {
     /// Opt-in: a generated GraphQL mutation presents its request's authority
     /// to policies for the nested operations of its mutation hook.
     propagate_request_authority_to_hooks: bool,
+    /// The host's label for the source this handle serves; see
+    /// [`Database::source_label`].
+    source_label: Option<Arc<str>>,
     _backend: PhantomData<B>,
 }
 
@@ -319,6 +438,7 @@ impl<B: OrmBackend> DatabaseInner<B> {
             system_access: self.system_access.clone(),
             scan_cursor_binding: self.scan_cursor_binding.clone(),
             propagate_request_authority_to_hooks: self.propagate_request_authority_to_hooks,
+            source_label: self.source_label.clone(),
             _backend: PhantomData,
         }
     }
@@ -349,6 +469,7 @@ impl<B: OrmBackend> std::fmt::Debug for Database<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug = f.debug_struct("Database");
         debug.field("pool", &"DbPool");
+        debug.field("source_label", &self.inner.source_label.as_deref());
         debug.field("schema_policy", &self.inner.schema_policy);
         debug.field("pagination_config", &self.inner.pagination_config);
         debug.field("authorization_mode", &self.inner.authorization_mode);
@@ -444,6 +565,7 @@ impl<B: OrmBackend> Database<B> {
                 system_access: None,
                 scan_cursor_binding: None,
                 propagate_request_authority_to_hooks: false,
+                source_label: None,
                 _backend: PhantomData,
             }),
         }
@@ -609,6 +731,24 @@ impl<B: OrmBackend> Database<B> {
     /// Return a copy of this handle with a different schema ownership policy.
     pub fn with_schema_policy(mut self, schema_policy: SchemaPolicy) -> Self {
         self.inner_mut().schema_policy = schema_policy;
+        self
+    }
+
+    /// The host's label for the source this handle serves, if any.
+    ///
+    /// A [`compose_schema_roots!`](crate::compose_schema_roots) root set that
+    /// declares `source_label: "..."` admits only a handle carrying the same
+    /// label, so two root sets on one backend can never be served by each
+    /// other's handle. The label grants no authority and is not sent to the
+    /// database.
+    pub fn source_label(&self) -> Option<&str> {
+        self.inner.source_label.as_deref()
+    }
+
+    /// Return a copy of this handle labelled with the source it serves; see
+    /// [`Self::source_label`].
+    pub fn with_source_label(mut self, label: impl Into<String>) -> Self {
+        self.inner_mut().source_label = Some(Arc::from(label.into()));
         self
     }
 
@@ -3014,6 +3154,13 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// Set the schema ownership policy for the resulting [`Database`].
     pub fn schema_policy(mut self, schema_policy: SchemaPolicy) -> Self {
         self.database.inner_mut().schema_policy = schema_policy;
+        self
+    }
+
+    /// Label the source the resulting [`Database`] serves; see
+    /// [`Database::source_label`].
+    pub fn source_label(mut self, label: impl Into<String>) -> Self {
+        self.database = self.database.with_source_label(label);
         self
     }
 

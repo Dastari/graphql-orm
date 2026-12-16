@@ -58,6 +58,36 @@ lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
 `subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
 coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
 
+## 0.335.0: same-backend multi-source composed schemas (#1616)
+
+**No action** required for existing schemas. A schema with one root set per
+backend builds, registers and resolves its databases as before, and needs no
+source label.
+
+To serve two root sets from one backend, for example a read-only and an
+`external_writable` SQL Server set behind two logins:
+
+1. Give each set on the shared backend a distinct `source_label: "..."` in
+   `compose_schema_roots!`. A shared backend without labels, or with a repeated
+   or blank label, is a compile error.
+2. Label each handle with the same value: `Database::with_source_label("...")`
+   or `DatabaseBuilder::source_label("...")`. `try_schema_builder` refuses a
+   missing label (`SourceLabelMissing`), another set's label
+   (`SourceLabelMismatch`) and, for SQL Server, a pool opened for writes on a
+   read-only set or a read-only pool on an `external_writable` set
+   (`DatabaseAccessModeMismatch`).
+3. In handwritten resolvers of such a schema, replace
+   `ctx.data::<Database<B>>()` with
+   `request_root_set_database::<schema::<label>::RootSet>(ctx)`: a shared
+   backend has no handle looked up by backend type, and the ORM's own lookups by
+   backend type alone fail closed there.
+
+Every entity of a set is bound to that set's handle, and each set keeps its own
+`Changed` event senders. Cross-set relations stay rejected, and a nested create,
+relation filter or registered dependent-delete cascade that would reach another
+set's handle is refused. `graphql-orm-macros` 0.335.0 moves in lockstep.
+[Composed multi-backend root sets](docs/reference/graphql-orm/composed-root-sets.md#same-backend-root-sets)
+
 ## Breaking release (ORM 0.334.0, unreleased)
 
 ### Run SQLite writes under the write lock from their first statement (#1564)

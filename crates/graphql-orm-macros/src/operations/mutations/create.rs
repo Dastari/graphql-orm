@@ -235,7 +235,7 @@ pub(in crate::operations) fn create(
                 }.await {
                     ::std::result::Result::Ok(__gom_ok) => __gom_ok,
                     ::std::result::Result::Err(__gom_err) => {
-                        return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                        return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                     }
                 };
             }
@@ -254,7 +254,7 @@ pub(in crate::operations) fn create(
                 }.await {
                     ::std::result::Result::Ok(__gom_ok) => __gom_ok,
                     ::std::result::Result::Err(__gom_err) => {
-                        return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                        return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                     }
                 };
             }
@@ -375,7 +375,7 @@ pub(in crate::operations) fn create(
                     if let ::std::result::Result::Err(__gom_err) =
                         ::graphql_orm::graphql::orm::__refuse_transient_variable_defaults(ctx, #name)
                     {
-                        return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                        return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                     }
                 }
             });
@@ -383,7 +383,7 @@ pub(in crate::operations) fn create(
                 if let ::std::result::Result::Err(__gom_err) =
                     ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)
                 {
-                    return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                    return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                 }
                 #transient_default_check
                 // The state is the first binding, so it drops after the row.
@@ -404,7 +404,7 @@ pub(in crate::operations) fn create(
                 }.await {
                     ::std::result::Result::Ok(__gom_ok) => __gom_ok,
                     ::std::result::Result::Err(__gom_err) => {
-                        return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                        return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                     }
                 };
             }
@@ -424,7 +424,7 @@ pub(in crate::operations) fn create(
                 }.await {
                     ::std::result::Result::Ok(__gom_ok) => __gom_ok,
                     ::std::result::Result::Err(__gom_err) => {
-                        return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                        return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                     }
                 };
             }

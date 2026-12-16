@@ -64,6 +64,10 @@ pub struct GraphqlRootSetDescriptor {
     pub schema_policy: SchemaPolicy,
     /// Effective generated exposure for each entity in this root set.
     pub entities: &'static [GraphqlRootSetEntityExposure],
+    /// Source label declared for this root set (`source_label: "..."`), if
+    /// any. The set's database handle must carry the same
+    /// [`Database::source_label`](crate::db::Database::source_label).
+    pub source_label: Option<&'static str>,
 }
 
 impl GraphqlRootSetDescriptor {
@@ -80,7 +84,16 @@ impl GraphqlRootSetDescriptor {
             backend,
             schema_policy,
             entities,
+            source_label: None,
         }
+    }
+
+    /// Records a macro-generated root set's declared source label.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __with_source_label(mut self, source_label: &'static str) -> Self {
+        self.source_label = Some(source_label);
+        self
     }
 }
 
@@ -99,6 +112,52 @@ pub trait GraphqlRootSet: Send + Sync + 'static {
     const SCHEMA_POLICY: SchemaPolicy;
     /// Static descriptive metadata for this root set.
     const DESCRIPTOR: &'static GraphqlRootSetDescriptor;
+    /// Source label declared for this root set, if any. Required, and
+    /// distinct, for every root set whose backend another root set shares.
+    const SOURCE_LABEL: Option<&'static str> = None;
+}
+
+/// The database handle serving root set `R`, registered in the schema data
+/// of every [`compose_schema_roots!`](crate::compose_schema_roots) schema.
+///
+/// Handwritten resolvers use [`request_root_set_database`] to reach the
+/// handle of a named root set. The type is distinct for every root set, so
+/// two root sets on one backend can never be confused with each other.
+pub struct RootSetDatabase<R: GraphqlRootSet> {
+    database: std::sync::Arc<crate::db::Database<R::Backend>>,
+}
+
+impl<R: GraphqlRootSet> RootSetDatabase<R> {
+    /// Wraps a macro-generated root set's handle.
+    #[doc(hidden)]
+    pub fn __generated(database: std::sync::Arc<crate::db::Database<R::Backend>>) -> Self {
+        Self { database }
+    }
+
+    /// The handle serving root set `R`.
+    pub fn database(&self) -> &crate::db::Database<R::Backend> {
+        &self.database
+    }
+}
+
+/// The database handle serving root set `R` in the request's composed
+/// schema.
+///
+/// # Errors
+///
+/// Returns an `INTERNAL_ERROR` GraphQL error when the schema was not built by
+/// `R`'s composed schema builder.
+pub fn request_root_set_database<'ctx, R: GraphqlRootSet>(
+    ctx: &async_graphql::Context<'ctx>,
+) -> async_graphql::Result<&'ctx crate::db::Database<R::Backend>> {
+    ctx.data_opt::<RootSetDatabase<R>>()
+        .map(RootSetDatabase::database)
+        .ok_or_else(|| {
+            crate::graphql::errors::graphql_internal_error(format!(
+                "graphql-orm: root set `{}` has no database in this schema",
+                R::LABEL
+            ))
+        })
 }
 
 /// Build-time validation error returned by composed schema builders generated
@@ -178,7 +237,40 @@ pub enum RootSetCompositionError {
         /// Whether the disagreeing handle exposes uncoded callback messages.
         second_enabled: bool,
     },
+    /// A root set declares a source label, but its database handle carries
+    /// none.
+    SourceLabelMissing {
+        /// Root-set label.
+        set: &'static str,
+        /// Source label declared for the root set.
+        expected: &'static str,
+    },
+    /// A root set's database handle carries a source label other than the one
+    /// the root set declares: the handle of another source.
+    SourceLabelMismatch {
+        /// Root-set label.
+        set: &'static str,
+        /// Source label declared for the root set.
+        expected: &'static str,
+        /// Source label carried by the supplied database handle.
+        actual: String,
+    },
+    /// A root set on a backend shared with another root set was given a
+    /// handle whose physical pool access mode contradicts the set's schema
+    /// policy: a read-only set served by a pool opened for entity writes, or
+    /// a writable set served by a read-only pool.
+    DatabaseAccessModeMismatch {
+        /// Root-set label.
+        set: &'static str,
+        /// Whether the root set's policy requires a pool opened for writes.
+        expected_writable: bool,
+        /// Whether the supplied handle's pool permits entity writes.
+        actual_writable: bool,
+    },
     /// Two root sets resolved to the same backend [`TypeId`] at build time.
+    ///
+    /// Composed schemas no longer return this: root sets may share a backend
+    /// when each declares a distinct source label.
     DuplicateBackend {
         /// Label of the first root set.
         first_set: &'static str,
@@ -278,6 +370,40 @@ impl fmt::Display for RootSetCompositionError {
                  `{first_set}` is {first_enabled} while root set `{second_set}` is \
                  {second_enabled}; all databases in a composed schema must agree"
             ),
+            Self::SourceLabelMissing { set, expected } => write!(
+                f,
+                "root set `{set}` declares source_label {expected:?}, but the supplied Database \
+                 carries no source label; label it with `Database::with_source_label` or \
+                 `DatabaseBuilder::source_label`"
+            ),
+            Self::SourceLabelMismatch {
+                set,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "root set `{set}` declares source_label {expected:?}, but the supplied Database \
+                 is labelled {actual:?}; each root set must be given its own source's handle"
+            ),
+            Self::DatabaseAccessModeMismatch {
+                set,
+                expected_writable,
+                actual_writable,
+            } => {
+                let describe = |writable: bool| {
+                    if writable {
+                        "a pool opened for entity writes"
+                    } else {
+                        "a read-only pool"
+                    }
+                };
+                write!(
+                    f,
+                    "root set `{set}` requires {}, but the supplied Database uses {}",
+                    describe(*expected_writable),
+                    describe(*actual_writable),
+                )
+            }
             Self::DuplicateBackend {
                 first_set,
                 second_set,
@@ -334,6 +460,63 @@ pub fn admit_root_set_database<R: GraphqlRootSet>(
             expected: R::SCHEMA_POLICY,
             actual,
         });
+    }
+    Ok(())
+}
+
+/// Verifies that a [`Database`](crate::db::Database) handle is the one
+/// declared for root set `R`.
+///
+/// When `R` declares a source label, the handle must carry the same label.
+/// When `shares_backend` is set, because another root set of the composition
+/// uses the same backend, the physical access mode of a read-only-by-default
+/// backend's pool must also match `R`'s schema policy: only an
+/// `external_writable` set may be served by a pool opened for entity writes.
+///
+/// Called automatically by the builders generated by
+/// [`compose_schema_roots!`](crate::compose_schema_roots), and available for
+/// host startup validation.
+///
+/// # Errors
+///
+/// Returns [`RootSetCompositionError::SourceLabelMissing`],
+/// [`RootSetCompositionError::SourceLabelMismatch`] or
+/// [`RootSetCompositionError::DatabaseAccessModeMismatch`].
+pub fn admit_root_set_source<R: GraphqlRootSet>(
+    database: &crate::db::Database<R::Backend>,
+    shares_backend: bool,
+) -> Result<(), RootSetCompositionError> {
+    if let Some(expected) = R::SOURCE_LABEL {
+        match database.source_label() {
+            None => {
+                return Err(RootSetCompositionError::SourceLabelMissing {
+                    set: R::LABEL,
+                    expected,
+                });
+            }
+            Some(actual) if actual != expected => {
+                return Err(RootSetCompositionError::SourceLabelMismatch {
+                    set: R::LABEL,
+                    expected,
+                    actual: actual.to_owned(),
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    if shares_backend && <R::Backend as OrmBackend>::READ_ONLY {
+        let expected_writable = R::SCHEMA_POLICY == SchemaPolicy::ExternalWritable;
+        // A handle without a pool cannot serve a root set at all.
+        let actual_writable = database
+            .try_pool()
+            .is_ok_and(<R::Backend as OrmBackend>::pool_permits_entity_writes);
+        if actual_writable != expected_writable {
+            return Err(RootSetCompositionError::DatabaseAccessModeMismatch {
+                set: R::LABEL,
+                expected_writable,
+                actual_writable,
+            });
+        }
     }
     Ok(())
 }

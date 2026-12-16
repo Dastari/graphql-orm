@@ -186,7 +186,7 @@ fn generate_graphql_operations_unfiltered(
         || entity_meta.schema_policy.as_deref() == Some("external_writable");
     let backend_marker = backend_marker_tokens(backend);
     let rls_request_guard = quote! {
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<#struct_name, #backend_marker>(
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<#struct_name, #backend_marker>(
             ctx,
             <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(),
         )?;
@@ -362,7 +362,7 @@ fn generate_graphql_operations_unfiltered(
             } else {
                 quote! {
                     if let ::std::result::Result::Err(error) = #handler(ctx, pool, &entity, #action).await {
-                        return __gom_outcome.finish::<_, #backend_marker>(
+                        return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(
                             ctx,
                             ::std::result::Result::Err(::graphql_orm::graphql::errors::graphql_error_from_callback(error)),
                         );
@@ -731,7 +731,7 @@ fn generate_graphql_operations_unfiltered(
         ).await {
             ::std::result::Result::Ok(__gom_entity) => __gom_entity,
             ::std::result::Result::Err(__gom_err) => {
-                return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
             }
         };
     };
@@ -1469,7 +1469,7 @@ fn generate_graphql_operations_unfiltered(
         ).await {
             ::std::result::Result::Ok(__gom_entity) => __gom_entity,
             ::std::result::Result::Err(__gom_err) => {
-                return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
             }
         };
     };

@@ -2,7 +2,7 @@ use super::{
     ChangedPayload, admit_generated_operation, authorize_subscription_keys,
     authorize_subscription_row, continuity_events, watch_subscription_authority,
 };
-use crate::db::{Database, request_database};
+use crate::db::{Database, request_entity_database};
 use crate::graphql::{
     assurance::enforce_resolver_assurance,
     errors::{OrmPublicError, buffered_errors, graphql_error_from_callback},
@@ -157,7 +157,7 @@ pub async fn subscribe_computed_field<'ctx, T: ComputedFieldTopic<B>, B: WriteBa
     ctx: &Context<'ctx>,
 ) -> async_graphql::Result<ComputedFieldInvalidationStream<'ctx>> {
     admit_generated_operation(ctx)?;
-    let db = request_database::<B>(ctx)?.clone();
+    let db = request_entity_database::<T::Target, B>(ctx)?.clone();
     let errors_before = buffered_errors::count(ctx)?;
     let admitted = authorize_target::<T, B>(&db, ctx).await;
     buffered_errors::truncate(ctx, errors_before)?;

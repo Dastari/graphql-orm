@@ -134,7 +134,7 @@ fn list(context: &QueryContext<'_>, input: &RootInput<'_>) -> TokenStream {
                 ctx,
                 ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
             )?;
-            let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+            let db = ::graphql_orm::db::request_entity_database::<#struct_name, #backend_marker>(ctx)?;
             let auth_context = ctx
                 .data_opt::<::graphql_orm::graphql::orm::DbAuthContext>()
                 .cloned();
@@ -192,7 +192,7 @@ fn point(context: &QueryContext<'_>, input: &RootInput<'_>) -> TokenStream {
                 ctx,
                 ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
             )?;
-            let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+            let db = ::graphql_orm::db::request_entity_database::<#struct_name, #backend_marker>(ctx)?;
             db.ensure_entity_access(
                 ::std::option::Option::Some(ctx),
                 #entity_name_lit,

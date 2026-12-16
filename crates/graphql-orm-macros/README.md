@@ -3,12 +3,17 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one
+backend when each declares a distinct `source_label` (#1616; **No action**).
+Generated resolvers then look up the database bound to their own entity. See
+[ORM 0.335.0](../../MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616).
 
 Version 0.334.0 aligns the proc-macro crate version with `graphql-orm` 0.334.0
 (#1564; no macro code changes). See
