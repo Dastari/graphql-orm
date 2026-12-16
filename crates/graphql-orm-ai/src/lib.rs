@@ -129,6 +129,7 @@ mod persisted_state;
 mod persistence;
 mod pricing;
 mod principal_projection;
+mod projections;
 mod proposals;
 mod provider;
 mod provider_activity;
@@ -506,6 +507,7 @@ pub use principal_projection::{
     AiPrincipalNamespace, AiPrincipalProjection, AiPrincipalProjector,
     MAX_AI_PRINCIPAL_NAMESPACE_BYTES,
 };
+pub use projections::*;
 pub use proposals::{
     AiProposalAccessPolicy, AiProposalAction, AiProposalAppliedOutcome, AiProposalCatalog,
     AiProposalConnection, AiProposalDraft, AiProposalEdge, AiProposalMutationRoot,

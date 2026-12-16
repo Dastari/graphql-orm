@@ -3,12 +3,21 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.424.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
+adds policy-safe read-only projections of sessions, runs, messages and
+attachments (`AiSessionSummary`, `AiRunSummary`, `AiMessageSummary`,
+`AiAttachmentSummary`) that hosts can list in their own `schema_roots!`, with
+generated relations, no custody columns, no generated writes, and
+`AiProjectionPolicy` enforcing owner, tenant and `AiAccessPolicy` row decisions
+(#184). See [policy-safe AI projections](docs/policy-safe-projections.md) and the
+[migration guide](MIGRATION.md#04231-to-04240-policy-safe-read-only-projections-184).
 
 AI 0.423.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
 refuses `"id": null` on known JSON Lines events uniformly with Codex and Grok,

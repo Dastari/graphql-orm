@@ -3,12 +3,41 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.424.0
+
+**No action.** Additive public Rust API and opt-in GraphQL types only; no schema,
+stored-data or existing GraphQL change (`AI_SCHEMA_MODULE_VERSION` remains
+`"0.95.0"`). See the
+[migration guide](MIGRATION.md#04231-to-04240-policy-safe-read-only-projections-184).
+
+- **Added (#184): policy-safe read-only projections for host schemas.**
+  `AiSessionSummary`, `AiRunSummary`, `AiMessageSummary` and
+  `AiAttachmentSummary` are generated entities over the existing AI session,
+  run, message and attachment tables that a host can list in its own
+  `schema_roots!`. Each maps only an explicit allowlist of safe columns, with
+  owner, tenant and deletion columns as `private` row-policy inputs, and
+  generates no mutations, no `Changed` subscription and no backup descriptor.
+  Relations: session to runs, messages and attachments; run to session and
+  messages; message to session, run and attachments; attachment to session and
+  message. The persistence records stay crate-private and are not part of the
+  change; the projections are not part of `AiSchemaModule`.
+- **Added (#184): `AiProjectionPolicy`.** A wrapper installed as both the
+  entity and the row policy around the host's own. For the projections it
+  admits only reads by an authenticated, non-delegated principal on generated
+  query roots and relations, returns an SQL ownership prefilter (sessions
+  owned by the caller, live and visible; children of such sessions), and per
+  row re-checks ownership and the host `AiAccessPolicy` for the session and its
+  scope. Every other decision is forwarded to the host policy with its
+  authority. Missing providers or a missing `AuthorizedScanConfig` fail closed
+  with `AUTHORIZATION_MISCONFIGURED`. See
+  [policy-safe AI projections](docs/policy-safe-projections.md).
 
 ## Unreleased - 0.423.1
 

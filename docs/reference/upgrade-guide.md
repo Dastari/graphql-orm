@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
 
+- **No action** (AI 0.424.0, #184). Hosts can list the new read-only
+  `AiSessionSummary`, `AiRunSummary`, `AiMessageSummary` and
+  `AiAttachmentSummary` projections in their own `schema_roots!` and install
+  `AiProjectionPolicy` around their entity and row policies. The projections
+  expose only safe columns, generate no writes or `Changed` subscriptions, and
+  enforce owner, tenant and `AiAccessPolicy` row decisions; nothing changes for
+  hosts that do not opt in, and `AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04231-to-04240-policy-safe-read-only-projections-184)
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
   `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness
   tolerance catches `finishReason: "content_filter"`, `status: "rate_limited"`,

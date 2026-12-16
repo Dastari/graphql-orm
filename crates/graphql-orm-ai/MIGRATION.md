@@ -3,12 +3,34 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.423.1 to 0.424.0: policy-safe read-only projections (#184)
+
+**No action.** The change is additive: new public Rust items and GraphQL
+types that appear only in a schema that lists them. There is no persistence
+change (`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`, the module fingerprint and
+backup identity are unchanged), no change to existing roots, and no data
+migration.
+
+To expose AI sessions, runs, messages and attachments through generated host
+roots and relations, opt in:
+
+1. List `AiSessionSummary`, `AiRunSummary`, `AiMessageSummary` and
+   `AiAttachmentSummary` in the host's `schema_roots!` (or an
+   `external_read_only` root set of `compose_schema_roots!`).
+2. Install `AiProjectionPolicy::new(access_policy, host_policy)` as both the
+   entity policy and the row policy, each around the host's own policy, and
+   configure an `AuthorizedScanConfig`.
+3. Keep building migration and backup targets from the host's own entities
+   plus `AiSchemaModule`, not from a target that lists the projections.
+
+See [policy-safe AI projections](docs/policy-safe-projections.md).
 
 ## 0.423.0 to 0.423.1: harness tolerance and retained-turn adapter-lookup follow-ups (#1615)
 
