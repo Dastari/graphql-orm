@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.336.0 aligns the proc-macro crate version with `graphql-orm` 0.336.0
+(#222; **No action**; no macro code or generated SDL changes). See
+[ORM 0.336.0](../../MIGRATION.md#03360-authenticated-cursor-bound-policy-clocks-for-row-policies-222).
+
 Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one
 backend when each declares a distinct `source_label` (#1616); generated
 resolvers then look up the database bound to their own entity. It also lets

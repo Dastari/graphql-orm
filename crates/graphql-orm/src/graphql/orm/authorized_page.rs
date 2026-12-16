@@ -549,7 +549,7 @@ impl AuthorizedPageConfig {
         expected_values: usize,
         cursor: &str,
         clock_mode: AuthorizedPageClock,
-    ) -> async_graphql::Result<(Vec<KeysetValue>, PolicyClock)> {
+    ) -> async_graphql::Result<(Vec<KeysetValue>, CursorPolicyClock)> {
         let invalid = || OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error();
         if cursor.len() > self.max_cursor_bytes {
             return Err(invalid());
@@ -619,7 +619,10 @@ impl AuthorizedPageConfig {
         let position = std::str::from_utf8(position).map_err(|_| invalid())?;
         let values = decode_keyset_cursor(position, fingerprint, expected_values)
             .map_err(|error| error.into_graphql_error())?;
-        Ok((values, pinned_clock))
+        Ok((
+            values,
+            CursorPolicyClock::from_cursor(pinned_clock, now, issued_at),
+        ))
     }
 }
 
@@ -802,6 +805,95 @@ impl AuthorizedPageClock {
         match self {
             Self::Pinned { now } | Self::Exact { now } => now,
         }
+    }
+}
+
+/// Authenticated, cursor-bound [`PolicyClock`] context delivered to
+/// [`RowPolicy`](super::RowPolicy) callbacks during a clock-pinned or
+/// exact-clock authorized page
+/// ([`EntityQuery::fetch_authorized_page_with_clock`](super::EntityQuery::fetch_authorized_page_with_clock)
+/// or [`EntityQuery::fetch_authorized_page`](super::EntityQuery::fetch_authorized_page)
+/// configured with [`AuthorizedPageRequest::with_pinned_clock`] or
+/// [`AuthorizedPageRequest::with_exact_clock`]).
+///
+/// Hosts cannot construct this type from client input: the ORM builds it only
+/// from the host's trusted [`AuthorizedPageClock`] on page 1, or after
+/// authenticating a `gomp2` continuation cursor against
+/// [`AuthorizedPageBinding`], the configured [`AuthorizedPageKeys`], entity
+/// name, keyset order and filter fingerprint, and
+/// [`AuthorizedPageConfig::cursor_ttl`].
+///
+/// Current entity, row, and field authorization is still re-evaluated fresh on
+/// every page: a pinned cutoff clock freezes the time window, never the
+/// caller's authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CursorPolicyClock {
+    effective_clock: PolicyClock,
+    request_clock: PolicyClock,
+    issued_at: PolicyClock,
+    continuation: bool,
+}
+
+impl CursorPolicyClock {
+    pub(super) const fn from_first_page(request_clock: PolicyClock) -> Self {
+        Self {
+            effective_clock: request_clock,
+            request_clock,
+            issued_at: request_clock,
+            continuation: false,
+        }
+    }
+
+    pub(super) const fn from_cursor(
+        effective_clock: PolicyClock,
+        request_clock: PolicyClock,
+        issued_at: PolicyClock,
+    ) -> Self {
+        Self {
+            effective_clock,
+            request_clock,
+            issued_at,
+            continuation: true,
+        }
+    }
+
+    /// The verified cutoff [`PolicyClock`] under which this page evaluates row
+    /// visibility, residual row callbacks, derived scalar filters, and keyset
+    /// bounds.
+    ///
+    /// On page 1 this equals [`Self::request_clock`]. On a continuation page
+    /// this is the authenticated pinned clock carried inside the `gomp2`
+    /// cursor.
+    pub const fn effective_clock(self) -> PolicyClock {
+        self.effective_clock
+    }
+
+    /// The current server [`PolicyClock`] supplied by the host for this
+    /// request (used to enforce [`AuthorizedPageConfig::cursor_ttl`] and
+    /// [`AuthorizedPageClock`] bounds).
+    pub const fn request_clock(self) -> PolicyClock {
+        self.request_clock
+    }
+
+    /// The server [`PolicyClock`] at which the incoming continuation cursor
+    /// was sealed (or [`Self::request_clock`] on page 1).
+    pub const fn issued_at(self) -> PolicyClock {
+        self.issued_at
+    }
+
+    /// `false` on the first page (no cursor), `true` on an authenticated
+    /// `gomp2` continuation page.
+    pub const fn is_continuation(self) -> bool {
+        self.continuation
+    }
+
+    /// Elapsed server duration between [`Self::effective_clock`] and
+    /// [`Self::request_clock`]. Always [`Duration::ZERO`] on page 1 and in
+    /// [`AuthorizedPageClock::Exact`] mode.
+    pub fn elapsed_since_pinned(self) -> Duration {
+        self.request_clock
+            .duration_since(self.effective_clock)
+            .unwrap_or(Duration::ZERO)
     }
 }
 
@@ -1204,7 +1296,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(values, position());
-        assert_eq!(pinned, t1);
+        assert_eq!(pinned.effective_clock(), t1);
+        assert_eq!(pinned.request_clock(), t_within);
+        assert_eq!(pinned.issued_at(), t1);
+        assert!(pinned.is_continuation());
+        assert_eq!(pinned.elapsed_since_pinned(), Duration::from_secs(30));
 
         // Pinned mode refuses expired cursor and earlier clock.
         let expired_err = config

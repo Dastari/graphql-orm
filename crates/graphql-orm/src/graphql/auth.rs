@@ -466,6 +466,22 @@ impl HookRequestAuthority {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PolicyClockBinding {
+    /// Inherit the active scoped or GraphQL request `PolicyClock` when a read
+    /// policy callback runs.
+    #[default]
+    Inherit,
+    /// Explicitly suppress inheriting any unpinned `PolicyClock` (for example
+    /// on non-clock-bound `gomp1` authorized pages).
+    None,
+    /// Verified request or query `PolicyClock` (not cursor-bound).
+    Request(crate::graphql::orm::PolicyClock),
+    /// Verified cursor-bound `PolicyClock` from a clock-bound authorized page
+    /// (`gomp2`).
+    Cursor(crate::graphql::orm::CursorPolicyClock),
+}
+
 /// The explicit authority a policy call is made under, besides the GraphQL
 /// request context the callback also receives.
 ///
@@ -478,10 +494,16 @@ impl HookRequestAuthority {
 /// all: a plain repository helper, transaction or unlabelled hook write. It is
 /// never system authority, and a policy can refuse it while admitting a named
 /// [`SystemAccess`] or a hook's [`HookRequestAuthority`].
+///
+/// During reads, [`Self::policy_clock`] and [`Self::cursor_policy_clock`]
+/// expose the verified request or authenticated cursor-bound
+/// [`PolicyClock`](crate::graphql::orm::PolicyClock) for row-visibility and
+/// residual row callbacks without altering [`Self::is_none`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PolicyAuthority<'a> {
     system: Option<&'a SystemAccess>,
     hook_request: Option<&'a HookRequestAuthority>,
+    policy_clock: PolicyClockBinding,
 }
 
 impl<'a> PolicyAuthority<'a> {
@@ -490,6 +512,7 @@ impl<'a> PolicyAuthority<'a> {
         Self {
             system: None,
             hook_request: None,
+            policy_clock: PolicyClockBinding::Inherit,
         }
     }
 
@@ -500,7 +523,39 @@ impl<'a> PolicyAuthority<'a> {
         Self {
             system,
             hook_request,
+            policy_clock: PolicyClockBinding::Inherit,
         }
+    }
+
+    pub(crate) fn with_policy_clock(mut self, clock: crate::graphql::orm::PolicyClock) -> Self {
+        self.policy_clock = PolicyClockBinding::Request(clock);
+        self
+    }
+
+    pub(crate) fn with_cursor_policy_clock(
+        mut self,
+        clock: crate::graphql::orm::CursorPolicyClock,
+    ) -> Self {
+        self.policy_clock = PolicyClockBinding::Cursor(clock);
+        self
+    }
+
+    pub(crate) fn without_policy_clock(mut self) -> Self {
+        self.policy_clock = PolicyClockBinding::None;
+        self
+    }
+
+    pub(crate) fn resolve_policy_clock(mut self, ctx: Option<&async_graphql::Context<'_>>) -> Self {
+        if matches!(self.policy_clock, PolicyClockBinding::Inherit) {
+            let resolved = crate::graphql::orm::scoped_policy_clock().or_else(|| {
+                ctx.and_then(|c| c.data_opt::<crate::graphql::orm::PolicyClock>().copied())
+            });
+            self.policy_clock = match resolved {
+                Some(clock) => PolicyClockBinding::Request(clock),
+                None => PolicyClockBinding::None,
+            };
+        }
+        self
     }
 
     /// The named system access of the handle or scope the call runs on; the
@@ -523,8 +578,52 @@ impl<'a> PolicyAuthority<'a> {
         self.hook_request.filter(|request| request.is_live())
     }
 
+    /// The verified active [`PolicyClock`](crate::graphql::orm::PolicyClock)
+    /// for this policy evaluation, if one is bound.
+    ///
+    /// During a clock-bound authorized page
+    /// ([`EntityQuery::fetch_authorized_page_with_clock`](crate::graphql::orm::EntityQuery::fetch_authorized_page_with_clock)
+    /// or [`EntityQuery::fetch_authorized_page`](crate::graphql::orm::EntityQuery::fetch_authorized_page)
+    /// with `with_pinned_clock` / `with_exact_clock`), this returns the
+    /// authenticated cursor-bound clock's
+    /// [`CursorPolicyClock::effective_clock`](crate::graphql::orm::CursorPolicyClock::effective_clock).
+    /// During other reads (including nested relations resolved under
+    /// [`PinnedClockNode`](crate::graphql::orm::PinnedClockNode)), it returns
+    /// the bound query, scoped, or GraphQL request `PolicyClock`. On
+    /// non-clock-bound `gomp1` authorized pages it returns `None` so row
+    /// policies never silently drift across pages.
+    pub fn policy_clock(self) -> Option<crate::graphql::orm::PolicyClock> {
+        match self.policy_clock {
+            PolicyClockBinding::Cursor(clock) => Some(clock.effective_clock()),
+            PolicyClockBinding::Request(clock) => Some(clock),
+            PolicyClockBinding::Inherit | PolicyClockBinding::None => None,
+        }
+    }
+
+    /// The authenticated, cursor-bound
+    /// [`CursorPolicyClock`](crate::graphql::orm::CursorPolicyClock) for this
+    /// policy evaluation, present only during a clock-bound authorized page
+    /// (`gomp2`).
+    ///
+    /// On page 1 this carries the host-supplied request clock; on continuations
+    /// it is delivered only after the `gomp2` cursor has been authenticated
+    /// against `AuthorizedPageBinding`, key ring, entity, filter fingerprint,
+    /// and `cursor_ttl`. Policies that strictly require a cursor-bound clock
+    /// can fail closed when this returns `None`.
+    pub fn cursor_policy_clock(self) -> Option<crate::graphql::orm::CursorPolicyClock> {
+        match self.policy_clock {
+            PolicyClockBinding::Cursor(clock) => Some(clock),
+            PolicyClockBinding::Inherit
+            | PolicyClockBinding::None
+            | PolicyClockBinding::Request(_) => None,
+        }
+    }
+
     /// Whether the call presents neither a named system access nor a live
     /// hook's originating request.
+    ///
+    /// A [`PolicyClock`](crate::graphql::orm::PolicyClock) is a timestamp, not
+    /// an authority grant, so binding a clock never changes this result.
     pub fn is_none(self) -> bool {
         self.system.is_none() && self.hook_request().is_none()
     }
@@ -1000,5 +1099,21 @@ mod hook_request_authority_tests {
                 .is_none()
         );
         assert!(!format!("{request:?}").contains("user-1"));
+    }
+
+    #[test]
+    fn policy_clock_never_grants_authority() {
+        let t1 = crate::graphql::orm::PolicyClock::from_unix_seconds(1_750_000_000).unwrap();
+        let plain = PolicyAuthority::none().with_policy_clock(t1);
+        assert!(plain.is_none());
+        assert_eq!(plain.policy_clock(), Some(t1));
+        assert_eq!(plain.cursor_policy_clock(), None);
+
+        let suppressed = PolicyAuthority::none().without_policy_clock();
+        assert!(suppressed.is_none());
+        assert_eq!(suppressed.policy_clock(), None);
+        assert_eq!(suppressed.cursor_policy_clock(), None);
+        // Suppressed clock must not inherit a request/scoped clock.
+        assert_eq!(suppressed.resolve_policy_clock(None).policy_clock(), None);
     }
 }

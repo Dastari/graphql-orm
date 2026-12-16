@@ -14,6 +14,29 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.336.0
+
+- **No action (#222):** `PolicyAuthority::policy_clock` and
+  `PolicyAuthority::cursor_policy_clock` expose the verified request or
+  authenticated cursor-bound `PolicyClock` (`CursorPolicyClock`) to
+  `RowPolicy::read_visibility_with_authority` and
+  `RowPolicy::can_read_row_with_authority` (as well as scoped
+  `policy_clock_from_context` inside row callbacks). On clock-bound authorized
+  pages (`EntityQuery::fetch_authorized_page_with_clock` and
+  `fetch_authorized_page` with `AuthorizedPageRequest::with_pinned_clock` or
+  `with_exact_clock`), `gomp2` continuation cursors are authenticated and
+  validated against `AuthorizedPageBinding`, key ring, entity, filter
+  fingerprint, and `cursor_ttl` before `RowPolicy` runs; tampered, forged,
+  replayed, skewed, or expired cursors fail closed before row visibility or
+  database queries execute. Both SQL-predicate and residual row callbacks (and
+  child relations under `PinnedClockNode`) observe the exact verified clock
+  while re-evaluating current entity, row, and field authorization fresh on
+  every page. `RepositoryQuery::with_policy_clock` also delivers the bound
+  clock to repository row policies. Existing `RowPolicy` implementations and
+  generated SDL/fingerprints are unchanged. `graphql-orm-macros` 0.336.0 moves
+  in lockstep.
+  [Migration](MIGRATION.md#03360-authenticated-cursor-bound-policy-clocks-for-row-policies-222)
+
 ## Unreleased - 0.335.0
 
 - **No action (#1616):** `compose_schema_roots!` accepts two or more root sets on

@@ -575,11 +575,16 @@ impl ScanCursors<'_> {
         cursor: &str,
         filter_identities: &[String],
         scan_clock: Option<PolicyClock>,
-    ) -> async_graphql::Result<(Vec<KeysetValue>, Option<PolicyClock>)> {
+    ) -> async_graphql::Result<(
+        Vec<KeysetValue>,
+        Option<PolicyClock>,
+        Option<CursorPolicyClock>,
+    )> {
         match self {
             Self::Scan(config, binding) => Ok((
                 config.decode::<T>(binding, cursor, filter_identities, scan_clock)?,
                 scan_clock,
+                None,
             )),
             Self::Page(config, binding) => Ok((
                 config.open(
@@ -590,9 +595,10 @@ impl ScanCursors<'_> {
                     cursor,
                 )?,
                 None,
+                None,
             )),
             Self::PageWithClock(config, binding, clock_mode) => {
-                let (values, pinned) = config.open_with_clock(
+                let (values, cursor_clock) = config.open_with_clock(
                     binding,
                     T::entity_name(),
                     &Self::page_fingerprint::<T>(filter_identities),
@@ -600,7 +606,11 @@ impl ScanCursors<'_> {
                     cursor,
                     *clock_mode,
                 )?;
-                Ok((values, Some(pinned)))
+                Ok((
+                    values,
+                    Some(cursor_clock.effective_clock()),
+                    Some(cursor_clock),
+                ))
             }
         }
     }

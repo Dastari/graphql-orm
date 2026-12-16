@@ -1030,36 +1030,48 @@ order, filter and key:
 | `AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE` | Names a key identifier this service does not accept | Restart from the first page |
 | `AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE` | Authenticated under the current binding, but the cursor's pinned `PolicyClock` does not match the caller's `AuthorizedPageClock::Exact` bound or lies ahead of the current request clock | Restart from the first page |
 
-**Clock-pinned authorized pages (`gomp2`, 0.265.0).** Unsigned `gomk1` keyset
+**Clock-pinned authorized pages (`gomp2`, 0.265.0; `RowPolicy` delivery in 0.336.0).** Unsigned `gomk1` keyset
 and `goms2` scan cursors bind the request `PolicyClock` into their fingerprint
 and refuse any clock change with `CURSOR_INVALID`; with a fresh
 `PolicyClock::now()` per request, generated `*Keyset` and `*Scan` roots over a
 clock-dependent `derived_scalar` are effectively single-page. Queries that need
-multi-page continuation over a clock-dependent `derived_scalar` across
+multi-page continuation over a clock-dependent `derived_scalar` or
+time-windowed `RowPolicy` across
 advancing wall clocks should use `EntityQuery::fetch_authorized_page_with_clock`
 with `AuthorizedPageRequest::with_pinned_clock(now)` or
 `AuthorizedPageRequest::with_exact_clock(now)`. This seals an additive
 `gomp2.<key id>.<sealed bytes>` cursor carrying the request's `PolicyClock`
 alongside its issuance timestamp and scan position. In `Pinned` mode,
-continuations reuse the cursor's pinned `PolicyClock` for top-level derived
+continuations authenticate the cursor (against `AuthorizedPageBinding`, key
+ring, entity, filter fingerprint, and `cursor_ttl`) *before* invoking
+`RowPolicy`, then deliver the verified `CursorPolicyClock` to both
+`RowPolicy::read_visibility_with_authority` and
+`RowPolicy::can_read_row_with_authority` (via `PolicyAuthority::cursor_policy_clock`
+and `PolicyAuthority::policy_clock`, as well as scoped
+`policy_clock_from_context`) and reuse that pinned clock for top-level derived
 filters, nested related-row filters, and keyset bounds while enforcing cursor
 TTL against the current request clock and re-checking entity, row, and field
 authorization fresh on every page. Resolvers serving returned rows to GraphQL
 should wrap them with `AuthorizedClockPage::pinned_nodes()` (`PinnedClockNode`)
-so derived scalar getters and child relation resolvers also evaluate at
+so derived scalar getters and child relation resolvers (including child
+`RowPolicy` callbacks) also evaluate at
 `AuthorizedClockPage::policy_clock` rather than the request clock. In `Exact`
-mode, continuations refuse any clock mismatch before reading rows with
+mode, continuations refuse any clock mismatch before calling `RowPolicy` or
+reading rows with
 `CURSOR_INVALID` and `reason: "AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE"`.
-Existing `gomp1` cursors remain valid for `fetch_authorized_page` and are never
-accepted by `gomp2` endpoints.
+Existing `gomp1` cursors remain valid for `fetch_authorized_page`, expose
+`policy_clock() == None` and `cursor_policy_clock() == None` to `RowPolicy`,
+and are never accepted by `gomp2` endpoints.
 
 Errors carry the default message for their code and never the cursor, the
-binding, a position value or key material.
+binding, a position value, a timestamp or key material.
 
 **Authorization.** A continuation is a position, never an authorization.
-Every request resolves entity access and read visibility again before the
-cursor is opened, then row callbacks and field policies for every row it
-returns, exactly as for a first page. A
+Every request checks entity access and order-field access before the cursor is
+opened; `gomp1` pages also resolve read visibility before opening the cursor,
+while `gomp2` clock-bound pages authenticate the cursor first so `RowPolicy`
+never receives an unverified timestamp, then resolve read visibility, row
+callbacks and field policies fresh on every page. A
 row or field denied after a cursor was issued is not released by it, and a
 cursor presented by another caller under an unchanged binding gets that
 caller's own decisions.

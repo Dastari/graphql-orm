@@ -1446,6 +1446,7 @@ impl<B: OrmBackend> Database<B> {
         }
 
         if let Some(policy) = &self.inner.entity_policy {
+            let authority = authority.resolve_policy_clock(ctx);
             return policy
                 .can_access_entity_with_authority(
                     authority,
@@ -1964,8 +1965,9 @@ impl<B: OrmBackend> Database<B> {
         Ok(visibility)
     }
 
-    pub(crate) async fn aggregate_read_visibility<T, A>(
+    pub(crate) async fn aggregate_read_visibility_as<T, A>(
         &self,
+        authority: crate::graphql::auth::PolicyAuthority<'_>,
         ctx: Option<&async_graphql::Context<'_>>,
     ) -> async_graphql::Result<crate::graphql::orm::ReadVisibility>
     where
@@ -1978,7 +1980,7 @@ impl<B: OrmBackend> Database<B> {
             crate::graphql::orm::EntityAccessSurface::Repository
         };
         let visibility = self
-            .read_visibility_for(self.policy_authority(), T::metadata(), ctx, surface)
+            .read_visibility_for(authority, T::metadata(), ctx, surface)
             .await?;
         visibility.validate_table(B::DIALECT, T::TABLE_NAME)?;
         visibility.validate_identity(A::entity_type_id(), B::DIALECT)?;
@@ -1993,6 +1995,7 @@ impl<B: OrmBackend> Database<B> {
         surface: crate::graphql::orm::EntityAccessSurface,
     ) -> async_graphql::Result<crate::graphql::orm::ReadVisibility> {
         use crate::graphql::orm::ReadVisibility;
+        let authority = authority.resolve_policy_clock(ctx);
         let visibility = if let Some(policy) = &self.inner.row_policy {
             policy
                 .read_visibility_with_authority(
@@ -2063,6 +2066,7 @@ impl<B: OrmBackend> Database<B> {
         row: &(dyn Any + Send + Sync),
     ) -> async_graphql::Result<bool> {
         if let Some(policy) = &self.inner.row_policy {
+            let authority = authority.resolve_policy_clock(ctx);
             return policy
                 .can_read_row_with_authority(
                     authority,

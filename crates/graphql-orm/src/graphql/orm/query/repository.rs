@@ -75,6 +75,14 @@ where
         self
     }
 
+    /// Bind the server-supplied [`PolicyClock`](super::super::PolicyClock) for
+    /// derived scalar predicates, ordering, and row-policy evaluation on this
+    /// repository read.
+    pub fn with_policy_clock(mut self, clock: super::super::PolicyClock) -> Self {
+        self.query = self.query.with_policy_clock(clock);
+        self
+    }
+
     /// Apply one generated typed filter.
     pub fn filter(mut self, filter: F) -> Self {
         self.query = self.query.filter_with_entity_matching(&filter);
@@ -180,17 +188,28 @@ where
         Ok((self, metadata))
     }
 
+    fn row_policy_authority(&self) -> crate::graphql::auth::PolicyAuthority<'_> {
+        match self.query.policy_clock {
+            Some(clock) => self.db.policy_authority().with_policy_clock(clock),
+            None => self.db.policy_authority(),
+        }
+    }
+
     async fn row_is_readable(&self, metadata: &EntityMetadata, row: &T) -> crate::Result<bool> {
-        self.db
-            .can_read_row(
-                None,
-                metadata.entity_name,
-                metadata.read_policy,
-                super::super::core::EntityAccessSurface::Repository,
-                row as &(dyn Any + Send + Sync),
-            )
-            .await
-            .map_err(crate::graphql::errors::sqlx_error_from_graphql)
+        let authority = self.row_policy_authority();
+        let call = self.db.can_read_row_as(
+            authority,
+            None,
+            metadata.entity_name,
+            metadata.read_policy,
+            super::super::core::EntityAccessSurface::Repository,
+            row as &(dyn Any + Send + Sync),
+        );
+        match authority.policy_clock() {
+            Some(clock) => super::super::with_scoped_policy_clock(clock, call).await,
+            None => call.await,
+        }
+        .map_err(crate::graphql::errors::sqlx_error_from_graphql)
     }
 
     async fn ensure_fields_readable(
@@ -269,13 +288,20 @@ where
 
     async fn fetch_visible(self, read: RepositoryRead) -> crate::Result<Vec<T>> {
         let (mut this, metadata) = self.authorize().await?;
+        if this.query.has_clock_conflict() {
+            return Err(super::super::policy_clock::conflicting_policy_clock_sqlx_error());
+        }
         // Resolve the read decision once. Its predicate narrows the base query,
         // so the initial SQL window and the scan both carry it.
-        let mode = repository_read_plan::<T, B>(
-            super::super::core::PolicyView::of(this.db),
-            Some(&mut this.query),
-        )
-        .await?;
+        let mut view = super::super::core::PolicyView::of(this.db);
+        if let Some(clock) = this.query.policy_clock {
+            view.authority = view.authority.with_policy_clock(clock);
+        }
+        let plan_call = repository_read_plan::<T, B>(view, Some(&mut this.query));
+        let mode = match view.authority.policy_clock() {
+            Some(clock) => super::super::with_scoped_policy_clock(clock, plan_call).await?,
+            None => plan_call.await?,
+        };
         let config = this
             .db
             .pagination_config()

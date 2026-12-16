@@ -1044,9 +1044,17 @@ where
             filter.validate()?;
         }
         self.authorize(None).await?;
+        let authority = match self.filter.as_ref().and_then(DatabaseFilter::policy_clock) {
+            Some(clock) => self.db.policy_authority().with_policy_clock(clock),
+            None => self.db.policy_authority(),
+        };
         let visibility = self
             .db
-            .read_visibility::<T>(None, super::super::EntityAccessSurface::Repository)
+            .read_visibility_as::<T>(
+                authority,
+                None,
+                super::super::EntityAccessSurface::Repository,
+            )
             .await
             .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
         if visibility.requires_residual_checks() {
@@ -1201,9 +1209,13 @@ where
             filter.validate()?;
         }
         self.authorize(context).await?;
+        let authority = match self.filter.as_ref().and_then(DatabaseFilter::policy_clock) {
+            Some(clock) => self.db.policy_authority().with_policy_clock(clock),
+            None => self.db.policy_authority(),
+        };
         let visibility = self
             .db
-            .aggregate_read_visibility::<T, A>(context)
+            .aggregate_read_visibility_as::<T, A>(authority, context)
             .await
             .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
         if visibility.requires_residual_checks() {

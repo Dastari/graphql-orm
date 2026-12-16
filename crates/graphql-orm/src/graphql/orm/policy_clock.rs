@@ -368,13 +368,17 @@ impl<T: async_graphql::OutputType> async_graphql::OutputType for PinnedClockNode
     }
 }
 
+/// Read the task-local scoped [`PolicyClock`] active inside
+/// [`with_scoped_policy_clock`] or [`PinnedClockNode`], if any.
+pub(crate) fn scoped_policy_clock() -> Option<PolicyClock> {
+    SCOPED_POLICY_CLOCK.with(std::cell::Cell::get)
+}
+
 /// Read the active [`PolicyClock`] from a pinned-clock resolution scope (if
 /// inside [`PinnedClockNode`] / [`with_scoped_policy_clock`]) or from the
 /// GraphQL request context (`Request::data(clock)`).
 pub fn policy_clock_from_context(ctx: &async_graphql::Context<'_>) -> Option<PolicyClock> {
-    SCOPED_POLICY_CLOCK
-        .with(std::cell::Cell::get)
-        .or_else(|| ctx.data_opt::<PolicyClock>().copied())
+    scoped_policy_clock().or_else(|| ctx.data_opt::<PolicyClock>().copied())
 }
 
 /// Read the server-supplied [`PolicyClock`] from a GraphQL request context (or
