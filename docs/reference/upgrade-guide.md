@@ -72,6 +72,12 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
 
+- **No action** (ORM and macros 0.337.0, #1622). Internal-error events carry a
+  non-sensitive `cause` and `retryable` without `GRAPHQL_ORM_LOG_INTERNAL_ERRORS`,
+  and an optional transaction observer on `Database` reports lock wait, hold
+  time, outcome and an operation label for ORM-managed write transactions.
+  Client responses are unchanged.
+  [Migration](../../MIGRATION.md#03370-classify-internal-error-causes-and-observe-transaction-lock-timing-1622)
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
   `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness
   tolerance catches `finishReason: "content_filter"`, `status: "rate_limited"`,

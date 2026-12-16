@@ -3029,7 +3029,7 @@ mod tests {
 
     #[test]
     fn public_errors_classify_server_errors_by_number() {
-        use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+        use crate::graphql::errors::{InternalErrorCause, OrmErrorCode, OrmPublicError};
         let public = |number, message: &str| {
             OrmPublicError::from_sqlx(&sqlx::Error::Database(Box::new(MssqlServerError::new(
                 number, 1, 14, message,
@@ -3052,7 +3052,23 @@ mod tests {
             let error = public(number, "not transient");
             assert_eq!(error.code, OrmErrorCode::InternalError);
             assert!(!error.is_retryable());
+            assert_eq!(error.cause(), Some(InternalErrorCause::Driver));
         }
+        // The logged cause comes from the number, never the message (#1622).
+        assert_eq!(
+            public(1222, "deadlock").cause(),
+            Some(InternalErrorCause::LockTimeout)
+        );
+        for number in [1205, 3960, 41302] {
+            assert_eq!(
+                public(number, "lock request time out").cause(),
+                Some(InternalErrorCause::TransactionConflict)
+            );
+        }
+        assert_eq!(
+            public(40501, "lock").cause(),
+            Some(InternalErrorCause::Driver)
+        );
     }
 
     #[test]

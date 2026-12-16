@@ -294,6 +294,9 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
         allow(dead_code)
     )]
     pub(crate) change_journal_verified_tables: Vec<&'static str>,
+    /// Reports this transaction's timing to the database's transaction
+    /// observer, when one is installed.
+    probe: Option<crate::db::TransactionProbe>,
 }
 
 /// Whether a statement run through [`MutationContext::execute`] changed rows.
@@ -393,6 +396,24 @@ where
             hook_request: None,
             extensions: TransactionExtensions::default(),
             change_journal_verified_tables: Vec::new(),
+            probe: None,
+        }
+    }
+
+    /// Report this transaction to the database's transaction observer.
+    pub(crate) fn with_probe(mut self, probe: Option<crate::db::TransactionProbe>) -> Self {
+        self.probe = probe;
+        self.sync_probe();
+        self
+    }
+
+    /// Copy a leased write's lock timing into the probe, so it is current
+    /// however the transaction ends.
+    fn sync_probe(&mut self) {
+        if let (Some(probe), WriteTransaction::Leased(tx)) = (self.probe.as_mut(), &self.tx)
+            && let Some(timing) = tx.lock_timing()
+        {
+            probe.sync_lease(timing);
         }
     }
 
@@ -436,22 +457,29 @@ where
 
         mode.require_write()?;
         super::super::ensure_sql_write_allowed()?;
+        let clock = db.transaction_probe_clock();
         // A leased transaction has no session state to prepare: SQLite has neither a
         // database-visible auth context nor a journal setting.
         if let Some(begin) = B::begin_leased_write(db.pool(), mode) {
-            let tx = WriteTransaction::Leased(begin.await?);
-            return Ok(Self::with_write_transaction(db, tx, mode));
+            let (mut tx, probe) = clock.observe(mode, begin.await)?;
+            if probe.is_some() {
+                tx.observe_lock();
+            }
+            let tx = WriteTransaction::Leased(tx);
+            return Ok(Self::with_write_transaction(db, tx, mode).with_probe(probe));
         }
-        let tx = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
-            let mut tx = begin.await?;
+        let (tx, probe) = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
+            let (mut tx, probe) = clock.observe(mode, begin.await)?;
+            // A failed preparation drops the probe with the transaction.
             prepare::<B>(db, &mut tx, auth, apply_auth).await?;
-            WriteTransaction::Owned(tx)
+            (WriteTransaction::Owned(tx), probe)
         } else {
-            let mut tx = B::begin_write_transaction(db.pool(), mode).await?;
+            let (mut tx, probe) =
+                clock.observe(mode, B::begin_write_transaction(db.pool(), mode).await)?;
             prepare::<B>(db, &mut tx, auth, apply_auth).await?;
-            WriteTransaction::Borrowed(tx)
+            (WriteTransaction::Borrowed(tx), probe)
         };
-        Ok(Self::with_write_transaction(db, tx, mode))
+        Ok(Self::with_write_transaction(db, tx, mode).with_probe(probe))
     }
 
     /// Return the isolation intent used to create this pinned transaction.
@@ -848,7 +876,11 @@ where
         match &mut self.tx {
             WriteTransaction::Borrowed(tx) => B::fetch_rows_in_transaction(tx, sql, values).await,
             WriteTransaction::Owned(tx) => B::fetch_rows_in_transaction(tx, sql, values).await,
-            WriteTransaction::Leased(tx) => B::fetch_rows_on_leased_write(tx, sql, values).await,
+            WriteTransaction::Leased(tx) => {
+                let rows = B::fetch_rows_on_leased_write(tx, sql, values).await;
+                self.sync_probe();
+                rows
+            }
         }
     }
 
@@ -864,7 +896,11 @@ where
         let result = match &mut self.tx {
             WriteTransaction::Borrowed(tx) => B::execute_in_transaction(tx, sql, values).await?,
             WriteTransaction::Owned(tx) => B::execute_in_transaction(tx, sql, values).await?,
-            WriteTransaction::Leased(tx) => B::execute_on_leased_write(tx, sql, values).await?,
+            WriteTransaction::Leased(tx) => {
+                let result = B::execute_on_leased_write(tx, sql, values).await;
+                self.sync_probe();
+                result?
+            }
         };
         if statement_changed_rows(sql, B::rows_affected(&result)) {
             self.runtime_state.note_write();
@@ -1176,6 +1212,8 @@ where
                 ),
             ));
         }
+        let mut this = self;
+        this.sync_probe();
         let Self {
             identity: _,
             write_invocation: _,
@@ -1190,7 +1228,8 @@ where
             hook_request: _,
             extensions,
             change_journal_verified_tables: _,
-        } = self;
+            probe,
+        } = this;
         // Transaction extensions end before the commit: nothing that runs
         // afterwards, including a deferred action, can observe one.
         drop(extensions);
@@ -1203,6 +1242,7 @@ where
                     deferred_events,
                     deferred_actions,
                     None,
+                    probe,
                 )
                 .await
             }
@@ -1213,6 +1253,7 @@ where
                     outcome,
                     deferred_events,
                     deferred_actions,
+                    probe,
                 )
                 .await
             }
@@ -1223,6 +1264,7 @@ where
                     outcome,
                     deferred_events,
                     deferred_actions,
+                    probe,
                 )
                 .await
             }
@@ -1236,6 +1278,7 @@ where
         outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
         events: Vec<Box<dyn DeferredEventEmitter<B>>>,
         actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
+        probe: Option<crate::db::TransactionProbe>,
     ) -> crate::Result<()> {
         let db = db.clone();
         let outcome = outcome.cloned();
@@ -1252,6 +1295,7 @@ where
                 events,
                 actions,
                 Some(&driver_gate),
+                probe,
             )
             .await
         })
@@ -1265,6 +1309,7 @@ where
         events: Vec<Box<dyn DeferredEventEmitter<B>>>,
         actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
         gate: Option<&DetachGate>,
+        probe: Option<crate::db::TransactionProbe>,
     ) -> crate::Result<()> {
         if let Some(outcome) = outcome {
             outcome.commit_started();
@@ -1273,7 +1318,12 @@ where
             target: "graphql_orm::write",
             "graphql-orm write transaction commit started"
         );
-        commit.await?;
+        let committed = commit.await;
+        if let Some(probe) = probe {
+            use crate::db::TransactionOutcome::{CommitFailed, Committed};
+            probe.finish_with(&committed, Committed, CommitFailed);
+        }
+        committed?;
         if let Some(outcome) = outcome {
             outcome.committed();
         }
@@ -1301,11 +1351,18 @@ where
     pub async fn rollback(mut self) -> crate::Result<()> {
         // Transaction extensions end with the transaction.
         self.extensions = TransactionExtensions::default();
-        match self.tx {
+        self.sync_probe();
+        let probe = self.probe.take();
+        let rolled_back = match self.tx {
             WriteTransaction::Borrowed(tx) => B::rollback_write_transaction(tx).await,
             WriteTransaction::Owned(tx) => B::rollback_write_transaction(tx).await,
             WriteTransaction::Leased(tx) => tx.rollback().await,
+        };
+        if let Some(probe) = probe {
+            use crate::db::TransactionOutcome::{RollbackFailed, RolledBack};
+            probe.finish_with(&rolled_back, RolledBack, RollbackFailed);
         }
+        rolled_back
     }
 
     /// End a standalone write: commit and dispatch its queued work, or roll it back.

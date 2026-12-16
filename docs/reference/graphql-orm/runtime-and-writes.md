@@ -700,6 +700,53 @@ decision and only on commit.
 Runtime collections use the separate `RuntimeMutationHook`; see
 [runtime mutations](runtime-mutations.md).
 
+### Observing transaction lock timing
+
+A `TransactionObserver` installed on a `Database` receives one
+`TransactionObservation` when each ORM-managed write transaction ends: those
+of generated mutations, repository writes, `Database::transaction` and
+`Database::retention_transaction` on that handle and its clones. Read
+snapshots, migrations, backup and restore are not observed.
+
+| Field | Meaning |
+| --- | --- |
+| `mode` | The `TransactionMode` the transaction was begun with. |
+| `lock_wait` | Time spent opening the transaction and taking its write lock, including waiting for a pooled connection. On SQLite, the wait for `BEGIN IMMEDIATE` at begin (`StateMachine`) or at the first statement of a standalone generated or repository write. |
+| `hold_duration` | Time from holding the lock (or, where the ORM cannot see it, from opening) to the end of the commit or rollback, or to the drop. `None` when the lock was never held. |
+| `outcome` | `Committed`, `CommitFailed`, `RolledBack`, `RollbackFailed`, `BeginFailed` or `Dropped`. |
+| `cause` | The `InternalErrorCause` of a failed begin, commit or rollback. |
+| `operation` | The innermost `with_transaction_operation` label, or the root field name recorded by the `TransactionOperationLabels` schema extension. |
+
+A deferred SQLite `BEGIN`, as `Database::transaction` uses in `Default` mode,
+takes no lock, so a wait inside its statements counts towards
+`hold_duration`. PostgreSQL and SQL Server take no lock at `BEGIN`; there
+`lock_wait` is the time to open the transaction.
+
+```rust,ignore
+use graphql_orm::db::{TransactionObservation, TransactionOperationLabels, with_transaction_operation};
+
+let db = db.with_transaction_observer(|observation: &TransactionObservation| {
+    metrics::record_write_transaction(
+        observation.operation.as_deref().unwrap_or("unlabelled"),
+        observation.outcome.as_str(),
+        observation.lock_wait,
+        observation.hold_duration,
+    );
+});
+let schema = schema_builder(db.clone())
+    .extension(TransactionOperationLabels)
+    .finish();
+with_transaction_operation("nightly-import", run_import(&db)).await;
+```
+
+The observer runs inline after the commit or rollback returned and before
+post-commit work, and is never awaited: keep it fast and non-blocking. A
+panic in it is caught, logged on `graphql_orm::transaction`, and never changes
+the transaction. A transaction keeps the label it had when it began, even when
+its commit finishes on another task. Labels are host-chosen: keep them to
+bounded operation names and never put request values in them. Without an
+observer the ORM reads no clock and allocates nothing for it.
+
 ## Principal-bound upserts
 
 Use these three opt-in options when exactly one current row belongs to each authenticated caller,
