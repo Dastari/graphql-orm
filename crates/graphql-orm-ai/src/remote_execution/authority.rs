@@ -80,6 +80,19 @@ pub trait AiRemoteGraphqlAuthorityIssuer: Send + Sync {
     /// Returns a safe [`ToolExecutionError`] when current authority cannot be
     /// minted exactly; implementations must fail closed without returning a
     /// broader or partially bound credential.
+    ///
+    /// Distinguish a refusal from no answer:
+    ///
+    /// - [`ToolExecutionError::Authorization`] only when the authority service
+    ///   completed its decision and refused this exact request;
+    /// - [`ToolExecutionError::AuthorityUnavailable`] when it gave no answer:
+    ///   unreachable, timed out, a 5xx, or another transient outage. The
+    ///   runtime reports this as a retryable outage, never as a denial; and
+    /// - [`ToolExecutionError::Reauthorization`] when the principal must
+    ///   authenticate again.
+    ///
+    /// Issuance happens while the request context is built, before any
+    /// transport, so none of these errors can follow an application effect.
     async fn issue(
         &self,
         principal: &ResolvedPrincipal,
@@ -103,7 +116,10 @@ pub trait AiRemoteGraphqlAuthorityIssuer: Send + Sync {
     /// # Errors
     ///
     /// Returns a safe error if current authority or the host's exact argument
-    /// binding cannot be established.
+    /// binding cannot be established, with the same refusal versus no-answer
+    /// distinction as [`Self::issue`]: [`ToolExecutionError::AuthorityUnavailable`]
+    /// for an unanswered or failed authority service, and
+    /// [`ToolExecutionError::Authorization`] only for a completed refusal.
     async fn issue_for_request(
         &self,
         principal: &ResolvedPrincipal,

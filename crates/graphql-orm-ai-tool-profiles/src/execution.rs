@@ -618,8 +618,24 @@ pub enum ToolExecutionError {
     #[error("tool principal reauthorization failed")]
     Reauthorization,
     /// Current host tool policy denied the exact registered request.
+    ///
+    /// Use this only for a completed authorization decision that refused the
+    /// request. An authority service that gave no answer is
+    /// [`Self::AuthorityUnavailable`], not a denial.
     #[error("tool authorization denied")]
     Authorization,
+    /// The authority needed to execute the request could not be confirmed (no
+    /// answer, timeout, 5xx). Nothing was refused and nothing ran; the caller
+    /// may retry with fresh authority.
+    ///
+    /// Return it from request-context construction or authority issuance,
+    /// before any application transport. It is a temporary outage, never a
+    /// denial: `graphql-orm-ai` reports it as retryable and never as
+    /// forbidden. It proves nothing about an earlier attempt, and an executor
+    /// that returns it after an effectful transport may have caused an
+    /// effect, so mutation lifecycles keep their recovery fences.
+    #[error("tool authority is temporarily unavailable")]
+    AuthorityUnavailable,
     /// Host request context could not be built.
     #[error("tool request context unavailable")]
     RequestContext,

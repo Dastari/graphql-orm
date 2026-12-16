@@ -156,7 +156,9 @@ pub fn classify_safe_application_tool_error(
         AiError::InvalidConfiguration(_) => Some(AiApplicationToolFailureCode::ToolUnavailable),
         AiError::NotFound => Some(AiApplicationToolFailureCode::NotFound),
         AiError::ToolExecutionFailed => Some(AiApplicationToolFailureCode::ResolverExecutionFailed),
-        AiError::RuntimeNotReady => Some(AiApplicationToolFailureCode::TemporarilyUnavailable),
+        AiError::RuntimeNotReady | AiError::ToolAuthorityUnavailable => {
+            Some(AiApplicationToolFailureCode::TemporarilyUnavailable)
+        }
         _ => None,
     }
 }

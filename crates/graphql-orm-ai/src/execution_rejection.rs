@@ -54,11 +54,37 @@ pub(crate) fn before_executor_error(
         ToolExecutionError::InvalidTarget | ToolExecutionError::StaleContract => {
             Reason::CapabilityStale
         }
+        // An authority service that gave no answer refused nothing.
+        ToolExecutionError::AuthorityUnavailable => Reason::TemporarilyUnavailable,
         _ => Reason::TemporarilyUnavailable,
     };
     match binding.reject_before_execution(request, reason) {
         Ok(proof) => ToolExecutionError::RejectedBeforeExecution(proof),
         Err(_) => ToolExecutionError::Execution,
+    }
+}
+
+/// Classifies an error the executor returned after it was invoked.
+///
+/// A rejection proof is accepted only for this exact binding. An authority
+/// outage reported by the executor itself cannot prove that a mutation had no
+/// effect, because the executor may already have used its transport, so it is
+/// kept as an uncertain execution failure. A read has no effect to repeat.
+pub(crate) fn after_executor_error(
+    binding: &crate::AiRegisteredToolExecutionBinding,
+    request: &ToolGraphqlRequest,
+    error: ToolExecutionError,
+) -> ToolExecutionError {
+    match error {
+        ToolExecutionError::RejectedBeforeExecution(proof) => {
+            validate_rejection(binding, request, proof)
+        }
+        ToolExecutionError::AuthorityUnavailable
+            if binding.operation_kind() != crate::AiToolOperationKind::Query =>
+        {
+            ToolExecutionError::Execution
+        }
+        error => error,
     }
 }
 

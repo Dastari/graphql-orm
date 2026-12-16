@@ -10,6 +10,32 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.424.0
+
+**No action.** No schema, stored-data, or GraphQL SDL change
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`). Requires
+`graphql-orm-ai-tool-profiles` 0.54.0. See the
+[migration guide](MIGRATION.md#04231-to-04240-retryable-authority-outages-1631).
+
+- **Added (#1631): retryable authority outages.**
+  `ToolExecutionError::AuthorityUnavailable` from request-context construction
+  or `AiRemoteGraphqlAuthorityIssuer` now maps to
+  `AiError::ToolAuthorityUnavailable` (`AI_TOOL_AUTHORITY_UNAVAILABLE`) and the
+  retryable `temporarily_unavailable` application-tool failure, never to
+  `AiError::Forbidden`, `authorization_denied`, or the generic
+  `AiError::ToolExecutionFailed`. With durable provenance, the exact attempt is
+  attested as `not_started_temporarily_unavailable`, as before for other
+  pre-executor outages; a generated automatic mutation, which has no such
+  provenance, still ends recovery-required.
+- **Security (#1631): no replay after transport.** The authenticated bridge
+  treats `AuthorityUnavailable` returned by an executor or transport for a
+  mutation as an ordinary uncertain `ToolExecutionError::Execution`, so
+  mutation recovery fences and the one-shot transport claim are unchanged.
+  Durable automatic and approved mutations still close as recovery-required.
+- **Documented (#1631):** `AiRemoteGraphqlAuthorityIssuer` returns
+  `AuthorityUnavailable` for no answer and `Authorization` only for a
+  completed refusal.
+
 ## Unreleased - 0.423.1
 
 **No action.** No schema, stored-data, GraphQL, or Rust API change

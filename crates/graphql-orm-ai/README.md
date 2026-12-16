@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.424.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
+reports an authority service that gave no answer as a retryable outage instead
+of a denial: `ToolExecutionError::AuthorityUnavailable` maps to
+`AiError::ToolAuthorityUnavailable` and the model-visible
+`temporarily_unavailable` tool failure, or, for a durable invocation, to the
+attested `not_started_temporarily_unavailable` refusal (#1631). See the
+[migration guide](MIGRATION.md#04231-to-04240-retryable-authority-outages-1631)
+and [remote GraphQL execution](docs/remote-graphql-execution.md).
+
 AI 0.423.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
 refuses `"id": null` on known JSON Lines events uniformly with Codex and Grok,
 tightens harness-tolerance discriminator and name matching (`content_filter`,

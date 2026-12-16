@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **No action** (AI tool profiles 0.54.0, AI 0.424.0, #1631). An authority
+  service that gave no answer is now reported as a retryable outage, not a
+  denial. Issuers and request-context factories may return
+  `ToolExecutionError::AuthorityUnavailable` (keep `Authorization` for a
+  completed refusal); the runtime reports `AiError::ToolAuthorityUnavailable`
+  (`AI_TOOL_AUTHORITY_UNAVAILABLE`) and the model sees the retryable
+  `temporarily_unavailable` tool failure. A mutation executor that claims the
+  outage after transport still fails as uncertain.
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`
