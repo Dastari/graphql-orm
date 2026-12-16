@@ -262,9 +262,11 @@ pub(crate) async fn resolve_current_reference(
 /// Whether a failed principal resolution says only that the identity service
 /// cannot answer now.
 ///
-/// The default is a refusal: only an authentication dependency that reports
-/// itself as unavailable is worth waiting for. Every other class, including one
-/// this crate does not recognize, refuses the principal.
+/// The default is a refusal: only explicit identity-service dependency outages
+/// (`AuthServiceUnavailable`, `Store`) and timed rate-limit/abuse-control
+/// backoffs (`AuthThrottled`, `AuthLocked`) are treated as transient. Every
+/// other class, including one this crate does not recognize, refuses the
+/// principal.
 pub(crate) fn is_transient_authorization_failure(error: &agql_auth::AuthError) -> bool {
     use agql_auth::AuthError;
     matches!(
@@ -279,9 +281,10 @@ pub(crate) fn is_transient_authorization_failure(error: &agql_auth::AuthError) -
 /// Maps a failed principal resolution for durable work that another attempt can
 /// continue.
 ///
-/// An unavailable identity service is [`AiError::PersistenceFailed`], which
-/// never authorizes anything: the caller stops, and may try again later. Every
-/// other failure is the refusal [`AiError::ReauthorizationFailed`].
+/// An unavailable or rate-limited identity service is
+/// [`AiError::PersistenceFailed`], which never authorizes anything: the caller
+/// stops, and may try again later. Every other failure is the refusal
+/// [`AiError::ReauthorizationFailed`].
 pub(crate) fn durable_resolution_failure(error: &agql_auth::AuthError) -> AiError {
     if is_transient_authorization_failure(error) {
         AiError::PersistenceFailed
@@ -293,11 +296,12 @@ pub(crate) fn durable_resolution_failure(error: &agql_auth::AuthError) -> AiErro
 /// Maps a failed principal resolution at tool admission to a safe tool
 /// execution error.
 ///
-/// Explicit identity-service unavailability becomes
-/// [`crate::ToolExecutionError::AuthorityUnavailable`] so callers can report a
-/// retryable no-execution outage without supplying a substitute principal.
-/// Every other failure, including refusals, expired references, changed
-/// bindings, and unrecognized errors, remains
+/// Explicit identity-service dependency outages (`AuthServiceUnavailable`,
+/// `Store`) and timed rate-limit/abuse-control backoffs (`AuthThrottled`,
+/// `AuthLocked`) become [`crate::ToolExecutionError::AuthorityUnavailable`] so
+/// callers can report a retryable no-execution outage without supplying a
+/// substitute principal. Every other failure, including refusals, expired
+/// references, changed bindings, and unrecognized errors, remains
 /// [`crate::ToolExecutionError::Reauthorization`].
 pub(crate) fn tool_resolution_failure(error: &agql_auth::AuthError) -> crate::ToolExecutionError {
     if is_transient_authorization_failure(error) {

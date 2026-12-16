@@ -43,6 +43,14 @@ remains `"0.95.0"`). Requires `graphql-orm` 0.337.0. See the
   identity-service outage. The pre-resolver and on-error reference expiry
   enforcement and injected-clock principal expiry checks in
   `AiCurrentPrincipalResolver` also apply to durable callers.
+- **Fixed (graphql-orm #248): `AiProjectionPolicy` forwards
+  `RowPolicy::relation_read_predicate`.** For relations between host entities
+  the hook is forwarded unchanged to the wrapped host row policy so a host's
+  relation-scoped `ReadPredicate` narrowing works with `AiProjectionPolicy`
+  installed. Any relation scope whose parent or target is one of the four AI
+  projections verifies policy wiring and returns `Ok(None)` without invoking
+  the wrapped host policy, keeping the projection's own `read_visibility` and
+  `can_read_row` authoritative.
 - **Fixed (graphql-orm #255): `AiProjectionPolicy` forwards
   `RowPolicy::can_read_relation_transition`.** For host entities the decision
   is now forwarded unchanged to the wrapped host row policy, so a host's

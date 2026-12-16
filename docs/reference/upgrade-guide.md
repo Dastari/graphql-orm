@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.336.0**; **`graphql-orm-macros` 0.336.0**; `graphql-orm-operation-catalog` 0.24.1; **`graphql-orm-storage` 0.36.0**; `graphql-orm-backup` 0.45.4; **`graphql-orm-ai-tool-profiles` 0.54.0**; **`graphql-orm-ai` 0.424.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.337.0**; **`graphql-orm-macros` 0.337.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.424.1**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
 - **No action** (ORM/macros 0.337.0, #248, #255). Adds opt-in relation-scoped
   `ReadPredicate` binding via `RowPolicy::relation_read_predicate`,
@@ -102,6 +102,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   `RowPolicy::can_read_relation_transition` to the wrapped host row policy for
   host entities while keeping AI projection entities isolated (#248, #255).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04240-to-04241-principal-outage-handling-and-forwarded-row-policy-hooks-1640-248-255)
+
+### workspace-2026.12.16.3
+
+Commit `f951d9e6d33d` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.16.3)
+
+Packages (changed in bold): **`graphql-orm` 0.336.0**; **`graphql-orm-macros` 0.336.0**; `graphql-orm-operation-catalog` 0.24.1; **`graphql-orm-storage` 0.36.0**; `graphql-orm-backup` 0.45.4; **`graphql-orm-ai-tool-profiles` 0.54.0**; **`graphql-orm-ai` 0.424.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+
 - **No action** (AI tool profiles 0.54.0, AI 0.424.0, #1631). An authority
   service that gave no answer is now reported as a retryable outage, not a
   denial. Issuers and request-context factories may return
@@ -151,14 +158,6 @@ Commit `723f0ac4726d` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
-- **No action** (ORM/macros 0.338.0, #248). Adds opt-in relation-scoped
-  `ReadPredicate` binding via `RowPolicy::relation_read_predicate`,
-  `RelationReadScope`, `ReadVisibility::narrow`, and
-  `Database::relation_read_visibility`, narrowing specific generated static
-  GraphQL relations, relation filters, and relation-count orderings without
-  altering the target entity's global `RowPolicy::read_visibility` or
-  root-query audience. Defaults to `Ok(None)`.
-  [Migration](../../MIGRATION.md#03380-opt-in-relation-scoped-read-predicates-248)
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`

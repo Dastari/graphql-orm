@@ -13,15 +13,15 @@ supersedes: []
 Version 0.337.0 adds opt-in relation-scoped `ReadPredicate` binding on
 generated static GraphQL relations via `RowPolicy::relation_read_predicate`,
 `RelationReadScope`, `ReadVisibility::narrow`, and
-`Database::relation_read_visibility` (#248; **No action**). Hosts can narrow a
-specific static collection (or single) relation, its `#[relation(filter)]`
-predicate, and its `#[relation(order_aggregate = ...)]` count ordering without
-altering the target entity's global `RowPolicy::read_visibility` or root-query
-audience. Existing `RowPolicy` implementations compile and behave identically.
-See
-[Relation-Scoped Read Predicates](../../docs/reference/graphql-orm/strict-authorization.md#relation-scoped-read-predicates)
+`Database::relation_read_visibility` (#248; **No action**) and extends
+generated `Changed` propagation so updates that move a child away from a
+propagated parent also invalidate the former parent after commit when the host
+opts in via `RowPolicy::can_read_relation_transition` (#255; **No action**).
+Existing `RowPolicy` implementations compile and behave identically. See
+[Relation-Scoped Read Predicates](../../docs/reference/graphql-orm/strict-authorization.md#relation-scoped-read-predicates),
+[committed relation transitions](../../docs/reference/graphql-orm/entities-and-relations.md#committed-relation-transitions),
 and
-[Migration](../../MIGRATION.md#03370-opt-in-relation-scoped-read-predicates-248).
+[Migration](../../MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255).
 
 Version 0.336.0 exposes verified request and authenticated cursor-bound
 `PolicyClock` values (`CursorPolicyClock`) to `RowPolicy` callbacks through
@@ -1758,13 +1758,13 @@ permission alone does not authorize them, including under database RLS.
 See the [subscription migration](../../MIGRATION.md#0441-to-0450-subscriptions-authorize-each-release)
 for deleted preimages, raw event observers, propagation limits and action filters.
 
-Version 0.340.0 also invalidates the former parent when an update moves a
+Version 0.337.0 also invalidates the former parent when an update moves a
 child away from a propagated relation target, on every generated update path,
 only after commit. The former parent's invalidation requires current source and
 parent authority and the default-deny `RowPolicy::can_read_relation_transition`
 opt-in, which receives the transaction-issued `RelationTransition`. See
 [committed relation transitions](../../docs/reference/graphql-orm/entities-and-relations.md#committed-relation-transitions)
-and the [0.340.0 migration](../../MIGRATION.md#03400-former-parent-invalidation-for-committed-relation-transitions-255).
+and the [0.337.0 migration](../../MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255).
 
 ## Install from Git
 

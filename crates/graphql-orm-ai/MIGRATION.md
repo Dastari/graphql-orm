@@ -50,6 +50,14 @@ with this release.
   return `AiError::ToolExecutionFailed`, and policy denials continue to return
   `AiError::Forbidden` (instead of flattening all non-policy bridge errors to
   `Forbidden`).
+- `AiProjectionPolicy` now forwards `RowPolicy::relation_read_predicate` for
+  host entities to the wrapped host row policy, so hosts using opt-in
+  relation-scoped `ReadPredicate` narrowing (graphql-orm #248) keep that
+  behavior with `AiProjectionPolicy` installed. When either `parent_entity` or
+  `target_entity` is one of the four AI projections, `AiProjectionPolicy`
+  checks wiring and returns `Ok(None)` without invoking the wrapped host
+  policy, keeping the projection's own `read_visibility` and `can_read_row`
+  authoritative.
 - `AiProjectionPolicy` now forwards `RowPolicy::can_read_relation_transition`
   for host entities to the wrapped host row policy. A host that overrides it to
   let generated `Changed` subscriptions invalidate a former parent gets that

@@ -10,8 +10,8 @@ use graphql_orm::graphql::auth::{AuthorizationMode, PolicyAuthority};
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::orm::{
     EntityAccessKind, EntityAccessSurface, EntityPolicy, PostImageReader, ReadPredicate,
-    ReadPredicateOp, ReadVisibility, ReadVisibilityCapability, RelationTransition, RowPolicy,
-    SqlValue,
+    ReadPredicateOp, ReadVisibility, ReadVisibilityCapability, RelationReadScope,
+    RelationTransition, RowPolicy, SqlValue,
 };
 use graphql_orm::uuid::Uuid;
 
@@ -745,6 +745,28 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         }
         self.inner
             .write_target_prefilter(ctx, db, entity_name, policy_key, surface)
+    }
+
+    fn relation_read_predicate<'a>(
+        &'a self,
+        authority: PolicyAuthority<'a>,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        db: &'a Database<Backend>,
+        scope: RelationReadScope,
+    ) -> BoxFuture<'a, async_graphql::Result<Option<ReadPredicate>>> {
+        // Never leak host relation-predicate logic onto AI projection entities;
+        // verify wrapper wiring and leave the projection's own read_visibility
+        // and can_read_row authoritative.
+        if Projection::of(scope.parent_entity()).is_some()
+            || Projection::of(scope.target_entity()).is_some()
+        {
+            return Box::pin(async move {
+                row_half_wired(db)?;
+                Ok(None)
+            });
+        }
+        self.inner
+            .relation_read_predicate(authority, ctx, db, scope)
     }
 }
 
