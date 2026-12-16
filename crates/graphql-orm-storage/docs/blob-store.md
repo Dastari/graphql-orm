@@ -3,7 +3,7 @@ title: "BlobStore"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -73,6 +73,8 @@ pub trait BlobStore: Send + Sync {
     async fn delete_blob_once(&self, key: &str) -> Result<(), StorageError>;
 
     async fn delete_blob(&self, key: &str) -> Result<(), StorageError>;
+
+    async fn observe_capacity(&self) -> Result<StorageCapacityObservation, StorageError>;
 }
 ```
 
@@ -422,6 +424,45 @@ It is permanent. See [multipart uploads](multipart.md).
 `BlobStore::as_multipart()` returns the provider's `MultipartBlobStore`, or none.
 Local and S3 storage implement it; SMB and Azure do not. See
 [resumable multipart uploads](multipart.md).
+
+## Capacity observation
+
+`BlobStore::observe_capacity()` performs a read-only capacity observation bound
+to the backend's exact destination, non-secret account/principal identity,
+observed placement identity (filesystem/volume or pinned SMB server GUID or S3
+region/addressing mode), and domain-separated SHA-256 `config_digest`:
+
+- **Default (`BlobStore`):** Custom implementations that do not override
+  `observe_capacity` compile unchanged and return
+  `StorageCapacitySemantics::Unsupported` with no byte count.
+- **Local (`LocalStorageBackend`):** Opens the exact configured root without
+  following a symbolic link or reparse point at the root (failing closed if
+  missing or a link) and queries caller-available space (`f_bavail * f_frsize`
+  via `fstatvfs` on Unix; `lpFreeBytesAvailableToCaller` via
+  `GetDiskFreeSpaceExW` on Windows), keeping `total_bytes` and
+  `physical_free_bytes` distinct.
+- **Native SMB (`SmbStorageBackend`):** Opens the exact configured share or
+  `root_prefix` directory with `FILE_OPEN_REPARSE_POINT` (refusing reparse
+  points) and queries `FileFsFullSizeInformation`, reporting
+  `caller_available_allocation_units` separately from
+  `actual_available_allocation_units` with overflow-checked arithmetic. If the
+  server rejects the info class as unsupported, it returns explicit
+  `StorageCapacitySemantics::Unsupported`.
+- **S3 (`S3StorageBackend`):** Enforces transport and prefix validation and
+  returns explicit `StorageCapacitySemantics::Unsupported` by default, or
+  `StorageCapacitySemantics::ProviderManaged` when opted in via
+  `S3StorageBackend::with_capacity_mode(S3CapacityMode::ProviderManaged)`. It
+  never fabricates byte counts or falls back to local disk.
+- **Validation and invalidation:** Observations carry `observed_at` and
+  `expires_at` (`DEFAULT_CAPACITY_OBSERVATION_TTL`, 30 seconds). Callers must
+  validate cached observations with
+  `StorageCapacityObservation::validate_for_target` before admission and
+  revalidate via `observe_capacity` on any `BindingMismatch`, `Expired`,
+  `Stale`, or `ClockSkew` result. Provider availability is strictly separate
+  from caller-owned service quotas and active reservations; `ProviderManaged`,
+  `Unknown`, and `Unsupported` must never be treated as unlimited grants.
+  Secrets (passwords, secret access keys, tokens, and URL userinfo) never appear
+  in binding fields, `Debug` output, serialized JSON, or `config_digest`.
 
 ## Relationship To ObjectStorage
 

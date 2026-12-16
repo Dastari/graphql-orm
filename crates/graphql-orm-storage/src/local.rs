@@ -617,6 +617,74 @@ impl BlobStore for LocalStorageBackend {
         Some(self)
     }
 
+    async fn observe_capacity(&self) -> Result<crate::StorageCapacityObservation, StorageError> {
+        self.blocking(move |backend| {
+            let root = match Dir::open_root_nofollow(&backend.root) {
+                Ok(Some(root)) => root,
+                Ok(None) => {
+                    return Err(StorageError::io(
+                        &backend.root,
+                        std::io::Error::from(std::io::ErrorKind::NotFound),
+                    ));
+                }
+                Err(source) => return Err(StorageError::io(&backend.root, source)),
+            };
+            let root_identity = root
+                .identity()
+                .map_err(|source| StorageError::io(&backend.root, source))?;
+            let canonical_root = std::fs::canonicalize(&backend.root)
+                .map_err(|source| StorageError::io(&backend.root, source))?;
+            let verified_canonical = match Dir::open_root_nofollow(&canonical_root) {
+                Ok(Some(dir)) => dir,
+                Ok(None) => {
+                    return Err(StorageError::io(
+                        &backend.root,
+                        std::io::Error::from(std::io::ErrorKind::NotFound),
+                    ));
+                }
+                Err(source) => return Err(StorageError::io(&backend.root, source)),
+            };
+            let canonical_identity = verified_canonical
+                .identity()
+                .map_err(|source| StorageError::io(&backend.root, source))?;
+            if canonical_identity != root_identity {
+                return Err(StorageError::io(
+                    &backend.root,
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "local storage root changed while observing capacity",
+                    ),
+                ));
+            }
+            let stats = root
+                .capacity_stats(&canonical_root)
+                .map_err(|source| StorageError::io(&backend.root, source))?;
+            let observed_at = OffsetDateTime::now_utc();
+            let expires_at = Some(crate::capacity::default_expires_at(observed_at));
+            let canonical_keys_flag = if backend.canonical_keys {
+                "true"
+            } else {
+                "false"
+            };
+            let binding = crate::StorageCapacityBinding::new(
+                StorageBackend::Local,
+                format!("local://{}", canonical_root.to_string_lossy()),
+                stats.account_identity,
+                Some(stats.placement_identity),
+                &[("canonical_keys", canonical_keys_flag)],
+            );
+            Ok(crate::StorageCapacityObservation::caller_available(
+                stats.caller_available_bytes,
+                Some(stats.total_bytes),
+                Some(stats.physical_free_bytes),
+                binding,
+                observed_at,
+                expires_at,
+            ))
+        })
+        .await
+    }
+
     async fn put_blob(
         &self,
         key: &str,

@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -71,6 +71,15 @@ changelog to decide.
 Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
+
+- **No action** (Storage 0.36.0, #172). Adds strictly additive read-only,
+  destination- and account-bound capacity observations
+  (`BlobStore::observe_capacity`, `StorageService::observe_capacity`,
+  `StorageCapacityObservation`, `StorageCapacityBinding`,
+  `StorageCapacitySemantics`, `StorageCapacityInvalidationReason`, and
+  `S3CapacityMode`) across local, native SMB, and S3 backends while keeping
+  custom `BlobStore` implementations backwards-compatible as `Unsupported`.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0352-to-0360-destination-and-account-bound-capacity-observations-172).
 
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
   `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness

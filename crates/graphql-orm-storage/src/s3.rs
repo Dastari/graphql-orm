@@ -110,6 +110,37 @@ impl fmt::Debug for S3StorageConfig {
     }
 }
 
+/// Capacity admission mode for an [`S3StorageBackend`].
+///
+/// S3-compatible APIs expose no universal caller-available byte-capacity query,
+/// so [`S3StorageBackend`] defaults to [`Self::Unsupported`]. Hosts that have
+/// verified their S3 provider manages capacity without a physical byte-capacity
+/// API may opt into [`Self::ProviderManaged`] via
+/// [`S3StorageBackend::with_capacity_mode`]; even then,
+/// [`StorageCapacitySemantics::ProviderManaged`](crate::StorageCapacitySemantics::ProviderManaged)
+/// reports no available byte count and is never an unlimited reservation grant.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum S3CapacityMode {
+    /// Fail closed as [`StorageCapacitySemantics::Unsupported`](crate::StorageCapacitySemantics::Unsupported)
+    /// (default).
+    #[default]
+    Unsupported,
+    /// Report [`StorageCapacitySemantics::ProviderManaged`](crate::StorageCapacitySemantics::ProviderManaged)
+    /// with no physical byte-capacity estimate. Consuming services must still
+    /// enforce a finite service-owned quota.
+    ProviderManaged,
+}
+
+impl S3CapacityMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported",
+            Self::ProviderManaged => "provider_managed",
+        }
+    }
+}
+
 /// S3-compatible storage backend.
 #[derive(Clone, Debug)]
 pub struct S3StorageBackend {
@@ -118,6 +149,7 @@ pub struct S3StorageBackend {
     pub(crate) multipart_max_part_size: u64,
     multipart_buffer_budget: usize,
     allow_insecure_http: bool,
+    capacity_mode: S3CapacityMode,
     connect_timeout: Duration,
     read_timeout: Duration,
     operation_attempt_timeout: Duration,
@@ -162,6 +194,7 @@ impl S3StorageBackend {
             multipart_max_part_size: crate::s3_multipart::DEFAULT_MAX_PART_SIZE,
             multipart_buffer_budget: DEFAULT_MULTIPART_BUFFER_BUDGET,
             allow_insecure_http: false,
+            capacity_mode: S3CapacityMode::Unsupported,
             connect_timeout,
             read_timeout,
             operation_attempt_timeout,
@@ -177,6 +210,20 @@ impl S3StorageBackend {
     #[must_use]
     pub fn with_allow_insecure_http(mut self, allow: bool) -> Self {
         self.allow_insecure_http = allow;
+        self
+    }
+
+    /// Configures how [`BlobStore::observe_capacity`] classifies this S3
+    /// backend (default [`S3CapacityMode::Unsupported`]).
+    ///
+    /// S3 exposes no universal caller-available quota API, so this backend
+    /// never fabricates byte counts or falls back to local disk. Opt into
+    /// [`S3CapacityMode::ProviderManaged`] only when the host has verified
+    /// provider-managed capacity semantics and enforces a finite service-owned
+    /// quota separately.
+    #[must_use]
+    pub fn with_capacity_mode(mut self, mode: S3CapacityMode) -> Self {
+        self.capacity_mode = mode;
         self
     }
 
@@ -307,6 +354,48 @@ impl S3StorageBackend {
     #[must_use]
     pub const fn config(&self) -> &S3StorageConfig {
         &self.config
+    }
+
+    fn capacity_binding(&self) -> Result<crate::StorageCapacityBinding, StorageError> {
+        let normalized_prefix = match self.config.key_prefix.as_deref() {
+            Some(prefix) => {
+                let trimmed = prefix.trim_matches('/');
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    validate_blob_key(trimmed)?;
+                    Some(trimmed)
+                }
+            }
+            None => None,
+        };
+        let endpoint = normalize_s3_endpoint_url(&self.config.endpoint_url);
+        let bucket = self.config.bucket.trim();
+        let destination = match normalized_prefix {
+            Some(prefix) => format!("s3:{endpoint}#{bucket}/{prefix}"),
+            None => format!("s3:{endpoint}#{bucket}"),
+        };
+        let account_identity = format!("s3:access_key_id={}", self.config.access_key_id.trim());
+        let placement_identity = Some(format!(
+            "s3-region:{}:path_style={}",
+            self.config.region.trim(),
+            self.config.path_style
+        ));
+        let allow_insecure_http = if self.allow_insecure_http {
+            "true"
+        } else {
+            "false"
+        };
+        Ok(crate::StorageCapacityBinding::new(
+            StorageBackend::S3,
+            destination,
+            account_identity,
+            placement_identity,
+            &[
+                ("capacity_mode", self.capacity_mode.as_str()),
+                ("allow_insecure_http", allow_insecure_http),
+            ],
+        ))
     }
 
     /// Checks that the provider enforces `If-None-Match: *`, which
@@ -809,6 +898,27 @@ impl BlobStore for S3StorageBackend {
 
     fn as_multipart(&self) -> Option<&dyn crate::MultipartBlobStore> {
         Some(self)
+    }
+
+    async fn observe_capacity(&self) -> Result<crate::StorageCapacityObservation, StorageError> {
+        self.check_transport_policy("observe_capacity")?;
+        let binding = self.capacity_binding()?;
+        let observed_at = OffsetDateTime::now_utc();
+        let expires_at = Some(crate::capacity::default_expires_at(observed_at));
+        match self.capacity_mode {
+            S3CapacityMode::Unsupported => Ok(crate::StorageCapacityObservation::unsupported(
+                binding,
+                observed_at,
+            )
+            .with_expires_at(expires_at)),
+            S3CapacityMode::ProviderManaged => {
+                Ok(crate::StorageCapacityObservation::provider_managed(
+                    binding,
+                    observed_at,
+                    expires_at,
+                ))
+            }
+        }
     }
 
     async fn put_blob(
@@ -1412,6 +1522,26 @@ fn percent_encode_segment(out: &mut String, input: &str) {
             out.push(HEX[(byte & 0x0F) as usize] as char);
         }
     }
+}
+
+/// Normalizes an S3 endpoint URL for capacity binding without echoing any
+/// embedded `userinfo@` component.
+fn normalize_s3_endpoint_url(endpoint: &str) -> String {
+    let trimmed = endpoint.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return trimmed.trim_end_matches('/').to_ascii_lowercase();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host_port)| host_port)
+        .to_ascii_lowercase();
+    let path = path.trim_end_matches('/');
+    format!("{scheme}://{host_port}{path}")
 }
 
 #[cfg(test)]

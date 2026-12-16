@@ -3,12 +3,43 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.36.0
+
+- **No action (#172):** Adds read-only, destination- and account-bound capacity
+  observations through a backwards-compatible default
+  `BlobStore::observe_capacity` method (and `StorageService::observe_capacity`
+  delegation), `StorageCapacityObservation`, `StorageCapacityBinding`,
+  `StorageCapacitySemantics`, `StorageCapacityInvalidationReason`,
+  `DEFAULT_CAPACITY_OBSERVATION_TTL`, and `S3CapacityMode`:
+  - `LocalStorageBackend` inspects the exact existing destination root without
+    following a symlink or reparse point at the root, reporting caller-available
+    space (`f_bavail * f_frsize` on Unix via `fstatvfs`, `lpFreeBytesAvailableToCaller`
+    on Windows via `GetDiskFreeSpaceExW`) distinct from total and physical free
+    bytes, bound to the canonical root path, process account identity,
+    volume/filesystem placement identity, and non-secret config digest.
+  - `SmbStorageBackend` queries `FileFsFullSizeInformation` on the exact
+    configured share or `root_prefix` directory (refusing reparse points),
+    reporting `caller_available_allocation_units` distinct from
+    `actual_available_allocation_units` with overflow-checked arithmetic,
+    returning explicit `Unsupported` when the server rejects the info class, and
+    binding to server, port, share, prefix, authenticated username/domain,
+    pinned server GUID, and non-secret policy without ever including passwords.
+  - `S3StorageBackend` enforces transport and prefix validation and defaults to
+    explicit `Unsupported` (or opt-in `S3CapacityMode::ProviderManaged`), never
+    fabricating byte counts or falling back to local disk, bound to normalized
+    endpoint (with any URL userinfo stripped), bucket, prefix, region,
+    path-style mode, and `access_key_id` without ever including
+    `secret_access_key`.
+  - Custom `BlobStore` implementations that do not override `observe_capacity`
+    keep compiling and fail closed as `StorageCapacitySemantics::Unsupported`.
+  [Migration](MIGRATION.md#0352-to-0360-destination-and-account-bound-capacity-observations-172)
 
 ## Unreleased - 0.35.2
 

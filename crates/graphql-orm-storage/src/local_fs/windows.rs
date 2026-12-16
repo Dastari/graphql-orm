@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Dir, Entry, Info, Kind, LINK, check_readable, refused};
+use super::{Dir, Entry, Info, Kind, LINK, LocalCapacityStats, check_readable, refused};
 
 const FILE_SHARE_READ: u32 = 0x1;
 const FILE_SHARE_WRITE: u32 = 0x2;
@@ -74,6 +74,47 @@ pub(super) fn open_root_nofollow(root: &Path) -> io::Result<Handle> {
 pub(super) fn directory_identity(handle: &Handle) -> io::Result<(u64, u64)> {
     let (volume, index, _) = identity(handle.last())?;
     Ok((volume, index))
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Win32 provides caller-available disk capacity via GetDiskFreeSpaceExW"
+)]
+pub(super) fn capacity_stats(dir: &Dir, canonical_path: &Path) -> io::Result<LocalCapacityStats> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    check_intact(dir)?;
+    let wide: Vec<u16> = canonical_path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut caller_available_bytes: u64 = 0;
+    let mut total_bytes: u64 = 0;
+    let mut physical_free_bytes: u64 = 0;
+    // SAFETY: `wide` is a live, NUL-terminated UTF-16 string and each out-pointer
+    // refers to a valid, properly aligned local `u64`.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut caller_available_bytes,
+            &mut total_bytes,
+            &mut physical_free_bytes,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    check_intact(dir)?;
+    let (volume_serial, _, _) = identity(dir.handle.last())?;
+    Ok(LocalCapacityStats {
+        caller_available_bytes,
+        total_bytes,
+        physical_free_bytes,
+        placement_identity: format!("windows-vol:serial={volume_serial:08x}"),
+        account_identity: "windows:local-process".to_string(),
+    })
 }
 
 pub(super) fn try_clone(handle: &Handle) -> io::Result<Handle> {
