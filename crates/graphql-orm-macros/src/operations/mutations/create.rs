@@ -36,6 +36,12 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) is_composite_repository: bool,
     pub(in crate::operations) create_output_binding: &'a TokenStream,
     pub(in crate::operations) create_output_authorization: &'a TokenStream,
+    /// Releases an acknowledged replay's row, always re-read from the
+    /// database under the read policy (#1618).
+    pub(in crate::operations) create_replayed_output_authorization: &'a TokenStream,
+    /// `create_acknowledge = true`: the `Before` hook may acknowledge without
+    /// writing and the result reports `replayed` (#1618).
+    pub(in crate::operations) create_acknowledge: bool,
     pub(in crate::operations) result_error_code_none: &'a TokenStream,
     pub(in crate::operations) notify_on_created: &'a TokenStream,
     pub(in crate::operations) generates_public_create: bool,
@@ -82,6 +88,8 @@ pub(in crate::operations) fn create(
         is_composite_repository,
         create_output_binding,
         create_output_authorization,
+        create_replayed_output_authorization,
+        create_acknowledge,
         result_error_code_none,
         notify_on_created,
         generates_public_create,
@@ -326,6 +334,11 @@ pub(in crate::operations) fn create(
                 )
             }
         };
+        let create_acknowledge_const = if create_acknowledge {
+            quote! { const __GOM_CREATE_ACKNOWLEDGE: bool = true; }
+        } else {
+            quote! {}
+        };
         let adapter = quote! {
             // Keep the key type private even when the entity is public.
             // The enum is local to the resolver, so a host item of the same
@@ -344,6 +357,7 @@ pub(in crate::operations) fn create(
                 type Key = #create_key_type;
 
                 const __GOM_INSERT_SQL: &'static str = #insert_sql;
+                #create_acknowledge_const
                 const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
                 const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<Self::Input>] = #struct_name::__GOM_CREATE_FIELDS;
 
@@ -456,6 +470,38 @@ pub(in crate::operations) fn create(
     } else {
         TokenStream::new()
     };
+    let release_and_notify = if create_acknowledge {
+        quote! {
+            // An acknowledged replay wrote nothing: its row is re-read from
+            // the database under the read policy and nothing is notified.
+            let __gom_replayed = __gom_write.__replayed();
+            let pool = db.pool();
+            let result = {
+                #create_output_binding
+                let entity = if __gom_replayed {
+                    #create_replayed_output_authorization
+                    entity
+                } else {
+                    #create_output_authorization
+                    entity
+                };
+                #result_type { success: true, error: ::std::option::Option::None, #result_error_code_none entity }
+            };
+            if !__gom_replayed {
+                #notify_on_created
+            }
+        }
+    } else {
+        quote! {
+            let pool = db.pool();
+            let result = {
+                #create_output_binding
+                #create_output_authorization
+                #result_type { success: true, error: ::std::option::Option::None, #result_error_code_none entity }
+            };
+            #notify_on_created
+        }
+    };
     let create_graphql_method = quote! {
         #[doc = #create_operation_description]
         #[graphql(name = #create_mutation_name, #create_requires_scopes #authenticated_directive)]
@@ -468,13 +514,7 @@ pub(in crate::operations) fn create(
             // The root's error reports what its write did (opt-in).
             let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
             #body
-            let pool = db.pool();
-            let result = {
-                #create_output_binding
-                #create_output_authorization
-                #result_type { success: true, error: ::std::option::Option::None, #result_error_code_none entity }
-            };
-            #notify_on_created
+            #release_and_notify
             ::std::result::Result::Ok(result)
         }
     };

@@ -383,7 +383,7 @@ fn generate_graphql_operations_unfiltered(
     // `mutation_error_codes`: a single-row result's `ErrorCode` beside `Error`,
     // and a code for the bulk filter refusals. Without it the result types
     // keep their shape and the bulk codes stay null.
-    let result_error_code_field = if entity_meta.mutation_error_codes {
+    let error_code_field = if entity_meta.mutation_error_codes {
         quote! {
             /// Stable code of `error`, from the ORM's public error codes. Null on success.
             pub error_code: ::std::option::Option<::std::string::String>,
@@ -391,10 +391,34 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! {}
     };
-    let result_error_code_none = if entity_meta.mutation_error_codes {
+    let error_code_none = if entity_meta.mutation_error_codes {
         quote! { error_code: ::std::option::Option::None, }
     } else {
         quote! {}
+    };
+    // `create_acknowledge = true` (#1618): `replayed` beside `error`, true
+    // only when a create hook acknowledged a replay without writing. Without
+    // it the result type keeps its shape.
+    let create_acknowledge = entity_meta.create_acknowledge.is_some();
+    let result_error_code_field = if create_acknowledge {
+        quote! {
+            #error_code_field
+            /// True when the create was acknowledged as a replay of an earlier
+            /// create and wrote nothing; false for every write and refusal.
+            pub replayed: bool,
+        }
+    } else {
+        error_code_field
+    };
+    let result_error_code_none = if create_acknowledge {
+        quote! { #error_code_none replayed: false, }
+    } else {
+        error_code_none.clone()
+    };
+    let create_result_fields = if create_acknowledge {
+        quote! { #error_code_none replayed: __gom_replayed, }
+    } else {
+        result_error_code_none.clone()
     };
     let result_error_code_from_graphql = if entity_meta.mutation_error_codes {
         quote! {
@@ -845,6 +869,18 @@ fn generate_graphql_operations_unfiltered(
         &id_arg_name,
         argument_case,
     );
+    // `create_acknowledge = true` (#1618): a create hook acknowledges with
+    // this entity's complete key. Emitted once, beside the key type.
+    let key_type_definition = if create_acknowledge {
+        quote! {
+            #key_type_definition
+            impl ::graphql_orm::graphql::orm::CreateAcknowledge for #struct_name {
+                type Key = #key_type;
+            }
+        }
+    } else {
+        key_type_definition
+    };
     let scope_arguments = |category: &str| match category {
         "list" => vec![
             ScopeTemplateArgumentSpec::complex(where_arg_name.clone()),
@@ -1507,6 +1543,20 @@ fn generate_graphql_operations_unfiltered(
             }
         };
     };
+    let create_replayed_output_authorization = quote! {
+        let entity = match db.__release_graphql_replayed_mutation_output(
+            ctx,
+            #entity_result_field_name,
+            ::std::option::Option::Some(entity),
+            #struct_name::__gom_key_where_clause(),
+            #struct_name::__gom_subscription_key_values,
+        ).await {
+            ::std::result::Result::Ok(__gom_entity) => __gom_entity,
+            ::std::result::Result::Err(__gom_err) => {
+                return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+            }
+        };
+    };
     // Ordinary and append-only GraphQL creates use one resolver pipeline. Only
     // key/event representation varies; the append-only object emits no other writes.
     let created_key_init = if has_composite_primary_key {
@@ -1603,7 +1653,9 @@ fn generate_graphql_operations_unfiltered(
             is_composite_repository: composite_graphql_writes,
             create_output_binding: &create_output_binding,
             create_output_authorization: &create_output_authorization,
-            result_error_code_none: &result_error_code_none,
+            create_replayed_output_authorization: &create_replayed_output_authorization,
+            create_acknowledge,
+            result_error_code_none: &create_result_fields,
             notify_on_created: &notify_on_created_resolver,
             generates_public_create: !mutations_disabled && generates_public_create,
             nested_parent: nested_parent.as_ref(),

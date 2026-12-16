@@ -1639,3 +1639,126 @@ mod composite_graphql_write_tests {
         }
     }
 }
+
+mod create_acknowledge_tests {
+    //! `create_acknowledge = true` (#1618) adds the replay surface only to the
+    //! entities that declare it.
+    use super::generate_graphql_operations;
+
+    fn lanes() -> Vec<(&'static str, &'static str)> {
+        let lanes: Vec<(&str, &str)> = vec![
+            #[cfg(feature = "sqlite")]
+            ("sqlite", ""),
+            #[cfg(feature = "postgres")]
+            ("postgres", ""),
+            #[cfg(feature = "mssql")]
+            ("mssql", r#", schema_policy = "external_writable""#),
+        ];
+        assert!(!lanes.is_empty());
+        lanes
+    }
+
+    /// A standard single-key, a composite-key (#1617) and an append-only
+    /// composite-key entity.
+    fn shapes() -> [(&'static str, &'static str, &'static str); 3] {
+        [
+            (
+                "Ticket",
+                "",
+                "#[primary_key] #[sortable] id: String, title: String,",
+            ),
+            (
+                "Line",
+                r#", mutation_shapes = "create,update,delete", default_sort = "batch_no ASC""#,
+                "#[primary_key] #[sortable] batch_no: String, #[primary_key] line_no: i64, note: String,",
+            ),
+            (
+                "Entry",
+                ", append_only = true",
+                "#[primary_key] #[sortable] stream: String, #[primary_key] seq: i64, body: String,",
+            ),
+        ]
+    }
+
+    fn generated(backend: &str, policy: &str, name: &str, options: &str, fields: &str) -> String {
+        let input: syn::DeriveInput = syn::parse_str(&format!(
+            r#"
+            #[graphql_entity(
+                backend = "{backend}",
+                table = "replay_rows",
+                plural = "{name}s"
+                {policy}
+                {options}
+            )]
+            struct {name} {{ {fields} }}
+            "#
+        ))
+        .unwrap();
+        generate_graphql_operations(&input)
+            .unwrap_or_else(|error| panic!("{backend} {name}: {error}"))
+            .to_string()
+    }
+
+    #[test]
+    fn undeclared_entities_keep_their_result_shape_and_signature() {
+        for (backend, policy) in lanes() {
+            for (name, options, fields) in shapes() {
+                let generated = generated(backend, policy, name, options, fields);
+                for absent in [
+                    "replayed",
+                    "CreateAcknowledge",
+                    "create_acknowledge",
+                    "__GOM_CREATE_ACKNOWLEDGE",
+                    "__release_graphql_replayed_mutation_output",
+                ] {
+                    assert!(
+                        !generated.contains(absent),
+                        "{backend} {name}: unexpected {absent}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn declared_entities_arm_the_create_and_re_read_its_replay() {
+        for (backend, policy) in lanes() {
+            for (name, options, fields) in shapes() {
+                let options = format!("{options}, create_acknowledge = true");
+                let generated = generated(backend, policy, name, &options, fields);
+                for present in [
+                    "pub replayed : bool".to_owned(),
+                    "replayed : __gom_replayed".to_owned(),
+                    "const __GOM_CREATE_ACKNOWLEDGE : bool = true ;".to_owned(),
+                    format!("CreateAcknowledge for {name} {{ type Key = {name}Key ; }}"),
+                    "__release_graphql_replayed_mutation_output".to_owned(),
+                    "create_acknowledge=true".to_owned(),
+                    // The in-transaction existence check reuses the created-row readback.
+                    if name == "Entry" {
+                        "__append_only_fetch_created_by_key".to_owned()
+                    } else {
+                        "RowLockMode :: CreatedRowReadback".to_owned()
+                    },
+                ] {
+                    assert!(
+                        generated.contains(&present),
+                        "{backend} {name}: missing {present}"
+                    );
+                }
+                // Update, delete and refusal results report a write; an
+                // append-only result is built only by its create.
+                assert_eq!(
+                    generated.contains("replayed : false"),
+                    name != "Entry",
+                    "{backend} {name}"
+                );
+                // The trait is implemented once per entity.
+                assert_eq!(
+                    generated.matches("CreateAcknowledge for").count(),
+                    1,
+                    "{backend} {name}"
+                );
+            }
+        }
+    }
+}

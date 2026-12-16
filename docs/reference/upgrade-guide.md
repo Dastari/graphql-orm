@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
 
+- **No action** (ORM/macros 0.338.0, #1618). `create_acknowledge = true` lets
+  the `Before` hook of a generated create (standard, composite-key or
+  `append_only`) acknowledge an idempotent retry with
+  `acknowledge_create_without_write::<E>(key)`: no insert, `After` hook,
+  `Changed` event or `notify_with`, and `replayed: true` with the earlier row
+  re-read under the read policy. Only opted-in entities gain `replayed` on
+  `<Entity>Result`.
+  [Migration](../../MIGRATION.md#03380-create-side-acknowledge-without-write-1618)
 - **No action** (ORM/macros 0.336.0, #1617). Composite-key entities can
   generate GraphQL `create`, `update` and `delete` mutations by listing them
   in `mutation_shapes`; update and delete take the complete key as

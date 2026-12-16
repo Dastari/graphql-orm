@@ -134,13 +134,21 @@ impl TransactionExtensions {
 struct TransientMutationInput<T>(T);
 
 /// Whether the running generated write may be, or was, acknowledged without
-/// writing; see [`MutationContext::acknowledge_without_write`].
+/// writing; see [`MutationContext::acknowledge_without_write`] and
+/// [`MutationContext::acknowledge_create_without_write`].
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-#[derive(Clone, Copy)]
 enum WriteAcknowledgement {
-    /// The `Before` hook running at this hook depth may acknowledge.
+    /// The upsert `Before` hook running at this hook depth may acknowledge.
     Armed(usize),
     Acknowledged,
+    /// The `Before` hook of a generated create of the entity `row`, running
+    /// at hook depth `depth`, may acknowledge with that entity's key.
+    ArmedCreate {
+        depth: usize,
+        row: std::any::TypeId,
+    },
+    /// The create was acknowledged with this key of the armed entity.
+    AcknowledgedCreate(Box<dyn std::any::Any + Send + Sync>),
 }
 
 /// The acknowledgement state an enclosing generated write restores.
@@ -729,11 +737,112 @@ where
         Ok(())
     }
 
+    /// Whether the running `Before` hook may call
+    /// [`Self::acknowledge_create_without_write`] for entity `E`.
+    pub fn can_acknowledge_create_without_write<E>(&self) -> bool
+    where
+        E: super::super::CreateAcknowledge,
+    {
+        matches!(
+            self.extensions.get::<WriteAcknowledgement>(),
+            Some(WriteAcknowledgement::ArmedCreate { depth, row })
+                if *depth == self.hook_depth.load(std::sync::atomic::Ordering::Relaxed)
+                    && *row == std::any::TypeId::of::<E>()
+        )
+    }
+
+    /// Acknowledge the current generated create without writing: an
+    /// idempotent replay of an earlier create whose row has the key `key`.
+    ///
+    /// The generated mutation skips its `INSERT`, its post-image write check,
+    /// its `After` hook, its `Changed` event and its `notify_with` handler,
+    /// and commits whatever the hook itself wrote (for example an audit row).
+    /// Before it commits, it reads the row with `key` in the same
+    /// transaction; when no such row exists, the mutation rolls back and
+    /// fails. After the commit it re-reads the row by `key` from the
+    /// database under the entity's read policy, always, so the response
+    /// releases only what the caller may read. The payload reports
+    /// `replayed: true`.
+    ///
+    /// Only the `Before` hook of a generated GraphQL create whose entity
+    /// declares `create_acknowledge = true` may call this, for that entity.
+    /// Use it to acknowledge a retried request, for example one carrying an
+    /// idempotency key in a `transient_input(on = "create")` that an
+    /// idempotency table in the same transaction already records.
+    ///
+    /// # Errors
+    ///
+    /// Refused with `CONFLICT` everywhere else, including another entity's
+    /// key, a second call, the `After` phase, updates, deletes, upserts,
+    /// repository and transaction writes, and the nested writes a hook
+    /// makes. The refusal also marks the transaction refused: a hook that
+    /// swallows the error cannot let the write through, because the commit
+    /// then rolls back with `FORBIDDEN`.
+    pub fn acknowledge_create_without_write<E>(
+        &mut self,
+        key: <E as super::super::CreateAcknowledge>::Key,
+    ) -> Result<(), crate::graphql::errors::OrmPublicError>
+    where
+        E: super::super::CreateAcknowledge,
+    {
+        if !self.can_acknowledge_create_without_write::<E>() {
+            // A hook that ignores this error still cannot let the write
+            // through: the transaction no longer commits.
+            self.runtime_state.refuse_write();
+            return Err(crate::graphql::errors::OrmPublicError::with_message(
+                crate::graphql::errors::OrmErrorCode::Conflict,
+                "this create cannot be acknowledged without writing",
+            ));
+        }
+        self.extensions
+            .insert(WriteAcknowledgement::AcknowledgedCreate(Box::new(key)));
+        Ok(())
+    }
+
     /// Let the next `Before` hook acknowledge this generated write.
     #[doc(hidden)]
     pub fn __arm_write_acknowledgement(&mut self) -> __WriteAcknowledgementScope {
         let depth = self.hook_depth.load(std::sync::atomic::Ordering::Relaxed) + 1;
         __WriteAcknowledgementScope(self.extensions.insert(WriteAcknowledgement::Armed(depth)))
+    }
+
+    /// Let the next `Before` hook acknowledge this generated create of `E`
+    /// with a key of `E`.
+    #[doc(hidden)]
+    pub fn __arm_create_acknowledgement<E: 'static>(&mut self) -> __WriteAcknowledgementScope {
+        let depth = self.hook_depth.load(std::sync::atomic::Ordering::Relaxed) + 1;
+        __WriteAcknowledgementScope(self.extensions.insert(WriteAcknowledgement::ArmedCreate {
+            depth,
+            row: std::any::TypeId::of::<E>(),
+        }))
+    }
+
+    /// Close a create acknowledgement scope, returning the acknowledged key.
+    ///
+    /// A key of another type than `K` is refused with `CONFLICT` and marks the
+    /// transaction refused.
+    #[doc(hidden)]
+    pub fn __finish_create_acknowledgement<K: 'static>(
+        &mut self,
+        scope: __WriteAcknowledgementScope,
+    ) -> Result<Option<K>, crate::graphql::errors::OrmPublicError> {
+        let state = match scope.0 {
+            Some(previous) => self.extensions.insert(previous),
+            None => self.extensions.remove::<WriteAcknowledgement>(),
+        };
+        let Some(WriteAcknowledgement::AcknowledgedCreate(key)) = state else {
+            return Ok(None);
+        };
+        match key.downcast::<K>() {
+            Ok(key) => Ok(Some(*key)),
+            Err(_) => {
+                self.runtime_state.refuse_write();
+                Err(crate::graphql::errors::OrmPublicError::with_message(
+                    crate::graphql::errors::OrmErrorCode::Conflict,
+                    "this create cannot be acknowledged without writing",
+                ))
+            }
+        }
     }
 
     /// Close an acknowledgement scope, reporting whether the hook used it.

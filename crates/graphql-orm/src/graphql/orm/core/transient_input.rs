@@ -32,6 +32,18 @@ pub trait PrincipalKeyBinding: Send + Sync + 'static {
     fn bind(ctx: &async_graphql::Context<'_>) -> async_graphql::Result<Self::Key>;
 }
 
+/// An entity whose generated GraphQL create may be acknowledged without
+/// writing, through `MutationContext::acknowledge_create_without_write`.
+///
+/// `GraphQLOperations` implements this for every entity that declares
+/// `create_acknowledge = true`. [`Self::Key`] is the entity's `<Entity>Key`:
+/// the primary key's type for a single-key entity, and the generated key
+/// struct for a composite-key entity.
+pub trait CreateAcknowledge: Send + Sync + 'static {
+    /// The complete primary key of the entity.
+    type Key: Send + Sync + 'static;
+}
+
 /// The fixed message of a refused principal-key binding.
 pub const PRINCIPAL_KEY_BINDING_REFUSAL: &str = "the request principal could not be bound";
 

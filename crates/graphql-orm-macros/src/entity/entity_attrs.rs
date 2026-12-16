@@ -406,6 +406,18 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         return Err(syn::Error::new(lit.span(), "upsert_acknowledge accepts only true; omit it to keep every upsert a write"));
                     }
                     metadata.upsert_acknowledge = Some(meta.path.span());
+                } else if meta.path.is_ident("create_acknowledge") {
+                    if attribute_name == "repository_entity" {
+                        return Err(meta.error("create_acknowledge requires a GraphQL entity"));
+                    }
+                    if metadata.create_acknowledge.is_some() {
+                        return Err(meta.error("create_acknowledge may only be declared once per entity"));
+                    }
+                    let lit: syn::LitBool = meta.value()?.parse()?;
+                    if !lit.value {
+                        return Err(syn::Error::new(lit.span(), "create_acknowledge accepts only true; omit it to keep every create a write"));
+                    }
+                    metadata.create_acknowledge = Some(meta.path.span());
                 } else if meta.path.is_ident("lifetime") {
                     if metadata.lifetime.is_some() {
                         return Err(meta.error("lifetime may only be declared once per entity"));

@@ -560,6 +560,23 @@ pub(super) fn validate_mutation_shapes_and_policies(
                 ));
             }
         }
+        // #1618: a create acknowledgement belongs to the generated GraphQL
+        // create, standard, composite or append-only. Nested creates write
+        // several entities through child pipelines and are not acknowledged.
+        if let Some(span) = entity_meta.create_acknowledge {
+            if !(!mutations_disabled && generates_public_create && shape_selected("create")) {
+                return Err(syn::Error::new(
+                    span,
+                    "create_acknowledge requires the generated GraphQL create mutation: keep mutations enabled, include a public create field and select create in mutation_shapes",
+                ));
+            }
+            if supports_nested_create || entity_meta.nested_create_keys.is_some() {
+                return Err(syn::Error::new(
+                    span,
+                    "create_acknowledge cannot be combined with nested_create or nested_create_keys: a nested create writes rows of several entities, which one acknowledged key cannot replay",
+                ));
+            }
+        }
         if let Some(transient) = &entity_meta.transient_input {
             if transient.on.upsert && !public_upsert {
                 return Err(syn::Error::new(

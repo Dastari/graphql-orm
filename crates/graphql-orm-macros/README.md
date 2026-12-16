@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.338.0 adds the `create_acknowledge = true` entity option, which
+arms the generated create for an acknowledged replay and adds `replayed` to
+`<Entity>Result` (#1618; **No action**). See
+[ORM 0.338.0](../../MIGRATION.md#03380-create-side-acknowledge-without-write-1618).
+
 Version 0.336.0 lets `mutation_shapes` select `create`, `update` and `delete`
 on a composite-key entity (#1617; **No action**). See
 [ORM 0.336.0](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617).

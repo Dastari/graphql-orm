@@ -58,6 +58,37 @@ lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
 `subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
 coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
 
+## 0.338.0: create-side acknowledge without write (#1618)
+
+**No action** required. Entities without the new option keep their SDL,
+operation catalogue, fingerprints and Rust API.
+
+- `graphql-orm-macros` (`0.338.0`) accepts `create_acknowledge = true` on an
+  entity with an available generated GraphQL create: a standard create, a
+  composite-key create selected by `mutation_shapes` (#1617) or an
+  `append_only` create with a single or composite key. The entity's
+  `<Entity>Result` gains `replayed: Boolean!`, which is `false` for every
+  write and refusal. Rust code that builds that result with a struct literal
+  must add `replayed: false` after opting in; `ok` and `err` are unaffected.
+  The option is a compile error without an available create, on
+  `repository_entity` and with nested creates.
+- `graphql-orm` (`0.338.0`) adds
+  `MutationContext::acknowledge_create_without_write::<E>(key)` and
+  `can_acknowledge_create_without_write::<E>()`, with `key` the entity's
+  `<Entity>Key`, and the `CreateAcknowledge` trait the macro implements for
+  opted-in entities. Only the `Before` hook of the entity's generated GraphQL
+  create may acknowledge. The create then inserts nothing, skips the row
+  post-image check, the `After` hook, the `Changed` event, the change journal
+  and `notify_with`, and commits what the hook wrote. The named row must exist
+  in the transaction, or the create rolls back with `CONFLICT`. The payload
+  row is always re-read by key after the commit under the `GraphqlMutation`
+  read policy, so a row the caller cannot read is `null`.
+- Any other call is refused with `CONFLICT` and marks the transaction refused,
+  as `acknowledge_without_write` is: another entity, a second call, the
+  `After` phase, updates, deletes, upserts, repository and transaction writes
+  and nested hook writes. An acknowledgeable create runs in a `StateMachine`
+  transaction, like an upsert.
+
 ## 0.336.0: composite-key GraphQL create, update and delete mutations (#1617)
 
 **No action** required. Existing composite-key entities, including those with

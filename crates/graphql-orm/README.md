@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.338.0 lets the `Before` hook of a generated create acknowledge an
+idempotent retry without writing (`create_acknowledge = true`), returning
+`replayed: true` and the earlier row re-read under the read policy (#1618;
+**No action**). [Migration](../../MIGRATION.md#03380-create-side-acknowledge-without-write-1618).
+
 Version 0.336.0 generates GraphQL `create`, `update` and `delete` mutations for
 composite-key entities that list them in `mutation_shapes`, addressed by the
 complete key (#1617; **No action**).

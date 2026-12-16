@@ -741,7 +741,11 @@ pub(crate) mod standalone_create {
     pub trait GeneratedCreate<B: WriteBackend> {
         type Row: GeneratedWriteConfig<Backend = B>;
         type Input: Send + Sync + 'static;
-        type Key: Send + Sync;
+        type Key: Send + Sync + 'static;
+
+        /// `create_acknowledge = true`: the `Before` hook may acknowledge the
+        /// create without writing, naming an existing row's key (#1618).
+        const __GOM_CREATE_ACKNOWLEDGE: bool = false;
 
         /// Compile-time `INSERT` template emitted by `graphql-orm-macros`.
         ///
@@ -792,6 +796,18 @@ pub(crate) mod standalone_create {
         _client_supplied: HashSet<&'static str>,
         _input: T::Input,
         _admission: GeneratedWriteAdmission<'ctx, B>,
+        replayed: bool,
+    }
+
+    impl<T: GeneratedCreate<B>, B: WriteBackend> GeneratedCreateState<'_, T, B> {
+        /// Whether the `Before` hook acknowledged this create without writing.
+        /// The returned row then came from the database by the acknowledged
+        /// key and must be released only through
+        /// `Database::__release_graphql_replayed_mutation_output`.
+        #[doc(hidden)]
+        pub fn __replayed(&self) -> bool {
+            self.replayed
+        }
     }
 
     /// Run an ordinary generated create through commit. The resolver releases
@@ -869,10 +885,17 @@ pub(crate) mod standalone_create {
         let entity = GeneratedWriteEntity::of::<T::Row>();
         let mut input = make_input();
         let client_supplied = T::__gom_create_client_supplied(&input)?;
+        // An acknowledgeable create decides on state its hook reads, like an
+        // upsert, so it serializes against concurrent writers.
+        let mode = if T::__GOM_CREATE_ACKNOWLEDGE {
+            TransactionMode::StateMachine
+        } else {
+            TransactionMode::Default
+        };
         let mut tx = None;
         let created = async {
             if let Some(attach_transient) = attach_transient {
-                let tx = tx.insert(write.begin(TransactionMode::Default).await?);
+                let tx = tx.insert(write.begin(mode).await?);
                 attach_transient(tx)?;
                 let mut write_ctx =
                     WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), tx);
@@ -902,24 +925,52 @@ pub(crate) mod standalone_create {
             // tied to this admission and the transaction it starts.
             let tx = match &mut tx {
                 Some(tx) => tx,
-                None => tx.insert(write.begin(TransactionMode::Default).await?),
+                None => tx.insert(write.begin(mode).await?),
             };
             let authority = Some((ctx, write.authority()));
             let action = ChangeAction::Created;
-            {
+            let replay_key = {
                 let (id, _key_state) = T::__gom_create_input_key_id(&key);
-                tx.__run_generated_write_hook(
-                    &entity,
-                    authority,
-                    MutationPhase::Before,
-                    action,
-                    id,
-                    changes.clone(),
-                    None,
-                    None,
-                )
-                .await
-                .map_err(graphql_error_from_callback)?;
+                let acknowledgement = T::__GOM_CREATE_ACKNOWLEDGE
+                    .then(|| tx.__arm_create_acknowledgement::<T::Row>());
+                let before_hook = tx
+                    .__run_generated_write_hook(
+                        &entity,
+                        authority,
+                        MutationPhase::Before,
+                        action,
+                        id,
+                        changes.clone(),
+                        None,
+                        None,
+                    )
+                    .await
+                    .map_err(graphql_error_from_callback);
+                let replay_key = match acknowledgement {
+                    Some(scope) => tx
+                        .__finish_create_acknowledgement::<T::Key>(scope)
+                        .map_err(OrmPublicError::into_graphql_error),
+                    None => Ok(None),
+                };
+                before_hook?;
+                replay_key?
+            };
+            if let Some(replay_key) = replay_key {
+                // An acknowledged replay: no INSERT, post-image check, `After`
+                // hook or `Changed` event. The named row must exist now, in
+                // this transaction; the resolver re-reads it from the
+                // database under the read policy after the commit.
+                let row = T::__gom_read_created_row(tx, &replay_key)
+                    .await
+                    .map_err(graphql_error_from_sqlx)?
+                    .ok_or_else(|| {
+                        OrmPublicError::with_message(
+                            OrmErrorCode::Conflict,
+                            "the acknowledged create names no existing row",
+                        )
+                        .into_graphql_error()
+                    })?;
+                return Ok((row, changes, values, sql, replay_key, true));
             }
 
             outcome.write_attempted();
@@ -960,13 +1011,13 @@ pub(crate) mod standalone_create {
             T::__gom_queue_create_event(&row, tx)
                 .await
                 .map_err(graphql_error_from_sqlx)?;
-            Ok((row, changes, values, sql, key))
+            Ok((row, changes, values, sql, key, false))
         }
         .await;
         let Some(tx) = tx else {
             return Err(created.err().unwrap_or_else(mismatch));
         };
-        let (row, changes, values, sql, key) = tx
+        let (row, changes, values, sql, key, replayed) = tx
             .finish_write(
                 created.map(WriteEnd::Commit),
                 Some(outcome),
@@ -981,6 +1032,7 @@ pub(crate) mod standalone_create {
             _client_supplied: client_supplied,
             _input: input,
             _admission: write,
+            replayed,
         };
         Ok((state, row, db))
     }

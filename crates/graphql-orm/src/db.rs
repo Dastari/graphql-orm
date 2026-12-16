@@ -2124,6 +2124,71 @@ impl<B: OrmBackend> Database<B> {
             + Sync
             + 'static,
     {
+        self.release_graphql_mutation_output(
+            ctx,
+            result_field,
+            entity,
+            key_clause,
+            key_values,
+            false,
+        )
+        .await
+    }
+
+    /// Release the row of a create a `Before` hook acknowledged without
+    /// writing (`create_acknowledge = true`, #1618).
+    ///
+    /// Unlike [`Self::__release_graphql_mutation_output`], the row is always
+    /// re-read from the database by key after the commit, under the
+    /// `GraphqlMutation`-surface read visibility, and only that re-read row is
+    /// checked and released, even when the decision has no SQL predicate.
+    /// `entity` serves only to name the key. A row that no longer exists or
+    /// that the caller may not read is withheld as `None`.
+    #[doc(hidden)]
+    pub async fn __release_graphql_replayed_mutation_output<T>(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        result_field: &str,
+        entity: Option<T>,
+        key_clause: &str,
+        key_values: fn(&T) -> Vec<crate::graphql::orm::SqlValue>,
+    ) -> async_graphql::Result<Option<T>>
+    where
+        T: crate::graphql::orm::Entity
+            + crate::graphql::orm::FromSqlRow<B>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.release_graphql_mutation_output(
+            ctx,
+            result_field,
+            entity,
+            key_clause,
+            key_values,
+            true,
+        )
+        .await
+    }
+
+    async fn release_graphql_mutation_output<T>(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        result_field: &str,
+        entity: Option<T>,
+        key_clause: &str,
+        key_values: fn(&T) -> Vec<crate::graphql::orm::SqlValue>,
+        replayed: bool,
+    ) -> async_graphql::Result<Option<T>>
+    where
+        T: crate::graphql::orm::Entity
+            + crate::graphql::orm::FromSqlRow<B>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
         let entity_name = T::entity_name();
         let read_policy = T::metadata().read_policy;
         use async_graphql::ErrorExtensions as _;
@@ -2161,10 +2226,14 @@ impl<B: OrmBackend> Database<B> {
             let key_query = crate::graphql::orm::EntityQuery::<T, B>::new()
                 .where_values(key_clause, key_values(&entity));
             // The row checked is the row released: the post-commit re-read
-            // under a predicate, or the committed copy without one.
-            let released = crate::graphql::orm::mutation_output_row(self, ctx, key_query, entity)
-                .await
-                .map_err(committed)?;
+            // under a predicate, or the committed copy without one. A replayed
+            // create is always re-read: its row was not written here.
+            let released = if replayed {
+                crate::graphql::orm::replayed_mutation_output_row(self, ctx, key_query).await
+            } else {
+                crate::graphql::orm::mutation_output_row(self, ctx, key_query, entity).await
+            }
+            .map_err(committed)?;
             Ok::<_, async_graphql::Error>(released)
         }
         .await;

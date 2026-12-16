@@ -174,6 +174,9 @@ pub(super) fn generated_resolver_schema_signature(
     if entity_meta.upsert_acknowledge.is_some() {
         signature.push_str("upsert_acknowledge=true\n");
     }
+    if entity_meta.create_acknowledge.is_some() {
+        signature.push_str("create_acknowledge=true\n");
+    }
     if entity_meta
         .queries
         .as_ref()
