@@ -10,20 +10,53 @@ supersedes: []
 
 # Migration Guide
 
-## 0.424.0 to 0.424.1: forwarded relation-transition decisions (graphql-orm #255)
+## 0.424.0 to 0.424.1: principal outage handling and forwarded row-policy hooks (#1640, #248, #255)
 
-**No action.** There is no Rust API, GraphQL SDL, feature/default, or
+**No action.** There is no breaking Rust API, GraphQL SDL, feature/default, or
 persistence change (`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`), and no data
-migration is needed. Update `graphql-orm` and `graphql-orm-macros` to 0.340.0
+migration is needed. Update `graphql-orm` and `graphql-orm-macros` to 0.337.0
 with this release.
 
-- `AiProjectionPolicy` now forwards
-  `RowPolicy::can_read_relation_transition` for host entities to the wrapped
-  host row policy. A host that overrides it to let generated `Changed`
-  subscriptions invalidate a former parent gets that behavior with the wrapper
-  installed; before, the wrapper fell back to the trait's default denial. A
-  host that does not override it keeps the default denial.
-- A relation transition naming one of the AI projections is always denied.
+- When a host's `CurrentPrincipalResolver` returns an explicit transient
+  dependency outage (`AuthError::AuthServiceUnavailable`, `AuthError::Store`)
+  or timed rate-limit/abuse-control backoff (`AuthError::AuthThrottled`,
+  `AuthError::AuthLocked`) during tool execution, preauthorization
+  (`AiRuntime::preauthorize_tool`, `AiRuntime::preauthorize_prepared_mutation`,
+  `AiRuntime::preauthorize_query_capability`), or approved execution
+  (`AiRuntime::execute_approved_tool`,
+  `AiRuntime::execute_approved_prepared_mutation`), `AuthenticatedToolBridge`
+  now preserves it as `ToolExecutionError::AuthorityUnavailable` rather than
+  collapsing it into `ToolExecutionError::Reauthorization`.
+- Without durable provenance, runtime callers receive
+  `AiError::ToolAuthorityUnavailable` (`AI_TOOL_AUTHORITY_UNAVAILABLE`) without
+  needing a substitute principal, and the model receives the retryable
+  `temporarily_unavailable` failure envelope. With durable provenance, the
+  bridge attests `ToolPreExecutionRejectionReason::TemporarilyUnavailable`
+  (`not_started_temporarily_unavailable`) with zero host context-factory or
+  executor calls and without replaying consumed one-shot approvals.
+- Genuine refusals, expired `PrincipalReference` deadlines (checked before
+  invoking the host resolver and again on error), expired `ResolvedPrincipal`
+  values (checked against the resolver's injected clock as well as
+  `resolved_at`), delegated or narrowed stored references, and changed bindings
+  remain denials (`ReauthorizationFailed` / `AuthenticationRequired` /
+  `Forbidden`), never `ToolAuthorityUnavailable`. Pre-resolver/on-error
+  reference expiry enforcement and injected-clock principal expiry checks in
+  `AiCurrentPrincipalResolver` also apply to durable callers.
+- `AiRuntime::preauthorize_prepared_mutation` now maps bridge errors through
+  `AiRuntime::map_tool_execution_error`, matching `preauthorize_tool`:
+  identity-service outages and timed backoffs return
+  `AiError::ToolAuthorityUnavailable`, reauthorization failures return
+  `AiError::ReauthorizationFailed`, stale contract or invalid target errors
+  return `AiError::ToolExecutionFailed`, and policy denials continue to return
+  `AiError::Forbidden` (instead of flattening all non-policy bridge errors to
+  `Forbidden`).
+- `AiProjectionPolicy` now forwards `RowPolicy::can_read_relation_transition`
+  for host entities to the wrapped host row policy. A host that overrides it to
+  let generated `Changed` subscriptions invalidate a former parent gets that
+  behavior with the wrapper installed; before, the wrapper fell back to the
+  trait's default denial. A host that does not override it keeps the default
+  denial, and a relation transition naming one of the AI projections is always
+  denied.
 
 ## 0.423.1 to 0.424.0: retryable authority outages and policy-safe read-only projections (#1631, #184)
 

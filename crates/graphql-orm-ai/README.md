@@ -11,11 +11,18 @@ supersedes: []
 # graphql-orm-ai
 
 AI 0.424.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
-forwards `RowPolicy::can_read_relation_transition` from `AiProjectionPolicy` to
-the wrapped host row policy for host entities and denies it for the AI
-projections, so a host's opt-in to former-parent invalidations (graphql-orm
-0.340.0, #255) works with the wrapper installed. See the
-[migration guide](MIGRATION.md#04240-to-04241-forwarded-relation-transition-decisions-graphql-orm-255).
+preserves explicit transient current-principal dependency outages
+(`AuthServiceUnavailable`, `Store`) and timed rate-limit/abuse-control backoffs
+(`AuthThrottled`, `AuthLocked`) as `ToolExecutionError::AuthorityUnavailable` /
+`AiError::ToolAuthorityUnavailable` (without provenance) or
+`ToolPreExecutionRejectionReason::TemporarilyUnavailable` (with provenance)
+across tool execution, preauthorization, and approved execution while keeping
+genuine refusals, expired references, delegated references, and changed
+bindings as denials with zero executor calls and no mutation replay (#1640),
+and forwards `RowPolicy::can_read_relation_transition` and
+`RowPolicy::relation_read_predicate` from `AiProjectionPolicy` to the wrapped
+host row policy for host entities (graphql-orm 0.337.0, #248, #255). See the
+[migration guide](MIGRATION.md#04240-to-04241-principal-outage-handling-and-forwarded-row-policy-hooks-1640-248-255).
 
 AI 0.424.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
 reports an authority service that gave no answer as a retryable outage instead

@@ -72,20 +72,36 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.336.0**; **`graphql-orm-macros` 0.336.0**; `graphql-orm-operation-catalog` 0.24.1; **`graphql-orm-storage` 0.36.0**; `graphql-orm-backup` 0.45.4; **`graphql-orm-ai-tool-profiles` 0.54.0**; **`graphql-orm-ai` 0.424.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
-- **No action** (ORM/macros 0.340.0, #255). An update that moves a child away
-  from a propagated parent also invalidates the former parent after commit,
-  across GraphQL, repository, composite, compare-and-swap, upsert, bulk and
-  transaction updates. The former parent needs current source and parent
-  authority plus the new default-deny `RowPolicy::can_read_relation_transition`
-  opt-in; without it delivery is unchanged. Rollbacks and failed commits
-  release neither parent, and a transaction releases only its net transition
-  per source row and relation, including moves made by mutation hooks. Row
-  policy wrappers must forward the new method.
-  [Migration](../../MIGRATION.md#03400-former-parent-invalidation-for-committed-relation-transitions-255)
-- **No action** (AI 0.424.1, graphql-orm #255). `AiProjectionPolicy` forwards
-  `RowPolicy::can_read_relation_transition` to the host row policy for host
-  entities and denies it for the AI projections.
-  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04240-to-04241-forwarded-relation-transition-decisions-graphql-orm-255)
+- **No action** (ORM/macros 0.337.0, #248, #255). Adds opt-in relation-scoped
+  `ReadPredicate` binding via `RowPolicy::relation_read_predicate`,
+  `RelationReadScope`, `ReadVisibility::narrow`, and
+  `Database::relation_read_visibility` (#248), narrowing specific generated
+  static GraphQL relations, relation filters, and relation-count orderings
+  without altering the target entity's global `RowPolicy::read_visibility` or
+  root-query audience (default `Ok(None)`). Also extends generated `Changed`
+  propagation so an update that moves a child away from a propagated parent
+  invalidates the former parent after commit (#255), across GraphQL,
+  repository, composite, compare-and-swap, upsert, bulk, and transaction
+  updates, gated by current source/parent authority plus the new default-deny
+  `RowPolicy::can_read_relation_transition` opt-in; rollbacks and failed
+  commits release neither parent and transactions release only the net
+  transition per source row and relation. Row policy wrappers must forward
+  both new methods.
+  [Migration](../../MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255)
+- **No action** (AI 0.424.1, #1640, #248, #255). Explicit transient
+  identity-service dependency outages (`AuthServiceUnavailable`, `Store`) and
+  timed rate-limit/abuse-control backoffs (`AuthThrottled`, `AuthLocked`) from
+  `CurrentPrincipalResolver` now stay
+  `ToolExecutionError::AuthorityUnavailable` /
+  `AiError::ToolAuthorityUnavailable` (without provenance) or
+  `ToolPreExecutionRejectionReason::TemporarilyUnavailable` (with provenance)
+  across tool execution, preauthorization, and approved execution, with zero
+  executor calls and no mutation replay; genuine refusals, expired references,
+  delegated references, and changed bindings remain denials (#1640).
+  `AiProjectionPolicy` also forwards `RowPolicy::relation_read_predicate` and
+  `RowPolicy::can_read_relation_transition` to the wrapped host row policy for
+  host entities while keeping AI projection entities isolated (#248, #255).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04240-to-04241-principal-outage-handling-and-forwarded-row-policy-hooks-1640-248-255)
 - **No action** (AI tool profiles 0.54.0, AI 0.424.0, #1631). An authority
   service that gave no answer is now reported as a retryable outage, not a
   denial. Issuers and request-context factories may return

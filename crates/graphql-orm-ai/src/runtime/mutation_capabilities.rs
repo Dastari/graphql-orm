@@ -101,7 +101,9 @@ impl AiRuntime {
     ///
     /// # Errors
     ///
-    /// Fails closed for target-policy drift or fresh-principal/policy denial.
+    /// Fails closed for target-policy drift, current-principal outage
+    /// ([`AiError::ToolAuthorityUnavailable`]) or refusal
+    /// ([`AiError::ReauthorizationFailed`]), or host tool-policy denial.
     pub async fn preauthorize_prepared_mutation(
         &self,
         principal_reference: &PrincipalReference,
@@ -112,7 +114,7 @@ impl AiRuntime {
             .tool_bridge
             .preauthorize(principal_reference, &prepared.descriptor, &prepared.request)
             .await
-            .map_err(|_| AiError::Forbidden)?;
+            .map_err(Self::map_tool_execution_error)?;
         Ok(AiToolPreauthorization {
             principal,
             approval_requirement: effective_approval_requirement(

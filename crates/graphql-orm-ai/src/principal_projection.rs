@@ -210,12 +210,30 @@ impl AiCurrentPrincipalResolver {
         &self,
         reference: &PrincipalReference,
     ) -> agql_auth::AuthResult<agql_auth::ResolvedPrincipal> {
-        if is_delegated_reference(reference) {
+        if is_delegated_reference(reference)
+            || reference
+                .expires_at
+                .is_some_and(|expiry| expiry <= self.clock.now())
+        {
             return Err(agql_auth::AuthError::Forbidden);
         }
-        let resolved = self.resolver.resolve(reference).await?;
+        let resolved = match self.resolver.resolve(reference).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                if reference
+                    .expires_at
+                    .is_some_and(|expiry| expiry <= self.clock.now())
+                {
+                    return Err(agql_auth::AuthError::Forbidden);
+                }
+                return Err(error);
+            }
+        };
         if resolved.reference() != reference
             || reference.expires_at.is_some_and(|expiry| {
+                expiry <= resolved.resolved_at() || expiry <= self.clock.now()
+            })
+            || resolved.principal().expires_at().is_some_and(|expiry| {
                 expiry <= resolved.resolved_at() || expiry <= self.clock.now()
             })
         {
@@ -269,6 +287,23 @@ pub(crate) fn durable_resolution_failure(error: &agql_auth::AuthError) -> AiErro
         AiError::PersistenceFailed
     } else {
         AiError::ReauthorizationFailed
+    }
+}
+
+/// Maps a failed principal resolution at tool admission to a safe tool
+/// execution error.
+///
+/// Explicit identity-service unavailability becomes
+/// [`crate::ToolExecutionError::AuthorityUnavailable`] so callers can report a
+/// retryable no-execution outage without supplying a substitute principal.
+/// Every other failure, including refusals, expired references, changed
+/// bindings, and unrecognized errors, remains
+/// [`crate::ToolExecutionError::Reauthorization`].
+pub(crate) fn tool_resolution_failure(error: &agql_auth::AuthError) -> crate::ToolExecutionError {
+    if is_transient_authorization_failure(error) {
+        crate::ToolExecutionError::AuthorityUnavailable
+    } else {
+        crate::ToolExecutionError::Reauthorization
     }
 }
 
@@ -712,15 +747,24 @@ mod tests {
         let resolver = Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
         let guarded: AiCurrentPrincipalResolver =
             (resolver.clone() as Arc<dyn agql_auth::CurrentPrincipalResolver>).into();
-        let base = user("tenant").reference();
-        for (_, reference) in test_delegated_references(&base) {
+        let mut live = user("tenant").reference();
+        live.expires_at = Some(OffsetDateTime::now_utc() + Duration::hours(1));
+        for (_, reference) in test_delegated_references(&live) {
             assert!(matches!(
                 resolve_current_reference(&guarded, &reference).await,
                 Err(agql_auth::AuthError::Forbidden)
             ));
         }
+        let expired = user("tenant").reference();
+        assert!(matches!(
+            resolve_current_reference(&guarded, &expired).await,
+            Err(agql_auth::AuthError::Forbidden)
+        ));
         assert_eq!(resolver.0.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert!(resolve_current_reference(&guarded, &base).await.is_err());
+        assert!(matches!(
+            resolve_current_reference(&guarded, &live).await,
+            Err(agql_auth::AuthError::AuthServiceUnavailable)
+        ));
         assert_eq!(resolver.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
