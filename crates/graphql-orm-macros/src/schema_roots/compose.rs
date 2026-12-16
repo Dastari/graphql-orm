@@ -86,6 +86,8 @@ struct PlannedRootSet {
     backend_marker: proc_macro2::TokenStream,
     backend_dialect: proc_macro2::TokenStream,
     is_read_only: bool,
+    /// Another root set of the composition uses the same backend.
+    shares_backend: bool,
     emits_owned_schema_helpers: bool,
     mutation_allowlist: BTreeSet<String>,
     mutation_denylist: BTreeSet<String>,
@@ -134,20 +136,6 @@ fn plan_root_sets(
             spec.backend.span(),
             "compose_schema_roots!",
         )?;
-        if let Some((_, first_label)) = seen_backends
-            .iter()
-            .find(|(existing, _)| *existing == backend)
-        {
-            return Err(syn::Error::new(
-                spec.backend.span(),
-                format!(
-                    "compose_schema_roots!: root sets `{first_label}` and `{label_str}` both use \
-                     backend \"{}\"; a schema can hold one Database per backend type. Put both \
-                     entity lists in one root set, or split the service.",
-                    backend.name()
-                ),
-            ));
-        }
         seen_backends.push((backend, label_str.clone()));
 
         let schema_policy_read_only = spec.schema_policy == "external_read_only";
@@ -302,6 +290,7 @@ fn plan_root_sets(
             backend_marker: backend_marker_tokens(backend),
             backend_dialect: backend_dialect_expr(backend),
             is_read_only,
+            shares_backend: false,
             emits_owned_schema_helpers,
             mutation_allowlist,
             mutation_denylist,
@@ -309,6 +298,8 @@ fn plan_root_sets(
             subscription_denylist,
         });
     }
+
+    check_shared_backend_sources(&mut planned, &seen_backends)?;
 
     let top = ComposeSchemaRootsTop {
         auth: args.auth,
@@ -319,6 +310,55 @@ fn plan_root_sets(
         semantic_types: args.semantic_types,
     };
     Ok((top, planned))
+}
+
+/// Root sets may share a backend only when each declares a distinct
+/// `source_label`: generated resolvers then reach each set's own handle,
+/// never one looked up by backend type, and startup admits each set only
+/// the handle labelled for it.
+fn check_shared_backend_sources(
+    planned: &mut [PlannedRootSet],
+    backends: &[(BackendKind, String)],
+) -> syn::Result<()> {
+    let mut seen_labels: BTreeMap<String, String> = BTreeMap::new();
+    for set in planned.iter() {
+        if let Some(lit) = &set.spec.source_label {
+            let label_str = set.spec.label.to_string();
+            if let Some(first_set) = seen_labels.insert(lit.value(), label_str.clone()) {
+                return Err(syn::Error::new(
+                    lit.span(),
+                    format!(
+                        "compose_schema_roots!: root sets `{first_set}` and `{label_str}` both \
+                         declare source_label {:?}; source labels must be distinct",
+                        lit.value()
+                    ),
+                ));
+            }
+        }
+    }
+    for set in planned.iter_mut() {
+        let sharing: Vec<&str> = backends
+            .iter()
+            .filter(|(backend, _)| *backend == set.backend)
+            .map(|(_, label)| label.as_str())
+            .collect();
+        set.shares_backend = sharing.len() > 1;
+        if set.shares_backend && set.spec.source_label.is_none() {
+            let label_str = set.spec.label.to_string();
+            return Err(syn::Error::new(
+                set.spec.backend.span(),
+                format!(
+                    "compose_schema_roots!: root sets `{}` share backend \"{}\"; root set \
+                     `{label_str}` declares no `source_label`. Every root set on a shared \
+                     backend must declare a distinct `source_label: \"...\"`, and its \
+                     Database must carry the same label (`Database::with_source_label`).",
+                    sharing.join("`, `"),
+                    set.backend.name()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct ComposeSchemaRootsTop {
@@ -389,8 +429,10 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
     let mut per_set_modules: Vec<proc_macro2::TokenStream> = Vec::new();
     let mut set_labels: Vec<&Ident> = Vec::new();
     let mut set_label_strs: Vec<String> = Vec::new();
-    let mut set_backend_names: Vec<&'static str> = Vec::new();
     let mut schema_loader_data: Vec<proc_macro2::TokenStream> = Vec::new();
+    let mut set_shares_backend: Vec<bool> = Vec::new();
+    let mut source_data: Vec<proc_macro2::TokenStream> = Vec::new();
+    let mut multi_source_backends: Vec<BackendKind> = Vec::new();
 
     for (set_index, set) in sets.iter().enumerate() {
         let label = &set.spec.label;
@@ -404,7 +446,53 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
 
         set_labels.push(label);
         set_label_strs.push(label_str.clone());
-        set_backend_names.push(backend_name);
+        set_shares_backend.push(set.shares_backend);
+
+        // Each set's handle is shared by its root-set binding and, on a
+        // backend another set also uses, by every entity of the set. A
+        // shared backend gets no handle looked up by backend type.
+        let source_ident = quote::format_ident!("__gom_source_{}", label, span = span);
+        let entity_bindings: Vec<proc_macro2::TokenStream> = if set.shares_backend {
+            set.spec
+                .entities
+                .iter()
+                .map(|entity| {
+                    quote! {
+                        let builder = builder.data(
+                            ::graphql_orm::db::EntityDatabase::<#entity, #backend_marker>::__generated(
+                                ::std::sync::Arc::clone(&#source_ident),
+                            ),
+                        );
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let bare_handle = if set.shares_backend {
+            if !multi_source_backends.contains(&set.backend) {
+                multi_source_backends.push(set.backend);
+                quote! {
+                    let builder = builder.data(
+                        ::graphql_orm::db::MultiSourceBackend::<#backend_marker>::__generated(),
+                    );
+                }
+            } else {
+                quote! {}
+            }
+        } else {
+            quote! { let builder = builder.data(databases.#label.clone()); }
+        };
+        source_data.push(quote! {
+            let #source_ident = ::std::sync::Arc::new(databases.#label.clone());
+            #bare_handle
+            let builder = builder.data(
+                ::graphql_orm::graphql::orm::RootSetDatabase::<#label::RootSet>::__generated(
+                    ::std::sync::Arc::clone(&#source_ident),
+                ),
+            );
+            #(#entity_bindings)*
+        });
 
         // Other sets' entity names for compile-time cross-set relation checks.
         let other_sets_tokens: Vec<proc_macro2::TokenStream> = sets
@@ -608,6 +696,16 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
         let mod_doc = format!(
             "Generated root-set metadata and descriptors for the `{label_str}` ({backend_name}) root set."
         );
+        let (descriptor_source_label, source_label_const) = match &set.spec.source_label {
+            Some(source_label) => (
+                quote! { .__with_source_label(#source_label) },
+                quote! {
+                    const SOURCE_LABEL: ::core::option::Option<&'static str> =
+                        ::core::option::Option::Some(#source_label);
+                },
+            ),
+            None => (quote! {}, quote! {}),
+        };
         per_set_modules.push(quote! {
             #[doc = #mod_doc]
             pub mod #label {
@@ -628,7 +726,8 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
                             #backend_name,
                             #schema_policy_value,
                             &[#(#set_entity_exposures),*],
-                        );
+                        )#descriptor_source_label;
+                    #source_label_const
                 }
 
                 /// Returns entity metadata for every entity in this root set.
@@ -1056,9 +1155,9 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
         ///
         /// Returns a [`RootSetCompositionError`](::graphql_orm::graphql::orm::RootSetCompositionError)
         /// for catalogue conflicts, duplicate GraphQL type names, cross-set
-        /// relations, undeclared handwritten root fields, database policy or
-        /// page-maximum mismatches, uncoded-callback policy disagreement,
-        /// duplicate backend registrations, or Keyset read-policy
+        /// relations, undeclared handwritten root fields, database policy,
+        /// source-label, access-mode or page-maximum mismatches,
+        /// uncoded-callback policy disagreement, or Keyset read-policy
         /// contradictions.
         pub fn try_schema_builder(
             databases: RootSetDatabases,
@@ -1107,16 +1206,13 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
                 #((#set_label_strs, #set_meta_idents.as_slice())),*
             ])?;
             #root_field_declaration_check
-            ::graphql_orm::graphql::orm::check_distinct_root_set_backends(&[
-                #((
-                    #set_label_strs,
-                    #set_backend_names,
-                    ::std::any::TypeId::of::<#set_labels::Backend>(),
-                )),*
-            ])?;
             #(
                 ::graphql_orm::graphql::orm::admit_root_set_database::<#set_labels::RootSet>(
                     &databases.#set_labels,
+                )?;
+                ::graphql_orm::graphql::orm::admit_root_set_source::<#set_labels::RootSet>(
+                    &databases.#set_labels,
+                    #set_shares_backend,
                 )?;
                 ::graphql_orm::graphql::orm::admit_root_set_page_maximum(
                     #set_label_strs,
@@ -1142,7 +1238,6 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
                 ::std::default::Default::default(),
                 ::std::default::Default::default(),
             )
-            #(.data(databases.#set_labels.clone()))*
             .data(::graphql_orm::graphql::orm::DeclaredPageMaximum(GRAPHQL_ORM_MAX_PAGE_LIMIT))
             .extension(::graphql_orm::graphql::orm::PageMaximumValidation)
             .extension(::graphql_orm::graphql::errors::UncodedCallbackMessages(
@@ -1156,6 +1251,7 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
                 .flat_map(|fields| fields.iter().copied())
                 .collect(),
             ));
+            #(#source_data)*
             let builder = limits.apply(builder);
             #federation_enable
             #schema_auth_data
@@ -1178,6 +1274,7 @@ struct ComposeSchemaRootsArgs {
 struct RootSetSpec {
     label: Ident,
     backend: syn::LitStr,
+    source_label: Option<syn::LitStr>,
     schema_policy: String,
     generated_mutations: GeneratedRootExposure,
     generated_mutations_span: Span,
@@ -1332,6 +1429,7 @@ fn parse_root_sets(content: ParseStream) -> syn::Result<Vec<RootSetSpec>> {
 fn parse_root_set_spec(set_label: Ident, input: ParseStream) -> syn::Result<RootSetSpec> {
     let set_name = set_label.to_string();
     let mut backend = None;
+    let mut source_label: Option<syn::LitStr> = None;
     let mut schema_policy = None;
     let mut generated_mutations = None;
     let mut generated_subscriptions = None;
@@ -1359,6 +1457,20 @@ fn parse_root_set_spec(set_label: Ident, input: ParseStream) -> syn::Result<Root
         if key == "backend" {
             reject_duplicate(&backend, &key)?;
             backend = Some(input.parse()?);
+        } else if key == "source_label" {
+            reject_duplicate(&source_label, &key)?;
+            let lit: syn::LitStr = input.parse()?;
+            let value = lit.value();
+            if value.trim().is_empty() || value.trim() != value {
+                return Err(syn::Error::new(
+                    lit.span(),
+                    format!(
+                        "compose_schema_roots!: root set `{set_name}` source_label must be \
+                         non-empty, with no leading or trailing whitespace"
+                    ),
+                ));
+            }
+            source_label = Some(lit);
         } else if key == "schema_policy" {
             reject_duplicate(&schema_policy, &key)?;
             let lit: syn::LitStr = input.parse()?;
@@ -1453,7 +1565,8 @@ fn parse_root_set_spec(set_label: Ident, input: ParseStream) -> syn::Result<Root
                 key.span(),
                 format!(
                     "compose_schema_roots!: unknown key `{key}` in root set `{set_name}`; \
-                     expected one of `backend`, `schema_policy`, `generated_mutations`, \
+                     expected one of `backend`, `source_label`, `schema_policy`, \
+                     `generated_mutations`, \
                      `generated_subscriptions`, `generated_mutation_allowlist`, \
                      `generated_mutation_denylist`, `generated_subscription_allowlist`, \
                      `generated_subscription_denylist`, `entities`, `query_custom_ops`, \
@@ -1737,6 +1850,7 @@ fn parse_root_set_spec(set_label: Ident, input: ParseStream) -> syn::Result<Root
     Ok(RootSetSpec {
         label: set_label,
         backend,
+        source_label,
         schema_policy,
         generated_mutations,
         generated_mutations_span,
@@ -2006,12 +2120,17 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
-    #[test]
-    fn rejects_same_backend_twice_when_sqlite_enabled() {
-        let err = expand_err(quote! {
+    fn two_sqlite_sets(
+        first_label: Option<&str>,
+        second_label: Option<&str>,
+    ) -> proc_macro2::TokenStream {
+        let first = first_label.map(|label| quote! { source_label: #label, });
+        let second = second_label.map(|label| quote! { source_label: #label, });
+        quote! {
             root_sets: {
                 first: {
                     backend: "sqlite",
+                    #first
                     schema_policy: "managed",
                     generated_mutations: "none",
                     generated_subscriptions: "none",
@@ -2019,6 +2138,63 @@ mod tests {
                 },
                 second: {
                     backend: "sqlite",
+                    #second
+                    schema_policy: "managed",
+                    generated_mutations: "none",
+                    generated_subscriptions: "none",
+                    entities: [B],
+                },
+            },
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn rejects_unlabeled_same_backend_root_sets() {
+        for (first, second, missing) in [
+            (None, None, "first"),
+            (Some("first_source"), None, "second"),
+            (None, Some("second_source"), "first"),
+        ] {
+            let err = expand_err(two_sqlite_sets(first, second));
+            assert!(
+                err.contains("share backend \"sqlite\"")
+                    && err.contains(&format!("root set `{missing}` declares no `source_label`")),
+                "{err}"
+            );
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn rejects_duplicate_and_blank_source_labels() {
+        let duplicate = expand_err(two_sqlite_sets(Some("shared"), Some("shared")));
+        assert!(
+            duplicate
+                .contains("root sets `first` and `second` both declare source_label \"shared\""),
+            "{duplicate}"
+        );
+        for blank in ["", "  ", " padded"] {
+            let err = expand_err(two_sqlite_sets(Some(blank), Some("second_source")));
+            assert!(
+                err.contains("root set `first` source_label must be non-empty"),
+                "{blank:?}: {err}"
+            );
+        }
+        let repeated = expand_err(quote! {
+            root_sets: {
+                first: {
+                    backend: "sqlite",
+                    source_label: "a",
+                    source_label: "b",
+                    schema_policy: "managed",
+                    generated_mutations: "none",
+                    generated_subscriptions: "none",
+                    entities: [A],
+                },
+                second: {
+                    backend: "sqlite",
+                    source_label: "c",
                     schema_policy: "managed",
                     generated_mutations: "none",
                     generated_subscriptions: "none",
@@ -2026,10 +2202,43 @@ mod tests {
                 },
             },
         });
+        assert!(repeated.contains("source_label"), "{repeated}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn labeled_same_backend_sets_bind_each_entity_to_its_own_handle() {
+        let rendered =
+            expand_tokens(two_sqlite_sets(Some("first_source"), Some("second_source"))).to_string();
+        // No bare backend-typed handle is registered for a shared backend.
         assert!(
-            err.contains("both use backend \"sqlite\"")
-                && err.contains("one Database per backend type"),
-            "{err}"
+            !rendered.contains(". data (databases . first . clone ())"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains(". data (databases . second . clone ())"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("MultiSourceBackend"), "{rendered}");
+        assert!(rendered.contains("EntityDatabase :: < A"), "{rendered}");
+        assert!(rendered.contains("EntityDatabase :: < B"), "{rendered}");
+        assert!(
+            rendered.contains("RootSetDatabase :: < first :: RootSet >"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("RootSetDatabase :: < second :: RootSet >"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("admit_root_set_source :: < first :: RootSet >"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("\"first_source\""), "{rendered}");
+        assert!(rendered.contains("\"second_source\""), "{rendered}");
+        assert!(
+            !rendered.contains("check_distinct_root_set_backends"),
+            "{rendered}"
         );
     }
 
@@ -2310,5 +2519,106 @@ mod tests {
                 "schema_policy={sqlite_policy}"
             );
         }
+    }
+
+    #[cfg(all(feature = "sqlite", feature = "mssql"))]
+    #[test]
+    fn mssql_read_only_and_writable_sets_share_one_schema() {
+        let tokens = expand_tokens(quote! {
+            root_sets: {
+                erp_read: {
+                    backend: "mssql",
+                    source_label: "erp_read",
+                    schema_policy: "external_read_only",
+                    generated_mutations: "none",
+                    generated_subscriptions: "none",
+                    entities: [Customer, Item],
+                },
+                erp_write: {
+                    backend: "mssql",
+                    source_label: "erp_write",
+                    schema_policy: "external_writable",
+                    generated_mutations: "all",
+                    generated_subscriptions: "none",
+                    entities: [StockMovement],
+                },
+                cache: {
+                    backend: "sqlite",
+                    schema_policy: "managed",
+                    generated_mutations: "none",
+                    generated_subscriptions: "none",
+                    entities: [PickerOption],
+                },
+            },
+        });
+        syn::parse2::<syn::File>(tokens.clone()).expect("valid Rust file");
+        let rendered = tokens.to_string();
+        assert!(
+            !rendered.contains(". data (databases . erp_read . clone ())"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains(". data (databases . erp_write . clone ())"),
+            "{rendered}"
+        );
+        // The SQLite set is alone on its backend and keeps the bare handle.
+        assert!(
+            rendered.contains(". data (databases . cache . clone ())"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("MultiSourceBackend :: < :: graphql_orm :: MssqlBackend >"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("MultiSourceBackend :: < :: graphql_orm :: SqliteBackend >"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("EntityDatabase :: < Customer"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("EntityDatabase :: < StockMovement"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("EntityDatabase :: < PickerOption"),
+            "{rendered}"
+        );
+    }
+
+    #[cfg(all(feature = "sqlite", feature = "mssql"))]
+    #[test]
+    fn distinct_backend_composition_keeps_bare_handles() {
+        let rendered = expand_tokens(quote! {
+            root_sets: {
+                erp: {
+                    backend: "mssql",
+                    schema_policy: "external_read_only",
+                    generated_mutations: "none",
+                    generated_subscriptions: "none",
+                    entities: [Customer],
+                },
+                cache: {
+                    backend: "sqlite",
+                    schema_policy: "managed",
+                    generated_mutations: "none",
+                    generated_subscriptions: "none",
+                    entities: [PickerOption],
+                },
+            },
+        })
+        .to_string();
+        assert!(
+            rendered.contains(". data (databases . erp . clone ())"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(". data (databases . cache . clone ())"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("MultiSourceBackend"), "{rendered}");
+        assert!(!rendered.contains("EntityDatabase"), "{rendered}");
     }
 }

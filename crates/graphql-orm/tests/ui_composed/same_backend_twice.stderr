@@ -1,5 +1,5 @@
-error: compose_schema_roots!: root sets `first` and `second` both use backend "sqlite"; a schema can hold one Database per backend type. Put both entity lists in one root set, or split the service.
-  --> tests/ui_composed/same_backend_twice.rs:29:22
+error: compose_schema_roots!: root sets `first`, `second` share backend "sqlite"; root set `first` declares no `source_label`. Every root set on a shared backend must declare a distinct `source_label: "..."`, and its Database must carry the same label (`Database::with_source_label`).
+  --> tests/ui_composed/same_backend_twice.rs:22:22
    |
-29 |             backend: "sqlite",
+22 |             backend: "sqlite",
    |                      ^^^^^^^^

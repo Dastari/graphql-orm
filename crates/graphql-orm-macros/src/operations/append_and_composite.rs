@@ -393,6 +393,28 @@ pub(super) fn emit_append_only_surface(
     }
 }
 
+/// Requote the pushed `SET` clauses of a composite-key update by column, as
+/// every composite-key `UPDATE` (repository or GraphQL) does.
+pub(super) fn composite_requote_set_clauses(
+    backend: BackendKind,
+    backend_marker: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    if backend == BackendKind::Mssql {
+        quote! {}
+    } else {
+        quote! {
+            let dialect = <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT;
+            for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()) {
+                let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
+                *clause = ::std::format!(
+                    "{} = {rhs}",
+                    ::graphql_orm::graphql::orm::SqlDialect::quote_identifier_path(&dialect, column)
+                );
+            }
+        }
+    }
+}
+
 pub(super) struct CompositeMutationSurfaceInput<'a> {
     pub(super) backend: BackendKind,
     pub(super) composite_repository_mutations: bool,
@@ -620,20 +642,7 @@ pub(super) fn emit_composite_mutation_surface(
         let composite_update_prefix_sql = format!("UPDATE {rendered_table} SET ");
         let composite_update_where_sql =
             format!(" WHERE {key_where_qmarks}{managed_version_guard}");
-        let requote_set_clauses = if backend == BackendKind::Mssql {
-            quote! {}
-        } else {
-            quote! {
-                let dialect = <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT;
-                for (clause, column) in set_clauses.iter_mut().zip(changed_fields.iter()) {
-                    let rhs = clause.split_once('=').map(|(_, rhs)| rhs.trim()).unwrap_or("?");
-                    *clause = ::std::format!(
-                        "{} = {rhs}",
-                        ::graphql_orm::graphql::orm::SqlDialect::quote_identifier_path(&dialect, column)
-                    );
-                }
-            }
-        };
+        let requote_set_clauses = composite_requote_set_clauses(backend, backend_marker);
 
         quote! {
             #[derive(Clone, Debug)]

@@ -1,5 +1,4 @@
 use super::{DefaultBackend, Entity, EntityAccessKind, EntityAccessSurface, OrmBackend};
-use crate::db::Database;
 use crate::graphql::errors::OrmPublicError;
 use std::marker::PhantomData;
 
@@ -51,7 +50,7 @@ where
         } else {
             EntityAccessSurface::GraphqlQuery
         };
-        let database = context.data::<Database<B>>()?;
+        let database = crate::db::request_entity_database::<T, B>(context)?;
         database
             .ensure_entity_access(
                 Some(context),
@@ -180,7 +179,7 @@ where
     B: OrmBackend + 'static,
 {
     // A missing `Database` is a field error, as for the generated `NodeId`.
-    let database = crate::db::request_database::<B>(context)?;
+    let database = crate::db::request_entity_database::<T, B>(context)?;
     if context.query_env.operation.node.ty
         == crate::async_graphql::parser::types::OperationType::Subscription
         && !field.subscribe

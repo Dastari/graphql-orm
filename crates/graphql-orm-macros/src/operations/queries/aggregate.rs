@@ -141,7 +141,7 @@ pub(in crate::operations) fn aggregate(
                     ctx,
                     ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
                 )?;
-                let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+                let db = ::graphql_orm::db::request_entity_database::<#struct_name, #backend_marker>(ctx)?;
                 let auth_context = ctx
                     .data_opt::<::graphql_orm::graphql::orm::DbAuthContext>()
                     .cloned();

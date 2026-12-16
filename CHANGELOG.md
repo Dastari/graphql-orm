@@ -14,6 +14,63 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.335.0
+
+- **No action (#1616):** `compose_schema_roots!` accepts two or more root sets on
+  one backend, such as a read-only and an `external_writable` SQL Server set
+  served through two logins in one schema. Each such set declares a distinct
+  `source_label: "..."` and is given a `Database` carrying the same label
+  (`Database::with_source_label`, `DatabaseBuilder::source_label`). Generated
+  resolvers, writes, relations, federation lookups, field authorization,
+  `Changed` subscriptions and DataLoaders reach their own entity's handle and
+  never one looked up by backend type; an unbound entity fails closed. Startup
+  refuses a missing or swapped handle (`SourceLabelMissing`,
+  `SourceLabelMismatch`, `DatabasePolicyMismatch`) and, on SQL Server, a pool
+  whose access mode contradicts the set's policy
+  (`DatabaseAccessModeMismatch`). Handwritten resolvers reach a set's handle
+  with `request_root_set_database::<R>`. Schemas with one root set per backend
+  are unchanged. `graphql-orm-macros` 0.335.0 moves in lockstep.
+  [Migration](MIGRATION.md#1-same-backend-multi-source-composed-schemas-1616)
+- **No action (#1617):** Composite-key entities can generate GraphQL
+  `create`, `update` and `delete` mutations by listing them in
+  `mutation_shapes`. Update and delete take the complete key as
+  `key: <Entity>KeyInput!`. Each runs the full generated write pipeline on the
+  exact key: locked target row, row and field write policies, input
+  transforms, mutation hooks in the same transaction and `Changed` events.
+  The mutations require a registered `EntityPolicy` provider, and their hook
+  events carry the complete key as their id. Composite entities without
+  `mutation_shapes` are unchanged.
+  [Migration](MIGRATION.md#2-composite-key-graphql-create-update-and-delete-mutations-1617)
+- **No action (#1618):** `create_acknowledge = true` lets the `Before` hook of
+  a generated GraphQL create acknowledge an idempotent retry without writing,
+  with `MutationContext::acknowledge_create_without_write::<E>(key)` naming
+  the earlier row's key. The create then inserts nothing and runs no `After`
+  hook, `Changed` event or `notify_with`, commits what the hook wrote, and
+  returns `replayed: true` with the row re-read from the database under the
+  read policy. A key that names no row rolls back with `CONFLICT`, and every
+  misuse is refused and leaves the transaction unable to commit. It covers
+  standard, composite-key and `append_only` creates. Only opted-in entities
+  gain `replayed: Boolean!` on `<Entity>Result`; other entities keep their
+  SDL and fingerprints.
+  [Migration](MIGRATION.md#3-create-side-acknowledge-without-write-1618)
+- **No action (#1622):** Every `graphql_orm::internal_error` event now carries
+  `cause` (`lock_timeout`, `transaction_conflict`, `pool_timeout`, `pool_closed`,
+  `driver`, `callback` or `other`) and `retryable`, and a failed commit of
+  `Database::transaction` also carries `outcome = "unknown"`, whether or not
+  `GRAPHQL_ORM_LOG_INTERNAL_ERRORS` is set. They are fixed values derived from
+  error types and codes, never driver text, SQL, names or values; `detail` still
+  needs the opt-in, and client responses are unchanged.
+  `OrmPublicError::cause` returns the same class. A `TransactionError::Retryable`
+  raised by a failed begin now reports `is_retryable()` on its public error too;
+  after a failed commit the outcome is unknown, so its public error never does.
+  New `Database::with_transaction_observer` and
+  `DatabaseBuilder::transaction_observer` report each ORM-managed write
+  transaction's mode, lock wait, hold time, outcome and a host operation label
+  (`with_transaction_operation`, or the root field via the
+  `TransactionOperationLabels` schema extension). Without an observer nothing is
+  timed.
+  [Migration](MIGRATION.md#4-classify-internal-error-causes-and-observe-transaction-lock-timing-1622)
+
 ## Unreleased - 0.334.0
 
 - **Action needed (#1564)** for SQLite hosts whose hooks or write transforms use

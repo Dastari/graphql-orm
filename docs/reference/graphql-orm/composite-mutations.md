@@ -3,7 +3,7 @@ title: "Typed Composite-Key and Bounded Mutations"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-11
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -50,8 +50,10 @@ key fields. Key order is declaration order. Nullable, generated, skipped, relati
 key configurations fail during macro expansion. Existing composite read-only entities do not
 change unless `repository_mutations = true` is added.
 
-The macro generates `OauthStateKey`, `CreateOauthStateInput`, and `UpdateOauthStateInput`. These
-types and their methods are repository-only. No GraphQL create/update/delete/upsert field is added.
+The macro generates `OauthStateKey`, `CreateOauthStateInput`, and `UpdateOauthStateInput`. With
+`repository_mutations = true` alone, these types and their methods are repository-only and no
+GraphQL create/update/delete/upsert field is added. To add GraphQL mutations, see
+[GraphQL create, update and delete](#graphql-create-update-and-delete).
 
 ## Complete-key operations
 
@@ -153,6 +155,67 @@ limits remain unchanged. A predicate requiring residual/in-memory evaluation
 is rejected before selection, hooks, events, notifications, or writes. After
 selection, the mutation must affect the same cardinality or the complete
 transaction fails closed.
+
+## GraphQL create, update and delete
+
+Since 0.335.0, a composite-key entity can generate GraphQL mutations by naming them in
+[`mutation_shapes`](macros-and-attributes.md#generated-mutation-shapes):
+
+```rust
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize)]
+#[graphql_entity(
+    table = "batch_lines",
+    plural = "BatchLines",
+    default_sort = "batch_no ASC, line_no ASC",
+    mutation_shapes = "create,update,delete"
+)]
+struct BatchLine {
+    #[primary_key]
+    #[sortable]
+    batch_no: String,
+
+    #[primary_key]
+    #[sortable]
+    line_no: i32,
+
+    note: String,
+
+    #[graphql_orm(version = "managed", default = "0")]
+    version: i64,
+}
+```
+
+```graphql
+createBatchLine(input: CreateBatchLineInput!): BatchLineResult!
+updateBatchLine(key: BatchLineKeyInput!, input: UpdateBatchLineInput!, expectedVersion: Int): BatchLineResult!
+deleteBatchLine(key: BatchLineKeyInput!, expectedVersion: Int): BatchLineResult!
+```
+
+- **Opt-in only.** A composite entity without `mutation_shapes` keeps the read-only GraphQL
+  surface and its exact SDL, whether or not it sets `repository_mutations = true`. Any subset of
+  `create`, `update` and `delete` may be selected. `upsert`, `update_many` and `delete_many` are
+  compile errors on a composite key.
+- **Key rules.** The key needs the same fields as `repository_mutations = true`: at least two
+  persisted, non-null, client-supplied primary-key fields, without `auto_generated = false`
+  having to be stated. The opt-in also generates the repository writes described above.
+  `Create<Entity>Input` carries every key field, `Update<Entity>Input` carries none, and update
+  and delete take the complete key as `key: <Entity>KeyInput!`. `expectedVersion` is added when
+  the entity has a managed version, as for single-key entities.
+- **Pipeline.** Each mutation runs the generated write pipeline that single-key mutations use.
+  Update and delete lock the row with that exact key and check the row policy on it. They then
+  run `WriteInputTransform`, the field write policies and the `MutationHook` `Before` call, the
+  exact-key `UPDATE` or `DELETE` (which must affect one row), the check of the written row
+  (`can_write_row`), the `After` hook and the queued `Changed` event, all in one transaction. A
+  row that is missing, filtered out or not visible to the caller is reported as not found. Hook
+  events carry the complete key in the `composite_key_id` form.
+- **Fail closed.** The mutations require a registered `EntityPolicy` provider. A database without
+  one refuses them with `AUTHORIZATION_MISCONFIGURED`, as the composite repository writes do.
+- **Backends.** SQLite and PostgreSQL support the mutations. On SQL Server, the entity must be
+  `external_writable` on an explicitly writable pool. `external_read_only` entities refuse the
+  opt-in.
+- **Not supported.** `nested_create`, `dependent_deletes` and `update_many` stay unavailable for
+  composite keys. A `transient_input` may apply to `create`, `update` and `delete`, but must not
+  be named `key`.
 
 ## Authorization and transactions
 

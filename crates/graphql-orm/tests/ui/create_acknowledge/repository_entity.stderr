@@ -1,0 +1,5 @@
+error: create_acknowledge requires a GraphQL entity
+ --> tests/ui/create_acknowledge/repository_entity.rs:8:5
+  |
+8 |     create_acknowledge = true,
+  |     ^^^^^^^^^^^^^^^^^^

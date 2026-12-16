@@ -658,11 +658,11 @@ pub(super) fn collect_relation_or_skipped_field(
                     });
             related_prepare.push(quote! {
                         if let ::core::option::Option::Some(alternatives) = self.#field_name.as_mut() {
-                            ::graphql_orm::graphql::orm::ensure_rls_request_context::<#target, #backend_marker>(
+                            ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<#target, #backend_marker>(
                                 ctx,
                                 <#target as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                             )?;
-                            ::graphql_orm::db::request_database::<#backend_marker>(ctx)?
+                            ::graphql_orm::db::request_entity_database::<#struct_name, #backend_marker>(ctx)?
                                 .ensure_readable_field(ctx, <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(), #graphql_name, ::core::option::Option::None, ::core::option::Option::None).await
                                 .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
                             for filter in alternatives.iter_mut() {
@@ -787,11 +787,11 @@ pub(super) fn collect_relation_or_skipped_field(
                         if self.#order_field_name.is_some() {
                             // The count reads the target table: an RLS target
                             // needs request database authorization.
-                            ::graphql_orm::graphql::orm::ensure_rls_request_context::<#target_type, #backend_marker>(
+                            ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<#target_type, #backend_marker>(
                                 ctx,
                                 <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                             )?;
-                            ::graphql_orm::db::request_database::<#backend_marker>(ctx)?
+                            ::graphql_orm::db::request_entity_database::<#struct_name, #backend_marker>(ctx)?
                                 .ensure_readable_field(ctx, <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(), #graphql_name, ::core::option::Option::None, ::core::option::Option::None).await
                                 .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
                             let prepared = ::graphql_orm::graphql::orm::prepare_relation_count_order::<

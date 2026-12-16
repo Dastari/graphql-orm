@@ -24,6 +24,7 @@ pub(in crate::operations) struct SingleInput<'a> {
     pub(in crate::operations) transient_argument: &'a TokenStream,
     pub(in crate::operations) transient_store: &'a TokenStream,
     pub(in crate::operations) has_transient_input: bool,
+    pub(in crate::operations) composite: Option<super::update::CompositeKeyArgument<'a>>,
 }
 
 pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, TokenStream) {
@@ -50,7 +51,21 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
         transient_argument,
         transient_store,
         has_transient_input,
+        composite,
     } = input;
+    // A composite-key delete binds the complete key, not a single `id`.
+    let (run_delete_fn, run_delete_with_transient_fn, key_binding) = match &composite {
+        Some(_) => (
+            quote! { __run_generated_composite_delete },
+            quote! { __run_generated_composite_delete_with_transient },
+            quote! { key },
+        ),
+        None => (
+            quote! { __run_generated_delete },
+            quote! { __run_generated_delete_with_transient },
+            quote! { || #pk_bind_value },
+        ),
+    };
     let body = if dependent_deletes {
         let run_delete = if has_transient_input {
             quote! {
@@ -80,7 +95,7 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
         quote! {
             match #run_delete {
                 ::std::result::Result::Err(__gom_err) => {
-                    __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
+                    __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
                 }
                 ::std::result::Result::Ok(::graphql_orm::__private::write_pipeline::GeneratedDependentDeleteOutcome::NotFound) => ::std::result::Result::Ok(#result_type::__gom_refusal(
                     ::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found",
@@ -96,10 +111,10 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
     } else {
         let run_delete = if has_transient_input {
             quote! {
-                ::graphql_orm::graphql::orm::__run_generated_delete_with_transient::<#struct_name, #backend_marker>(
+                ::graphql_orm::graphql::orm::#run_delete_with_transient_fn::<#struct_name, #backend_marker>(
                     ctx,
                     #delete_scope_arguments,
-                    || #pk_bind_value,
+                    #key_binding,
                     __gom_expected_version,
                     move |hook_ctx| {
                         #transient_store
@@ -110,10 +125,10 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
             }
         } else {
             quote! {
-                ::graphql_orm::graphql::orm::__run_generated_delete::<#struct_name, #backend_marker>(
+                ::graphql_orm::graphql::orm::#run_delete_fn::<#struct_name, #backend_marker>(
                     ctx,
                     #delete_scope_arguments,
-                    || #pk_bind_value,
+                    #key_binding,
                     __gom_expected_version,
                     &__gom_outcome,
                 ).await
@@ -122,7 +137,7 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
         quote! {
             match #run_delete {
                 ::std::result::Result::Err(__gom_err) => {
-                    __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
+                    __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
                 }
                 ::std::result::Result::Ok(::graphql_orm::graphql::orm::GeneratedDeleteOutcome::NotFound) => ::std::result::Result::Ok(#result_type::__gom_refusal(
                     ::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found",
@@ -151,12 +166,37 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
     } else {
         quote! {}
     };
-    let adapter = quote! {
-        impl ::graphql_orm::graphql::orm::GeneratedDelete for #struct_name {
-            const __GOM_DELETE_TABLE: &'static str = #sql_table_name;
+    let adapter = if composite.is_some() {
+        quote! {
+            impl ::graphql_orm::graphql::orm::GeneratedCompositeDelete for #struct_name {
+                fn __gom_key_predicate() -> &'static str {
+                    Self::__gom_key_where_clause()
+                }
 
-            #version_methods
+                #version_methods
+            }
         }
+    } else {
+        quote! {
+            impl ::graphql_orm::graphql::orm::GeneratedDelete for #struct_name {
+                const __GOM_DELETE_TABLE: &'static str = #sql_table_name;
+
+                #version_methods
+            }
+        }
+    };
+    let key_parameter = match &composite {
+        Some(super::update::CompositeKeyArgument {
+            key_type,
+            key_arg_name,
+            key_arg_description,
+            ..
+        }) => quote! {
+            #[graphql(name = #key_arg_name, desc = #key_arg_description)] key: #key_type,
+        },
+        None => quote! {
+            #[graphql(name = #id_arg_name, desc = #id_arg_description)] id: #pk_type,
+        },
     };
     let transient_checks = if has_transient_input {
         let default_check = transient_arg_name.map(|name| {
@@ -164,7 +204,7 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
                 if let ::std::result::Result::Err(__gom_err) =
                     ::graphql_orm::graphql::orm::__refuse_transient_variable_defaults(ctx, #name)
                 {
-                    return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                    return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                 }
             }
         });
@@ -172,7 +212,7 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
             if let ::std::result::Result::Err(__gom_err) =
                 ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)
             {
-                return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
             }
             #default_check
         }
@@ -185,7 +225,7 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
         async fn delete(
             &self,
             ctx: &::graphql_orm::async_graphql::Context<'_>,
-            #[graphql(name = #id_arg_name, desc = #id_arg_description)] id: #pk_type,
+            #key_parameter
             #expected_version_param
             #transient_argument
         ) -> ::graphql_orm::async_graphql::Result<#result_type> {
@@ -250,7 +290,7 @@ pub(in crate::operations) fn bulk(input: BulkInput<'_>) -> TokenStream {
                     &__gom_outcome,
                 ).await {
                     ::std::result::Result::Err(__gom_err) => {
-                        __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
+                        __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err))
                     }
                     ::std::result::Result::Ok(::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::EmptyFilter(message)) => {
                         ::std::result::Result::Ok(#delete_many_result_type::__gom_refusal(

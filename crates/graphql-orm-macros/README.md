@@ -3,12 +3,22 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one
+backend when each declares a distinct `source_label` (#1616); generated
+resolvers then look up the database bound to their own entity. It also lets
+`mutation_shapes` select `create`, `update` and `delete` on a composite-key
+entity (#1617), and adds the `create_acknowledge = true` entity option, which
+arms the generated create for an acknowledged replay and adds `replayed` to
+`<Entity>Result` (#1618). The version also aligns with `graphql-orm` 0.335.0
+for #1622, which changes no macro code. **No action** for any of them. See
+[ORM 0.335.0](../../MIGRATION.md#03350-same-backend-multi-source-schemas-composite-key-and-acknowledged-graphql-writes-and-transaction-lock-observation-1616-1617-1618-1622).
 
 Version 0.334.0 aligns the proc-macro crate version with `graphql-orm` 0.334.0
 (#1564; no macro code changes). See

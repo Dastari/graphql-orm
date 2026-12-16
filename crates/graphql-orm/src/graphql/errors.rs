@@ -124,6 +124,85 @@ impl fmt::Display for MutationOutcome {
     }
 }
 
+/// Why an internal error happened, as a fixed, non-sensitive class.
+///
+/// Every `graphql_orm::internal_error` event carries it as the `cause` field,
+/// whether or not `GRAPHQL_ORM_LOG_INTERNAL_ERRORS` is set. It is derived from
+/// the error's type and code only: it never holds driver text, SQL, schema
+/// names or values. Clients never see it. Read an unknown class as
+/// [`Self::Other`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum InternalErrorCause {
+    /// The database refused to wait longer for a lock another transaction
+    /// held: SQLite `SQLITE_BUSY` or `SQLITE_LOCKED` after `busy_timeout`,
+    /// PostgreSQL `lock_not_available` (55P03) or SQL Server lock request
+    /// timeout (1222).
+    LockTimeout,
+    /// The database aborted the transaction to resolve a conflict with
+    /// another one: a serialization failure or a deadlock.
+    TransactionConflict,
+    /// No pooled connection became free within the pool's acquire timeout.
+    PoolTimeout,
+    /// The connection pool was closed.
+    PoolClosed,
+    /// Any other database or driver failure.
+    Driver,
+    /// A host callback (mutation hook, policy, input transform) failed
+    /// without a public code.
+    Callback,
+    /// An internal failure of another kind.
+    Other,
+}
+
+impl InternalErrorCause {
+    /// Wire representation used in the `cause` event field.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LockTimeout => "lock_timeout",
+            Self::TransactionConflict => "transaction_conflict",
+            Self::PoolTimeout => "pool_timeout",
+            Self::PoolClosed => "pool_closed",
+            Self::Driver => "driver",
+            Self::Callback => "callback",
+            Self::Other => "other",
+        }
+    }
+
+    /// Classify a database or pool error by its type and code alone.
+    pub fn of_sqlx(error: &sqlx::Error) -> Self {
+        match error {
+            // A carried public error without a class is not a driver failure.
+            sqlx::Error::Decode(inner) => match inner.downcast_ref::<PublicErrorCarrier>() {
+                Some(carrier) => carrier.0.cause.unwrap_or(Self::Other),
+                None => Self::Driver,
+            },
+            sqlx::Error::PoolTimedOut => Self::PoolTimeout,
+            sqlx::Error::PoolClosed => Self::PoolClosed,
+            _ => mssql_cause(error)
+                .or_else(|| {
+                    let code = error.as_database_error()?.code()?;
+                    match code.as_ref() {
+                        // SQLite busy and locked, primary and extended codes.
+                        "5" | "6" | "261" | "262" | "517" => Some(Self::LockTimeout),
+                        // PostgreSQL `lock_not_available`.
+                        "55P03" => Some(Self::LockTimeout),
+                        // PostgreSQL serialization failure and deadlock.
+                        "40001" | "40P01" => Some(Self::TransactionConflict),
+                        _ => None,
+                    }
+                })
+                .unwrap_or(Self::Driver),
+        }
+    }
+}
+
+impl fmt::Display for InternalErrorCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Progress of one generated mutation root, for its `extensions.outcome`.
 ///
 /// Generated code marks the write and the commit; the root's error then
@@ -181,8 +260,19 @@ impl MutationOutcomeTracker {
     }
 
     /// Whether the request's database has opted into `extensions.outcome`.
+    ///
+    /// A schema whose backend serves several root sets has no request-wide
+    /// database; use [`Self::enabled_for`] there.
     pub fn enabled<B: crate::graphql::orm::OrmBackend>(ctx: &async_graphql::Context<'_>) -> bool {
-        ctx.data_opt::<crate::db::Database<B>>()
+        crate::db::request_database_opt::<B>(ctx)
+            .is_some_and(crate::db::Database::mutation_error_outcome_enabled)
+    }
+
+    /// Whether the database of entity `E` has opted into `extensions.outcome`.
+    pub fn enabled_for<E: 'static, B: crate::graphql::orm::OrmBackend>(
+        ctx: &async_graphql::Context<'_>,
+    ) -> bool {
+        crate::db::request_entity_database_opt::<E, B>(ctx)
             .is_some_and(crate::db::Database::mutation_error_outcome_enabled)
     }
 
@@ -197,6 +287,24 @@ impl MutationOutcomeTracker {
     ) -> async_graphql::Result<T> {
         result.map_err(|mut error| {
             if Self::enabled::<B>(ctx) {
+                error
+                    .extensions
+                    .get_or_insert_with(Default::default)
+                    .set("outcome", self.outcome().as_str());
+            }
+            error
+        })
+    }
+
+    /// [`Self::finish`] under the opt-in of entity `E`'s database.
+    #[doc(hidden)]
+    pub fn finish_for<E: 'static, T, B: crate::graphql::orm::OrmBackend>(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        result: async_graphql::Result<T>,
+    ) -> async_graphql::Result<T> {
+        result.map_err(|mut error| {
+            if Self::enabled_for::<E, B>(ctx) {
                 error
                     .extensions
                     .get_or_insert_with(Default::default)
@@ -225,6 +333,8 @@ pub struct OrmPublicError {
     // source would make this public type lose its auto traits.
     detail: Option<Box<ErrorDetail>>,
     pub(crate) runtime_mutation_code: Option<&'static str>,
+    cause: Option<InternalErrorCause>,
+    commit_outcome: Option<MutationOutcome>,
 }
 
 #[derive(Clone)]
@@ -248,6 +358,7 @@ impl fmt::Debug for OrmPublicError {
             .field("correlation_id", &self.correlation_id)
             .field("internal", &self.internal.as_ref().map(|_| "[redacted]"))
             .field("retryable", &self.retryable)
+            .field("cause", &self.cause)
             .finish()
     }
 }
@@ -278,6 +389,8 @@ impl OrmPublicError {
             runtime_mutation_code: None,
             denied_write_field: None,
             detail: None,
+            cause: None,
+            commit_outcome: None,
         }
     }
 
@@ -292,6 +405,8 @@ impl OrmPublicError {
             runtime_mutation_code: None,
             denied_write_field: None,
             detail: None,
+            cause: None,
+            commit_outcome: None,
         }
     }
 
@@ -327,8 +442,50 @@ impl OrmPublicError {
     }
 
     /// Whether retrying the complete transaction is safe and recommended.
+    ///
+    /// Always `false` after a failed commit of
+    /// [`Database::transaction`](crate::db::Database::transaction) or
+    /// [`Database::retention_transaction`](crate::db::Database::retention_transaction):
+    /// the server may have kept the write, so the outcome is unknown, even
+    /// when the transaction error is
+    /// [`TransactionError::Retryable`](crate::graphql::orm::TransactionError::Retryable).
     pub const fn is_retryable(&self) -> bool {
         self.retryable
+    }
+
+    /// The non-sensitive class of an internal failure, when the ORM
+    /// classified one. It is logged as the `cause` field of the
+    /// `graphql_orm::internal_error` event and never sent to clients.
+    pub const fn cause(&self) -> Option<InternalErrorCause> {
+        self.cause
+    }
+
+    pub(crate) fn with_cause(mut self, cause: InternalErrorCause) -> Self {
+        self.cause = Some(cause);
+        self
+    }
+
+    /// Mark the error as safe to retry as a whole transaction.
+    pub(crate) fn retryable(mut self) -> Self {
+        self.retryable = true;
+        self
+    }
+
+    /// Record what a failed commit left behind, for the internal-error event.
+    ///
+    /// An unknown outcome is never safe to retry: the server may have kept
+    /// the write, so retrying could run non-idempotent work twice.
+    pub(crate) fn with_commit_outcome(mut self, outcome: MutationOutcome) -> Self {
+        if outcome == MutationOutcome::Unknown {
+            self.retryable = false;
+        }
+        self.commit_outcome = Some(outcome);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn commit_outcome(&self) -> Option<MutationOutcome> {
+        self.commit_outcome
     }
 
     /// Convenience constructors.
@@ -384,13 +541,15 @@ impl OrmPublicError {
                     )
                 }),
         };
+        let cause = Some(InternalErrorCause::of_sqlx(error));
         if retryable {
             return Self {
                 retryable: true,
+                cause,
                 ..Self::new(OrmErrorCode::ServiceUnavailable).with_internal(error.to_string())
             };
         }
-        match error {
+        let mut public = match error {
             sqlx::Error::RowNotFound => Self::not_found(),
             // PostgreSQL `insufficient_privilege`: a row-level security
             // `WITH CHECK` refusal or a missing privilege.
@@ -411,7 +570,11 @@ impl OrmPublicError {
                 Self::new(OrmErrorCode::ServiceUnavailable).with_internal(error.to_string())
             }
             other => Self::internal(other.to_string()),
+        };
+        if public.internal.is_some() {
+            public.cause = cause;
         }
+        public
     }
 
     /// Classify a host policy callback failure where no authored text may
@@ -438,10 +601,10 @@ impl OrmPublicError {
 
     /// Convert into a GraphQL error, preserving explicit application callback extensions.
     /// Infrastructure failures expose only safe ORM extensions.
-    pub fn into_graphql_error(self) -> async_graphql::Error {
-        if let Some(ErrorDetail::Application(refusal)) = self.detail.map(|detail| *detail) {
+    pub fn into_graphql_error(mut self) -> async_graphql::Error {
+        if let Some(ErrorDetail::Application(refusal)) = self.detail.take().map(|detail| *detail) {
             if let Some(internal) = &self.internal {
-                tracing_log_internal(&self.code, internal);
+                tracing_log_internal(&self, internal);
             }
             let mut error = async_graphql::Error::new(refusal.message);
             error.extensions = refusal.extensions;
@@ -458,8 +621,8 @@ impl OrmPublicError {
             }
         });
         // Keep internal diagnostics on the server-side Debug path only.
-        if let Some(internal) = self.internal {
-            tracing_log_internal(&self.code, &internal);
+        if let Some(internal) = &self.internal {
+            tracing_log_internal(&self, internal);
         }
         error
     }
@@ -476,6 +639,30 @@ fn mssql_server_error(error: &sqlx::Error) -> Option<bool> {
 
 #[cfg(not(feature = "_mssql"))]
 fn mssql_server_error(_error: &sqlx::Error) -> Option<bool> {
+    None
+}
+
+/// The cause class of an error SQL Server reported, by its error number.
+#[cfg(feature = "_mssql")]
+fn mssql_cause(error: &sqlx::Error) -> Option<InternalErrorCause> {
+    let number = error
+        .as_database_error()?
+        .try_downcast_ref::<crate::db::mssql::MssqlServerError>()?
+        .number();
+    Some(match number {
+        // Lock request time out period exceeded.
+        1222 => InternalErrorCause::LockTimeout,
+        // Deadlock victim, snapshot update conflict, memory-optimized
+        // table conflicts.
+        1205 | 3960 | 41301 | 41302 | 41305 | 41325 | 41839 => {
+            InternalErrorCause::TransactionConflict
+        }
+        _ => InternalErrorCause::Driver,
+    })
+}
+
+#[cfg(not(feature = "_mssql"))]
+fn mssql_cause(_error: &sqlx::Error) -> Option<InternalErrorCause> {
     None
 }
 
@@ -539,7 +726,7 @@ pub fn sqlx_error_from_public(error: OrmPublicError) -> sqlx::Error {
 
 fn public_error_transport(error: OrmPublicError) -> String {
     if let Some(internal) = &error.internal {
-        tracing_log_internal(&error.code, internal);
+        tracing_log_internal(&error, internal);
     }
     if let Some(field) = &error.denied_write_field {
         return format!("graphql-orm-public:FIELD_WRITE_DENIED:{field}");
@@ -709,14 +896,19 @@ fn classify_callback_error(error: async_graphql::Error, expose_uncoded: bool) ->
                 if public.internal.is_none() {
                     public.internal = Some(message);
                 }
+                public.cause.get_or_insert(InternalErrorCause::Callback);
             }
             return sqlx_error_from_public(public);
         }
+        // A database error the callback hit keeps its own class.
         return sqlx_error_from_public(
             source
                 .and_then(|source| source.downcast_ref::<sqlx::Error>())
                 .map(OrmPublicError::from_sqlx)
-                .unwrap_or_else(|| OrmPublicError::internal(error.message.clone())),
+                .unwrap_or_else(|| {
+                    OrmPublicError::internal(error.message.clone())
+                        .with_cause(InternalErrorCause::Callback)
+                }),
         );
     }
     let known = category.and_then(public_code);
@@ -726,6 +918,7 @@ fn classify_callback_error(error: async_graphql::Error, expose_uncoded: bool) ->
         // Only an allow-listed public code marks the message as safe for
         // repository callers; any other message stays a server-side diagnostic.
         public.internal = Some(error.message.clone());
+        public.cause = Some(InternalErrorCause::Callback);
         if known.is_some() {
             // An explicit `INTERNAL_ERROR` is internal on every surface.
             return sqlx_error_from_public(public);
@@ -771,15 +964,21 @@ pub fn graphql_internal_error(error: impl fmt::Display) -> async_graphql::Error 
 /// Report an internal diagnostic through `tracing`.
 ///
 /// Every report is an event on the `graphql_orm::internal_error` target that
-/// carries the public code. Failures (`INTERNAL_ERROR`, `SERVICE_UNAVAILABLE`
-/// and `AUTHORIZATION_MISCONFIGURED`) are `ERROR` events and refusals are
-/// `DEBUG` events. The diagnostic text can quote driver or host callback
-/// messages, so it is attached as the `detail` field only when the operator
-/// has set `GRAPHQL_ORM_LOG_INTERNAL_ERRORS`. The ORM never formats a row or
-/// a bound value into it.
-fn tracing_log_internal(code: &OrmErrorCode, internal: &str) {
+/// carries the public code, the non-sensitive [`InternalErrorCause`] as
+/// `cause`, and `retryable`; a failed commit also carries `outcome`. Failures
+/// (`INTERNAL_ERROR`, `SERVICE_UNAVAILABLE` and `AUTHORIZATION_MISCONFIGURED`)
+/// are `ERROR` events and refusals are `DEBUG` events. Those fields are fixed
+/// strings and booleans derived from error types and codes. The diagnostic
+/// text can quote driver or host callback messages, so it is attached as the
+/// `detail` field only when the operator has set
+/// `GRAPHQL_ORM_LOG_INTERNAL_ERRORS`. The ORM never formats a row or a bound
+/// value into it.
+fn tracing_log_internal(error: &OrmPublicError, internal: &str) {
     let detail = std::env::var_os("GRAPHQL_ORM_LOG_INTERNAL_ERRORS").map(|_| internal);
-    let code = code.as_str();
+    let code = error.code.as_str();
+    let cause = error.cause.unwrap_or(InternalErrorCause::Other).as_str();
+    let retryable = error.retryable;
+    let outcome = error.commit_outcome.map(MutationOutcome::as_str);
     if matches!(
         code,
         "INTERNAL_ERROR" | "SERVICE_UNAVAILABLE" | "AUTHORIZATION_MISCONFIGURED"
@@ -787,6 +986,9 @@ fn tracing_log_internal(code: &OrmErrorCode, internal: &str) {
         tracing::error!(
             target: "graphql_orm::internal_error",
             code,
+            cause,
+            retryable,
+            outcome,
             detail,
             "graphql-orm internal error"
         );
@@ -794,6 +996,9 @@ fn tracing_log_internal(code: &OrmErrorCode, internal: &str) {
         tracing::debug!(
             target: "graphql_orm::internal_error",
             code,
+            cause,
+            retryable,
+            outcome,
             detail,
             "graphql-orm refusal"
         );
@@ -1164,6 +1369,134 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 2);
+    }
+
+    /// A database error that reports only a code, like a driver would.
+    #[derive(Debug)]
+    struct CodedError(&'static str);
+
+    impl fmt::Display for CodedError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "relation private_table: SELECT secret ({})", self.0)
+        }
+    }
+
+    impl std::error::Error for CodedError {}
+
+    impl sqlx::error::DatabaseError for CodedError {
+        fn message(&self) -> &str {
+            "relation private_table: SELECT secret"
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    /// #1622: the logged cause is derived from the error's type and code.
+    #[test]
+    fn causes_classify_lock_conflict_pool_driver_and_callback_failures() {
+        let coded = |code| sqlx::Error::Database(Box::new(CodedError(code)));
+        for (code, cause) in [
+            ("5", InternalErrorCause::LockTimeout),
+            ("6", InternalErrorCause::LockTimeout),
+            ("261", InternalErrorCause::LockTimeout),
+            ("262", InternalErrorCause::LockTimeout),
+            ("517", InternalErrorCause::LockTimeout),
+            ("55P03", InternalErrorCause::LockTimeout),
+            ("40001", InternalErrorCause::TransactionConflict),
+            ("40P01", InternalErrorCause::TransactionConflict),
+            ("42P01", InternalErrorCause::Driver),
+            ("1", InternalErrorCause::Driver),
+        ] {
+            let public = OrmPublicError::from_sqlx(&coded(code));
+            assert_eq!(public.cause(), Some(cause), "{code}");
+            assert_eq!(InternalErrorCause::of_sqlx(&coded(code)), cause, "{code}");
+        }
+        assert_eq!(
+            OrmPublicError::from_sqlx(&sqlx::Error::PoolTimedOut).cause(),
+            Some(InternalErrorCause::PoolTimeout)
+        );
+        // A refusal carries no internal diagnostic, so no cause.
+        assert_eq!(
+            OrmPublicError::from_sqlx(&sqlx::Error::RowNotFound).cause(),
+            None
+        );
+
+        // Host callbacks: uncoded text and typed internal errors are callback
+        // failures; a database error the callback returned keeps its class.
+        let uncoded = OrmPublicError::from_callback(async_graphql::Error::new("hook text"));
+        assert_eq!(uncoded.cause(), Some(InternalErrorCause::Callback));
+        let typed =
+            OrmPublicError::from_callback(OrmPublicError::internal("typed").into_graphql_error());
+        assert_eq!(typed.code, OrmErrorCode::InternalError);
+        assert_eq!(typed.cause(), Some(InternalErrorCause::Callback));
+        let converted = OrmPublicError::from_callback(async_graphql::Error::from(
+            std::io::Error::other("io text"),
+        ));
+        assert_eq!(converted.cause(), Some(InternalErrorCause::Callback));
+        let busy = OrmPublicError::from_callback(async_graphql::Error::from(coded("5")));
+        assert_eq!(busy.cause(), Some(InternalErrorCause::LockTimeout));
+        assert!(busy.is_retryable());
+        // The cause survives the generated-code carrier.
+        let carried = OrmPublicError::from(sqlx_error_from_public(busy));
+        assert_eq!(carried.cause(), Some(InternalErrorCause::LockTimeout));
+        // A coded public refusal is not an internal failure.
+        let refusal = OrmPublicError::from_callback(
+            OrmPublicError::with_message(OrmErrorCode::Forbidden, "no").into_graphql_error(),
+        );
+        assert_eq!(refusal.cause(), None);
+    }
+
+    /// A carried public error without a classified cause is an internal
+    /// failure of another kind, not a driver failure.
+    #[test]
+    fn a_carried_public_error_without_a_cause_is_other() {
+        for public in [
+            OrmPublicError::internal("private diagnostic"),
+            OrmPublicError::new(OrmErrorCode::Conflict),
+            OrmPublicError::forbidden(),
+        ] {
+            assert_eq!(
+                InternalErrorCause::of_sqlx(&sqlx_error_from_public(public)),
+                InternalErrorCause::Other
+            );
+        }
+        let classified =
+            OrmPublicError::internal("lock").with_cause(InternalErrorCause::LockTimeout);
+        assert_eq!(
+            InternalErrorCause::of_sqlx(&sqlx_error_from_public(classified)),
+            InternalErrorCause::LockTimeout
+        );
+        // A decode error from the driver is still a driver failure.
+        assert_eq!(
+            InternalErrorCause::of_sqlx(&sqlx::Error::Decode("bad column".into())),
+            InternalErrorCause::Driver
+        );
+    }
+
+    /// An unknown commit outcome is never reported as safe to retry.
+    #[test]
+    fn an_unknown_commit_outcome_is_never_retryable() {
+        let error = OrmPublicError::new(OrmErrorCode::ServiceUnavailable)
+            .with_internal("commit failed")
+            .with_cause(InternalErrorCause::LockTimeout)
+            .retryable()
+            .with_commit_outcome(MutationOutcome::Unknown);
+        assert!(!error.is_retryable());
+        assert_eq!(error.commit_outcome(), Some(MutationOutcome::Unknown));
+        assert_eq!(error.cause(), Some(InternalErrorCause::LockTimeout));
     }
 
     #[test]

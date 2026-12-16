@@ -1,0 +1,5 @@
+error: compose_schema_roots!: root sets `first`, `second` share backend "sqlite"; root set `second` declares no `source_label`. Every root set on a shared backend must declare a distinct `source_label: "..."`, and its Database must carry the same label (`Database::with_source_label`).
+  --> tests/ui_composed/same_backend_one_unlabelled.rs:30:22
+   |
+30 |             backend: "sqlite",
+   |                      ^^^^^^^^

@@ -9,6 +9,8 @@ fn compose_schema_roots_ui_contracts() {
     let t = ui::test_cases();
     t.pass("tests/ui_composed/valid_composed_schema.rs");
     t.compile_fail("tests/ui_composed/same_backend_twice.rs");
+    t.compile_fail("tests/ui_composed/same_backend_one_unlabelled.rs");
+    t.compile_fail("tests/ui_composed/same_backend_duplicate_source_label.rs");
     t.compile_fail("tests/ui_composed/duplicate_label.rs");
     t.compile_fail("tests/ui_composed/single_set.rs");
     t.compile_fail("tests/ui_composed/missing_backend.rs");

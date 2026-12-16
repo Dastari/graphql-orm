@@ -1,0 +1,5 @@
+error: mutation_shapes selects unsupported delete_many mutation: composite-key entities generate only create, update and delete, each addressed by the complete key
+ --> tests/ui/composite_mutation_shapes_delete_many.rs:9:23
+  |
+9 |     mutation_shapes = "delete_many"
+  |                       ^^^^^^^^^^^^^

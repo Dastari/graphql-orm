@@ -1,6 +1,6 @@
 use super::append_and_composite::{
-    AppendOnlySurfaceInput, CompositeMutationSurfaceInput, emit_append_only_surface,
-    emit_composite_mutation_surface,
+    AppendOnlySurfaceInput, CompositeMutationSurfaceInput, composite_requote_set_clauses,
+    emit_append_only_surface, emit_composite_mutation_surface,
 };
 use super::authorization::{
     FixedOperationAuthorization, ScopeTemplateArgumentSpec,
@@ -186,7 +186,7 @@ fn generate_graphql_operations_unfiltered(
         || entity_meta.schema_policy.as_deref() == Some("external_writable");
     let backend_marker = backend_marker_tokens(backend);
     let rls_request_guard = quote! {
-        ::graphql_orm::graphql::orm::ensure_rls_request_context::<#struct_name, #backend_marker>(
+        ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<#struct_name, #backend_marker>(
             ctx,
             <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(),
         )?;
@@ -362,7 +362,7 @@ fn generate_graphql_operations_unfiltered(
             } else {
                 quote! {
                     if let ::std::result::Result::Err(error) = #handler(ctx, pool, &entity, #action).await {
-                        return __gom_outcome.finish::<_, #backend_marker>(
+                        return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(
                             ctx,
                             ::std::result::Result::Err(::graphql_orm::graphql::errors::graphql_error_from_callback(error)),
                         );
@@ -383,7 +383,7 @@ fn generate_graphql_operations_unfiltered(
     // `mutation_error_codes`: a single-row result's `ErrorCode` beside `Error`,
     // and a code for the bulk filter refusals. Without it the result types
     // keep their shape and the bulk codes stay null.
-    let result_error_code_field = if entity_meta.mutation_error_codes {
+    let error_code_field = if entity_meta.mutation_error_codes {
         quote! {
             /// Stable code of `error`, from the ORM's public error codes. Null on success.
             pub error_code: ::std::option::Option<::std::string::String>,
@@ -391,10 +391,34 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! {}
     };
-    let result_error_code_none = if entity_meta.mutation_error_codes {
+    let error_code_none = if entity_meta.mutation_error_codes {
         quote! { error_code: ::std::option::Option::None, }
     } else {
         quote! {}
+    };
+    // `create_acknowledge = true` (#1618): `replayed` beside `error`, true
+    // only when a create hook acknowledged a replay without writing. Without
+    // it the result type keeps its shape.
+    let create_acknowledge = entity_meta.create_acknowledge.is_some();
+    let result_error_code_field = if create_acknowledge {
+        quote! {
+            #error_code_field
+            /// True when the create was acknowledged as a replay of an earlier
+            /// create and wrote nothing; false for every write and refusal.
+            pub replayed: bool,
+        }
+    } else {
+        error_code_field
+    };
+    let result_error_code_none = if create_acknowledge {
+        quote! { #error_code_none replayed: false, }
+    } else {
+        error_code_none.clone()
+    };
+    let create_result_fields = if create_acknowledge {
+        quote! { #error_code_none replayed: __gom_replayed, }
+    } else {
+        result_error_code_none.clone()
     };
     let result_error_code_from_graphql = if entity_meta.mutation_error_codes {
         quote! {
@@ -448,6 +472,14 @@ fn generate_graphql_operations_unfiltered(
     let primary_key_fields =
         collect_primary_key_fields(struct_name, fields, graphql_rename_fields, serde_rename_all)?;
     let has_composite_primary_key = primary_key_fields.len() > 1;
+    // `mutation_shapes` opts a writable composite-key entity into generated
+    // GraphQL create, update and delete (#1617). Without it the entity keeps
+    // no generated GraphQL writes, as before.
+    let composite_graphql_writes = has_composite_primary_key
+        && !entity_meta.append_only
+        && entity_meta.mutation_shapes.is_some()
+        && backend_writable
+        && !schema_policy_read_only;
     let composite_repository_mutations = validate_entity_write_modes(
         input,
         struct_name,
@@ -456,6 +488,7 @@ fn generate_graphql_operations_unfiltered(
         fields,
         &primary_key_fields,
         has_composite_primary_key,
+        composite_graphql_writes,
         backend_writable,
         schema_policy_read_only,
     )?;
@@ -483,7 +516,9 @@ fn generate_graphql_operations_unfiltered(
         .has_relations()
         .then(|| nested_create.parent(&pk_field));
     let supports_nested_create = nested_parent.is_some() || !nested_create.keys.is_empty();
-    let auto_generated_pk = !(has_composite_primary_key && entity_meta.append_only)
+    // Composite keys written through generated creates are always host-supplied.
+    let auto_generated_pk = !(has_composite_primary_key
+        && (entity_meta.append_only || composite_graphql_writes))
         && first_primary_key
             .meta
             .auto_generated
@@ -731,7 +766,7 @@ fn generate_graphql_operations_unfiltered(
         ).await {
             ::std::result::Result::Ok(__gom_entity) => __gom_entity,
             ::std::result::Result::Err(__gom_err) => {
-                return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
             }
         };
     };
@@ -834,6 +869,18 @@ fn generate_graphql_operations_unfiltered(
         &id_arg_name,
         argument_case,
     );
+    // `create_acknowledge = true` (#1618): a create hook acknowledges with
+    // this entity's complete key. Emitted once, beside the key type.
+    let key_type_definition = if create_acknowledge {
+        quote! {
+            #key_type_definition
+            impl ::graphql_orm::graphql::orm::CreateAcknowledge for #struct_name {
+                type Key = #key_type;
+            }
+        }
+    } else {
+        key_type_definition
+    };
     let scope_arguments = |category: &str| match category {
         "list" => vec![
             ScopeTemplateArgumentSpec::complex(where_arg_name.clone()),
@@ -868,6 +915,14 @@ fn generate_graphql_operations_unfiltered(
         "create" | "upsert" => {
             vec![ScopeTemplateArgumentSpec::complex(input_arg_name.clone())]
         }
+        // A composite-key write is addressed by its complete key object.
+        "update" if composite_graphql_writes => vec![
+            ScopeTemplateArgumentSpec::complex(subscription_key_arg_name.clone()),
+            ScopeTemplateArgumentSpec::complex(input_arg_name.clone()),
+        ],
+        "delete" if composite_graphql_writes => vec![ScopeTemplateArgumentSpec::complex(
+            subscription_key_arg_name.clone(),
+        )],
         "update" => vec![
             ScopeTemplateArgumentSpec::scalar(
                 id_arg_name.clone(),
@@ -1133,6 +1188,7 @@ fn generate_graphql_operations_unfiltered(
         graphql_update_input_fields: &graphql_update_input_fields,
         supports_nested_create,
         generates_standard_write_surface,
+        composite_graphql_writes,
         mutations_disabled,
         has_notify_handler,
         nested_create: &nested_create,
@@ -1140,6 +1196,7 @@ fn generate_graphql_operations_unfiltered(
         graphql_upsert_enabled,
         argument_case,
         id_arg_name: &id_arg_name,
+        key_arg_name: &subscription_key_arg_name,
         managed_version_field_present: managed_version_field.is_some(),
         expected_version_arg_name: &expected_version_arg_name,
     })?;
@@ -1205,7 +1262,8 @@ fn generate_graphql_operations_unfiltered(
     };
     let emits_write_placeholder = (has_composite_primary_key || schema_policy_read_only)
         && backend != BackendKind::Mssql
-        && !entity_meta.append_only;
+        && !entity_meta.append_only
+        && !composite_graphql_writes;
     // Named per entity, so several placeholders merge into one mutation root
     // without sharing a coordinate. No leading underscore: some routers drop
     // underscore root fields from the contract they bind descriptors to, and
@@ -1321,11 +1379,22 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! {}
     };
+    // The write authority and every generated hook event key a composite row
+    // on its complete key, never on its first key column alone.
+    let generated_write_key = if has_composite_primary_key {
+        quote! {
+            ::graphql_orm::graphql::orm::composite_key_id(
+                &#struct_name::__gom_key_values(&(#propagation_entity_key))
+            )
+        }
+    } else {
+        pk_id_for_entity.clone()
+    };
     let generated_write_config = emit_generated_write_config(
         struct_name,
         &backend_marker,
         &resolver_auth_mode,
-        &pk_id_for_entity,
+        &generated_write_key,
         &upsert_lookup_impl,
         &create_mutation_name,
         &create_scopes,
@@ -1339,6 +1408,7 @@ fn generate_graphql_operations_unfiltered(
         &delete_scopes,
         &delete_many_mutation_name,
         &delete_many_scopes,
+        composite_graphql_writes,
     );
     let mssql_composite_writes = composite_repository_mutations && backend == BackendKind::Mssql;
     // SQL Server reports the stored row's key in an upsert's hook events.
@@ -1469,7 +1539,21 @@ fn generate_graphql_operations_unfiltered(
         ).await {
             ::std::result::Result::Ok(__gom_entity) => __gom_entity,
             ::std::result::Result::Err(__gom_err) => {
-                return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+            }
+        };
+    };
+    let create_replayed_output_authorization = quote! {
+        let entity = match db.__release_graphql_replayed_mutation_output(
+            ctx,
+            #entity_result_field_name,
+            ::std::option::Option::Some(entity),
+            #struct_name::__gom_key_where_clause(),
+            #struct_name::__gom_subscription_key_values,
+        ).await {
+            ::std::result::Result::Ok(__gom_entity) => __gom_entity,
+            ::std::result::Result::Err(__gom_err) => {
+                return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
             }
         };
     };
@@ -1566,9 +1650,12 @@ fn generate_graphql_operations_unfiltered(
             create_hook_input_key_id: &create_hook_input_key_id,
             create_hook_row_key_id: &create_hook_row_key_id,
             is_append_only: entity_meta.append_only,
+            is_composite_repository: composite_graphql_writes,
             create_output_binding: &create_output_binding,
             create_output_authorization: &create_output_authorization,
-            result_error_code_none: &result_error_code_none,
+            create_replayed_output_authorization: &create_replayed_output_authorization,
+            create_acknowledge,
+            result_error_code_none: &create_result_fields,
             notify_on_created: &notify_on_created_resolver,
             generates_public_create: !mutations_disabled && generates_public_create,
             nested_parent: nested_parent.as_ref(),
@@ -1791,6 +1878,7 @@ fn generate_graphql_operations_unfiltered(
         primary_key_fields: &primary_key_fields,
         first_primary_key,
         has_composite_primary_key,
+        composite_graphql_writes,
         id_arg_name: &id_arg_name,
         backend_marker: &backend_marker,
         query_resolver_auth_mode: &query_resolver_auth_mode,
@@ -1930,6 +2018,166 @@ fn generate_graphql_operations_unfiltered(
 
     crate::dependent_deletes::validate(input, !mutations_disabled && generates_public_update)?;
 
+    // Generated GraphQL create, update and delete of a composite key (#1617):
+    // the standard result type and mutation root over key-addressed resolvers.
+    let composite_write_stubs = if composite_graphql_writes && !mutations_disabled {
+        let key_arg_description = semantic_argument_description(&subscription_key_arg_name);
+        let requote_set_clauses = composite_requote_set_clauses(backend, &backend_marker);
+        let composite_key_argument = || mutations::update::CompositeKeyArgument {
+            key_type: &key_type,
+            key_arg_name: &subscription_key_arg_name,
+            key_arg_description: &key_arg_description,
+            update_client_supplied: &update_client_supplied,
+            requote_set_clauses: &requote_set_clauses,
+        };
+        let (update_input_definition, update_method, _, update_adapter) =
+            mutations::update::update(mutations::update::UpdateInput {
+                update_input_str: &update_input_str,
+                field_case_rule,
+                graphql_update_input: &graphql_update_input,
+                graphql_update_input_fields: &graphql_update_input_fields,
+                update_input: &update_input,
+                update_input_from_graphql_fields: &update_input_from_graphql_fields,
+                update_operation_description: &update_operation_description,
+                update_mutation_name: &update_mutation_name,
+                update_requires_scopes: &update_requires_scopes,
+                authenticated_directive: &authenticated_directive,
+                id_arg_name: &id_arg_name,
+                id_arg_description: &id_arg_description,
+                pk_type: &pk_type,
+                input_arg_name: &input_arg_name,
+                input_arg_description: &input_arg_description,
+                expected_version_param: &update_expected_version_param,
+                result_type: &result_type,
+                expected_version_binding: &update_expected_version_binding,
+                update_scope_arguments: &update_scope_arguments,
+                update_assurance: entity_meta.update_assurance.as_ref(),
+                backend_marker: &backend_marker,
+                struct_name,
+                mutations_struct: &mutations_struct,
+                input_checks: &graphql_input_checks(&update_input_checks),
+                pk_bind_value: &pk_bind_value,
+                update_assignments_shared_with_graphql,
+                update_assignments_graphql_call: &update_assignments_graphql_call,
+                updated_at_assignment: &graphql_updated_at,
+                version_assignment: &graphql_version_assignment,
+                has_managed_version: managed_version_field.is_some(),
+                sql_table_name: &sql_table_name,
+                notify_on_updated: &notify_on_updated_resolver,
+                mutation_output_release: &mutation_output_release,
+                update_many_operation_description: &update_many_operation_description,
+                update_many_mutation_name: &update_many_mutation_name,
+                update_many_requires_scopes: &update_many_requires_scopes,
+                where_arg_name: &where_arg_name,
+                where_arg_description: &where_arg_description,
+                where_input: &where_input,
+                update_many_result_type: &update_many_result_type,
+                update_many_scope_arguments: &update_many_scope_arguments,
+                notify_bulk_updated: &notify_bulk_updated,
+                generates_public_update,
+                transient_arg_name: transient_arg_name
+                    .as_deref()
+                    .filter(|_| update_has_transient),
+                transient_argument: &update_transient_argument,
+                transient_store: &update_transient_store,
+                has_transient_input: update_has_transient,
+                composite: Some(composite_key_argument()),
+            });
+        let update_adapter = if disabled_mutation_fields
+            .iter()
+            .any(|name| name == &update_mutation_name)
+        {
+            proc_macro2::TokenStream::new()
+        } else {
+            update_adapter
+        };
+        let (delete_graphql_method, delete_adapter) =
+            mutations::delete::single(mutations::delete::SingleInput {
+                dependent_deletes: false,
+                delete_operation_description: &delete_operation_description,
+                delete_mutation_name: &delete_mutation_name,
+                delete_requires_scopes: &delete_requires_scopes,
+                authenticated_directive: &authenticated_directive,
+                id_arg_name: &id_arg_name,
+                id_arg_description: &id_arg_description,
+                pk_type: &pk_type,
+                expected_version_param: &delete_expected_version_param,
+                result_type: &result_type,
+                expected_version_binding: &delete_expected_version_binding,
+                delete_scope_arguments: &delete_scope_arguments,
+                backend_marker: &backend_marker,
+                struct_name,
+                pk_bind_value: &pk_bind_value,
+                has_managed_version: managed_version_field.is_some(),
+                sql_table_name: &sql_table_name,
+                notify_on_deleted: &notify_on_deleted_resolver,
+                transient_arg_name: transient_arg_name
+                    .as_deref()
+                    .filter(|_| delete_has_transient),
+                transient_argument: &delete_transient_argument,
+                transient_store: &delete_transient_store,
+                has_transient_input: delete_has_transient,
+                composite: Some(composite_key_argument()),
+            });
+        let delete_adapter = if disabled_mutation_fields
+            .iter()
+            .any(|name| name == &delete_mutation_name)
+        {
+            quote! {}
+        } else {
+            delete_adapter
+        };
+        let StandardMutationObjectsEmission {
+            result_object,
+            mutation_result_impl,
+            mutation_root,
+            ..
+        } = emit_standard_mutation_objects(StandardMutationObjectsInput {
+            mutations_disabled,
+            result_type_str: &result_type_str,
+            field_case_rule,
+            result_type: &result_type,
+            result_error_code_field: &result_error_code_field,
+            entity_result_field_name: &entity_result_field_name,
+            struct_name,
+            changed_event_str: &changed_event_str,
+            changed_event: &changed_event,
+            change_kind_field_name: &change_kind_field_name,
+            pk_type: &pk_type,
+            source_entity_field_name: &source_entity_field_name,
+            source_id_field_name: &source_id_field_name,
+            result_error_code_none: &result_error_code_none,
+            refusal_error_code: &refusal_error_code,
+            result_error_code_from_graphql: &result_error_code_from_graphql,
+            rejected_error_code: &rejected_error_code,
+            result_error_code_get: &result_error_code_get,
+            delete_many_result_type_str: &delete_many_result_type_str,
+            delete_many_result_type: &delete_many_result_type,
+            deleted_count_field_name: &deleted_count_field_name,
+            update_many_result_type_str: &update_many_result_type_str,
+            update_many_result_type: &update_many_result_type,
+            affected_count_field_name: &affected_count_field_name,
+            omitted_mutation_root: &omitted_mutation_root,
+            delete_adapter: &delete_adapter,
+            update_adapter: &update_adapter,
+            mutations_struct: &mutations_struct,
+            create_method: &create_method,
+            upsert_graphql_method: &quote! {},
+            update_method: &update_method,
+            delete_graphql_method: &delete_graphql_method,
+            update_many_method: &quote! {},
+            delete_many_graphql_method: &quote! {},
+        });
+        quote! {
+            #create_input_definition
+            #update_input_definition
+            #result_object
+            #mutation_result_impl
+            #mutation_root
+        }
+    } else {
+        composite_write_stubs
+    };
     if !full_write_surface {
         return Ok(emit_non_full_write_surface(NonFullWriteSurfaceInput {
             operation_metadata_impl: &operation_metadata_impl,
@@ -2010,6 +2258,7 @@ fn generate_graphql_operations_unfiltered(
             transient_argument: &update_transient_argument,
             transient_store: &update_transient_store,
             has_transient_input: update_has_transient,
+            composite: None,
         });
 
     let update_adapter = if disabled_mutation_fields
@@ -2047,6 +2296,7 @@ fn generate_graphql_operations_unfiltered(
             transient_argument: &delete_transient_argument,
             transient_store: &delete_transient_store,
             has_transient_input: delete_has_transient,
+            composite: None,
         });
     let delete_adapter = if disabled_mutation_fields
         .iter()

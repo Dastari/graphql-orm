@@ -799,11 +799,12 @@ where
 /// otherwise the same refusal carries `INVALID_INPUT`.
 pub const SUBSCRIPTION_SELECTION_UNSUPPORTED: &str = "SUBSCRIPTION_SELECTION_UNSUPPORTED";
 
-fn unsupported_subscription_selection<B: OrmBackend>(ctx: &Context<'_>) -> async_graphql::Error {
+fn unsupported_subscription_selection<T: 'static, B: OrmBackend>(
+    ctx: &Context<'_>,
+) -> async_graphql::Error {
     let error = OrmPublicError::with_message(crate::graphql::errors::OrmErrorCode::InvalidInput,
         "Subscription payloads support persisted subscribable scalar fields only; refresh authorized queries for relations or computed fields").into_graphql_error();
-    if ctx
-        .data_opt::<crate::db::Database<B>>()
+    if crate::db::request_entity_database_opt::<T, B>(ctx)
         .is_some_and(crate::db::Database::subscription_selection_unsupported_code_enabled)
     {
         use async_graphql::ErrorExtensions;
@@ -816,7 +817,7 @@ fn unsupported_subscription_selection<B: OrmBackend>(ctx: &Context<'_>) -> async
 
 /// Reject unsupported nested/computed payload shapes before registration.
 #[doc(hidden)]
-pub fn validate_subscription_selection<T: Entity, B: OrmBackend>(
+pub fn validate_subscription_selection<T: Entity + 'static, B: OrmBackend>(
     ctx: &Context<'_>,
     entity_field: &str,
 ) -> async_graphql::Result<()> {
@@ -835,7 +836,7 @@ pub fn validate_subscription_selection<T: Entity, B: OrmBackend>(
                     .and_then(|column| T::subscription_field_policy(column.api_name))
                     .is_some_and(|(_, available, _)| available);
                 if !available {
-                    return Err(unsupported_subscription_selection::<B>(ctx));
+                    return Err(unsupported_subscription_selection::<T, B>(ctx));
                 }
             }
         }
@@ -863,7 +864,7 @@ pub fn validate_subscription_selection<T: Entity, B: OrmBackend>(
                             .is_some_and(|(_, available, _)| available)
                 }
             {
-                return Err(unsupported_subscription_selection::<B>(ctx));
+                return Err(unsupported_subscription_selection::<T, B>(ctx));
             }
         }
     }

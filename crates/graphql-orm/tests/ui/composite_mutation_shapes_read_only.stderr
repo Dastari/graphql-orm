@@ -1,0 +1,5 @@
+error: mutation_shapes selects unavailable create mutation: this entity does not generate standard GraphQL mutations
+  --> tests/ui/composite_mutation_shapes_read_only.rs:10:23
+   |
+10 |     mutation_shapes = "create"
+   |                       ^^^^^^^^
