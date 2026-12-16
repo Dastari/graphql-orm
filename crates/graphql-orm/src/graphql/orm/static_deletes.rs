@@ -616,6 +616,8 @@ trait Adapter<B: StaticDeleteBackend>: Send + Sync {
     /// Fail closed when this entity has PostgreSQL RLS and the request has no
     /// database authorization; see [`super::ensure_rls_request_context`].
     fn ensure_rls_context(&self, ctx: &Context<'_>) -> Result<()>;
+    /// The database that serves this entity in the request, if any.
+    fn database<'c>(&self, ctx: &Context<'c>) -> Option<&'c crate::db::Database<B>>;
     fn metadata(&self) -> &'static EntityMetadata;
     fn select<'a>(
         &self,
@@ -639,7 +641,10 @@ impl<B: StaticDeleteBackend, T: StaticDeleteEntity<B>> Adapter<B> for TypedAdapt
         TypeId::of::<T>()
     }
     fn ensure_rls_context(&self, ctx: &Context<'_>) -> Result<()> {
-        super::ensure_rls_request_context::<T, B>(ctx, T::entity_name())
+        super::__ensure_entity_rls_request_context::<T, B>(ctx, T::entity_name())
+    }
+    fn database<'c>(&self, ctx: &Context<'c>) -> Option<&'c crate::db::Database<B>> {
+        crate::db::request_entity_database_opt::<T, B>(ctx)
     }
     fn metadata(&self) -> &'static EntityMetadata {
         T::metadata()
@@ -740,13 +745,13 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
         {
             return Err(refusal());
         }
+        let db = crate::db::request_entity_database::<T, B>(ctx)?;
         let (rejection, notifications) = self
-            .delete_inner(ctx, table, key, expected, attach_transient)
+            .delete_inner(ctx, db, table, key, expected, attach_transient)
             .await?;
         if rejection.is_some() {
             return Ok(rejection);
         }
-        let db = ctx.data::<crate::db::Database<B>>()?;
         let mut failure = None;
         for notification in notifications {
             if let Err(error) = notification.notify(ctx, db).await {
@@ -761,6 +766,7 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
     async fn delete_inner(
         &self,
         ctx: &Context<'_>,
+        db: &crate::db::Database<B>,
         table: &str,
         key: SqlValue,
         expected: Option<i64>,
@@ -769,10 +775,18 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
         Option<StaticRejection>,
         Vec<Box<dyn StaticCommittedNotification<B>>>,
     )> {
-        let db = ctx.data::<crate::db::Database<B>>()?;
         // Every registered entity that declares a write policy needs its row
-        // provider, checked before any dependent is selected or locked.
+        // provider, checked before any dependent is selected or locked. Every
+        // one is written in this transaction, so each must be served by this
+        // same handle: a registry spanning two root sets on one backend is
+        // refused rather than run against the wrong source.
         for adapter in self.entities.values() {
+            if adapter
+                .database(ctx)
+                .is_none_or(|bound| bound.handle_identity() != db.handle_identity())
+            {
+                return Err(refusal());
+            }
             let metadata = adapter.metadata();
             db.ensure_row_write_provider(metadata.entity_name, metadata.write_policy)?;
         }

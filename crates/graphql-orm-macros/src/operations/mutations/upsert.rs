@@ -268,7 +268,7 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
             .await {
                 ::std::result::Result::Ok(__gom_ok) => __gom_ok,
                 ::std::result::Result::Err(__gom_err) => {
-                    return __gom_outcome.finish::<_, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
+                    return __gom_outcome.finish_for::<#struct_name, _, #backend_marker>(ctx, ::std::result::Result::Err(__gom_err));
                 }
             };
             let (mut result, db) = match __gom_upsert {

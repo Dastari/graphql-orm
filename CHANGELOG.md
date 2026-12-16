@@ -14,6 +14,24 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - 0.335.0
+
+- **No action (#1616):** `compose_schema_roots!` accepts two or more root sets on
+  one backend, such as a read-only and an `external_writable` SQL Server set
+  served through two logins in one schema. Each such set declares a distinct
+  `source_label: "..."` and is given a `Database` carrying the same label
+  (`Database::with_source_label`, `DatabaseBuilder::source_label`). Generated
+  resolvers, writes, relations, federation lookups, field authorization,
+  `Changed` subscriptions and DataLoaders reach their own entity's handle and
+  never one looked up by backend type; an unbound entity fails closed. Startup
+  refuses a missing or swapped handle (`SourceLabelMissing`,
+  `SourceLabelMismatch`, `DatabasePolicyMismatch`) and, on SQL Server, a pool
+  whose access mode contradicts the set's policy
+  (`DatabaseAccessModeMismatch`). Handwritten resolvers reach a set's handle
+  with `request_root_set_database::<R>`. Schemas with one root set per backend
+  are unchanged. `graphql-orm-macros` 0.335.0 moves in lockstep.
+  [Migration](MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616)
+
 ## Unreleased - 0.334.0
 
 - **Action needed (#1564)** for SQLite hosts whose hooks or write transforms use

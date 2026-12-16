@@ -872,8 +872,8 @@ pub(crate) fn generate_graphql_relations(
 
                     let _auth_subject = ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, #resolver_auth_mode)?;
                     #source_condition_multiple_guard
-                    let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
-                    ::graphql_orm::graphql::orm::ensure_rls_request_context::<#target_type, #backend_marker>(
+                    let db = ::graphql_orm::db::request_entity_database::<#target_type, #backend_marker>(ctx)?;
+                    ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<#target_type, #backend_marker>(
                         ctx,
                         <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                     )?;
@@ -1026,8 +1026,8 @@ pub(crate) fn generate_graphql_relations(
 
                     let _auth_subject = ::graphql_orm::graphql::auth::enforce_resolver_auth(ctx, #resolver_auth_mode)?;
                     #source_condition_single_guard
-                    let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
-                    ::graphql_orm::graphql::orm::ensure_rls_request_context::<#target_type, #backend_marker>(
+                    let db = ::graphql_orm::db::request_entity_database::<#target_type, #backend_marker>(ctx)?;
+                    ::graphql_orm::graphql::orm::__ensure_entity_rls_request_context::<#target_type, #backend_marker>(
                         ctx,
                         <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                     )?;

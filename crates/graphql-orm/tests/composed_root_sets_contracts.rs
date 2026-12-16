@@ -1095,3 +1095,270 @@ async fn build_time_undeclared_handwritten_root_fields_returns_error() {
         }
     );
 }
+
+// ---------------------------------------------------------------------------
+// Same-backend multi-source: SQL Server read-only + writable sets (#1616)
+// ---------------------------------------------------------------------------
+
+mod same_backend_mssql_fixture {
+    use super::*;
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "dbo.StockLevels",
+        plural = "StockLevels",
+        schema_policy = "external_read_only",
+        default_sort = "id ASC"
+    )]
+    pub struct StockLevel {
+        #[primary_key]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+        pub quantity: i64,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "dbo.StockAdjustments",
+        plural = "StockAdjustments",
+        schema_policy = "external_writable",
+        default_sort = "id ASC"
+    )]
+    pub struct StockAdjustment {
+        #[primary_key]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+        pub delta: i64,
+    }
+
+    /// Reports which handle each lookup reaches.
+    #[derive(Default)]
+    pub struct HandleProbe;
+
+    #[Object]
+    impl HandleProbe {
+        async fn level_source(
+            &self,
+            ctx: &async_graphql::Context<'_>,
+        ) -> async_graphql::Result<String> {
+            let db = graphql_orm::db::request_entity_database::<StockLevel, MssqlBackend>(ctx)?;
+            Ok(db.source_label().unwrap_or_default().to_owned())
+        }
+
+        async fn adjustment_source(
+            &self,
+            ctx: &async_graphql::Context<'_>,
+        ) -> async_graphql::Result<String> {
+            let db =
+                graphql_orm::db::request_entity_database::<StockAdjustment, MssqlBackend>(ctx)?;
+            Ok(db.source_label().unwrap_or_default().to_owned())
+        }
+
+        async fn read_set_source(
+            &self,
+            ctx: &async_graphql::Context<'_>,
+        ) -> async_graphql::Result<String> {
+            let db = request_root_set_database::<erp_read::RootSet>(ctx)?;
+            Ok(db.source_label().unwrap_or_default().to_owned())
+        }
+
+        async fn write_set_source(
+            &self,
+            ctx: &async_graphql::Context<'_>,
+        ) -> async_graphql::Result<String> {
+            let db = request_root_set_database::<erp_write::RootSet>(ctx)?;
+            Ok(db.source_label().unwrap_or_default().to_owned())
+        }
+
+        async fn backend_typed_lookup(&self, ctx: &async_graphql::Context<'_>) -> bool {
+            graphql_orm::db::request_database::<MssqlBackend>(ctx).is_ok()
+        }
+    }
+
+    impl GraphqlRootFieldNames for HandleProbe {
+        const ROOT_FIELD_NAMES: &'static [&'static str] = &[
+            "levelSource",
+            "adjustmentSource",
+            "readSetSource",
+            "writeSetSource",
+            "backendTypedLookup",
+        ];
+    }
+
+    graphql_orm::compose_schema_roots! {
+        root_sets: {
+            erp_read: {
+                backend: "mssql",
+                source_label: "erp_read",
+                schema_policy: "external_read_only",
+                generated_mutations: "none",
+                generated_subscriptions: "none",
+                extra_query_types: [HandleProbe],
+                entities: [StockLevel],
+            },
+            erp_write: {
+                backend: "mssql",
+                source_label: "erp_write",
+                schema_policy: "external_writable",
+                generated_mutations: "all",
+                generated_subscriptions: "none",
+                entities: [StockAdjustment],
+            },
+        },
+    }
+}
+
+const SAME_BACKEND_ADO: &str =
+    "Server=tcp:127.0.0.1,1433;Database=erp;User Id=svc;Password=x;Encrypt=true;";
+
+async fn mssql_read_only_handle() -> Database<MssqlBackend> {
+    Database::<MssqlBackend>::builder(
+        graphql_orm::db::mssql::MssqlPool::connect_ado(SAME_BACKEND_ADO)
+            .await
+            .expect("lazy read-only pool"),
+    )
+    .schema_policy(SchemaPolicy::ExternalReadOnly)
+    .build()
+}
+
+async fn mssql_writable_handle() -> Database<MssqlBackend> {
+    Database::<MssqlBackend>::builder(
+        graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(SAME_BACKEND_ADO)
+            .await
+            .expect("lazy writable pool"),
+    )
+    .schema_policy(SchemaPolicy::ExternalWritable)
+    .build()
+}
+
+#[tokio::test]
+async fn same_backend_mssql_read_only_and_writable_sets_serve_one_schema() {
+    use same_backend_mssql_fixture as fixture;
+
+    let read = mssql_read_only_handle().await.with_source_label("erp_read");
+    let write = mssql_writable_handle().await.with_source_label("erp_write");
+    let schema: fixture::AppSchema = fixture::try_schema_builder(fixture::RootSetDatabases {
+        erp_read: read.clone(),
+        erp_write: write.clone(),
+    })
+    .expect("labelled handles with matching access modes admit")
+    // A writable handle appended by backend type is never reached.
+    .data(write.clone())
+    .finish();
+
+    let sdl = schema.sdl();
+    assert!(sdl.contains("createStockAdjustment"), "{sdl}");
+    assert!(!sdl.contains("createStockLevel"), "{sdl}");
+    let response = schema
+        .execute(async_graphql::Request::new(
+            "{ levelSource adjustmentSource readSetSource writeSetSource backendTypedLookup }",
+        ))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().expect("json"),
+        serde_json::json!({
+            "levelSource": "erp_read",
+            "adjustmentSource": "erp_write",
+            "readSetSource": "erp_read",
+            "writeSetSource": "erp_write",
+            "backendTypedLookup": false,
+        })
+    );
+    assert_eq!(
+        fixture::GRAPHQL_ORM_ROOT_SETS[0].source_label,
+        Some("erp_read")
+    );
+    assert_eq!(
+        fixture::GRAPHQL_ORM_ROOT_SETS[1].source_label,
+        Some("erp_write")
+    );
+}
+
+#[tokio::test]
+async fn same_backend_mssql_startup_refuses_missing_swapped_and_wrong_access_mode_handles() {
+    use same_backend_mssql_fixture as fixture;
+
+    let read = mssql_read_only_handle().await.with_source_label("erp_read");
+    let write = mssql_writable_handle().await.with_source_label("erp_write");
+    let refuse = |erp_read: Database<MssqlBackend>, erp_write: Database<MssqlBackend>| {
+        fixture::try_schema_builder(fixture::RootSetDatabases {
+            erp_read,
+            erp_write,
+        })
+        .err()
+        .expect("schema refused")
+    };
+
+    // Missing labels.
+    assert_eq!(
+        refuse(mssql_read_only_handle().await, write.clone()),
+        RootSetCompositionError::SourceLabelMissing {
+            set: "erp_read",
+            expected: "erp_read",
+        }
+    );
+    assert_eq!(
+        refuse(read.clone(), mssql_writable_handle().await),
+        RootSetCompositionError::SourceLabelMissing {
+            set: "erp_write",
+            expected: "erp_write",
+        }
+    );
+
+    // Swapped handles: the read set is refused the writable handle.
+    assert_eq!(
+        refuse(write.clone(), read.clone()),
+        RootSetCompositionError::DatabasePolicyMismatch {
+            set: "erp_read",
+            expected: SchemaPolicy::ExternalReadOnly,
+            actual: SchemaPolicy::ExternalWritable,
+        }
+    );
+
+    // Swapped labels on handles of the right policy.
+    assert_eq!(
+        refuse(read.clone().with_source_label("erp_write"), write.clone()),
+        RootSetCompositionError::SourceLabelMismatch {
+            set: "erp_read",
+            expected: "erp_read",
+            actual: "erp_write".to_owned(),
+        }
+    );
+
+    // The writable login relabelled as read-only is refused by its pool.
+    let writable_as_read = mssql_writable_handle()
+        .await
+        .with_schema_policy(SchemaPolicy::ExternalReadOnly)
+        .with_source_label("erp_read");
+    assert_eq!(
+        refuse(writable_as_read, write.clone()),
+        RootSetCompositionError::DatabaseAccessModeMismatch {
+            set: "erp_read",
+            expected_writable: false,
+            actual_writable: true,
+        }
+    );
+
+    // A read-only pool declared writable is refused too.
+    let read_as_writable = mssql_read_only_handle()
+        .await
+        .with_schema_policy(SchemaPolicy::ExternalWritable)
+        .with_source_label("erp_write");
+    assert_eq!(
+        refuse(read.clone(), read_as_writable),
+        RootSetCompositionError::DatabaseAccessModeMismatch {
+            set: "erp_write",
+            expected_writable: true,
+            actual_writable: false,
+        }
+    );
+}

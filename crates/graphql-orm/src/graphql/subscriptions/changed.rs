@@ -8,7 +8,7 @@ use super::{
     continuity_events, lag_end, replay, source_closed, validate_subscription_selection,
     watch_subscription_authority,
 };
-use crate::db::{Database, request_database};
+use crate::db::{Database, request_entity_database};
 use crate::graphql::{
     assurance::enforce_resolver_assurance,
     errors::{OrmErrorCode, OrmPublicError, buffered_errors, graphql_error_from_callback},
@@ -143,7 +143,7 @@ where
         admit_generated_operation(ctx)?;
         require_generated_input_validation(ctx)?;
         E::authorize_resolver(ctx)?;
-        let db = request_database::<B>(ctx)?;
+        let db = request_entity_database::<E::Row, B>(ctx)?;
         ensure_entity_access::<B, E>(db, ctx).await?;
         if filter.as_ref().is_some_and(|filter| filter.dummy.is_some()) {
             return Err(OrmPublicError::new(OrmErrorCode::InvalidInput).into_graphql_error());

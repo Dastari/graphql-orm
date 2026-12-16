@@ -165,12 +165,35 @@ pub struct ScalarFieldPolicy {
 
 impl ScalarFieldPolicy {
     /// Apply the same checks as the generated field getter, in the same order.
+    ///
+    /// The request's database is looked up by backend type; a schema whose
+    /// backend serves several root sets refuses that lookup. Generated objects
+    /// use [`Self::authorize_for`] with their own entity.
     pub async fn authorize<B: crate::graphql::orm::OrmBackend>(
         &self,
         ctx: &Context<'_>,
         record: &(dyn std::any::Any + Send + Sync),
     ) -> async_graphql::Result<()> {
         let db = crate::db::request_database::<B>(ctx)?;
+        self.authorize_on(db, ctx, record).await
+    }
+
+    /// [`Self::authorize`] on the database of entity `E`.
+    pub async fn authorize_for<E: 'static, B: crate::graphql::orm::OrmBackend>(
+        &self,
+        ctx: &Context<'_>,
+        record: &(dyn std::any::Any + Send + Sync),
+    ) -> async_graphql::Result<()> {
+        let db = crate::db::request_entity_database::<E, B>(ctx)?;
+        self.authorize_on(db, ctx, record).await
+    }
+
+    async fn authorize_on<B: crate::graphql::orm::OrmBackend>(
+        &self,
+        db: &crate::db::Database<B>,
+        ctx: &Context<'_>,
+        record: &(dyn std::any::Any + Send + Sync),
+    ) -> async_graphql::Result<()> {
         if !self.subscribable
             && ctx.query_env.operation.node.ty
                 == async_graphql::parser::types::OperationType::Subscription
@@ -201,16 +224,37 @@ pub enum ScalarFieldAuth {
 }
 
 impl ScalarFieldAuth {
-    /// Run the field's read authorization checks under `ctx`.
+    /// Run the field's read authorization checks under `ctx`, on the
+    /// request's database looked up by backend type (see
+    /// [`ScalarFieldPolicy::authorize`]).
     pub async fn authorize<B: crate::graphql::orm::OrmBackend>(
         &self,
         ctx: &Context<'_>,
         record: &(dyn std::any::Any + Send + Sync),
     ) -> async_graphql::Result<()> {
+        let db = crate::db::request_database::<B>(ctx)?;
+        self.authorize_on(db, ctx, record).await
+    }
+
+    /// [`Self::authorize`] on the database of entity `E`.
+    pub async fn authorize_for<E: 'static, B: crate::graphql::orm::OrmBackend>(
+        &self,
+        ctx: &Context<'_>,
+        record: &(dyn std::any::Any + Send + Sync),
+    ) -> async_graphql::Result<()> {
+        let db = crate::db::request_entity_database::<E, B>(ctx)?;
+        self.authorize_on(db, ctx, record).await
+    }
+
+    async fn authorize_on<B: crate::graphql::orm::OrmBackend>(
+        &self,
+        db: &crate::db::Database<B>,
+        ctx: &Context<'_>,
+        record: &(dyn std::any::Any + Send + Sync),
+    ) -> async_graphql::Result<()> {
         match self {
-            Self::Field(policy) => policy.authorize::<B>(ctx, record).await,
+            Self::Field(policy) => policy.authorize_on(db, ctx, record).await,
             Self::NodeId { entity, disclosed } => {
-                let db = crate::db::request_database::<B>(ctx)?;
                 crate::graphql::federation::authorize_node_id_fields(
                     db, ctx, entity, disclosed, record,
                 )
@@ -331,7 +375,7 @@ pub async fn resolve_scalar_object<B: crate::graphql::orm::OrmBackend, T: Send +
     };
     let value = field
         .auth
-        .authorize::<B>(ctx, record)
+        .authorize_for::<T, B>(ctx, record)
         .await
         .and_then(|()| (field.read)(record))
         .map_err(|error| ctx.set_error_path(error.into_server_error(ctx.item.pos)))?;
@@ -410,10 +454,45 @@ impl ContextScalarFieldAuth {
         ctx: &Context<'_>,
         record: &(dyn std::any::Any + Send + Sync),
     ) -> async_graphql::Result<()> {
+        self.refuse_in_subscription(ctx)?;
+        let db = crate::db::request_database::<B>(ctx)?;
+        self.authorize_on(db, ctx, record).await
+    }
+
+    /// [`Self::authorize`] on the database of entity `E`.
+    pub async fn authorize_for<E: 'static, B: crate::graphql::orm::OrmBackend>(
+        &self,
+        ctx: &Context<'_>,
+        record: &(dyn std::any::Any + Send + Sync),
+    ) -> async_graphql::Result<()> {
+        self.refuse_in_subscription(ctx)?;
+        let db = crate::db::request_entity_database::<E, B>(ctx)?;
+        self.authorize_on(db, ctx, record).await
+    }
+
+    /// A derived scalar is refused in subscriptions before any database
+    /// lookup, as its generated getter does.
+    fn refuse_in_subscription(&self, ctx: &Context<'_>) -> async_graphql::Result<()> {
+        if let Self::DerivedScalar { entity, field, .. } = self
+            && ctx.query_env.operation.node.ty
+                == async_graphql::parser::types::OperationType::Subscription
+        {
+            return Err(async_graphql::Error::new(format!(
+                "Field {entity}.{field} is not available in subscriptions",
+            )));
+        }
+        Ok(())
+    }
+
+    async fn authorize_on<B: crate::graphql::orm::OrmBackend>(
+        &self,
+        db: &crate::db::Database<B>,
+        ctx: &Context<'_>,
+        record: &(dyn std::any::Any + Send + Sync),
+    ) -> async_graphql::Result<()> {
         match self {
-            Self::Field(policy) => policy.authorize::<B>(ctx, record).await,
+            Self::Field(policy) => policy.authorize_on(db, ctx, record).await,
             Self::NodeId { entity, disclosed } => {
-                let db = crate::db::request_database::<B>(ctx)?;
                 crate::graphql::federation::authorize_node_id_fields(
                     db, ctx, entity, disclosed, record,
                 )
@@ -425,14 +504,6 @@ impl ContextScalarFieldAuth {
                 key,
                 sources,
             } => {
-                if ctx.query_env.operation.node.ty
-                    == async_graphql::parser::types::OperationType::Subscription
-                {
-                    return Err(async_graphql::Error::new(format!(
-                        "Field {entity}.{field} is not available in subscriptions",
-                    )));
-                }
-                let db = crate::db::request_database::<B>(ctx)?;
                 db.ensure_readable_field(ctx, entity, field, *key, Some(record))
                     .await
                     .map_err(crate::graphql::errors::graphql_error_from_callback)?;
@@ -547,7 +618,7 @@ pub async fn resolve_context_scalar_object<
     };
     let value = field
         .auth
-        .authorize::<B>(ctx, record)
+        .authorize_for::<T, B>(ctx, record)
         .await
         .and_then(|()| (field.read)(record, ctx))
         .map_err(|error| ctx.set_error_path(error.into_server_error(ctx.item.pos)))?;

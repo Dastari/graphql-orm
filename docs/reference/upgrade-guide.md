@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
 
+- **No action** (ORM and macros 0.335.0, #1616). `compose_schema_roots!` accepts
+  root sets that share a backend, such as read-only and `external_writable` SQL
+  Server sets behind two logins, when each declares a distinct `source_label`
+  and its `Database` carries it. Each generated resolver reaches its own
+  entity's handle, and startup refuses missing, swapped or wrongly labelled
+  handles. Schemas with one root set per backend are unchanged.
+  [Migration](../../MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616)
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
   `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness
   tolerance catches `finishReason: "content_filter"`, `status: "rate_limited"`,

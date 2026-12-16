@@ -10,6 +10,20 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.335.0 lets two or more `compose_schema_roots!` root sets share one
+backend, for example a read-only and an `external_writable` SQL Server set
+reached through two logins in one schema. Each set on a shared backend declares
+a distinct `source_label`, and its `Database` carries the same label
+(`Database::with_source_label`, `DatabaseBuilder::source_label`). Every
+generated resolver resolves the handle of its own entity's root set and never
+substitutes one looked up by backend type; startup refuses a missing, swapped or
+wrongly labelled handle, and on SQL Server a pool whose access mode contradicts
+the set's policy. Handwritten resolvers use `request_root_set_database::<R>`.
+Schemas with one root set per backend are unchanged (#1616). See
+[Composed multi-backend root sets](../../docs/reference/graphql-orm/composed-root-sets.md#same-backend-root-sets)
+and
+[Migration](../../MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616).
+
 Version 0.334.0 runs SQLite writes and migrations under the write lock from their
 first statement, so they wait for `busy_timeout` behind another writer instead of
 failing at once with `database is locked` (#1564; **Action needed** for some hooks).

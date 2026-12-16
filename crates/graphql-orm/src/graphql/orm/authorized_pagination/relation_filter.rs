@@ -6,7 +6,6 @@ use super::policy_sql::{
 use super::predicate::ReadPredicate;
 use super::row_sql::{Policy, READ_PREDICATE_ROW, ReadVisibilityFilter, RowBoundSql};
 use super::{input_error, invalid, query_error};
-use crate::db::Database;
 use std::any::TypeId;
 
 /// The most rendered policy SQL, in bytes, that the generated relation
@@ -221,7 +220,12 @@ where
     // Related-row predicates and counts traverse the relation: the target's
     // own auth mode and `list` operation scopes apply.
     super::super::authorize_relation_target::<T>(ctx, true)?;
-    let db = ctx.data::<Database<B>>()?;
+    // The predicate runs in the source entity's query, so the target must be
+    // served by the same handle: a relation never reaches another source.
+    let db = crate::db::request_entity_database::<T, B>(ctx)?;
+    if crate::db::request_entity_database::<S, B>(ctx)?.handle_identity() != db.handle_identity() {
+        return Err(invalid());
+    }
     let surface = EntityAccessSurface::GraphqlRelation;
     db.ensure_entity_access(
         Some(ctx),
@@ -385,7 +389,7 @@ where
     // Related-row predicates and counts traverse the relation: the target's
     // own auth mode and `list` operation scopes apply.
     super::super::authorize_relation_target::<T>(ctx, true)?;
-    let db = ctx.data::<Database<B>>()?;
+    let db = crate::db::request_entity_database::<T, B>(ctx)?;
     let surface = EntityAccessSurface::GraphqlRelation;
     db.ensure_entity_access(
         Some(ctx),

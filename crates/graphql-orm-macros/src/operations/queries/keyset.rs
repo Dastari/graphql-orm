@@ -736,7 +736,7 @@ pub(in crate::operations) fn keyset(
                     ctx,
                     ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
                 )?;
-                let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+                let db = ::graphql_orm::db::request_entity_database::<#struct_name, #backend_marker>(ctx)?;
                 let auth = ctx.data_opt::<::graphql_orm::graphql::orm::DbAuthContext>();
                 #filter_read_authorization
                 let filter = where_input.unwrap_or_default();
@@ -760,7 +760,7 @@ pub(in crate::operations) fn keyset(
                 ::graphql_orm::graphql::assurance::enforce_resolver_assurance(
                     ctx, ::graphql_orm::graphql::orm::GraphqlOperationKind::Query,
                 )?;
-                let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
+                let db = ::graphql_orm::db::request_entity_database::<#struct_name, #backend_marker>(ctx)?;
                 let auth = ctx.data_opt::<::graphql_orm::graphql::orm::DbAuthContext>();
                 #filter_read_authorization
                 #scan_query_exec

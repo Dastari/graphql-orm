@@ -486,7 +486,7 @@ where
         Err(error) => {
             let error = graphql_error_from_sqlx(error);
             if outcome.outcome() == crate::graphql::errors::MutationOutcome::Unknown
-                && MutationOutcomeTracker::enabled::<B>(ctx)
+                && db.mutation_error_outcome_enabled()
             {
                 return Err(error);
             }
@@ -554,7 +554,7 @@ where
         Err(error) => {
             let error = graphql_error_from_sqlx(error);
             if outcome.outcome() == crate::graphql::errors::MutationOutcome::Unknown
-                && MutationOutcomeTracker::enabled::<B>(ctx)
+                && db.mutation_error_outcome_enabled()
             {
                 return Err(error);
             }
@@ -1267,6 +1267,11 @@ pub(crate) mod nested_create {
         let entity = GeneratedWriteEntity::of::<C>();
         let request = __admit_generated_nested_create_request::<C>(child_ctx, parent)?;
         let authority = request.__admit_entity(child_ctx).await?.into_authority();
+        // A child row is written in its parent's transaction, so it must be
+        // served by the parent's own handle: never another root set's.
+        if authority.database != parent.authority().database {
+            return Err(mismatch());
+        }
         let db = parent.db();
         let mut input = C::__gom_nested_into_create_input(child, binding);
         let supplied_key = C::__gom_nested_supplied_key(&input);
@@ -3772,9 +3777,16 @@ pub struct GeneratedWriteRequest<B: OrmBackend> {
     kind: GeneratedWriteKind,
     request: RequestBinding,
     invocation: Arc<Invocation>,
+    /// Finds the database of the admitted entity: its own root set's handle,
+    /// never one looked up by backend type in a multi-source schema.
+    database: RequestDatabaseLookup<B>,
     /// The backend whose RLS request context was checked.
     _backend: PhantomData<fn() -> B>,
 }
+
+/// The request-database lookup of one entity.
+type RequestDatabaseLookup<B> =
+    for<'r, 'c> fn(&'r async_graphql::Context<'c>) -> async_graphql::Result<&'c Database<B>>;
 
 fn admit_request<T>(
     ctx: &async_graphql::Context<'_>,
@@ -3787,7 +3799,7 @@ where
 {
     let operation = T::__gom_write_operation(kind).ok_or_else(mismatch)?;
     let _auth_subject = crate::graphql::auth::enforce_resolver_auth(ctx, operation.auth_mode)?;
-    super::ensure_rls_request_context::<T, T::Backend>(ctx, <T as Entity>::entity_name())?;
+    super::__ensure_entity_rls_request_context::<T, T::Backend>(ctx, <T as Entity>::entity_name())?;
     operation.scopes.enforce(ctx, scope_arguments)?;
     // The operation's own coordinate, whatever field is being resolved: a
     // nested child row enforces its entity's create root, a dependent-delete
@@ -3803,6 +3815,7 @@ where
         kind,
         request: RequestBinding::of(ctx),
         invocation,
+        database: crate::db::request_entity_database::<T, T::Backend>,
         _backend: PhantomData,
     })
 }
@@ -3874,6 +3887,7 @@ impl<B: OrmBackend> GeneratedWriteRequest<B> {
             kind,
             request,
             invocation,
+            database: _,
             _backend,
         } = self;
         if !request.is(ctx) {
@@ -3928,7 +3942,7 @@ impl<B: OrmBackend> GeneratedWriteRequest<B> {
         if self.kind.is_bulk() {
             return Err(mismatch());
         }
-        let db = crate::db::request_database::<B>(ctx)?;
+        let db = (self.database)(ctx)?;
         self.admit(ctx, db).await.map_err(|refusal| match refusal {
             EntityRefusal::Request(error) => error,
             EntityRefusal::Entity(error) | EntityRefusal::Provider(error) => {
@@ -3948,7 +3962,7 @@ impl<B: OrmBackend> GeneratedWriteRequest<B> {
         if !self.kind.is_bulk() {
             return Err(mismatch());
         }
-        let db = crate::db::request_database::<B>(ctx)?;
+        let db = (self.database)(ctx)?;
         match self.admit(ctx, db).await {
             Ok(admission) => Ok(Ok(admission)),
             Err(EntityRefusal::Request(error)) => Err(error),

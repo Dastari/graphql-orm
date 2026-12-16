@@ -1349,3 +1349,47 @@ mod static_sql_template_tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod entity_scoped_database_lookup {
+    use super::generate_graphql_operations;
+    use crate::entity::generate_graphql_entity;
+
+    /// #1616: every generated resolver finds its database through its own
+    /// entity, never through a handle looked up by backend type alone.
+    #[test]
+    fn generated_resolvers_resolve_the_database_of_their_entity() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[graphql_entity(
+                backend = "sqlite",
+                table = "notes",
+                plural = "Notes",
+                node_id
+            )]
+            struct Note {
+                #[primary_key]
+                #[sortable]
+                #[filterable(type = "string")]
+                id: String,
+                #[sortable]
+                #[filterable(type = "string")]
+                title: String,
+            }
+        };
+        for output in [
+            generate_graphql_entity(&input).unwrap().to_string(),
+            generate_graphql_operations(&input).unwrap().to_string(),
+        ] {
+            assert!(!output.contains("request_database ::"), "{output}");
+            assert!(
+                !output.contains("data_opt :: < :: graphql_orm :: db :: Database"),
+                "{output}"
+            );
+        }
+        let operations = generate_graphql_operations(&input).unwrap().to_string();
+        assert!(
+            operations.contains("request_entity_database :: < Note"),
+            "{operations}"
+        );
+    }
+}

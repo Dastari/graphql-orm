@@ -1,0 +1,5 @@
+error: compose_schema_roots!: root sets `first` and `second` both declare source_label "shared"; source labels must be distinct
+  --> tests/ui_composed/same_backend_duplicate_source_label.rs:31:27
+   |
+31 |             source_label: "shared",
+   |                           ^^^^^^^^
