@@ -251,6 +251,12 @@ fn output_outcome_and_reference_names_are_refused() {
         ("decision", json!("approved")),
         ("priceUsd", json!(3)),
         ("conversationId", json!("other-thread")),
+        ("finishReason", json!("content_filter")),
+        ("filters", json!(["a"])),
+        ("status", json!("rate_limited")),
+        ("status", json!("ratelimited")),
+        ("severity", json!("fatal")),
+        ("statusV2", json!("failed")),
     ] {
         if active_protocol_actor()
             .accept(&with_field(&usage(), "/params", name, value.clone()))
@@ -260,4 +266,19 @@ fn output_outcome_and_reference_names_are_refused() {
         }
     }
     assert!(dropped.is_empty(), "silently dropped: {dropped:#?}");
+
+    // Benign discriminator values stay accepted on realistic frames.
+    for (name, value) in [
+        ("finishReason", json!("length")),
+        ("mimeType", json!("text/plain")),
+        ("status", json!("thinking")),
+        ("statusV2", json!("active")),
+    ] {
+        assert!(
+            active_protocol_actor()
+                .accept(&with_field(&usage(), "/params", name, value.clone()))
+                .is_ok(),
+            "benign usage.params.{name}={value} should stay accepted"
+        );
+    }
 }

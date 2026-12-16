@@ -590,6 +590,64 @@ async fn a_retained_turn_for_another_harness_creates_no_session() {
 }
 
 #[tokio::test]
+async fn a_retained_turn_for_an_unregistered_adapter_creates_no_session_and_is_retryable() {
+    struct RecordingFailureSink(std::sync::Mutex<Vec<AiProviderFailureCategory>>);
+
+    impl AiProviderFailureDiagnosticSink for RecordingFailureSink {
+        fn record(&self, category: AiProviderFailureCategory) {
+            self.0
+                .lock()
+                .expect("diagnostic sink lock should not be poisoned")
+                .push(category);
+        }
+    }
+
+    let fixture = fixture(Vec::new()).await;
+    insert_input_message(&fixture).await;
+    let first = harness(FIRST);
+    let second = harness(SECOND);
+    for adapters in [vec![&first], vec![&first, &second]] {
+        let runtime = start_runtime(&fixture, &adapters).await;
+        let diagnostics = Arc::new(RecordingFailureSink(std::sync::Mutex::new(Vec::new())));
+        let error = executor(&fixture, runtime)
+            .with_failure_diagnostic_sink(diagnostics.clone())
+            .execute_with_provider_session(
+                Arc::new(Mutex::new(fixture.lease.clone())),
+                harness_plan(&fixture, "harness-retired", 1),
+                session_plan("harness-retired"),
+                session_service(&fixture),
+                None,
+            )
+            .await
+            .expect_err("an unregistered adapter must fail before session creation");
+        assert!(
+            matches!(error, AiError::PreTransportProviderFailed),
+            "{error:?}"
+        );
+        assert_eq!(
+            *diagnostics
+                .0
+                .lock()
+                .expect("diagnostic sink lock should not be poisoned"),
+            vec![ProviderError::UnknownAdapter.safe_category()]
+        );
+        assert!(matches!(
+            crate::orm_coordinator::classify_provider_turn_failure(&error),
+            crate::orm_coordinator::ProviderTurnFailure::PreTransportProvider
+        ));
+        assert!(matches!(
+            crate::orm_supervised_coordinator::classify_supervised_turn_failure(&error),
+            crate::orm_supervised_coordinator::SupervisedProviderTurnFailure::PreTransportProvider
+        ));
+    }
+    assert_eq!(binding_count(&fixture).await, 0);
+    assert!(first.provider_session_activations().is_empty());
+    assert!(second.provider_session_activations().is_empty());
+    assert_eq!([first.request_count(), second.request_count()], [0, 0]);
+    assert_eq!(reservation_count(&fixture.database).await, 0);
+}
+
+#[tokio::test]
 async fn retained_session_returns_to_its_own_harness_after_a_restart() {
     let fixture = session_of_first_harness().await;
     // A new process registers the same adapters in another order.
@@ -654,7 +712,7 @@ async fn retained_session_of_a_removed_harness_is_not_given_to_the_remaining_one
     let fixture = session_of_first_harness().await;
     let second = harness(SECOND);
     let runtime = start_runtime(&fixture, &[&second]).await;
-    executor(&fixture, runtime)
+    let error = executor(&fixture, runtime)
         .execute_with_provider_session(
             Arc::new(Mutex::new(fixture.lease.clone())),
             harness_plan(&fixture, FIRST, 2),
@@ -664,6 +722,10 @@ async fn retained_session_of_a_removed_harness_is_not_given_to_the_remaining_one
         )
         .await
         .expect_err("the owning harness is gone");
+    assert!(
+        matches!(error, AiError::PreTransportProviderFailed),
+        "{error:?}"
+    );
     assert_eq!(second.request_count(), 0);
     assert!(second.provider_session_activations().is_empty());
     assert_eq!(reservation_count(&fixture.database).await, 1);

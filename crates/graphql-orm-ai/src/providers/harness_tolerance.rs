@@ -110,8 +110,8 @@ const DESTINATION_TOKENS: &[&str] = &[
 const ACCOUNTING_TOKENS: &[&str] = &[
     "balance", "bill", "billable", "billed", "billing", "budget", "budgets", "cents", "charge",
     "charged", "charges", "cost", "costs", "credit", "credits", "dollars", "fee", "fees",
-    "invoice", "limit", "limits", "metered", "overage", "payment", "price", "prices", "pricing",
-    "quota", "quotas", "spend", "spent", "tokens", "usage", "usd",
+    "invoice", "limit", "limited", "limits", "metered", "overage", "payment", "price", "prices",
+    "pricing", "quota", "quotas", "spend", "spent", "tokens", "usage", "usd",
 ];
 
 /// Tokens for outcomes that change how a known message must be read, and for
@@ -120,7 +120,8 @@ const ACCOUNTING_TOKENS: &[&str] = &[
 const OUTCOME_TOKENS: &[&str] = &[
     "abort", "aborted", "cancel", "canceled", "cancellation", "cancelled", "crash", "crashed",
     "denied", "error", "errors", "exhausted", "exit", "exited", "expire", "expired", "fail",
-    "failed", "failure", "failures", "filtered", "forbidden", "incomplete", "interrupt",
+    "failed", "failure", "failures", "fatal", "filter", "filtered", "filters", "forbidden",
+    "incomplete", "interrupt",
     "interrupted", "item", "items", "killed", "outcome", "partial", "redacted", "refusal",
     "refused", "reject", "rejected", "replace", "replaced", "reset", "retries", "retry",
     "retrying", "rewrite", "rewritten", "rollback", "safety", "stopped", "supersede",
@@ -187,6 +188,7 @@ const COMPOUNDS: &[(&str, &[&str])] = &[
     ("outputtokens", &["output", "tokens"]),
     ("parentid", &["parent", "id"]),
     ("ratelimit", &["rate", "limit"]),
+    ("ratelimited", &["rate", "limited"]),
     ("ratelimits", &["rate", "limits"]),
     ("reasoningtokens", &["reasoning", "tokens"]),
     ("requestid", &["request", "id"]),
@@ -279,6 +281,19 @@ fn value_names_effect(text: &str) -> bool {
     .any(|list| has_token(&tokens, list))
 }
 
+/// Returns the last token after stripping trailing version words and digit
+/// tokens, so `threadV2` resolves to `thread` and `statusV2` to `status`.
+fn unversioned_last(tokens: &[String]) -> Option<&str> {
+    tokens
+        .iter()
+        .rev()
+        .find(|token| {
+            !VERSION_TOKENS.contains(&token.as_str())
+                && !token.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .map(String::as_str)
+}
+
 /// Whether a field such as `threadId`, `sessionId2` or `parentConversation`
 /// says what its message belongs to. Every reference token counts, because
 /// the adapter cannot tell what an unknown reference refers to. A display
@@ -287,16 +302,7 @@ fn names_binding(tokens: &[String]) -> bool {
     if has_token(tokens, REFERENCE_TOKENS) {
         return true;
     }
-    let unversioned = tokens
-        .iter()
-        .rposition(|token| {
-            !VERSION_TOKENS.contains(&token.as_str())
-                && !token.bytes().all(|byte| byte.is_ascii_digit())
-        })
-        .map_or(&tokens[..0], |last| &tokens[..=last]);
-    unversioned
-        .last()
-        .is_some_and(|token| BINDING_TOKENS.contains(&token.as_str()))
+    unversioned_last(tokens).is_some_and(|token| BINDING_TOKENS.contains(&token))
 }
 
 fn informational_field_name(name: &str) -> bool {
@@ -347,11 +353,11 @@ fn informational_value(name: &str, value: &Value, depth: usize) -> bool {
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => true,
         // Free text can contain any word. Only the value of a discriminator
-        // is a code that says what the field means.
+        // (including versioned forms such as `statusV2`) is a code that says
+        // what the field means.
         Value::String(text) => {
-            !tokens(name)
-                .last()
-                .is_some_and(|token| DISCRIMINATOR_TOKENS.contains(&token.as_str()))
+            !unversioned_last(&tokens(name))
+                .is_some_and(|token| DISCRIMINATOR_TOKENS.contains(&token))
                 || !value_names_effect(text)
         }
         Value::Array(values) => values
@@ -449,6 +455,8 @@ mod tests {
         assert_eq!(tokens("threadIdV2"), ["thread", "id", "v", "2"]);
         assert_eq!(tokens("sessionId2"), ["session", "id", "2"]);
         assert_eq!(tokens("INPUTTOKENS"), ["input", "tokens"]);
+        assert_eq!(tokens("ratelimited"), ["rate", "limited"]);
+        assert_eq!(tokens("RATELIMITED"), ["rate", "limited"]);
         assert_eq!(tokens("forKind"), ["for", "kind"]);
         assert!(tokens("--").is_empty());
     }
@@ -484,6 +492,8 @@ mod tests {
             // Discriminators with informational values.
             json!({"status": "active", "state": "idle", "kind": "info", "level": "info"}),
             json!({"severity": "warning", "phase": "warmup", "stage": "indexing"}),
+            json!({"finishReason": "length", "status": "thinking", "statusV2": "active"}),
+            json!({"statusV2": "thinking", "displayTitleV2": "Run the tool with approval"}),
             // Grok `_meta` with namespaced names.
             json!({"_meta": {"x.ai/version": "1.2", "x.ai/build": 7}}),
             // Absent optional values.
@@ -591,6 +601,17 @@ mod tests {
             json!({"status": "filtered"}),
             json!({"status": "redacted"}),
             json!({"status": "timed_out"}),
+            json!({"finishReason": "content_filter"}),
+            json!({"filters": ["a"]}),
+            json!({"category": "filters"}),
+            json!({"status": "rate_limited"}),
+            json!({"status": "ratelimited"}),
+            json!({"ratelimited": true}),
+            json!({"severity": "fatal"}),
+            json!({"statusV2": "failed"}),
+            json!({"status2": "aborted"}),
+            json!({"finishReasonV2": "content_filter"}),
+            json!({"severity_legacy": "fatal"}),
             // Accounting.
             json!({"priceUsd": 50}),
             json!({"price": 3}),
@@ -682,6 +703,7 @@ mod tests {
                 json!({"conversationId": "other", "label": "x"}),
             ),
             ("account/rateLimits/updated", json!({})),
+            ("filters/updated", json!({})),
             ("x/outcome", json!({})),
             ("x/decision", json!({})),
             ("thread/name/updated", json!({"turnId": "turn-1"})),

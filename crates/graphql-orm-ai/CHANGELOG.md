@@ -10,6 +10,35 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.423.1
+
+**No action.** No schema, stored-data, GraphQL, or Rust API change
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`). See the
+[migration guide](MIGRATION.md#04230-to-04231-harness-tolerance-and-retained-turn-adapter-lookup-follow-ups-1615).
+
+- **Fixed (#1615): known JSON Lines events refuse any `"id"` key uniformly.**
+  `known_event` now rejects any `"id"` field (including `"id": null`) on known
+  JSON Lines events, matching `drop_unknown_event`, Codex (`_id: Absent`), and
+  Grok (`value.get("id").is_some()`).
+- **Fixed (#1615): harness tolerance catches additional discriminator outcomes
+  and versioned discriminator keys.** `harness_tolerance` now refuses
+  `finishReason: "content_filter"`, `status: "rate_limited"`,
+  `status: "ratelimited"`, `severity: "fatal"`, `filters`, and versioned
+  discriminator keys such as `statusV2: "failed"` (stripping trailing
+  version/digit tokens consistently with binding keys), while keeping benign
+  fields such as `finishReason: "length"`, `mimeType: "text/plain"`, and
+  `status: "thinking"` accepted. Unknown field or notification names containing
+  `filter`, `filters`, `limited`, or `fatal` (such as `filterName`,
+  `activeFilter`, `isLimited`, `rateLimited`, `fatal`, or `ui/filter`) are now
+  refused by the heuristic whereas `0.423.0` accepted them.
+- **Fixed (#1615): retained-session turns fail pre-transport for unregistered
+  adapters.** `prepare_retained_provider_turn` now records
+  `ProviderError::UnknownAdapter` and returns
+  `AiError::PreTransportProviderFailed` before session creation or binding when
+  no adapter is registered for the turn's kind and profile (matching stateless
+  turns), so coordinators classify the failure as not-started/retryable instead
+  of uncertain (`RecoveryRequired`).
+
 ## Unreleased - 0.423.0 (breaking release)
 
 **Action needed** for hosts with their own `AiProvider`, with direct calls to the

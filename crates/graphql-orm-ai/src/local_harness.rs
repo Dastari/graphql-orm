@@ -1071,9 +1071,11 @@ struct HarnessEventState {
 }
 
 /// Parses an event of a known type. `Ok(None)` is an event of an unknown type.
-/// An unknown field of a known event, or of its citation, follows the shared
-/// rule of `providers::harness_tolerance`; one that may not be dropped, or a
-/// known event that does not parse, is refused.
+/// An event with an `id` expects an answer and is refused (including
+/// `"id": null`), matching `drop_unknown_event`. An unknown field of a known
+/// event, or of its citation, follows the shared rule of
+/// `providers::harness_tolerance`; one that may not be dropped, or a known
+/// event that does not parse, is refused.
 fn known_event(frame: &[u8]) -> Result<Option<ProviderEvent>, ()> {
     use crate::providers::harness_tolerance::tolerates_unknown_fields;
     let Ok(serde_json::Value::Object(event)) = serde_json::from_slice(frame) else {
@@ -1092,7 +1094,8 @@ fn known_event(frame: &[u8]) -> Result<Option<ProviderEvent>, ()> {
         .into_iter()
         .chain(ProviderEvent::WIRE_FIELDS[index].iter().copied())
         .collect::<Vec<_>>();
-    if !tolerates_unknown_fields(&event, &known)
+    if event.contains_key("id")
+        || !tolerates_unknown_fields(&event, &known)
         || event.get("citation").is_some_and(|citation| {
             citation.as_object().is_some_and(|citation| {
                 !tolerates_unknown_fields(citation, &ProviderEvent::CITATION_FIELDS)

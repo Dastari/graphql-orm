@@ -10,6 +10,29 @@ supersedes: []
 
 # Migration Guide
 
+## 0.423.0 to 0.423.1: harness tolerance and retained-turn adapter-lookup follow-ups (#1615)
+
+**No action.** There is no Rust API, GraphQL SDL, feature/default, or
+persistence change (`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`), and no data
+migration is needed.
+
+- Known JSON Lines events now refuse any `"id"` key (including `"id": null`),
+  matching unknown JSON Lines events, Codex, and Grok.
+- Harness tolerance discriminator checks now catch
+  `finishReason: "content_filter"`, `status: "rate_limited"`,
+  `status: "ratelimited"`, `severity: "fatal"`, `filters`, and versioned
+  discriminator keys such as `statusV2: "failed"` while keeping benign fields
+  such as `finishReason: "length"`, `mimeType: "text/plain"`, and
+  `status: "thinking"` accepted. Unknown field or notification names containing
+  `filter`, `filters`, `limited`, or `fatal` (such as `filterName`,
+  `activeFilter`, `isLimited`, `rateLimited`, `fatal`, or `ui/filter`) are now
+  refused by the heuristic whereas `0.423.0` accepted them.
+- Retained-session turns for an unregistered provider kind/profile now record
+  `ProviderError::UnknownAdapter` and return
+  `AiError::PreTransportProviderFailed` before session creation or binding
+  (matching stateless turns), so coordinators classify the failure as
+  not-started/retryable rather than uncertain (`RecoveryRequired`).
+
 ## 0.421.0 to 0.423.0: provider adapters by identity and neutral provider errors (#1036)
 
 From 0.419.0, first follow

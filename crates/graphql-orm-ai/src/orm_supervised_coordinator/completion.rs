@@ -92,7 +92,7 @@ impl AiSupervisedAgentCoordinator {
     }
 }
 
-pub(in crate::orm_supervised_coordinator) enum SupervisedProviderTurnFailure {
+pub(crate) enum SupervisedProviderTurnFailure {
     Provider,
     BudgetDenied,
     PreTransportProvider,
@@ -105,7 +105,7 @@ pub(in crate::orm_supervised_coordinator) enum SupervisedProviderTurnFailure {
 /// See the read-only coordinator for the full argument. Budget denial, typed
 /// pre-dispatch rejection, and a provider-session cleanup deferral all prove
 /// that no business turn crossed the provider boundary.
-pub(in crate::orm_supervised_coordinator) const fn classify_supervised_turn_failure(
+pub(crate) const fn classify_supervised_turn_failure(
     error: &AiError,
 ) -> SupervisedProviderTurnFailure {
     match error {

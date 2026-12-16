@@ -197,5 +197,10 @@ async fn setup_calls_compare_the_session_they_were_called_for() {
     let (process, _wire) = fixture(reads);
     let cursor =
         AiProviderSessionCursor::new(process.registration.cursor_kind(), "session-1").unwrap();
-    assert!(process.resume_session(&cursor).await.is_err());
+    assert!(matches!(
+        process.resume_session(&cursor).await,
+        Err(ProviderError::Classified(
+            Failure::ProtocolUnknownNotification
+        ))
+    ));
 }
