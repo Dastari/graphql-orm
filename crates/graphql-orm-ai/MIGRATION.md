@@ -10,26 +10,35 @@ supersedes: []
 
 # Migration Guide
 
-## 0.422.0 to 0.422.1: harness tolerance and retained-turn adapter-lookup follow-ups (#1615)
+## 0.423.0 to 0.423.1: harness tolerance and retained-turn adapter-lookup follow-ups (#1615)
 
 **No action.** There is no Rust API, GraphQL SDL, feature/default, or
-persistence change (`AI_SCHEMA_MODULE_VERSION` stays `"0.94.0"`), and no data
+persistence change (`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`), and no data
 migration is needed.
 
 - Known JSON Lines events now refuse any `"id"` key (including `"id": null`),
   matching unknown JSON Lines events, Codex, and Grok.
-- Harness tolerance discriminator checks now catch `finishReason: "content_filter"`,
-  `status: "rate_limited"`, `severity: "fatal"`, and versioned discriminator
-  keys such as `statusV2: "failed"` while keeping benign fields such as
-  `finishReason: "length"`, `mimeType: "text/plain"`, and `status: "thinking"`
-  accepted.
+- Harness tolerance discriminator checks now catch
+  `finishReason: "content_filter"`, `status: "rate_limited"`,
+  `status: "ratelimited"`, `severity: "fatal"`, `filters`, and versioned
+  discriminator keys such as `statusV2: "failed"` while keeping benign fields
+  such as `finishReason: "length"`, `mimeType: "text/plain"`, and
+  `status: "thinking"` accepted. Unknown field or notification names containing
+  `filter`, `filters`, `limited`, or `fatal` (such as `filterName`,
+  `activeFilter`, `isLimited`, `rateLimited`, `fatal`, or `ui/filter`) are now
+  refused by the heuristic whereas `0.423.0` accepted them.
 - Retained-session turns for an unregistered provider kind/profile now record
   `ProviderError::UnknownAdapter` and return
   `AiError::PreTransportProviderFailed` before session creation or binding
   (matching stateless turns), so coordinators classify the failure as
   not-started/retryable rather than uncertain (`RecoveryRequired`).
 
-## 0.419.0 to 0.422.0: provider adapters by identity and neutral provider errors (#1036)
+## 0.421.0 to 0.423.0: provider adapters by identity and neutral provider errors (#1036)
+
+From 0.419.0, first follow
+[0.419.0 to 0.420.0](#04190-to-04200-retry-evidence-and-parked-ordinary-approvals-1586-1600-1601)
+and [0.420.0 to 0.421.0](#04200-to-04210-answers-recorded-on-the-run-row-1606),
+which include AI schema module `0.95.0`.
 
 **Action needed** if your code does one of these:
 
@@ -40,10 +49,10 @@ migration is needed.
 - registers a Codex or Grok adapter (check the profile IDs, step 2);
 - drives `AiCodexAppServerProtocolActor` from its own process adapter (step 5).
 
-Nothing changes in the database. `AI_SCHEMA_MODULE_VERSION` stays `"0.94.0"`,
-existing rows and protected payloads keep their meaning, and backups restore as
-before. The GraphQL schema is the same. You can go back to 0.419.0 at any time, as
-long as the runtime holds at most one local harness again.
+Nothing changes in the database beyond 0.421.0. `AI_SCHEMA_MODULE_VERSION` stays
+`"0.95.0"`, existing rows and protected payloads keep their meaning, and backups
+restore as before. The GraphQL schema is the same. You can go back to 0.421.0 at any
+time, as long as the runtime holds at most one local harness again.
 
 ### 1. Adapter identity
 
@@ -209,6 +218,138 @@ If you drive `AiCodexAppServerProtocolActor` yourself, it can now return
 event, do not reset a liveness timer, do not extend a deadline, and read the next
 frame. The usage notification that the actor returns now contains only the known
 counters.
+
+## 0.420.0 to 0.421.0: answers recorded on the run row (#1606)
+
+**Action needed.** Apply AI schema module `0.95.0` (from `0.94.0`) before you
+start the new version. It adds one nullable column,
+`assistant_output_generation`, to `graphql_orm_ai_runs`. There is no data
+migration, index, Rust API change or GraphQL change.
+
+1. **Take a full backup** with the version you run now.
+2. **Stop the AI workers and every host that uses the AI tables.** The new
+   version reads the column, so it fails on a `0.94.0` table.
+3. **Plan and apply the managed migration** with the 0.421.0 entities:
+
+   ```rust
+   use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
+
+   let module = graphql_orm_ai::AiSchemaModule;
+   let schema = database.schema();
+   let plan = schema
+       .plan_migration_to_entities("ai-0.95.0", "AI schema 0.95.0", module.entities())
+       .await?;
+   // SQLite and PostgreSQL. On SQL Server, run `plan.statements` with your
+   // own DDL process, as before.
+   schema.apply_migration(&plan, ApplyOptions::default()).await?;
+   ```
+
+   From `0.94.0` the plan has exactly one additive step, `AddColumn`: a nullable
+   64-bit integer without a default. Stop and review it if it contains anything
+   else. No row is rewritten, and existing rows read `NULL`; PostgreSQL and SQL
+   Server take a short exclusive lock on the table.
+4. **Start 0.421.0** and take a new full backup.
+
+**What changes.** The transaction that stores the assistant answer of a run now
+also writes the lease generation of that attempt to
+`assistant_output_generation` on the run row. A run can store its answer and
+then stop before it completes (a crash or a lost lease), and end as failed or be
+cancelled. `retryAiRun` used to find the answer only through the message and
+checkpoint rows. A handle that hides those rows (an ORM row policy, active
+PostgreSQL row-level security) admitted the retry, and the new run asked the
+provider again and stored a second answer. With the column set:
+
+- `retryAiRun` refuses such a run as already answered
+  (`retryRefusal: "already_answered"`) through every handle. The terminal event
+  says `"admission": "refused_already_answered"`: `run_failed` or
+  `run_cancelled`, and also `run_recovery_required` when expired-lease recovery
+  or the closure after a restore closes an answered run that way.
+- Owner cancellation of such a run is refused with `Conflict`, through every
+  handle, as it already was when the answer could be read. The run completes.
+
+No tool call was repeated before this change either; only the answer and its
+provider cost were.
+
+**Existing rows.** There is no backfill: an answer cannot be told from a hidden
+message. A run whose answer was stored before the upgrade, or by an earlier
+worker, has `NULL` and keeps the earlier rule: it is refused when the reader can
+see the answer. Every run that stores its answer after the upgrade is covered.
+
+**Backups.** The module version and fingerprint change. A 0.421.0 backup is
+refused by `AiBackupRestorePreflight` on older builds. A backup from an older
+module is reported as `OlderModule`, and its run rows do not have the new column,
+so the ORM refuses to import them into `0.95.0` tables. Restore such a backup
+with the release that made it, into that release's schema, and then follow the
+steps above. The column is part of the ORM backup, and a restore keeps it.
+
+**Going back to 0.420.0.** It ignores the column, so leave the column in place
+and do not apply a plan that removes it. A value it left stays correct: it is
+written only with an answer. Answers that 0.420.0 stores leave `NULL`, which
+keeps the earlier rule after you upgrade again.
+
+## 0.419.0 to 0.420.0: retry evidence and parked ordinary approvals (#1586, #1600, #1601)
+
+**Action needed if** a host serves `retryAiRun` or runs AI workers through a
+handle with an ORM row policy, under active PostgreSQL row-level security, or on
+SQL Server; if you call `classify_run_retry` yourself; or if workers of several
+versions run side by side. There is no schema, GraphQL or breaking Rust change,
+and `AI_SCHEMA_MODULE_VERSION` remains `"0.94.0"`.
+
+**`recovery_required` runs (#1600).** `retryAiRun` now also refuses such a run
+when a consequential (non-read-only) tool call of it may have run, and
+`classify_run_retry` refuses `RecoveryRequired` whenever
+`consequential_tool_dispatch_possible` is `true`. Budget reservations prove that
+no provider was asked only when no row can be hidden from the reader. Through a
+handle with a row policy, under active row-level security, or on SQL Server, a
+started run now counts as having asked a provider, so these retries are refused:
+
+- every started `recovery_required` run;
+- failed runs closed with `provider_budget_denied`,
+  `provider_pre_transport_failed`, or an initial-plan code
+  (`supervised_initial_plan_*`, `initial_plan_*`).
+
+The `admission` of new terminal events follows the same rule. Failed runs with
+other retryable codes are unchanged. Owners can still acknowledge these runs and
+send the message again. To keep the earlier answer for runs on PostgreSQL or
+SQLite, serve `retryAiRun` through a handle without a row policy and a role that
+row-level security does not filter.
+
+**Cancelled runs (#1586).** A cancelled run whose `effect_free_generation`
+equals its `lease_generation` is retried without a consequential call and refused
+after one, on every database and for every handle. Its cancellation records
+`owner_cancelled`, no longer `owner_cancelled_effect_uncertain`, also when a call
+row was missing or rows could be hidden. Runs that an earlier version cancelled
+keep the code they have. A run without current evidence (written by an earlier
+version) keeps the previous rule. A cancellation and the start of a call update
+the run row under its row version, so a call that starts after the cancellation
+read the run cannot start; actions that a native provider only prepared are
+settled as before.
+
+**Parked ordinary approvals (#1601).** `adopt_supervised_provider_turn` (and so
+`execute_approved_claim`) now accepts a claim of an ordinary turn whose provider
+session was parked for the approval, and `execute_approved` runs the approved
+call with the committed budget reservation of the attempt that parked the turn
+after checking the parked checkpoint, its source turn, that attempt's outcome for
+the same provider response, the parked provider session, and that the
+reservation is committed and settled; anything else is refused with `Conflict`. The batch saved after the action keeps the
+budget reservation of the attempt that parked the turn, and
+`adopt_supervised_tool_batch` and `recover_expired_leases` accept that.
+
+**Several versions side by side.** A `0.419.0` or earlier worker refuses to
+resume such a claim, as before, and its `recover_expired_leases` quarantines a
+run with such a saved batch instead of continuing it. Nothing runs twice. Upgrade
+all workers together.
+
+**Waits parked before the upgrade.** Parking writes the same rows as before:
+the parked checkpoint, its source turn and the parking attempt's outcome all
+carry the turn's provider response, which every parked turn has (a retained turn
+with tool calls cannot complete without one, and a provider session is parked
+only for such a turn). A wait that `0.419.0` or earlier parked and that is still
+open at the upgrade is therefore resumed by a `0.420.0` worker once approved.
+Each claim that an earlier worker refused used one of the run's
+`maximum_run_retries`; a run that already used them all closed as `failed` with
+`approval_claim_retry_exhausted` and stays closed, and its owner can send the
+message again.
 
 ## 0.418.0 to 0.419.0: active-session message retention under row filtering (#1593)
 

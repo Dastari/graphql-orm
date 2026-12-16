@@ -50,9 +50,10 @@ pub struct AiRunRetryEvidence {
     /// possible for this run.
     ///
     /// `false` is a positive absence proof: no reservation exists, or every
-    /// reservation is durably `released`/`expired`. `true` is deliberately
-    /// conservative and includes reserved, committed, uncertain, or unknown
-    /// states.
+    /// reservation is durably `released`/`expired`, read through a handle that
+    /// no row can be hidden from. `true` is deliberately conservative and
+    /// includes reserved, committed, uncertain, or unknown states, and every
+    /// started run whose reservations may be hidden.
     pub provider_dispatch_possible: bool,
     /// Whether committed tool-call rows leave a consequential (non-read-only)
     /// application tool effect possible for this run.
@@ -62,10 +63,11 @@ pub struct AiRunRetryEvidence {
     /// execution, or was cancelled before its approval was ever consumed.
     /// Every other state, including an unknown one, is `true`.
     ///
-    /// For a failed run the run row itself can be that proof: it records the
-    /// start of every such call in the transaction that starts it, so hidden
-    /// or missing call rows do not matter. A run without that record is
-    /// decided by its tool calls.
+    /// For a failed or cancelled run the run row itself can be that proof: it
+    /// records the start of every such call in the transaction that starts
+    /// it, so hidden or missing call rows do not matter. A run without that
+    /// record, and every `recovery_required` run, is decided by its tool
+    /// calls.
     pub consequential_tool_dispatch_possible: bool,
 }
 
@@ -83,8 +85,9 @@ pub(crate) const APPROVAL_CLAIM_RETRY_EXHAUSTED_CODE: &str = "approval_claim_ret
 /// The rules are deliberately conservative:
 ///
 /// - `RecoveryRequired` is retryable only when committed rows prove that no
-///   assistant output exists and no provider dispatch was possible. This
-///   repairs conservative pre-transport classifications without weakening the
+///   assistant output exists, no provider dispatch was possible, and no
+///   consequential (non-read-only) tool effect was possible. This repairs
+///   conservative pre-transport classifications without weakening the
 ///   fail-closed boundary for an actually possible external effect. A run that
 ///   closed with `checkpoint_adoption_retry_exhausted` is never retryable: it
 ///   has a checkpoint, so it called a provider, whatever rows can be read.
@@ -128,6 +131,7 @@ pub fn classify_run_retry(
             if evidence.produced_assistant_output {
                 AiRunRetryAdmission::RefusedAlreadyAnswered
             } else if evidence.provider_dispatch_possible
+                || evidence.consequential_tool_dispatch_possible
                 || outcome_code == Some(CHECKPOINT_ADOPTION_RETRY_EXHAUSTED_CODE)
             {
                 AiRunRetryAdmission::RefusedUncertain

@@ -399,6 +399,7 @@ impl ParityFixture {
             &self.database,
             CreateAiRunRecordInput {
                 effect_free_generation: None,
+                assistant_output_generation: None,
                 recovery_epoch_id: None,
                 execution_selection: None,
                 id: run_id.0,
@@ -676,17 +677,33 @@ async fn purge_deleted_session(fixture: &ParityFixture, session_id: Uuid) -> boo
 )]
 async fn database_parity_owner_cancellation_closes_wait_when_linked_row_is_missing() {
     let fixture = ParityFixture::new().await;
-    for missing in [
+    let cases = [
         "approval",
         "step",
         "tool_call",
         "budget_reservation",
         "latest_checkpoint",
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|missing| [(missing, true), (missing, false)]);
+    for (missing, evidence_kept) in cases {
         let (requested, tool_call_id, budget_id, checkpoint_id) = fixture.stage_wait().await;
         let run_id = requested.lease().run_id().0;
         let session_id = requested.lease().session_id().0;
         let approval_id = requested.approval_id().0;
+        // The unconsumed approval leaves the run's own evidence that no
+        // consequential call started, which settles the cancellation whatever
+        // rows are missing. A run of an earlier version has none, so its rows
+        // decide and a missing one leaves the effect uncertain.
+        if !evidence_kept {
+            crate::seeded_rows::execute(
+                &fixture.database,
+                &format!(
+                    "UPDATE graphql_orm_ai_runs SET effect_free_generation = NULL WHERE id = '{run_id}'"
+                ),
+            )
+            .await;
+        }
         let hidden = HiddenRows::default();
         match missing {
             "approval" => hidden.hide("AiApprovalRecord", approval_id),
@@ -718,8 +735,12 @@ async fn database_parity_owner_cancellation_closes_wait_when_linked_row_is_missi
         assert_eq!(run.state, "cancelled", "{missing}");
         assert_eq!(
             run.error_code.as_deref(),
-            Some("owner_cancelled_effect_uncertain"),
-            "{missing}"
+            Some(if evidence_kept {
+                "owner_cancelled"
+            } else {
+                "owner_cancelled_effect_uncertain"
+            }),
+            "{missing}, evidence kept: {evidence_kept}"
         );
 
         let call = AiToolCallRecord::find_by_id(&fixture.database, &tool_call_id.0)
@@ -823,6 +844,7 @@ async fn database_parity_owner_cancellation_closes_wait_when_linked_row_is_missi
         &fixture.database,
         CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: None,
             execution_selection: None,
             id: run_id,

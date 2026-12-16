@@ -256,7 +256,7 @@ impl OrmAiProviderSessionService {
                                 .cleanup_reason_code
                                 .as_deref()
                                 .is_some_and(is_pre_dispatch_rebind_cleanup_reason)
-                                && !crate::orm_runs::run_provider_dispatch_possible(
+                                && !crate::orm_runs::visible_provider_reservation_open(
                                     tx,
                                     lease.run_id().0,
                                 )

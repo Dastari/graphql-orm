@@ -10,11 +10,11 @@ supersedes: []
 
 # Migration Guide
 
-## Breaking release (AI 0.422.0, unreleased)
+## Breaking release (AI 0.423.0, unreleased)
 
 ### Identify provider adapters by kind and profile (#1036)
 
-**Action needed** in `graphql-orm-ai` `0.422.0` for hosts that implement
+**Action needed** in `graphql-orm-ai` `0.423.0` for hosts that implement
 `AiProvider`, call a provider method of `AiRuntime` directly, or match on the
 Codex-named variants of `ProviderError` or their diagnostic codes. Adapters are
 identified by `ProviderAdapterId` (kind and provider profile), so one runtime can
@@ -23,9 +23,10 @@ and the errors have provider-neutral names and codes. A runtime with several
 adapters of one kind needs the run selection reader on its executor. Unknown
 informational fields and notifications of a harness no longer end the turn; the
 rule is a heuristic on names and discriminator values, and reviewed harness
-versions remain the primary guard. `graphql-orm-ai-harnesses` `0.10.0` follows with
-no action. No database, GraphQL schema or `AI_SCHEMA_MODULE_VERSION` change. The
-[AI migration guide](crates/graphql-orm-ai/MIGRATION.md#04190-to-04220-provider-adapters-by-identity-and-neutral-provider-errors-1036)
+versions remain the primary guard. `graphql-orm-ai-harnesses` `0.11.0` follows with
+no action. No database, GraphQL schema or `AI_SCHEMA_MODULE_VERSION` change beyond
+the AI schema module `0.95.0` of AI 0.421.0. The
+[AI migration guide](crates/graphql-orm-ai/MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036)
 has the steps with before and after code.
 
 ## Breaking release (router 0.38.0, unreleased)

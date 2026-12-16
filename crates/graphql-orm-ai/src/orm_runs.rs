@@ -36,6 +36,7 @@ mod tests_recovery_policy;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_support;
 
+pub(crate) use checkpoints::reservation_parked_for_approval;
 pub(crate) use dependents::{
     CONSEQUENTIAL_CALL_STARTED, MissingToolStepPolicy, OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE,
     abandon_native_approval_candidates, carried_effect_free_generation, close_abandoned_run_work,
@@ -43,6 +44,7 @@ pub(crate) use dependents::{
     close_run_step_record, close_tool_call_record, closed_wait_state, expire_approval_record,
     expire_open_approvals_of_run, is_consequential_risk, run_consequential_tool_dispatch_possible,
     run_produced_assistant_output, run_provider_dispatch_possible,
+    visible_provider_reservation_open,
 };
 pub(crate) use events::{
     PROVIDER_SESSION_REBOUND_EVENT, PROVIDER_SESSION_RESET_EVENT, append_attempt_outcome,

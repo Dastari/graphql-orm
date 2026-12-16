@@ -252,7 +252,9 @@ fn output_outcome_and_reference_names_are_refused() {
         ("priceUsd", json!(3)),
         ("conversationId", json!("other-thread")),
         ("finishReason", json!("content_filter")),
+        ("filters", json!(["a"])),
         ("status", json!("rate_limited")),
+        ("status", json!("ratelimited")),
         ("severity", json!("fatal")),
         ("statusV2", json!("failed")),
     ] {

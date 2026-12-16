@@ -182,13 +182,13 @@ pub(crate) async fn append_terminal_run_event_with_step_policy(
         | AiRunTerminalEvent::RecoveryRequired => {
             let evidence = AiRunRetryEvidence {
                 terminal,
-                produced_assistant_output: run_produced_assistant_output(
+                produced_assistant_output: run_produced_assistant_output(tx, run).await?,
+                provider_dispatch_possible: run_provider_dispatch_possible(
                     tx,
-                    run.session_id,
-                    run.id,
+                    run,
+                    filtering_excluded,
                 )
                 .await?,
-                provider_dispatch_possible: run_provider_dispatch_possible(tx, run.id).await?,
                 consequential_tool_dispatch_possible: run_consequential_tool_dispatch_possible(
                     tx,
                     run,

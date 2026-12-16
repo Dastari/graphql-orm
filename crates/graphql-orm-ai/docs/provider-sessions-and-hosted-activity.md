@@ -807,7 +807,7 @@ AI 0.124.0 adds an actor-policy opt-in for ignored read-marker notifications (is
 current fully bound thread. Both initialize frames opt out of this method, so it is
 a known message with its own rule. The
 [rule for unknown protocol content](local-harness.md#unknown-protocol-content),
-which drops informational notifications since AI 0.422.0, does not apply to it, nor to
+which drops informational notifications since AI 0.423.0, does not apply to it, nor to
 the other methods that initialization opts out of, such as moderation metadata.
 Unknown requests, item kinds, `item/*` and `turn/*` methods, extra payload fields and
 malformed or oversized frames remain refused. Deletion and absence scans remain strict.

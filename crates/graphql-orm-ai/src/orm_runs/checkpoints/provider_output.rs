@@ -156,6 +156,10 @@ impl OrmAiRunService {
                                     lease_expires_at: Some(Some(expiry.unix_timestamp())),
                                     lease_heartbeat_at: Some(Some(now.unix_timestamp())),
                                     latest_checkpoint_id: Some(Some(output.message_id)),
+                                    // Retry and cancellation read the answer
+                                    // from the run row, which no handle that
+                                    // may see the run can miss.
+                                    assistant_output_generation: Some(Some(lease.lease_generation)),
                                     ..Default::default()
                                 },
                             )

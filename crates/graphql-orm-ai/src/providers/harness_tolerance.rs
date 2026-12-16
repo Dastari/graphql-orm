@@ -120,8 +120,8 @@ const ACCOUNTING_TOKENS: &[&str] = &[
 const OUTCOME_TOKENS: &[&str] = &[
     "abort", "aborted", "cancel", "canceled", "cancellation", "cancelled", "crash", "crashed",
     "denied", "error", "errors", "exhausted", "exit", "exited", "expire", "expired", "fail",
-    "failed", "failure", "failures", "fatal", "filter", "filtered", "forbidden", "incomplete",
-    "interrupt",
+    "failed", "failure", "failures", "fatal", "filter", "filtered", "filters", "forbidden",
+    "incomplete", "interrupt",
     "interrupted", "item", "items", "killed", "outcome", "partial", "redacted", "refusal",
     "refused", "reject", "rejected", "replace", "replaced", "reset", "retries", "retry",
     "retrying", "rewrite", "rewritten", "rollback", "safety", "stopped", "supersede",
@@ -188,6 +188,7 @@ const COMPOUNDS: &[(&str, &[&str])] = &[
     ("outputtokens", &["output", "tokens"]),
     ("parentid", &["parent", "id"]),
     ("ratelimit", &["rate", "limit"]),
+    ("ratelimited", &["rate", "limited"]),
     ("ratelimits", &["rate", "limits"]),
     ("reasoningtokens", &["reasoning", "tokens"]),
     ("requestid", &["request", "id"]),
@@ -454,6 +455,8 @@ mod tests {
         assert_eq!(tokens("threadIdV2"), ["thread", "id", "v", "2"]);
         assert_eq!(tokens("sessionId2"), ["session", "id", "2"]);
         assert_eq!(tokens("INPUTTOKENS"), ["input", "tokens"]);
+        assert_eq!(tokens("ratelimited"), ["rate", "limited"]);
+        assert_eq!(tokens("RATELIMITED"), ["rate", "limited"]);
         assert_eq!(tokens("forKind"), ["for", "kind"]);
         assert!(tokens("--").is_empty());
     }
@@ -599,7 +602,11 @@ mod tests {
             json!({"status": "redacted"}),
             json!({"status": "timed_out"}),
             json!({"finishReason": "content_filter"}),
+            json!({"filters": ["a"]}),
+            json!({"category": "filters"}),
             json!({"status": "rate_limited"}),
+            json!({"status": "ratelimited"}),
+            json!({"ratelimited": true}),
             json!({"severity": "fatal"}),
             json!({"statusV2": "failed"}),
             json!({"status2": "aborted"}),
@@ -696,6 +703,7 @@ mod tests {
                 json!({"conversationId": "other", "label": "x"}),
             ),
             ("account/rateLimits/updated", json!({})),
+            ("filters/updated", json!({})),
             ("x/outcome", json!({})),
             ("x/decision", json!({})),
             ("thread/name/updated", json!({"turnId": "turn-1"})),

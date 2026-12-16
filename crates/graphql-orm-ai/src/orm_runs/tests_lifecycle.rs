@@ -14,6 +14,7 @@ use super::tests_support::{inbox_events, seed_queued_with_id, session_events};
 use super::{
     AiRunCompletion, AiRunLease, AiRunServiceLimits, OrmAiRunService, lease_from_record,
     open_terminal_event_metadata, run_provider_dispatch_possible,
+    visible_provider_reservation_open,
 };
 use crate::persistence::{
     AiApprovalRecord, AiAuditEventRecord, AiBudgetReservationRecord, AiInboxEventRecord,
@@ -27,10 +28,38 @@ async fn provider_dispatch_possible(fixture: &Fixture, run_id: AiRunId) -> bool 
     fixture
         .database
         .transaction(TransactionMode::Default, move |tx| {
-            Box::pin(async move { run_provider_dispatch_possible(tx, run_id.0).await })
+            Box::pin(async move { visible_provider_reservation_open(tx, run_id.0).await })
         })
         .await
         .expect("provider-dispatch evidence should query")
+}
+
+/// A reader that may not see every reservation proves no absence for a started
+/// run, and needs none for a run that was never claimed (#1600).
+#[tokio::test]
+async fn retry_evidence_counts_a_started_run_as_dispatched_when_rows_may_be_hidden() {
+    let fixture = fixture().await;
+    let run_id = seed_queued(&fixture).await;
+    let mut run = run_record(&fixture, run_id).await;
+    for (generation, filtering_excluded, expected) in [
+        (0, false, false),
+        (0, true, false),
+        (1, true, false),
+        (1, false, true),
+    ] {
+        run.lease_generation = generation;
+        let checked = run.clone();
+        let possible = fixture
+            .database
+            .transaction(TransactionMode::Default, move |tx| {
+                Box::pin(async move {
+                    run_provider_dispatch_possible(tx, &checked, filtering_excluded).await
+                })
+            })
+            .await
+            .expect("provider-dispatch evidence should query");
+        assert_eq!(possible, expected, "{generation}, {filtering_excluded}");
+    }
 }
 
 #[tokio::test]
@@ -427,6 +456,18 @@ async fn insert_tool_call(fixture: &Fixture, lease: &AiRunLease, risk: &str, sta
     )
     .await
     .expect("tool call should insert");
+    // The start of a consequential call records on the run that it may have
+    // taken effect; a call still waiting for its approval has not started.
+    if risk != "read_only" && state != "waiting_approval" {
+        crate::seeded_rows::execute(
+            &fixture.database,
+            &format!(
+                "UPDATE graphql_orm_ai_runs SET effect_free_generation = 0 WHERE id = '{}'",
+                lease.run_id().0
+            ),
+        )
+        .await;
+    }
     id
 }
 
