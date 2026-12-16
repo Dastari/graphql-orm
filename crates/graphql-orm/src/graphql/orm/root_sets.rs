@@ -237,6 +237,15 @@ pub enum RootSetCompositionError {
         /// Whether the disagreeing handle exposes uncoded callback messages.
         second_enabled: bool,
     },
+    /// Two root sets' database handles install different scope matching:
+    /// exact on one and a host matcher on the other, or two different host
+    /// matchers. A composed schema serves one scope matching.
+    ScopeMatchingMismatch {
+        /// Label of the first root set.
+        first_set: &'static str,
+        /// Label of the disagreeing root set.
+        second_set: &'static str,
+    },
     /// A root set declares a source label, but its database handle carries
     /// none.
     SourceLabelMissing {
@@ -369,6 +378,15 @@ impl fmt::Display for RootSetCompositionError {
                 "composed root sets disagree on `exposes_uncoded_callback_messages`: root set \
                  `{first_set}` is {first_enabled} while root set `{second_set}` is \
                  {second_enabled}; all databases in a composed schema must agree"
+            ),
+            Self::ScopeMatchingMismatch {
+                first_set,
+                second_set,
+            } => write!(
+                f,
+                "composed root sets disagree on `scope_matching`: root sets `{first_set}` and \
+                 `{second_set}` install different scope matching; all databases in a composed \
+                 schema must install the same `ScopeMatching` value"
             ),
             Self::SourceLabelMissing { set, expected } => write!(
                 f,
@@ -590,6 +608,31 @@ pub fn admit_root_set_uncoded_callback_policy(
         }
     }
     Ok(first_enabled)
+}
+
+/// Verifies that every database handle in a composed schema installs the
+/// same scope matching, returning it for the schema data.
+///
+/// # Errors
+///
+/// Returns [`RootSetCompositionError::ScopeMatchingMismatch`] when any two
+/// root sets differ.
+#[doc(hidden)]
+pub fn admit_root_set_scope_matching(
+    sets: &[(&'static str, &crate::graphql::auth::ScopeMatching)],
+) -> Result<crate::graphql::auth::ScopeMatching, RootSetCompositionError> {
+    let Some(&(first_set, first)) = sets.first() else {
+        return Ok(crate::graphql::auth::ScopeMatching::exact());
+    };
+    for &(second_set, second) in &sets[1..] {
+        if !first.is_same(second) {
+            return Err(RootSetCompositionError::ScopeMatchingMismatch {
+                first_set,
+                second_set,
+            });
+        }
+    }
+    Ok(first.clone())
 }
 
 /// Defense-in-depth build-time check ensuring no two root sets register the
@@ -1100,6 +1143,42 @@ mod tests {
             on_delete: DeletePolicy::Restrict,
             propagate_change: RelationChangePropagation::None,
             search_fields: None,
+        }
+    }
+
+    #[test]
+    fn composed_root_sets_must_share_one_scope_matching() {
+        use crate::graphql::auth::{
+            ScopeMatchError, ScopeMatchRequest, ScopeMatcher, ScopeMatching,
+        };
+        struct Never;
+        impl ScopeMatcher for Never {
+            fn matches(&self, _: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError> {
+                Ok(false)
+            }
+        }
+        let exact = ScopeMatching::exact();
+        let host = ScopeMatching::host_custom(Never);
+        let other = ScopeMatching::host_custom(Never);
+        assert!(admit_root_set_scope_matching(&[]).unwrap().is_same(&exact));
+        assert!(
+            admit_root_set_scope_matching(&[("first", &exact), ("second", &exact)])
+                .unwrap()
+                .is_same(&exact)
+        );
+        assert!(
+            admit_root_set_scope_matching(&[("first", &host), ("second", &host.clone())])
+                .unwrap()
+                .is_same(&host)
+        );
+        for (first, second) in [(&exact, &host), (&host, &exact), (&host, &other)] {
+            assert_eq!(
+                admit_root_set_scope_matching(&[("first", first), ("second", second)]).unwrap_err(),
+                RootSetCompositionError::ScopeMatchingMismatch {
+                    first_set: "first",
+                    second_set: "second",
+                }
+            );
         }
     }
 

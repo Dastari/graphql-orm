@@ -732,6 +732,7 @@ fn expand_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
                     ::std::default::Default::default(),
                 )
                 .data(database.clone())
+                .data(::std::clone::Clone::clone(database.scope_matching()))
             .data(::graphql_orm::graphql::orm::DeclaredPageMaximum(GRAPHQL_ORM_MAX_PAGE_LIMIT))
             .extension(::graphql_orm::graphql::orm::PageMaximumValidation)
             .extension(::graphql_orm::graphql::errors::UncodedCallbackMessages(
@@ -931,6 +932,7 @@ fn expand_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
                 ::std::default::Default::default(),
             )
             .data(database.clone())
+            .data(::std::clone::Clone::clone(database.scope_matching()))
             .data(::graphql_orm::graphql::orm::DeclaredPageMaximum(GRAPHQL_ORM_MAX_PAGE_LIMIT))
             .extension(::graphql_orm::graphql::orm::PageMaximumValidation)
             .extension(::graphql_orm::graphql::errors::UncodedCallbackMessages(
@@ -1528,9 +1530,9 @@ mod tests {
             entities: [Customer, Item],
         })
         .to_string();
-        assert_eq!(writable.len(), 23955);
-        assert_eq!(fnv1a64(writable.as_bytes()), 0x34494b4787ea5573);
-        assert_eq!(readonly.len(), 17245);
-        assert_eq!(fnv1a64(readonly.as_bytes()), 0xf8e70c9994999ba0);
+        assert_eq!(writable.len(), 24029);
+        assert_eq!(fnv1a64(writable.as_bytes()), 0x1d3884726419f485);
+        assert_eq!(readonly.len(), 17319);
+        assert_eq!(fnv1a64(readonly.as_bytes()), 0x897b7529a557219e);
     }
 }

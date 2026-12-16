@@ -71,6 +71,103 @@ explicit `#[filterable]` and `#[sortable]` terms public on unreadable columns:
   `AND`/`OR`/`NOT`, count-only queries, GraphQL aliases, relation pages, nested
   relation filters, aggregates, and keyset cursor paths.
 
+### Host scope matching for generated operation authorization (#207)
+
+**Action needed** only for code that constructs
+`graphql_orm_operation_catalog::GraphqlSemanticCatalog` (also re-exported as
+`graphql_orm::graphql::orm::GraphqlSemanticCatalog`) with a struct literal:
+add the new public field `scope_matching: GraphqlScopeMatchingMode::Exact`, or
+build the catalogue with a `compose*` constructor instead. Adding a field to
+this exhaustive struct is a Rust source break, so the change ships in the
+breaking release with `graphql-orm-operation-catalog` 0.25.0. Hosts that only
+use the `compose*` constructors, the generated catalogues or the serialized
+forms need no action: exact, case-sensitive scope matching stays the default,
+and exact catalogues keep every fingerprint and serialized byte.
+`graphql-orm` and `graphql-orm-macros` 0.337.0 move in lockstep.
+
+To keep a host's established scope semantics, such as hierarchical scopes or an
+administrator scope, implement `graphql_orm::graphql::auth::ScopeMatcher` and
+install it on the serving database:
+
+```rust
+use graphql_orm::graphql::auth::{ScopeMatchError, ScopeMatchRequest, ScopeMatcher, ScopeMatching};
+use graphql_orm::graphql::federation::federation_sdl_with_scope_matching;
+
+struct HostScopes;
+
+impl ScopeMatcher for HostScopes {
+    fn matches(&self, request: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError> {
+        // Delegate to the rules the host already applies elsewhere.
+        Ok(request
+            .granted_scopes()
+            .iter()
+            .any(|granted| host_rules_cover(granted, request.required_scope())))
+    }
+}
+
+let db = Database::builder(pool)
+    .scope_matching(ScopeMatching::host_custom(HostScopes))
+    .build();
+let schema = schema_builder(db.clone()).finish();
+// Declare the same mode on every exported catalogue.
+let catalog = graphql_orm_operation_catalog()
+    .clone()
+    .with_scope_matching(db.scope_matching_mode());
+let semantic = graphql_orm_semantic_catalog()
+    .clone()
+    .with_scope_matching(db.scope_matching_mode())?;
+// A Federation subgraph publishes the SDL that agrees with that catalogue.
+let sdl = federation_sdl_with_scope_matching(
+    &schema.sdl_with_options(SDLExportOptions::new().federation()),
+    &catalog,
+)?;
+```
+
+- The matcher decides one declared (or expanded template) scope at a time. The
+  ORM keeps the any-of/all-of shape and never asks it about an empty
+  requirement, an empty set, an unauthenticated request or the unsatisfiable
+  placeholder scope. Entity, row and field policies, tenant restrictions,
+  operation assurance and PostgreSQL RLS (`graphql_orm.has_scope` stays exact)
+  are unchanged and independent of any grant.
+- `Err` or a panic denies with `AUTHORIZATION_MISCONFIGURED`. The generated
+  schema builders add the database's `ScopeMatching` to the schema data; a
+  schema built by hand must add `db.scope_matching().clone()` too. Every
+  generated entity access refuses, with `AUTHORIZATION_MISCONFIGURED` and
+  before any SQL runs, a request whose schema or request data disagrees with
+  its database: a missing or different host matcher on a host-matched
+  database, or any host matcher on an exact database. `compose_schema_roots!`
+  refuses root sets with different matchers
+  (`RootSetCompositionError::ScopeMatchingMismatch`).
+- A `#[graphql_orm_custom_operations]` root on a hand-built schema matches its
+  declared scopes with the schema data's value, exactly when there is none. A
+  handwritten resolver that reaches the pool, a repository or another resource
+  without a generated entity access calls `db.admit_scope_matching(ctx)?`
+  first.
+- Open `Changed` subscriptions and described custom subscriptions ask the
+  current matcher before each event and on the authority-recheck timer, so a
+  matcher that reads current host state revokes an open stream; a matcher
+  error or panic ends it with `SUBSCRIPTION_CONTINUITY_LOST`.
+- A `host_custom` catalogue reports `scope_matching()` per scope-declaring
+  operation, changes the authorization and router-export fingerprints (not the
+  discovery fingerprint), and exports those requirements to the router protocol
+  as `SubgraphOnly` custom policy. The semantic catalogue serializes
+  `"scope_matching": "host_custom"` and binds it into its fingerprint; a
+  consumer built before 0.25.0 refuses such a catalogue as an unknown field
+  rather than assume exact matching.
+- A Federation router also enforces the generated root `@requiresScopes`
+  directives in the subgraph SDL with its own matcher (`graphql-orm-router`
+  checks composed directives on root fields too, exactly by default). Publish
+  the SDL of a host-matched subgraph through
+  `graphql_orm::graphql::federation::federation_sdl_with_scope_matching` with
+  the host-matched catalogue: it replaces those directives on host-matched root
+  fields with `@federation__authenticated`, so the router still refuses
+  unauthenticated callers and the subgraph decides the scopes. Published
+  unchanged, the SDL fails closed: the router refuses callers only the host
+  matcher admits. No router or router-protocol change is needed.
+
+No database or AI schema module change. The generated SDL is unchanged; only
+the opt-in host-matched export rewrites it.
+
 ## Breaking release (AI 0.423.0, unreleased)
 
 ### Identify provider adapters by kind and profile (#1036)

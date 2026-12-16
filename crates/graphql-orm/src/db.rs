@@ -400,6 +400,8 @@ struct DatabaseInner<B: OrmBackend> {
     /// The host's label for the source this handle serves; see
     /// [`Database::source_label`].
     source_label: Option<Arc<str>>,
+    /// Exact by default; see [`DatabaseBuilder::scope_matching`].
+    scope_matching: crate::graphql::auth::ScopeMatching,
     _backend: PhantomData<B>,
 }
 
@@ -448,6 +450,7 @@ impl<B: OrmBackend> DatabaseInner<B> {
             scan_cursor_binding: self.scan_cursor_binding.clone(),
             propagate_request_authority_to_hooks: self.propagate_request_authority_to_hooks,
             source_label: self.source_label.clone(),
+            scope_matching: self.scope_matching.clone(),
             _backend: PhantomData,
         }
     }
@@ -495,6 +498,7 @@ impl<B: OrmBackend> std::fmt::Debug for Database<B> {
                 .as_deref()
                 .map(|access| &access.name),
         );
+        debug.field("scope_matching", &self.inner.scope_matching.mode());
         debug.field("has_mutation_hook", &self.inner.mutation_hook.is_some());
         debug
             .field("has_entity_policy", &self.inner.entity_policy.is_some())
@@ -576,6 +580,7 @@ impl<B: OrmBackend> Database<B> {
                 scan_cursor_binding: None,
                 propagate_request_authority_to_hooks: false,
                 source_label: None,
+                scope_matching: crate::graphql::auth::ScopeMatching::exact(),
                 _backend: PhantomData,
             }),
         }
@@ -979,6 +984,46 @@ impl<B: OrmBackend> Database<B> {
     /// `tokio::time::timeout`) if an action might stall.
     pub async fn drain_detached_writes(&self) {
         self.inner.detached_writes.drain().await;
+    }
+
+    /// How this handle's declared scope requirements are matched; see
+    /// [`DatabaseBuilder::scope_matching`].
+    pub fn scope_matching(&self) -> &crate::graphql::auth::ScopeMatching {
+        &self.inner.scope_matching
+    }
+
+    /// The catalogue mode of [`Self::scope_matching`], for
+    /// [`GraphqlOperationCatalog::with_scope_matching`](crate::graphql::orm::GraphqlOperationCatalog::with_scope_matching).
+    pub fn scope_matching_mode(&self) -> crate::graphql::orm::GraphqlScopeMatchingMode {
+        self.inner.scope_matching.mode()
+    }
+
+    /// Refuse a request that is not served with this handle's
+    /// [`Self::scope_matching`].
+    ///
+    /// Every generated entity access runs this check before any SQL. A
+    /// handwritten resolver on a schema built by hand, such as a
+    /// `#[graphql_orm_custom_operations]` root, that reaches the pool, a
+    /// repository or another resource without a generated entity access should
+    /// call it first: its declared scopes were matched with the request's
+    /// schema data ([`ScopeMatching::of_request`](crate::graphql::auth::ScopeMatching::of_request)),
+    /// which falls back to exact matching when that data is missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns `AUTHORIZATION_MISCONFIGURED` when the request's schema or
+    /// request data carries a different value, or none while this handle uses
+    /// a host matcher.
+    pub fn admit_scope_matching(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<()> {
+        self.inner.scope_matching.admit_request(ctx)
+    }
+
+    /// Set [`DatabaseBuilder::scope_matching`] on this handle.
+    pub fn set_scope_matching(&mut self, scope_matching: crate::graphql::auth::ScopeMatching) {
+        self.inner_mut().scope_matching = scope_matching;
     }
 
     /// Whether a generated GraphQL mutation presents its request's authority
@@ -1430,6 +1475,11 @@ impl<B: OrmBackend> Database<B> {
         kind: crate::graphql::orm::EntityAccessKind,
         surface: crate::graphql::orm::EntityAccessSurface,
     ) -> async_graphql::Result<bool> {
+        // A request must be served with this handle's host scope matcher; a
+        // missing one would silently fall back to exact matching.
+        if let Some(ctx) = ctx {
+            self.inner.scope_matching.admit_request(ctx)?;
+        }
         if kind == crate::graphql::orm::EntityAccessKind::Write
             && !self.inner.schema_policy.allows_entity_writes()
         {
@@ -3628,6 +3678,41 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
     /// Writes whose callers are still waiting never take a turn.
     pub fn detached_write_concurrency(mut self, limit: usize) -> Self {
         self.database.inner_mut().detached_writes = Arc::new(DetachedWrites::new(limit));
+        self
+    }
+
+    /// Match declared scope requirements with a host
+    /// [`ScopeMatcher`](crate::graphql::auth::ScopeMatcher) instead of exact
+    /// string equality. Exact by default.
+    ///
+    /// The matcher decides every fixed and templated scope that generated
+    /// queries, mutations and subscriptions, `#[graphql_orm_custom_operations]`
+    /// roots and [`ScopeEntityPolicy`](crate::graphql::orm::ScopeEntityPolicy)
+    /// declare. It is asked only whether the subject holds one required
+    /// scope; the declared any-of/all-of shape, empty-requirement refusal,
+    /// entity/row/field policies, tenant restrictions, assurance and database
+    /// RLS are unchanged and independent of it. A matcher error or panic
+    /// denies with `AUTHORIZATION_MISCONFIGURED`.
+    ///
+    /// The generated schema builders add this value to the schema data. A
+    /// schema built by hand must add [`Database::scope_matching`] too:
+    /// otherwise every generated entity access is refused with
+    /// `AUTHORIZATION_MISCONFIGURED` before any SQL runs, as is a request whose
+    /// schema or request data carries any other value. `compose_schema_roots!`
+    /// requires every root set to install the same value. A handwritten
+    /// resolver on a hand-built schema that bypasses generated entity access
+    /// should call [`Database::admit_scope_matching`] before it reaches other
+    /// resources.
+    ///
+    /// Exported catalogues and Federation SDL must declare the mode as well,
+    /// so a router or AI broker never applies exact matching to these
+    /// requirements:
+    /// `graphql_orm_operation_catalog().clone().with_scope_matching(db.scope_matching_mode())`
+    /// for the catalogues, and
+    /// [`federation_sdl_with_scope_matching`](crate::graphql::federation::federation_sdl_with_scope_matching)
+    /// with that catalogue for the SDL.
+    pub fn scope_matching(mut self, scope_matching: crate::graphql::auth::ScopeMatching) -> Self {
+        self.database.inner_mut().scope_matching = scope_matching;
         self
     }
 
