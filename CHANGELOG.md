@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,25 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## Unreleased - 0.338.0
+
+- **No action (#248):** `RowPolicy::relation_read_predicate` lets hosts bind an
+  opt-in, relation-scoped `ReadPredicate` to generated static GraphQL relations
+  (including `#[relation(filter)]` and `#[relation(order_aggregate = ...)]`)
+  without altering the target entity's global `RowPolicy::read_visibility` or
+  root-query audience. The hook receives a `RelationReadScope` carrying both the
+  exposed GraphQL field name and the case-invariant Rust field name (so it works
+  uniformly across `camelCase`, `PascalCase`, and `snake_case`), validates the
+  predicate against the target entity, backend, and composition budgets, and
+  combines it via `ReadVisibility::narrow` (`AND`) with the target entity's own
+  read visibility and validated caller filters before per-parent pagination,
+  authorized scans, and total counts. DataLoader batch and cache keys bind the
+  full effective predicate identity alongside parent tuple, order, page, and
+  authorization context. The default returns `Ok(None)`, leaving existing
+  `RowPolicy` implementations and relations unchanged. `graphql-orm-macros`
+  0.338.0 moves in lockstep.
+  [Migration](MIGRATION.md#03380-opt-in-relation-scoped-read-predicates-248)
 
 ## Unreleased - 0.335.0
 

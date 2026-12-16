@@ -92,7 +92,7 @@ pub use mutation_types::{
 
 pub use policies::{
     EntityAccessKind, EntityAccessSurface, EntityPolicy, FieldPolicy, NotificationError,
-    PostCommitErrorHandler, RowPolicy, ScopeEntityPolicy, ScopeRequirement,
+    PostCommitErrorHandler, RelationReadScope, RowPolicy, ScopeEntityPolicy, ScopeRequirement,
 };
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use policies::{PostImageReader, WriteInputTransform};

@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.338.0 passes static `RelationReadScope` metadata from generated
+`GraphQLRelations` resolvers, `#[relation(filter)]` inputs, and
+`#[relation(order_aggregate = ...)]` count orderings to `graphql-orm`'s
+`Database::relation_read_visibility` helper so hosts can opt in to
+relation-scoped `ReadPredicate` narrowing via `RowPolicy::relation_read_predicate`
+(#248; **No action**). See
+[ORM 0.338.0](../../MIGRATION.md#03380-opt-in-relation-scoped-read-predicates-248).
+
 Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one
 backend when each declares a distinct `source_label` (#1616); generated
 resolvers then look up the database bound to their own entity. It also lets
