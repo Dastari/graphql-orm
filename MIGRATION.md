@@ -3,12 +3,73 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## Breaking release (ORM 0.337.0, unreleased on `next/breaking`)
+
+### Separate private repository predicates from public GraphQL filters (#215)
+
+**Action needed — Breaking** in `graphql-orm` and `graphql-orm-macros` `0.337.0`
+(unreleased on `next/breaking`). This reverses the earlier default that kept
+explicit `#[filterable]` and `#[sortable]` terms public on unreadable columns:
+
+- **Public SDL and input-field removal:** Columns marked `read = false`,
+  `#[input_only]`, or `#[graphql(skip)]` (including `#[graphql(skip)]` without
+  `read = false`) with `#[filterable(...)]` or `#[sortable]` no longer default
+  into public GraphQL `WhereInput`, `OrderByInput`, `KeysetOrderByInput`, SDL,
+  or semantic operation-catalog input members. Instead, the generated Rust
+  `<Entity>WhereInput` and `<Entity>OrderByInput` retain their typed fields
+  with `#[graphql(skip)]`, keeping them usable from trusted Rust repository
+  callers (`EntityQuery`, `RepositoryQuery`, `keyset_page`, `aggregate`,
+  `ReadPredicate::from_filter`) while keeping them off public GraphQL surfaces.
+- **Client queries and persisted operations:** Existing GraphQL client queries,
+  persisted operations, and pinned operation catalogs that filter or order by a
+  `read = false`, `#[input_only]`, or `#[graphql(skip)]` column now fail GraphQL
+  validation unless the host explicitly opts that field back in with
+  `#[graphql_orm(filter = "public")]` or `#[graphql_orm(order = "public")]`.
+  Regenerate and re-approve pinned SDL and operation catalogs where affected.
+- **Empty `OrderByInput` compile diagnostic:** An entity whose only
+  `#[sortable]` fields were unreadable or `#[graphql(skip)]` (and not opted into
+  `order = "public"`) now fails to compile with an explicit empty-`OrderByInput`
+  diagnostic instead of emitting an invalid empty GraphQL input object. Add a
+  public `#[sortable]` field, opt an existing field into `order = "public"`, or
+  remove the unusable public ordering surface.
+- **Keyset cursor invalidation:** For any entity with at least one field that
+  moved to repository-only exposure, the public `WhereInput` `to_value` identity
+  no longer includes those omitted fields, so outstanding keyset cursors issued
+  before the upgrade fail with `CURSOR_INVALID` after upgrade even when no
+  repository-only predicate is active. Public-only entities (entities without
+  repository-only filter fields) keep byte-identical cursor identities.
+  Repository-only predicate **values** are never digested into client-visible
+  cursor tokens; only active repository-only predicate **shape** (field paths
+  and active operator names, recursing through `and`/`or`/`not` and relation
+  filters) is bound.
+- **`#[graphql_orm(private)]` default and explicit selectors:**
+  `#[graphql_orm(private)]` continues to default to **no** filter or ordering
+  (`Disabled`, no `WhereInput` or `OrderByInput` member) unless
+  `filter = "repository"` or `order = "repository"` is also declared (in either
+  attribute order, e.g. `#[graphql_orm(private, filter = "repository")]` or
+  `#[graphql_orm(filter = "repository", private)]`). `private` fields always
+  reject `filter = "public"` and `order = "public"` at compile time. Readable
+  columns may also declare `filter = "repository"` / `order = "repository"` to
+  restrict filtering or ordering to trusted Rust callers while keeping their
+  automatic single-column database indexes and staying excluded from
+  `RuntimeSchema::from_static_entities` public filters/sorts.
+- **Hand-built column metadata literals:** `ColumnDef` and `FieldMetadata` add
+  `is_repository_filterable` and `is_repository_sortable` so automatic index
+  generation and trusted repository runtime conversion stay decoupled from
+  public runtime GraphQL exposure. Hosts using `ColumnDef::new(...)` need no
+  change; hand-written struct literals must include the two fields.
+- **Protected-but-public filters and orderings:** Readable columns with
+  `read_policy` remain publicly filterable/orderable and continue to enforce the
+  current `FieldPolicy` before any SQL runs across root lists, nested
+  `AND`/`OR`/`NOT`, count-only queries, GraphQL aliases, relation pages, nested
+  relation filters, aggregates, and keyset cursor paths.
 
 ## Breaking release (AI 0.423.0, unreleased)
 

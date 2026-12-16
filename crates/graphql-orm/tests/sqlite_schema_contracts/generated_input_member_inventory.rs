@@ -87,7 +87,10 @@ pub struct InputInventoryRecord {
     pub document: Option<serde_json::Value>,
     #[cfg(feature = "spatial")]
     #[graphql(skip)]
-    #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
+    #[graphql_orm(
+        spatial(kind = "geometry", geometry_type = "Point", srid = 4326),
+        filter = "public"
+    )]
     #[filterable(type = "spatial")]
     pub location: Option<serde_json::Value>,
     // A computed, non-persisted field does not add derived input/filter members.

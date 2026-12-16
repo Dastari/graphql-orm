@@ -10,6 +10,20 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.337.0 (unreleased on `next/breaking`) separates public GraphQL
+`WhereInput` / `OrderByInput` exposure from trusted Rust repository predicates
+(#215; **Action needed — Breaking**). Filterable/sortable columns marked
+`read = false`, `#[input_only]`, or `#[graphql(skip)]` emit `#[graphql(skip)]`
+on the generated input structs by default so they remain usable from trusted
+Rust code while staying absent from public GraphQL SDL and operation catalogs
+unless `filter = "public"` or `order = "public"` is explicitly declared.
+`#[graphql_orm(private)]` continues to default to no filter/order (`Disabled`)
+unless `filter = "repository"` / `order = "repository"` is also declared
+(attribute-order independent). Keyset cursors bind only active repository-only
+predicate shape (never values), and readable `filter = "repository"` columns
+keep their generated database indexes. See
+[ORM 0.337.0](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215).
+
 Version 0.336.0 aligns the proc-macro crate version with `graphql-orm` 0.336.0
 (#222; **No action**; no macro code or generated SDL changes). See
 [ORM 0.336.0](../../MIGRATION.md#03360-authenticated-cursor-bound-policy-clocks-for-row-policies-222).

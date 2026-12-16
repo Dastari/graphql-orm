@@ -1,0 +1,5 @@
+error: filter = "repository" and filter = "public" require #[filterable]
+ --> tests/ui/private_repository_predicates/repo_filter_without_filterable.rs:9:28
+  |
+9 |     #[graphql_orm(filter = "repository")]
+  |                            ^^^^^^^^^^^^

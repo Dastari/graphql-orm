@@ -66,10 +66,18 @@ pub struct ColumnDef {
     /// host authorization. False also marks output restrictions the runtime IR
     /// cannot preserve (such as delegated visibility or field policy hooks).
     pub is_readable: bool,
-    /// The derive generated a filter-input term for this column.
+    /// The derive generated a public GraphQL filter-input term for this column.
     pub is_filterable: bool,
-    /// The derive generated an order-input term for this column.
+    /// The derive generated a trusted Rust repository filter-input term for this
+    /// column (true for both public and repository-only filterable columns).
+    /// Schema planning uses `is_filterable || is_repository_filterable` to keep
+    /// automatic single-column indexes on repository-only predicate columns.
+    pub is_repository_filterable: bool,
+    /// The derive generated a public GraphQL order-input term for this column.
     pub is_sortable: bool,
+    /// The derive generated a trusted Rust repository order-input term for this
+    /// column (true for both public and repository-only sortable columns).
+    pub is_repository_sortable: bool,
     /// The column stores a date-time value rendered per backend; its
     /// `logical_type` remains [`BackupValueKind::String`] for backup and
     /// schema-hash compatibility.
@@ -119,7 +127,9 @@ impl ColumnDef {
             is_generated: false,
             is_readable: true,
             is_filterable: false,
+            is_repository_filterable: false,
             is_sortable: false,
+            is_repository_sortable: false,
             is_date_time: false,
             backup_policy: ColumnBackupPolicy::Include,
             default: None,
@@ -158,15 +168,29 @@ impl ColumnDef {
         self
     }
 
-    /// Mark the column as having a filter-input term.
+    /// Mark the column as having a public filter-input term.
     pub const fn filterable(mut self) -> Self {
         self.is_filterable = true;
         self
     }
 
-    /// Mark the column as having an order-input term.
+    /// Mark the column as having a repository-only filter-input term (indexed in
+    /// schema planning, excluded from public runtime GraphQL conversion).
+    pub const fn repository_filterable(mut self) -> Self {
+        self.is_repository_filterable = true;
+        self
+    }
+
+    /// Mark the column as having a public order-input term.
     pub const fn sortable(mut self) -> Self {
         self.is_sortable = true;
+        self
+    }
+
+    /// Mark the column as having a repository-only order-input term (excluded
+    /// from public runtime GraphQL conversion).
+    pub const fn repository_sortable(mut self) -> Self {
+        self.is_repository_sortable = true;
         self
     }
 
@@ -265,10 +289,18 @@ pub struct FieldMetadata {
     /// host authorization. False also marks output restrictions the runtime IR
     /// cannot preserve (such as delegated visibility or field policy hooks).
     pub is_readable: bool,
-    /// The derive generated a filter-input term for this column.
+    /// The derive generated a public GraphQL filter-input term for this column.
     pub is_filterable: bool,
-    /// The derive generated an order-input term for this column.
+    /// The derive generated a trusted Rust repository filter-input term for this
+    /// column (true for both public and repository-only filterable columns).
+    /// Schema planning uses `is_filterable || is_repository_filterable` to keep
+    /// automatic single-column indexes on repository-only predicate columns.
+    pub is_repository_filterable: bool,
+    /// The derive generated a public GraphQL order-input term for this column.
     pub is_sortable: bool,
+    /// The derive generated a trusted Rust repository order-input term for this
+    /// column (true for both public and repository-only sortable columns).
+    pub is_repository_sortable: bool,
     /// The column stores a date-time value rendered per backend; its
     /// `logical_type` remains [`BackupValueKind::String`] for backup and
     /// schema-hash compatibility.
@@ -298,7 +330,9 @@ impl From<&ColumnDef> for FieldMetadata {
             is_generated: value.is_generated,
             is_readable: value.is_readable,
             is_filterable: value.is_filterable,
+            is_repository_filterable: value.is_repository_filterable,
             is_sortable: value.is_sortable,
+            is_repository_sortable: value.is_repository_sortable,
             is_date_time: value.is_date_time,
             backup_policy: value.backup_policy,
             default: value.default,

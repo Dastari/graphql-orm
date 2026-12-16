@@ -300,6 +300,50 @@ pub(crate) struct RlsOperationMetadata {
     pub(crate) owner_span: Option<proc_macro2::Span>,
 }
 
+/// Explicit `filter = ...` or `order = ...` exposure declaration on a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PredicateExposureOption {
+    /// `filter = false` / `order = false`: disabled on both Rust and GraphQL.
+    Disabled,
+    /// `filter = true` / `order = true`: enabled, following GraphQL readability
+    /// (public when readable, repository-only when unreadable).
+    Enabled,
+    /// `filter = "repository"` / `order = "repository"`: typed Rust repository
+    /// predicate/order only (`#[graphql(skip)]` on generated input; absent from
+    /// public GraphQL SDL and operation catalog).
+    Repository,
+    /// `filter = "public"` / `order = "public"`: explicitly exposed on public
+    /// GraphQL `WhereInput` / `OrderByInput` even when `read = false` or `#[input_only]`.
+    /// Rejected on `#[graphql_orm(private)]` fields.
+    Public,
+}
+
+/// Resolved exposure of a field's filter or order input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PredicateExposure {
+    /// Not generated on `WhereInput` / `OrderByInput`.
+    Disabled,
+    /// Generated on Rust `WhereInput` / `OrderByInput` with `#[graphql(skip)]`
+    /// for trusted repository use only; absent from public GraphQL SDL and catalog.
+    RepositoryOnly,
+    /// Exposed on both Rust and public GraphQL `WhereInput` / `OrderByInput`.
+    Public,
+}
+
+impl PredicateExposure {
+    pub(crate) fn is_enabled(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    pub(crate) fn is_public(self) -> bool {
+        matches!(self, Self::Public)
+    }
+
+    pub(crate) fn is_repository_only(self) -> bool {
+        matches!(self, Self::RepositoryOnly)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct FieldMetadata {
     pub(crate) graphql_name: Option<String>,
@@ -390,11 +434,18 @@ pub(crate) struct FieldMetadata {
     /// Useful for fields that should be writable but never exposed in queries.
     pub(crate) input_only: bool,
     pub(crate) graphql_skip: bool,
+    /// True when `#[graphql(skip)]` / `#[graphql(skip = true)]` / `#[graphql(skip_output)]`
+    /// hides the field from GraphQL output (unlike `#[graphql(skip = false)]`).
+    pub(crate) graphql_object_skip: bool,
     pub(crate) subscription_custom_resolver: bool,
     pub(crate) read: bool,
     pub(crate) write: bool,
     pub(crate) filter: bool,
+    pub(crate) filter_option: Option<PredicateExposureOption>,
+    pub(crate) filter_option_span: Option<proc_macro2::Span>,
     pub(crate) order: bool,
+    pub(crate) order_option: Option<PredicateExposureOption>,
+    pub(crate) order_option_span: Option<proc_macro2::Span>,
     pub(crate) subscribe: bool,
     pub(crate) read_policy: Option<String>,
     pub(crate) write_policy: Option<String>,
@@ -602,11 +653,16 @@ impl Default for FieldMetadata {
             backup_policy: None,
             input_only: false,
             graphql_skip: false,
+            graphql_object_skip: false,
             subscription_custom_resolver: false,
             read: true,
             write: true,
             filter: true,
+            filter_option: None,
+            filter_option_span: None,
             order: true,
+            order_option: None,
+            order_option_span: None,
             subscribe: true,
             read_policy: None,
             write_policy: None,
@@ -637,6 +693,56 @@ impl FieldMetadata {
     /// filter/sort capabilities and additional surface-specific restrictions.
     pub(crate) fn graphql_readable(&self) -> bool {
         self.read && !self.is_private && !self.input_only
+    }
+
+    /// Resolved filter exposure for a persisted scalar field.
+    ///
+    /// Statically unreadable or skipped fields (`read = false`, `#[input_only]`,
+    /// `#[graphql(skip)]`) never default into public GraphQL `WhereInput`; they
+    /// generate a `#[graphql(skip)]` Rust repository filter unless
+    /// `filter = "public"` is declared on a non-private field. `private` fields
+    /// default to `Disabled` unless `filter = "repository"` is declared.
+    pub(crate) fn filter_exposure(&self) -> PredicateExposure {
+        if self.filterable.is_none() || !self.filter {
+            return PredicateExposure::Disabled;
+        }
+        match self.filter_option {
+            Some(PredicateExposureOption::Disabled) => PredicateExposure::Disabled,
+            Some(PredicateExposureOption::Repository) => PredicateExposure::RepositoryOnly,
+            Some(PredicateExposureOption::Public) => PredicateExposure::Public,
+            Some(PredicateExposureOption::Enabled) | None => {
+                if self.graphql_readable() && !self.graphql_object_skip {
+                    PredicateExposure::Public
+                } else {
+                    PredicateExposure::RepositoryOnly
+                }
+            }
+        }
+    }
+
+    /// Resolved ordering exposure for a persisted scalar field.
+    ///
+    /// Statically unreadable or skipped fields (`read = false`, `#[input_only]`,
+    /// `#[graphql(skip)]`) never default into public GraphQL `OrderByInput`; they
+    /// generate a `#[graphql(skip)]` Rust repository sort field unless
+    /// `order = "public"` is declared on a non-private field. `private` fields
+    /// default to `Disabled` unless `order = "repository"` is declared.
+    pub(crate) fn order_exposure(&self) -> PredicateExposure {
+        if !self.sortable || !self.order {
+            return PredicateExposure::Disabled;
+        }
+        match self.order_option {
+            Some(PredicateExposureOption::Disabled) => PredicateExposure::Disabled,
+            Some(PredicateExposureOption::Repository) => PredicateExposure::RepositoryOnly,
+            Some(PredicateExposureOption::Public) => PredicateExposure::Public,
+            Some(PredicateExposureOption::Enabled) | None => {
+                if self.graphql_readable() && !self.graphql_object_skip {
+                    PredicateExposure::Public
+                } else {
+                    PredicateExposure::RepositoryOnly
+                }
+            }
+        }
     }
 
     /// Physical shadow column name for a field declaring `sort_normalizer`.

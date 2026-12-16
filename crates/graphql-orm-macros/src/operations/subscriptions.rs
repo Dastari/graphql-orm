@@ -35,7 +35,7 @@ pub(super) fn changed_where_field(
         _ => false,
     };
     if !scalar
-        || !meta.filter
+        || !meta.filter_exposure().is_public()
         || !meta.graphql_readable()
         || !meta.subscribe
         || meta.graphql_skip

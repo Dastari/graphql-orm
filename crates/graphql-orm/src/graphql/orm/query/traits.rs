@@ -461,11 +461,21 @@ pub trait DatabaseFilter {
     fn is_empty(&self) -> bool;
 
     /// Stable caller-visible filter intent for keyset cursor binding.
+    ///
     /// This must exclude private authorization predicates and policy parameters.
+    /// For generated filters with repository-only fields, repository-only
+    /// predicate values are never digested into client-visible cursor tokens:
+    /// only the active predicate shape (field paths and operator names,
+    /// recursing through boolean combinators and relation filters) is bound.
     /// Handwritten filters retain their existing cursor behavior by default.
     fn keyset_filter_identity(&self) -> Option<String> {
         None
     }
+
+    /// Appends active repository-only predicate shape tokens (field paths and
+    /// operator names, never predicate values) for keyset cursor binding.
+    #[doc(hidden)]
+    fn __gom_append_repo_filter_shape(&self, _prefix: &str, _parts: &mut Vec<String>) {}
 
     /// Whether this filter carries request-authorized non-scalar predicates.
     /// Generated relation filters supply this evidence only after preparation.

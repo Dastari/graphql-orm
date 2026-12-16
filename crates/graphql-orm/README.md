@@ -3,12 +3,30 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.337.0 (unreleased on `next/breaking`) separates trusted Rust
+repository predicates from public GraphQL filters and orderings (#215;
+**Action needed — Breaking**). Filterable/sortable columns marked `read = false`,
+`#[input_only]`, or `#[graphql(skip)]` default to repository-only fields
+(`#[graphql(skip)]` on `<Entity>WhereInput` / `<Entity>OrderByInput`) absent
+from public SDL and operation catalogs unless explicitly opted in with
+`filter = "public"` or `order = "public"` (breaking client queries/persisted
+operations that reference them, diagnosing empty `OrderByInput`, and
+invalidating outstanding keyset cursors for affected entities).
+`#[graphql_orm(private)]` continues to default to no filter/order (`Disabled`)
+unless `filter = "repository"` / `order = "repository"` is also specified.
+Readable `filter = "repository"` columns keep their generated database indexes,
+and keyset cursors bind only active repository-only predicate shape (never
+predicate values). See
+[Macros and attributes](../../docs/reference/graphql-orm/macros-and-attributes.md)
+and
+[Migration](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215).
 
 Version 0.336.0 exposes verified request and authenticated cursor-bound
 `PolicyClock` values (`CursorPolicyClock`) to `RowPolicy` callbacks through
