@@ -1887,6 +1887,32 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
+    /// Ask the installed row policy whether a committed relation transition may
+    /// be disclosed to its former target. Without a row policy, deny.
+    pub(crate) async fn can_read_relation_transition(
+        &self,
+        ctx: Option<&async_graphql::Context<'_>>,
+        transition: &crate::graphql::orm::RelationTransition,
+        source_row: &(dyn Any + Send + Sync),
+        former_target_row: &(dyn Any + Send + Sync),
+    ) -> async_graphql::Result<bool> {
+        match &self.inner.row_policy {
+            Some(policy) => {
+                policy
+                    .can_read_relation_transition(
+                        ctx,
+                        self,
+                        crate::graphql::orm::EntityAccessSurface::GraphqlSubscription,
+                        transition,
+                        source_row,
+                        former_target_row,
+                    )
+                    .await
+            }
+            None => Ok(false),
+        }
+    }
+
     /// Resolve and validate request-local read visibility. This does not grant
     /// entity, operation, scope, or field access.
     pub async fn read_visibility<T: crate::graphql::orm::Entity + 'static>(

@@ -31,7 +31,38 @@ for historical context.
   authorization context. The default returns `Ok(None)`, leaving existing
   `RowPolicy` implementations and relations unchanged. `graphql-orm-macros`
   0.337.0 moves in lockstep.
-  [Migration](MIGRATION.md#03370-opt-in-relation-scoped-read-predicates-248)
+- **No action (#255):** A generated update that moves a source row away from a
+  propagated (`propagate_change = "up"`) relation target now also invalidates
+  the former target, after commit. It covers GraphQL `update`, `updateMany`
+  and composite-key updates, repository `update_by_id`, `update_where`,
+  composite updates, `compare_and_swap`, upserts that update and updates inside
+  `Database::transaction`. Every such update queues a commit-witnessed
+  `RelationTransition` that only its own transaction can issue; a rollback,
+  refused commit or failed `COMMIT` releases neither parent, and a transaction
+  that issues one holds all its events until commit. The new parent is
+  authorized exactly as before. The former parent additionally needs the
+  current source row and former parent to be readable with their key, mapped
+  relation and relation fields, the source's `Changed` operation scope and
+  assurance, and the new default-deny
+  `RowPolicy::can_read_relation_transition` opt-in; each parent is decided
+  independently, and every check repeats after the payload is prepared. An
+  unchanged tuple still emits one invalidation, and the former parent's
+  ancestors are invalidated through the usual hop and fan-out bounds. Without
+  the opt-in no historical edge is disclosed. `graphql-orm-macros` 0.337.0
+  moves in lockstep.
+- **No action (#255): only the net transition of a transaction is released.**
+  Writes record each source row's relation tuple before their `After` hooks
+  run, so a write nested in a hook neither drops the committed former parent
+  nor reports an uncommitted one. Each later write of the same source row's
+  relation supersedes the transition queued before it: a superseded
+  transition never counts as committed, never reaches
+  `can_read_relation_transition`, and its queued events (including the
+  unauthorized host event channel) are dropped. Moving `A -> B -> C` in one
+  transaction releases `A` and `C` once each, `A -> B -> A` releases no
+  transition, and a source row created or deleted in the transaction reports
+  no former parent. A provenance chain carrying a transition beyond its first
+  hop is refused.
+  [Migration](MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255)
 
 ## Unreleased - 0.336.0
 

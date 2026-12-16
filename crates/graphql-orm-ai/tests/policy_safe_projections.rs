@@ -25,8 +25,8 @@ use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::graphql::auth::{AuthSubject, AuthorizationMode, PolicyAuthority, SystemAccess};
 use graphql_orm::graphql::orm::{
     ApplyOptions, AuthorizedScanConfig, EntityAccessKind, EntityAccessSurface, EntityPolicy,
-    FieldPolicy, GraphqlOperationKind, OrmSchemaModule, ReadVisibility, RowPolicy, SchemaPolicy,
-    WriteBackend,
+    FieldPolicy, GraphqlOperationKind, OrmSchemaModule, ReadVisibility, RelationTransition,
+    RowPolicy, SchemaPolicy, WriteBackend,
 };
 use graphql_orm::prelude::{Database, SqliteBackend};
 use graphql_orm_ai::*;
@@ -50,6 +50,45 @@ mod host_fixture {
 }
 
 use host_fixture::*;
+
+/// Host entities whose updates can move a child between parents.
+mod transition_fixture {
+    use graphql_orm::prelude::*;
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(backend = "sqlite", table = "note_folders", plural = "NoteFolders")]
+    pub struct NoteFolder {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: String,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(backend = "sqlite", table = "filed_notes", plural = "FiledNotes")]
+    pub struct FiledNote {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: String,
+        pub folder_id: String,
+        #[graphql(skip)]
+        #[relation(
+            target = "NoteFolder",
+            from = "folder_id",
+            to = "id",
+            propagate_change = "up",
+            emit_fk = false
+        )]
+        pub folder: Option<NoteFolder>,
+    }
+}
+
+use transition_fixture::*;
 
 /// GraphQL name of a camelCase field, argument or root in this build's case.
 fn name(camel: &str) -> String {
@@ -122,6 +161,17 @@ mod host_schema {
             AiMessageSummary,
             AiAttachmentSummary,
         ],
+    }
+}
+
+/// A host schema of entities with a propagated relation (graphql-orm #255).
+mod transition_schema {
+    use super::*;
+
+    graphql_orm::schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
+        entities: [NoteFolder, FiledNote],
     }
 }
 
@@ -1706,4 +1756,163 @@ fn private_columns_never_serialize() {
     ] {
         assert!(!text.contains(private), "{private} serialized: {text}");
     }
+}
+
+/// The host's row policy with an explicit historical-edge decision.
+#[derive(Clone)]
+struct TransitionHost {
+    allow: bool,
+    decisions: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl RowPolicy<SqliteBackend> for TransitionHost {
+    fn read_visibility<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+    ) -> BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
+        HostRowPolicy.read_visibility(ctx, db, entity_name, policy_key, surface)
+    }
+
+    fn can_read_row<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        HostRowPolicy.can_read_row(ctx, db, entity_name, policy_key, surface, row)
+    }
+
+    fn can_write_row<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        HostRowPolicy.can_write_row(ctx, db, entity_name, policy_key, surface, row)
+    }
+
+    fn can_read_relation_transition<'a>(
+        &'a self,
+        _ctx: Option<&'a Context<'_>>,
+        _db: &'a Database<SqliteBackend>,
+        _surface: EntityAccessSurface,
+        transition: &'a RelationTransition,
+        _source_row: &'a (dyn Any + Send + Sync),
+        _former_target_row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        self.decisions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let allow = self.allow
+            && transition.source_entity() == "FiledNote"
+            && transition.target_entity() == "NoteFolder";
+        Box::pin(async move { Ok(allow) })
+    }
+}
+
+/// Move a filed note from folder `f1` to `f2` under `AiProjectionPolicy`
+/// around `host`, and return the folders a subscriber was told about.
+async fn folders_told_of_a_move(host: TransitionHost) -> BTreeSet<String> {
+    use graphql_orm::futures::StreamExt;
+
+    let mut database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .expect("in-memory SQLite should open");
+    let plan = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-projection-transition-test-v1",
+            "AI projection relation transition test",
+            &[
+                <NoteFolder as graphql_orm::graphql::orm::Entity>::metadata(),
+                <FiledNote as graphql_orm::graphql::orm::Entity>::metadata(),
+            ],
+        )
+        .await
+        .expect("the host schema should plan");
+    database
+        .schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await
+        .expect("the host schema should apply");
+    for sql in [
+        "INSERT INTO note_folders (id) VALUES ('f1')",
+        "INSERT INTO note_folders (id) VALUES ('f2')",
+        "INSERT INTO filed_notes (id, folder_id) VALUES ('n1', 'f1')",
+    ] {
+        SqliteBackend::execute_with_binds(database.pool(), sql, &[])
+            .await
+            .unwrap();
+    }
+    let access = Arc::new(SwitchableAccess::default());
+    AiProjectionPolicy::install(&mut database, access, HostEntityPolicy, host).unwrap();
+    let database =
+        database.with_authorized_scan_config(AuthorizedScanConfig::new([5; 32], 16, 256));
+    let schema = transition_schema::schema_builder(database.clone()).finish();
+    let mut stream = Box::pin(schema.execute_stream(as_caller(
+        "subscription { noteFolderChanged { id } }",
+        "alice",
+    )));
+    // Register the subscription before the write.
+    graphql_orm::futures::future::poll_fn(|cx| match stream.poll_next_unpin(cx) {
+        std::task::Poll::Pending => std::task::Poll::Ready(()),
+        other => panic!("unexpected initial event {other:?}"),
+    })
+    .await;
+    FiledNote::update_by_id(
+        &database,
+        &"n1".to_owned(),
+        UpdateFiledNoteInput {
+            folder_id: Some("f2".into()),
+        },
+    )
+    .await
+    .unwrap()
+    .expect("the filed note exists");
+    let mut folders = BTreeSet::new();
+    while let Ok(Some(response)) =
+        tokio::time::timeout(std::time::Duration::from_millis(400), stream.next()).await
+    {
+        let event = camel_keys(ok_json(response));
+        folders.insert(
+            event["noteFolderChanged"]["id"]
+                .as_str()
+                .expect("a folder id")
+                .to_owned(),
+        );
+    }
+    folders
+}
+
+#[tokio::test]
+async fn host_relation_transition_decisions_are_forwarded() {
+    // The host opts in: the former folder is told of the committed move too.
+    let decisions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let told = folders_told_of_a_move(TransitionHost {
+        allow: true,
+        decisions: decisions.clone(),
+    })
+    .await;
+    assert_eq!(told, BTreeSet::from(["f1".to_owned(), "f2".to_owned()]));
+    assert!(decisions.load(std::sync::atomic::Ordering::SeqCst) > 0);
+
+    // The host denies: only the new folder hears of it, and the host was
+    // still the one asked.
+    let decisions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let told = folders_told_of_a_move(TransitionHost {
+        allow: false,
+        decisions: decisions.clone(),
+    })
+    .await;
+    assert_eq!(told, BTreeSet::from(["f2".to_owned()]));
+    assert!(decisions.load(std::sync::atomic::Ordering::SeqCst) > 0);
 }

@@ -1441,6 +1441,14 @@ permission alone does not authorize them, including under database RLS.
 See the [subscription migration](../../MIGRATION.md#0441-to-0450-subscriptions-authorize-each-release)
 for deleted preimages, raw event observers, propagation limits and action filters.
 
+Version 0.340.0 also invalidates the former parent when an update moves a
+child away from a propagated relation target, on every generated update path,
+only after commit. The former parent's invalidation requires current source and
+parent authority and the default-deny `RowPolicy::can_read_relation_transition`
+opt-in, which receives the transaction-issued `RelationTransition`. See
+[committed relation transitions](../../docs/reference/graphql-orm/entities-and-relations.md#committed-relation-transitions)
+and the [0.340.0 migration](../../MIGRATION.md#03400-former-parent-invalidation-for-committed-relation-transitions-255).
+
 ## Install from Git
 
 This is the procedural-macro implementation for `graphql-orm`. Applications

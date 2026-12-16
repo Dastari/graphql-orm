@@ -801,8 +801,12 @@ fn can_access_entity_with_authority<'a>(
 ```
 
 A policy that wraps another forwards the authority to the inner policy's `*_with_authority`
-method. `RowPolicy::can_read_deleted_preimage` and `write_target_prefilter` have no such form:
+method. `RowPolicy::can_read_deleted_preimage`, `can_read_relation_transition` and
+`write_target_prefilter` have no such form:
 they are asked only for a GraphQL request or subscription, which presents its `ctx`.
+A wrapper still forwards them to the inner policy; a wrapper that leaves
+`can_read_relation_transition` at its default denies every historical edge the
+inner policy would allow.
 
 ### Hook writes on the originating request's authority
 

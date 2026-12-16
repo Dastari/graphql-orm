@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.424.0 to 0.424.1: forwarded relation-transition decisions (graphql-orm #255)
+
+**No action.** There is no Rust API, GraphQL SDL, feature/default, or
+persistence change (`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`), and no data
+migration is needed. Update `graphql-orm` and `graphql-orm-macros` to 0.340.0
+with this release.
+
+- `AiProjectionPolicy` now forwards
+  `RowPolicy::can_read_relation_transition` for host entities to the wrapped
+  host row policy. A host that overrides it to let generated `Changed`
+  subscriptions invalidate a former parent gets that behavior with the wrapper
+  installed; before, the wrapper fell back to the trait's default denial. A
+  host that does not override it keeps the default denial.
+- A relation transition naming one of the AI projections is always denied.
+
 ## 0.423.1 to 0.424.0: retryable authority outages and policy-safe read-only projections (#1631, #184)
 
 **No action.** There is no breaking Rust API, existing GraphQL SDL, feature/default,

@@ -612,6 +612,12 @@ pub(super) fn emit_standard_write_surface(
         quote! { action },
         quote! { entity },
     );
+    let queue_change_with_before = super::repository_extensions::queue_change_with_before_override(
+        has_propagation,
+        backend_marker,
+        quote! { __gom_queue_change_with_before },
+        None,
+    );
     let pk_sql = backend_render_identifier_path(backend, pk_column);
     let pk_placeholder = backend_placeholder(backend, 1);
     let pk_predicate_sql = format!("{pk_sql} = {pk_placeholder}");
@@ -1101,6 +1107,8 @@ pub(super) fn emit_standard_write_surface(
             ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
                 #queue_change_future
             }
+
+            #queue_change_with_before
         }
 
         impl ::graphql_orm::graphql::orm::MutationContextInsert<#backend_marker> for #struct_name {
