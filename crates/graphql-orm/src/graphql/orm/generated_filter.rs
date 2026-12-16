@@ -310,3 +310,36 @@ pub fn __gom_semantic_field(
         .collect();
     field
 }
+
+/// Record only the active operator names of a repository-only filter predicate
+/// (never any operand value) for keyset cursor shape binding.
+#[doc(hidden)]
+pub fn __append_repo_filter_operator_shape(
+    prefix: &str,
+    field: &str,
+    value: &async_graphql::Value,
+    parts: &mut Vec<String>,
+) {
+    match value {
+        async_graphql::Value::Object(map) => {
+            let mut ops: Vec<&str> = map
+                .iter()
+                .filter_map(|(name, val)| {
+                    if matches!(val, async_graphql::Value::Null) {
+                        None
+                    } else {
+                        Some(name.as_str())
+                    }
+                })
+                .collect();
+            ops.sort_unstable();
+            if !ops.is_empty() {
+                parts.push(format!("{prefix}{field}:{}", ops.join("+")));
+            }
+        }
+        async_graphql::Value::Null => {}
+        _ => {
+            parts.push(format!("{prefix}{field}"));
+        }
+    }
+}

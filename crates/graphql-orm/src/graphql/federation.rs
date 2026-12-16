@@ -7,6 +7,9 @@
 //! path; the function's own doc comment is the directive's SDL description, so
 //! nothing is added to it. Use `federation_authenticated::apply` and
 //! `federation_requires_scopes::apply` to attach them.
+//!
+//! A subgraph whose database installs a host scope matcher publishes its SDL
+//! through [`federation_sdl_with_scope_matching`].
 
 #[allow(
     missing_docs,
@@ -52,6 +55,9 @@ mod federation_requires_scopes_definition {
     pub fn federation_requires_scopes(scopes: Vec<Vec<String>>) {}
 }
 pub use federation_requires_scopes_definition::federation_requires_scopes;
+
+mod scope_matching;
+pub use scope_matching::{FederationSdlError, federation_sdl_with_scope_matching};
 
 /// Witness that generated Federation entity resolvers exist for an entity.
 ///

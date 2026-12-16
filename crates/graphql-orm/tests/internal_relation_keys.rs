@@ -132,7 +132,7 @@ pub struct AsymmetricFilteredTarget {
     #[filterable(type = "string")]
     #[sortable]
     pub id: String,
-    #[graphql_orm(read = false)]
+    #[graphql_orm(read = false, filter = "public")]
     #[filterable(type = "string")]
     pub binding: String,
     #[filterable(type = "string")]

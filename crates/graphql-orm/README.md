@@ -3,12 +3,60 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.337.0 (unreleased on `next/breaking`) ships breaking changes across
+private repository predicates (#215), host scope matching (#207), and
+conditional relation discriminators in `Changed` propagation witnesses (#211):
+
+- **Separate private repository predicates from public GraphQL filters (#215;
+  Action needed — Breaking):** Filterable/sortable columns marked
+  `read = false`, `#[input_only]`, or `#[graphql(skip)]` default to
+  repository-only fields (`#[graphql(skip)]` on `<Entity>WhereInput` /
+  `<Entity>OrderByInput`) absent from public SDL and operation catalogs unless
+  explicitly opted in with `filter = "public"` or `order = "public"` (breaking
+  client queries/persisted operations that reference them, diagnosing empty
+  `OrderByInput`, and invalidating outstanding keyset cursors for affected
+  entities). `#[graphql_orm(private)]` continues to default to no filter/order
+  (`Disabled`) unless `filter = "repository"` / `order = "repository"` is also
+  specified. Readable `filter = "repository"` columns keep their generated
+  database indexes, and keyset cursors bind only active repository-only
+  predicate shape (never predicate values). See
+  [Macros and attributes](../../docs/reference/graphql-orm/macros-and-attributes.md)
+  and
+  [Migration](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215).
+- **Host scope matching for generated operation authorization (#207; Action
+  needed — Breaking only for `GraphqlSemanticCatalog` struct literals):**
+  `DatabaseBuilder::scope_matching(ScopeMatching::host_custom(..))` installs a
+  `ScopeMatcher` that decides each declared scope of generated operations,
+  described custom roots and `ScopeEntityPolicy`; exact matching stays the
+  default. The ORM keeps the any-of/all-of shape and every row, tenant, field
+  and RLS policy, failures and mismatched schema data deny with
+  `AUTHORIZATION_MISCONFIGURED`, `Database::admit_scope_matching` guards
+  handwritten resolvers on hand-built schemas, and open `Changed` subscriptions
+  follow the current matcher. A Federation subgraph publishes its SDL with
+  `federation_sdl_with_scope_matching`, so routers keep refusing
+  unauthenticated callers while the subgraph decides host-matched scopes. See
+  [Host scope matching](../../docs/reference/graphql-orm/strict-authorization.md#host-scope-matching)
+  and [Migration](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207).
+- **Conditional relation discriminators in `Changed` propagation witnesses
+  (#211; Action needed — Breaking if an upward-propagated relation uses
+  `read = false` with unreadable keys or a `subscribe = false` /
+  `#[graphql(skip)]` discriminator):** Preserves `source_condition` and
+  `target_condition` discriminators in generated upward `Changed` propagation
+  witnesses. Hoisted runtime helpers evaluate source and target predicates
+  before queueing each hop and re-prove them against current committed rows and
+  `RowPolicy`/`FieldPolicy` before releasing any event, suppressing false, null,
+  or mutated discriminators even across colliding parent keys. See
+  [Conditional Polymorphic Relations](../../docs/reference/graphql-orm/entities-and-relations.md#conditional-polymorphic-relations),
+  [Subscription release authorization](../../docs/reference/graphql-orm/entities-and-relations.md#subscription-release-authorization),
+  and
+  [Migration](../../MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211).
 
 Version 0.336.0 exposes verified request and authenticated cursor-bound
 `PolicyClock` values (`CursorPolicyClock`) to `RowPolicy` callbacks through

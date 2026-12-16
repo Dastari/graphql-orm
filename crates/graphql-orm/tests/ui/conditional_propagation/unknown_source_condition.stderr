@@ -1,0 +1,11 @@
+error: Relation 'target' source_condition references unknown field 'nonexistent'
+  --> tests/ui/conditional_propagation/unknown_source_condition.rs:20:5
+   |
+20 | /     #[graphql(skip)]
+21 | |     #[relation(
+22 | |         target = "Target",
+23 | |         from = "target_id",
+...  |
+28 | |     )]
+29 | |     target: Option<Target>,
+   | |__________________________^
