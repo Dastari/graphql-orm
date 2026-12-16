@@ -8,6 +8,21 @@
 //! hashes, storage references, principal snapshots, lease, fencing and
 //! checkpoint state) is not mapped at all, so it is never selected.
 //!
+//! Per entity: sessions map identity, scope, title, lifecycle state and
+//! activity times; runs map identity, session, input message, state and
+//! times (no principal reference, lease, attempt, fencing, checkpoint,
+//! recovery or execution-selection column); messages map identity, order,
+//! role, run link, block count and completion state (no protected content or
+//! preview, content hash, author principal snapshot, client idempotency key
+//! or provider identity); attachments map the same safe metadata as
+//! [`crate::AiAttachmentView`] (no storage or quarantine reference, content or
+//! upload-token hash, cleanup lease or scanner internals). The struct doc
+//! comments become GraphQL descriptions, so they stay short and
+//! client-facing.
+//!
+//! Private fields also skip `serde` serialization, so a serialized
+//! projection never carries owner, tenant or deletion columns.
+//!
 //! The entities declare `schema_policy = "external_read_only"`, no backup,
 //! no generated mutations and no generated `Changed` subscription. They are
 //! not part of [`crate::AiSchemaModule`], which remains the only owner of the
@@ -26,11 +41,8 @@ use graphql_orm::prelude::*;
 /// `AUTHORIZATION_MISCONFIGURED` under the default authorization mode.
 pub const AI_PROJECTION_READ_POLICY: &str = "graphql_orm_ai.projection.read";
 
-/// Policy-safe read-only projection of one AI session.
-///
-/// Exposes the session identity, scope, title, lifecycle state and activity
-/// timestamps. Owner and tenant columns are compared by the row policy and
-/// never exposed.
+/// Read-only summary of an AI session owned by the caller: its scope, title,
+/// lifecycle state and activity times.
 #[graphql_orm::graphql_policy_object]
 #[derive(
     GraphQLEntity,
@@ -97,14 +109,17 @@ pub struct AiSessionSummary {
     /// Owning principal class; row-policy input only.
     #[graphql(skip)]
     #[graphql_orm(private)]
+    #[serde(skip_serializing, default)]
     pub owner_principal_kind: String,
     /// Owning principal subject; row-policy input only.
     #[graphql(skip)]
     #[graphql_orm(private)]
+    #[serde(skip_serializing, default)]
     pub owner_subject: String,
     /// Optional tenant of the session scope; row-policy input only.
     #[graphql(skip)]
     #[graphql_orm(private)]
+    #[serde(skip_serializing, default)]
     pub tenant_id: Option<String>,
     /// Scope kind.
     #[filterable(type = "string")]
@@ -125,6 +140,7 @@ pub struct AiSessionSummary {
     /// Deletion timestamp; row-policy input only.
     #[graphql(skip)]
     #[graphql_orm(private)]
+    #[serde(skip_serializing, default)]
     pub deleted_at: Option<i64>,
     /// Runs of this session the caller may read.
     #[graphql(skip)]
@@ -161,11 +177,8 @@ pub struct AiSessionSummary {
     pub attachments: Vec<AiAttachmentSummary>,
 }
 
-/// Policy-safe read-only projection of one AI run.
-///
-/// Exposes the run identity, its session and input message, its lifecycle
-/// state and timestamps. The principal reference, lease, attempt, fencing,
-/// checkpoint, recovery and execution-selection columns are not mapped.
+/// Read-only summary of an AI run in a session owned by the caller: its input
+/// message, lifecycle state and times.
 #[graphql_orm::graphql_policy_object]
 #[derive(
     GraphQLEntity,
@@ -265,12 +278,8 @@ pub struct AiRunSummary {
     pub messages: Vec<AiMessageSummary>,
 }
 
-/// Policy-safe read-only projection of one AI message.
-///
-/// Exposes the message identity, order, role, run link, block count and
-/// completion state. Protected content and previews, content hashes, author
-/// principal snapshots, client idempotency keys and provider identities are
-/// not mapped; message content stays behind the content-protection service.
+/// Read-only summary of an AI message in a session owned by the caller: its
+/// order, role, run, block count and completion state, without its content.
 #[graphql_orm::graphql_policy_object]
 #[derive(
     GraphQLEntity,
@@ -385,11 +394,8 @@ pub struct AiMessageSummary {
     pub attachments: Vec<AiAttachmentSummary>,
 }
 
-/// Policy-safe read-only projection of one AI attachment.
-///
-/// Exposes the same safe metadata as [`crate::AiAttachmentView`]. Storage and
-/// quarantine references, content and upload-token hashes, cleanup leases and
-/// scanner internals are not mapped.
+/// Read-only metadata of an AI attachment owned by the caller: its display
+/// filename, media types, sizes and scan state.
 #[graphql_orm::graphql_policy_object]
 #[derive(
     GraphQLEntity,
@@ -456,10 +462,12 @@ pub struct AiAttachmentSummary {
     /// Owning principal class; row-policy input only.
     #[graphql(skip)]
     #[graphql_orm(private)]
+    #[serde(skip_serializing, default)]
     pub owner_principal_kind: String,
     /// Owning principal subject; row-policy input only.
     #[graphql(skip)]
     #[graphql_orm(private)]
+    #[serde(skip_serializing, default)]
     pub owner_subject: String,
     /// Owning session.
     #[filterable(type = "uuid")]
@@ -492,6 +500,7 @@ pub struct AiAttachmentSummary {
     /// Deletion timestamp; row-policy input only.
     #[graphql(skip)]
     #[graphql_orm(private)]
+    #[serde(skip_serializing, default)]
     pub deleted_at: Option<i64>,
     /// The session this attachment belongs to, when the caller may read it.
     #[graphql(skip)]

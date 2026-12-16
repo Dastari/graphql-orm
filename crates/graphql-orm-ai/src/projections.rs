@@ -12,4 +12,4 @@ mod entities;
 mod policy;
 
 pub use entities::*;
-pub use policy::AiProjectionPolicy;
+pub use policy::{AiProjectionPolicy, AiProjectionPolicyError};

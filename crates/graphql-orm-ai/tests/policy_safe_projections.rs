@@ -5,22 +5,28 @@
 //! These tests seed AI rows for two principals directly and check, through
 //! generated roots and relations only, that each caller sees exactly its own
 //! readable rows, that custody columns never reach the SDL, and that missing
-//! authentication or policy wiring fails closed.
+//! authentication or policy wiring fails closed. Queries are written in
+//! camelCase and converted for the `PascalCase` naming lane, so the same
+//! tests run under `GRAPHQL_ORM_AI_CASE=PascalCase`.
 
-#![cfg(all(feature = "sqlite", not(graphql_case_pascal)))]
+#![cfg(feature = "sqlite")]
 
 use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, SessionContext};
+use agql_auth::{
+    AccessTokenGrantKind, AccessTokenMetadata, ActorIdentity, ApiTokenPrincipal,
+    ApiTokenPrincipalKind, AuthPrincipal, AuthUser, ExactOperationBinding, SessionContext,
+};
 use async_graphql::{Context, Request};
 use async_trait::async_trait;
 use graphql_orm::futures::future::BoxFuture;
-use graphql_orm::graphql::auth::AuthSubject;
+use graphql_orm::graphql::auth::{AuthSubject, AuthorizationMode, PolicyAuthority, SystemAccess};
 use graphql_orm::graphql::orm::{
     ApplyOptions, AuthorizedScanConfig, EntityAccessKind, EntityAccessSurface, EntityPolicy,
-    OrmSchemaModule, ReadVisibility, RowPolicy, WriteBackend,
+    FieldPolicy, GraphqlOperationKind, OrmSchemaModule, ReadVisibility, RowPolicy, SchemaPolicy,
+    WriteBackend,
 };
 use graphql_orm::prelude::{Database, SqliteBackend};
 use graphql_orm_ai::*;
@@ -45,6 +51,64 @@ mod host_fixture {
 
 use host_fixture::*;
 
+/// GraphQL name of a camelCase field, argument or root in this build's case.
+fn name(camel: &str) -> String {
+    if cfg!(graphql_case_pascal) {
+        let mut chars = camel.chars();
+        chars.next().map_or_else(String::new, |first| {
+            first.to_ascii_uppercase().to_string() + chars.as_str()
+        })
+    } else {
+        camel.to_owned()
+    }
+}
+
+/// A camelCase query in this build's case: every name outside a string
+/// literal starts with an upper-case letter in the `PascalCase` lane.
+fn gql(query: &str) -> String {
+    if !cfg!(graphql_case_pascal) {
+        return query.to_owned();
+    }
+    let mut converted = String::with_capacity(query.len());
+    let mut in_string = false;
+    let mut token_start = true;
+    for ch in query.chars() {
+        if ch == '"' {
+            in_string = !in_string;
+        }
+        if !in_string && token_start && ch.is_ascii_lowercase() {
+            converted.push(ch.to_ascii_uppercase());
+        } else {
+            converted.push(ch);
+        }
+        token_start = !(ch.is_ascii_alphanumeric() || ch == '_');
+    }
+    converted
+}
+
+/// A response with camelCase keys, whatever this build's case.
+fn camel_keys(value: Value) -> Value {
+    if !cfg!(graphql_case_pascal) {
+        return value;
+    }
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| {
+                    let mut chars = key.chars();
+                    let key = chars.next().map_or_else(String::new, |first| {
+                        first.to_ascii_lowercase().to_string() + chars.as_str()
+                    });
+                    (key, camel_keys(value))
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(camel_keys).collect()),
+        other => other,
+    }
+}
+
 mod host_schema {
     use super::*;
 
@@ -58,6 +122,38 @@ mod host_schema {
             AiMessageSummary,
             AiAttachmentSummary,
         ],
+    }
+}
+
+/// The projections as their own `external_read_only` root set beside the
+/// host's `managed` set on the same SQLite backend (graphql-orm #1616).
+mod composed_schema {
+    use super::*;
+
+    graphql_orm::compose_schema_roots! {
+        root_sets: {
+            host: {
+                backend: "sqlite",
+                source_label: "host",
+                schema_policy: "managed",
+                generated_mutations: "all",
+                generated_subscriptions: "all",
+                entities: [Note],
+            },
+            ai: {
+                backend: "sqlite",
+                source_label: "ai",
+                schema_policy: "external_read_only",
+                generated_mutations: "none",
+                generated_subscriptions: "none",
+                entities: [
+                    AiSessionSummary,
+                    AiRunSummary,
+                    AiMessageSummary,
+                    AiAttachmentSummary,
+                ],
+            },
+        },
     }
 }
 
@@ -109,6 +205,7 @@ const CUSTODY_MARKERS: [&str; 18] = [
 struct SwitchableAccess {
     denied_sessions: Mutex<BTreeSet<Uuid>>,
     denied_scopes: Mutex<BTreeSet<String>>,
+    denied_tenants: Mutex<BTreeSet<String>>,
 }
 
 #[async_trait]
@@ -119,7 +216,12 @@ impl AiAccessPolicy for SwitchableAccess {
         scope: &AiScope,
         action: AiSessionAction,
     ) -> AiAccessDecision {
+        let denied_tenant = scope
+            .tenant_id
+            .as_ref()
+            .is_some_and(|tenant| self.denied_tenants.lock().unwrap().contains(tenant));
         if action == AiSessionAction::Read
+            && !denied_tenant
             && !self.denied_scopes.lock().unwrap().contains(&scope.id)
         {
             AiAccessDecision::allow("test", "access-v1")
@@ -206,10 +308,142 @@ impl RowPolicy<SqliteBackend> for HostRowPolicy {
     }
 }
 
+/// Entity names decided by a recording host policy, each with the system
+/// access it was presented, if any.
+type SeenDecisions = Arc<Mutex<Vec<(&'static str, Option<String>)>>>;
+
+/// Host entity and row policies that record the authority each host-entity
+/// decision is forwarded with.
+#[derive(Clone, Default)]
+struct RecordingHost {
+    seen: SeenDecisions,
+}
+
+impl RecordingHost {
+    fn record(&self, entity_name: &'static str, authority: PolicyAuthority<'_>) {
+        self.seen.lock().unwrap().push((
+            entity_name,
+            authority.system().map(|system| format!("{system:?}")),
+        ));
+    }
+}
+
+impl EntityPolicy<SqliteBackend> for RecordingHost {
+    fn can_access_entity<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        kind: EntityAccessKind,
+        surface: EntityAccessSurface,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        HostEntityPolicy.can_access_entity(ctx, db, entity_name, policy_key, kind, surface)
+    }
+
+    fn can_access_entity_with_authority<'a>(
+        &'a self,
+        authority: PolicyAuthority<'a>,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        kind: EntityAccessKind,
+        surface: EntityAccessSurface,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        self.record(entity_name, authority);
+        self.can_access_entity(ctx, db, entity_name, policy_key, kind, surface)
+    }
+}
+
+impl RowPolicy<SqliteBackend> for RecordingHost {
+    fn read_visibility<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+    ) -> BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
+        HostRowPolicy.read_visibility(ctx, db, entity_name, policy_key, surface)
+    }
+
+    fn read_visibility_with_authority<'a>(
+        &'a self,
+        authority: PolicyAuthority<'a>,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+    ) -> BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
+        self.record(entity_name, authority);
+        self.read_visibility(ctx, db, entity_name, policy_key, surface)
+    }
+
+    fn can_read_row<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        HostRowPolicy.can_read_row(ctx, db, entity_name, policy_key, surface, row)
+    }
+
+    fn can_write_row<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        HostRowPolicy.can_write_row(ctx, db, entity_name, policy_key, surface, row)
+    }
+}
+
+/// A host field policy that denies the session title and its runs, by their
+/// GraphQL names in this build's case.
+struct DenySessionTitleAndRuns;
+
+impl FieldPolicy<SqliteBackend> for DenySessionTitleAndRuns {
+    fn can_read_field<'a>(
+        &'a self,
+        _ctx: &'a Context<'_>,
+        _db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        field_name: &'static str,
+        _policy_key: Option<&'static str>,
+        _record: Option<&'a (dyn Any + Send + Sync)>,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        // Field policies receive the public GraphQL field name.
+        let denied = entity_name == "AiSessionSummary"
+            && (field_name == name("title") || field_name == name("runs"));
+        Box::pin(async move { Ok(!denied) })
+    }
+
+    fn can_write_field<'a>(
+        &'a self,
+        _ctx: &'a Context<'_>,
+        _db: &'a Database<SqliteBackend>,
+        _entity_name: &'static str,
+        _field_name: &'static str,
+        _policy_key: Option<&'static str>,
+        _record: Option<&'a (dyn Any + Send + Sync)>,
+        _value: Option<&'a (dyn Any + Send + Sync)>,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
 fn principal(subject: &str) -> AuthPrincipal {
     AuthPrincipal::from(
         AuthUser::new(subject.to_owned(), Uuid::new_v4())
-            .with_scopes(vec!["ai:chat".to_owned()])
+            .with_scopes(vec!["ai.chat".to_owned()])
             .with_session(SessionContext::default())
             .with_token_claims(AccessTokenMetadata {
                 expires_at: Some(time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap()),
@@ -218,11 +452,69 @@ fn principal(subject: &str) -> AuthPrincipal {
     )
 }
 
+/// An API token principal with the given subject.
+fn api_token(subject: &str) -> AuthPrincipal {
+    AuthPrincipal::ApiToken(
+        ApiTokenPrincipal::new(
+            Uuid::new_v4(),
+            subject.to_owned(),
+            ApiTokenPrincipalKind::integration(),
+            time::OffsetDateTime::from_unix_timestamp(4_102_444_800).unwrap(),
+        )
+        .with_audience(None)
+        .with_resource(None, None),
+    )
+}
+
+/// Credentials derived from `subject`'s user session that must never read as
+/// that user: a session-bound delegation with and without an actor and an
+/// operation, a sessionless grant, and credentials with no grant kind that
+/// carry only an actor or only an exact operation binding.
+fn delegated_principals(subject: &str) -> Vec<(&'static str, AuthPrincipal)> {
+    let AuthPrincipal::User(user) = principal(subject) else {
+        unreachable!("the fixture principal is a user session")
+    };
+    let actor = || ActorIdentity {
+        sub: "ai-coordinator".to_owned(),
+        amr: vec!["service".to_owned()],
+    };
+    let operation = || ExactOperationBinding::new("RecordsCount", "sha256:reviewed-document");
+    let mut delegated = user.clone();
+    delegated.token_claims.grant_kind = Some(AccessTokenGrantKind::SessionBoundDelegation);
+    delegated.token_claims.actor = Some(actor());
+    delegated.token_claims.operation = Some(operation());
+    let mut bare_delegated = user.clone();
+    bare_delegated.token_claims.grant_kind = Some(AccessTokenGrantKind::SessionBoundDelegation);
+    let mut sessionless = user.clone();
+    sessionless.token_claims.grant_kind = Some(AccessTokenGrantKind::Sessionless);
+    let mut actor_only = user.clone();
+    actor_only.token_claims.grant_kind = None;
+    actor_only.token_claims.actor = Some(actor());
+    let mut operation_only = user;
+    operation_only.token_claims.grant_kind = None;
+    operation_only.token_claims.operation = Some(operation());
+    vec![
+        ("session-bound delegation", AuthPrincipal::User(delegated)),
+        (
+            "bare session-bound delegation",
+            AuthPrincipal::User(bare_delegated),
+        ),
+        ("sessionless", AuthPrincipal::User(sessionless)),
+        ("actor only", AuthPrincipal::User(actor_only)),
+        ("exact operation only", AuthPrincipal::User(operation_only)),
+    ]
+}
+
+/// A request carrying both the ORM subject and the given principal.
+fn as_principal(query: &str, principal: AuthPrincipal) -> Request {
+    Request::new(gql(query))
+        .data(AuthSubject::new(principal.subject()))
+        .data(principal)
+}
+
 /// A request carrying both the ORM subject and the agql-auth principal.
 fn as_caller(query: &str, subject: &str) -> Request {
-    Request::new(query)
-        .data(AuthSubject::new(subject))
-        .data(principal(subject))
+    as_principal(query, principal(subject))
 }
 
 fn sql_text(value: &str) -> String {
@@ -279,14 +571,31 @@ async fn session(
     state: &str,
     deleted_at: Option<i64>,
 ) {
+    owned_session(
+        database, id, "user", owner, "tenant-1", scope_id, state, deleted_at,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn owned_session(
+    database: &Database<SqliteBackend>,
+    id: Uuid,
+    owner_kind: &str,
+    owner: &str,
+    tenant: &str,
+    scope_id: &str,
+    state: &str,
+    deleted_at: Option<i64>,
+) {
     insert(
         database,
         "graphql_orm_ai_sessions",
         &[
             ("id", sql_text(&id.to_string())),
-            ("owner_principal_kind", sql_text("user")),
+            ("owner_principal_kind", sql_text(owner_kind)),
             ("owner_subject", sql_text(owner)),
-            ("tenant_id", sql_text("tenant-1")),
+            ("tenant_id", sql_text(tenant)),
             ("scope_kind", sql_text("project")),
             ("scope_id", sql_text(scope_id)),
             ("title", sql_text(&format!("{owner} {scope_id}"))),
@@ -497,13 +806,18 @@ struct Fixture {
     access: Arc<SwitchableAccess>,
 }
 
-async fn fixture() -> Fixture {
+/// The fully wired host database: `AiProjectionPolicy::install` around the
+/// host's own policies, and a bounded scan configuration.
+async fn wired_database(access: Arc<SwitchableAccess>) -> Database<SqliteBackend> {
     let mut database = migrated_database().await;
+    AiProjectionPolicy::install(&mut database, access, HostEntityPolicy, HostRowPolicy)
+        .expect("the default authorization mode admits the projections");
+    database.with_authorized_scan_config(AuthorizedScanConfig::new([7; 32], 16, 256))
+}
+
+async fn fixture() -> Fixture {
     let access = Arc::new(SwitchableAccess::default());
-    database.set_entity_policy(AiProjectionPolicy::new(access.clone(), HostEntityPolicy));
-    database.set_row_policy(AiProjectionPolicy::new(access.clone(), HostRowPolicy));
-    let database =
-        database.with_authorized_scan_config(AuthorizedScanConfig::new([7; 32], 16, 256));
+    let database = wired_database(access.clone()).await;
     Fixture {
         schema: host_schema::schema_builder(database).finish(),
         access,
@@ -511,18 +825,24 @@ async fn fixture() -> Fixture {
 }
 
 async fn data(schema: &host_schema::AppSchema, request: Request) -> Value {
-    let response = schema.execute(request).await;
+    ok_json(schema.execute(request).await)
+}
+
+fn ok_json(response: async_graphql::Response) -> Value {
     assert!(
         response.errors.is_empty(),
         "unexpected errors: {:?}",
         response.errors
     );
-    response.data.into_json().unwrap()
+    camel_keys(response.data.into_json().unwrap())
 }
 
 /// Error codes of a response that must release no data.
 async fn refused(schema: &host_schema::AppSchema, request: Request) -> Vec<String> {
-    let response = schema.execute(request).await;
+    refused_response(schema.execute(request).await)
+}
+
+fn refused_response(response: async_graphql::Response) -> Vec<String> {
     let data = response.data.into_json().unwrap();
     assert!(
         data.is_null()
@@ -575,19 +895,22 @@ async fn host_sdl_exposes_only_the_safe_allowlist_and_no_writes() {
         assert!(sdl.contains(object), "{object} missing from SDL");
     }
     for root in [
-        "\taiSessionSummaries(",
-        "\taiSessionSummary(",
-        "\taiRunSummaries(",
-        "\taiMessageSummaries(",
-        "\taiAttachmentSummaries(",
+        "aiSessionSummaries",
+        "aiSessionSummary",
+        "aiRunSummaries",
+        "aiMessageSummaries",
+        "aiAttachmentSummaries",
     ] {
-        assert!(sdl.contains(root), "{root} missing from SDL");
+        let root = format!("\t{}(", name(root));
+        assert!(sdl.contains(&root), "{root} missing from SDL");
     }
     for marker in CUSTODY_MARKERS {
-        assert!(
-            !sdl.contains(marker),
-            "custody column {marker} reached the SDL"
-        );
+        for marker in [marker.to_owned(), name(marker)] {
+            assert!(
+                !sdl.contains(&marker),
+                "custody column {marker} reached the SDL"
+            );
+        }
     }
     for write in [
         "AiSessionSummary(input",
@@ -602,9 +925,24 @@ async fn host_sdl_exposes_only_the_safe_allowlist_and_no_writes() {
         "aiMessageSummaryChanged",
         "CreateAiSessionSummaryInput",
     ] {
+        let write = name(write);
         assert!(
-            !sdl.contains(write),
+            !sdl.contains(&write),
             "generated write or subscription {write} reached the SDL"
+        );
+    }
+    // Descriptions are client-facing: no Rust paths or internal columns.
+    for internal in [
+        "crate::",
+        "AiAttachmentView",
+        "principal reference",
+        "cleanup lease",
+        "fencing",
+        "not mapped",
+    ] {
+        assert!(
+            !sdl.contains(internal),
+            "internal detail {internal:?} reached the SDL"
         );
     }
 }
@@ -807,7 +1145,7 @@ async fn missing_authentication_fails_closed() {
     let fixture = fixture().await;
     let list = format!("{{ aiSessionSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} }}");
 
-    let codes = refused(&fixture.schema, Request::new(list.clone())).await;
+    let codes = refused(&fixture.schema, Request::new(gql(&list))).await;
     assert!(
         codes.iter().all(|code| code.contains("UNAUTHENTICATED")),
         "{codes:?}"
@@ -817,7 +1155,7 @@ async fn missing_authentication_fails_closed() {
     // reader.
     let codes = refused(
         &fixture.schema,
-        Request::new(list.clone()).data(AuthSubject::new("alice")),
+        Request::new(gql(&list)).data(AuthSubject::new("alice")),
     )
     .await;
     assert!(
@@ -859,6 +1197,83 @@ async fn missing_policy_or_scan_wiring_fails_closed() {
     );
 }
 
+/// Every response of `schema` to bob's list and point reads is refused with
+/// `AUTHORIZATION_MISCONFIGURED` and releases no row.
+async fn assert_misconfigured(schema: &host_schema::AppSchema, label: &str) {
+    let list = format!("{{ aiSessionSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} }}");
+    let read = format!("{{ aiSessionSummary(id: \"{ALICE_SESSION}\") {{ id }} }}");
+    let children = format!(
+        "{{ aiRunSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} \
+           aiMessageSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} \
+           aiAttachmentSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} }}"
+    );
+    for query in [&list, &read, &children] {
+        for caller in ["alice", "bob"] {
+            let codes = refused(schema, as_caller(query, caller)).await;
+            assert!(
+                codes
+                    .iter()
+                    .all(|code| code.contains("AUTHORIZATION_MISCONFIGURED")),
+                "{label}: {caller} {query}: {codes:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn entity_half_without_the_row_half_fails_closed() {
+    let scan = || AuthorizedScanConfig::new([5; 32], 16, 256);
+
+    // Default mode: the host keeps its own row policy, which knows nothing
+    // about the projections and leaves them unrestricted.
+    let mut database = migrated_database().await;
+    let access = Arc::new(SwitchableAccess::default());
+    database.set_entity_policy(AiProjectionPolicy::new(access.clone(), HostEntityPolicy));
+    database.set_row_policy(HostRowPolicy);
+    let schema = host_schema::schema_builder(database.with_authorized_scan_config(scan())).finish();
+    assert_misconfigured(&schema, "unwrapped host row policy").await;
+
+    // Default mode: no row policy at all.
+    let mut database = migrated_database().await;
+    database.set_entity_policy(AiProjectionPolicy::new(access.clone(), HostEntityPolicy));
+    let schema = host_schema::schema_builder(database.with_authorized_scan_config(scan())).finish();
+    assert_misconfigured(&schema, "no row policy").await;
+
+    // LegacyPermissive: the ORM requires no provider, so only the wrapper
+    // stands between the caller and every row.
+    let mut database = migrated_database()
+        .await
+        .with_authorization_mode(AuthorizationMode::LegacyPermissive);
+    database.set_entity_policy(AiProjectionPolicy::new(access.clone(), HostEntityPolicy));
+    let schema = host_schema::schema_builder(database.with_authorized_scan_config(scan())).finish();
+    assert_misconfigured(&schema, "legacy permissive, entity half only").await;
+}
+
+#[tokio::test]
+async fn legacy_permissive_mode_fails_closed_even_when_fully_wired() {
+    let access = Arc::new(SwitchableAccess::default());
+
+    let mut database = migrated_database()
+        .await
+        .with_authorization_mode(AuthorizationMode::LegacyPermissive);
+    database.set_entity_policy(AiProjectionPolicy::new(access.clone(), HostEntityPolicy));
+    database.set_row_policy(AiProjectionPolicy::new(access.clone(), HostRowPolicy));
+    let database =
+        database.with_authorized_scan_config(AuthorizedScanConfig::new([5; 32], 16, 256));
+    let schema = host_schema::schema_builder(database).finish();
+    assert_misconfigured(&schema, "legacy permissive, both halves").await;
+
+    // The row half alone, without the entity half.
+    let mut database = migrated_database()
+        .await
+        .with_authorization_mode(AuthorizationMode::LegacyPermissive);
+    database.set_row_policy(AiProjectionPolicy::new(access, HostRowPolicy));
+    let database =
+        database.with_authorized_scan_config(AuthorizedScanConfig::new([5; 32], 16, 256));
+    let schema = host_schema::schema_builder(database).finish();
+    assert_misconfigured(&schema, "legacy permissive, row half only").await;
+}
+
 #[tokio::test]
 async fn sql_prefilter_keeps_other_callers_rows_out_of_the_scan_budget() {
     let mut database = migrated_database().await;
@@ -875,8 +1290,7 @@ async fn sql_prefilter_keeps_other_callers_rows_out_of_the_scan_budget() {
         .await;
     }
     let access = Arc::new(SwitchableAccess::default());
-    database.set_entity_policy(AiProjectionPolicy::new(access.clone(), HostEntityPolicy));
-    database.set_row_policy(AiProjectionPolicy::new(access, HostRowPolicy));
+    AiProjectionPolicy::install(&mut database, access, HostEntityPolicy, HostRowPolicy).unwrap();
     // Four candidate rows per page at most: only a SQL ownership predicate
     // keeps the foreign rows from exhausting it.
     let database = database.with_authorized_scan_config(AuthorizedScanConfig::new([9; 32], 2, 4));
@@ -918,5 +1332,378 @@ fn projections_are_not_part_of_the_ai_schema_module() {
         "AiAttachmentSummary",
     ] {
         assert!(!module_entities.contains(projection), "{projection}");
+    }
+}
+
+#[tokio::test]
+async fn install_refuses_legacy_permissive_handles() {
+    let access: Arc<dyn AiAccessPolicy> = Arc::new(SwitchableAccess::default());
+    let mut database = migrated_database()
+        .await
+        .with_authorization_mode(AuthorizationMode::LegacyPermissive);
+    assert_eq!(
+        AiProjectionPolicy::install(&mut database, access, HostEntityPolicy, HostRowPolicy),
+        Err(AiProjectionPolicyError::LegacyPermissive)
+    );
+    assert!(database.entity_policy().is_none());
+    assert!(database.row_policy().is_none());
+}
+
+#[tokio::test]
+async fn delegated_credentials_read_nothing() {
+    let fixture = fixture().await;
+    let list = format!("{{ aiSessionSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} }}");
+    let read = format!("{{ aiSessionSummary(id: \"{ALICE_SESSION}\") {{ id }} }}");
+    let children = format!("{{ aiMessageSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} }}");
+    for (label, delegated) in delegated_principals("alice") {
+        for query in [&list, &read, &children] {
+            let response = fixture
+                .schema
+                .execute(as_principal(query, delegated.clone()))
+                .await;
+            let text = format!("{:?}", response.data);
+            assert!(
+                !text.contains(&ALICE_SESSION.to_string())
+                    && !text.contains(&ALICE_MESSAGE.to_string()),
+                "{label} read alice's rows: {text}"
+            );
+            if response.errors.is_empty() {
+                // A point read may resolve to null, like a missing row.
+                assert_eq!(
+                    camel_keys(response.data.into_json().unwrap()),
+                    json!({ "aiSessionSummary": null }),
+                    "{label}: {query}"
+                );
+            } else {
+                let codes = refused_response(response);
+                assert!(
+                    codes.iter().all(|code| code.contains("FORBIDDEN")),
+                    "{label}: {codes:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn api_tokens_and_users_with_the_same_subject_are_different_owners() {
+    const TOKEN_SESSION: Uuid = Uuid::from_u128(0xc1);
+    let access = Arc::new(SwitchableAccess::default());
+    let database = wired_database(access).await;
+    owned_session(
+        &database,
+        TOKEN_SESSION,
+        "api_token:integration",
+        "alice",
+        "tenant-1",
+        "p1",
+        "active",
+        None,
+    )
+    .await;
+    let schema = host_schema::schema_builder(database).finish();
+    let list = format!("{{ aiSessionSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} }}");
+
+    let token = data(&schema, as_principal(&list, api_token("alice"))).await;
+    assert_eq!(ids(&token["aiSessionSummaries"]), set(&[TOKEN_SESSION]));
+    let user = data(&schema, as_caller(&list, "alice")).await;
+    assert_eq!(
+        ids(&user["aiSessionSummaries"]),
+        set(&[ALICE_SESSION, ALICE_SECOND_SESSION])
+    );
+    let read = format!("{{ aiSessionSummary(id: \"{ALICE_SESSION}\") {{ id }} }}");
+    assert_eq!(
+        data(&schema, as_principal(&read, api_token("alice"))).await,
+        json!({ "aiSessionSummary": null })
+    );
+}
+
+#[tokio::test]
+async fn sessions_in_the_same_scope_are_isolated_by_tenant() {
+    const OTHER_TENANT_SESSION: Uuid = Uuid::from_u128(0xd1);
+    const OTHER_TENANT_MESSAGE: Uuid = Uuid::from_u128(0x2d1);
+    let access = Arc::new(SwitchableAccess::default());
+    let database = wired_database(access.clone()).await;
+    // Same owner, scope kind and scope ID as ALICE_SESSION; another tenant.
+    owned_session(
+        &database,
+        OTHER_TENANT_SESSION,
+        "user",
+        "alice",
+        "tenant-2",
+        "p1",
+        "active",
+        None,
+    )
+    .await;
+    message(
+        &database,
+        OTHER_TENANT_MESSAGE,
+        OTHER_TENANT_SESSION,
+        None,
+        9,
+    )
+    .await;
+    let schema = host_schema::schema_builder(database).finish();
+    let query = format!(
+        "{{ aiSessionSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} \
+           aiMessageSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} }}"
+    );
+
+    let before = data(&schema, as_caller(&query, "alice")).await;
+    assert!(ids(&before["aiSessionSummaries"]).contains(&OTHER_TENANT_SESSION));
+    assert!(ids(&before["aiMessageSummaries"]).contains(&OTHER_TENANT_MESSAGE));
+
+    access
+        .denied_tenants
+        .lock()
+        .unwrap()
+        .insert("tenant-2".to_owned());
+    let after = data(&schema, as_caller(&query, "alice")).await;
+    assert_eq!(
+        ids(&after["aiSessionSummaries"]),
+        set(&[ALICE_SESSION, ALICE_SECOND_SESSION])
+    );
+    assert_eq!(
+        ids(&after["aiMessageSummaries"]),
+        set(&[ALICE_MESSAGE, ALICE_SECOND_MESSAGE])
+    );
+    let read = format!("{{ aiSessionSummary(id: \"{OTHER_TENANT_SESSION}\") {{ id }} }}");
+    assert_eq!(
+        data(&schema, as_caller(&read, "alice")).await,
+        json!({ "aiSessionSummary": null })
+    );
+}
+
+#[tokio::test]
+async fn host_field_policy_applies_to_projection_fields() {
+    let access = Arc::new(SwitchableAccess::default());
+    let mut database = wired_database(access).await;
+    database.set_field_policy(DenySessionTitleAndRuns);
+    let schema = host_schema::schema_builder(database).finish();
+
+    // An allowed field still resolves.
+    let allowed = format!("{{ aiSessionSummary(id: \"{ALICE_SESSION}\") {{ id scopeId }} }}");
+    assert_eq!(
+        data(&schema, as_caller(&allowed, "alice")).await,
+        json!({ "aiSessionSummary": { "id": ALICE_SESSION.to_string(), "scopeId": "p1" } })
+    );
+    for (selection, secret) in [
+        ("title", "alice p1".to_owned()),
+        ("runs { edges { node { id } } }", ALICE_RUN.to_string()),
+    ] {
+        let query = format!("{{ aiSessionSummary(id: \"{ALICE_SESSION}\") {{ id {selection} }} }}");
+        let response = schema.execute(as_caller(&query, "alice")).await;
+        assert!(!response.errors.is_empty(), "{selection} was not denied");
+        let text = serde_json::to_string(&response.data.into_json().unwrap()).unwrap();
+        assert!(!text.contains(&secret), "{selection} leaked: {text}");
+    }
+}
+
+#[test]
+fn operation_catalog_and_backup_descriptors_expose_no_writes_or_private_columns() {
+    let catalog = host_schema::graphql_orm_operation_catalog();
+    let projections = catalog
+        .operations()
+        .iter()
+        .filter(|operation| operation.entity_name().ends_with("Summary"))
+        .collect::<Vec<_>>();
+    assert!(!projections.is_empty());
+    let private = [
+        "owner_principal_kind",
+        "owner_subject",
+        "tenant_id",
+        "deleted_at",
+        "ownerPrincipalKind",
+        "ownerSubject",
+        "tenantId",
+        "deletedAt",
+    ];
+    for operation in projections {
+        assert_eq!(
+            operation.kind(),
+            GraphqlOperationKind::Query,
+            "{}",
+            operation.field_name()
+        );
+        // The client-facing parts of the descriptor. Its schema signature is
+        // a fingerprint input that names every Rust field, private or not.
+        let text = format!(
+            "{} {} {:?} {}",
+            operation.field_name(),
+            operation.description(),
+            operation.arguments(),
+            operation.graphql_result_type()
+        );
+        for column in private.into_iter().chain(CUSTODY_MARKERS) {
+            assert!(
+                !text.contains(column),
+                "{} describes {column}",
+                operation.field_name()
+            );
+        }
+    }
+    let backups = host_schema::graphql_orm_backup_entities();
+    assert!(
+        backups
+            .iter()
+            .all(|entity| !entity.entity_name.ends_with("Summary")
+                && !entity.table_name.starts_with("graphql_orm_ai_")),
+        "{backups:?}"
+    );
+}
+
+#[tokio::test]
+async fn direct_repository_reads_are_refused_even_with_system_access() {
+    let access = Arc::new(SwitchableAccess::default());
+    let database = wired_database(access).await;
+    assert!(
+        AiSessionSummary::find_by_id(&database, &ALICE_SESSION)
+            .await
+            .is_err()
+    );
+    let system = database
+        .clone()
+        .with_system_access(SystemAccess::new("projection-test-worker"));
+    assert!(
+        AiSessionSummary::find_by_id(&system, &ALICE_SESSION)
+            .await
+            .is_err()
+    );
+    assert!(
+        AiMessageSummary::find_by_id(&system, &ALICE_MESSAGE)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn host_decisions_are_forwarded_with_their_authority() {
+    let host = RecordingHost::default();
+    let access: Arc<dyn AiAccessPolicy> = Arc::new(SwitchableAccess::default());
+    let mut database = migrated_database().await;
+    AiProjectionPolicy::install(&mut database, access, host.clone(), host.clone()).unwrap();
+    SqliteBackend::execute_with_binds(database.pool(), "INSERT INTO notes (id) VALUES ('n1')", &[])
+        .await
+        .unwrap();
+    let system = database.with_system_access(SystemAccess::new("projection-test-worker"));
+    let note = Note::find_by_id(&system, &"n1".to_owned())
+        .await
+        .expect("the host admits its own entity");
+    assert!(note.is_some());
+    let seen = host.seen.lock().unwrap().clone();
+    let notes = seen
+        .iter()
+        .filter(|(entity, _)| *entity == "Note")
+        .collect::<Vec<_>>();
+    assert!(
+        !notes.is_empty(),
+        "no host decision was forwarded: {seen:?}"
+    );
+    assert!(
+        notes.iter().all(|(_, system)| system
+            .as_deref()
+            .is_some_and(|system| system.contains("projection-test-worker"))),
+        "a host decision lost its system authority: {seen:?}"
+    );
+    // The wrapper never forwards a projection decision to the host.
+    assert!(
+        seen.iter().all(|(entity, _)| !entity.ends_with("Summary")),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn same_backend_composed_schema_serves_projections_beside_a_managed_set() {
+    let database = migrated_database().await;
+    SqliteBackend::execute_with_binds(database.pool(), "INSERT INTO notes (id) VALUES ('n1')", &[])
+        .await
+        .unwrap();
+    // Two handles over one pool, one per root set; the wrapper is installed
+    // on the projection set's handle only.
+    let host = database.clone().with_source_label("host");
+    let access = Arc::new(SwitchableAccess::default());
+    let mut ai = database
+        .with_schema_policy(SchemaPolicy::ExternalReadOnly)
+        .with_source_label("ai")
+        .with_authorized_scan_config(AuthorizedScanConfig::new([3; 32], 16, 256));
+    AiProjectionPolicy::install(&mut ai, access.clone(), HostEntityPolicy, HostRowPolicy).unwrap();
+    let schema =
+        composed_schema::try_schema_builder(composed_schema::RootSetDatabases { host, ai })
+            .expect("labelled handles admit")
+            .finish();
+    let sdl = schema.sdl();
+    assert!(sdl.contains("type AiSessionSummary {") && sdl.contains("type Note {"));
+    assert!(!sdl.contains(&name("createAiSessionSummary")));
+    assert!(sdl.contains(&name("createNote")));
+
+    let query = format!(
+        "{{ notes({PAGE}) {{ edges {{ node {{ id }} }} }} \
+           aiSessionSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} \
+           aiSessionSummary(id: \"{ALICE_SESSION}\") {{ id \
+             messages {{ edges {{ node {{ id run {{ id session {{ id }} }} \
+               attachments {{ edges {{ node {{ id message {{ id }} }} }} }} }} }} }} }} \
+           aiMessageSummaries(where: {{ sessionId: {{ eq: \"{ALICE_SESSION}\" }} }}, {PAGE}) \
+             {{ edges {{ node {{ id }} }} }} }}"
+    );
+    let alice = ok_json(schema.execute(as_caller(&query, "alice")).await);
+    assert_eq!(alice["notes"]["edges"][0]["node"]["id"], json!("n1"));
+    assert_eq!(
+        ids(&alice["aiSessionSummaries"]),
+        set(&[ALICE_SESSION, ALICE_SECOND_SESSION])
+    );
+    let session = &alice["aiSessionSummary"];
+    assert_eq!(ids(&session["messages"]), set(&[ALICE_MESSAGE]));
+    let message = &session["messages"]["edges"][0]["node"];
+    assert_eq!(message["run"]["id"], json!(ALICE_RUN.to_string()));
+    assert_eq!(
+        message["run"]["session"]["id"],
+        json!(ALICE_SESSION.to_string())
+    );
+    assert_eq!(ids(&message["attachments"]), set(&[ALICE_ATTACHMENT]));
+    assert_eq!(ids(&alice["aiMessageSummaries"]), set(&[ALICE_MESSAGE]));
+
+    let bob = ok_json(schema.execute(as_caller(&query, "bob")).await);
+    assert_eq!(ids(&bob["aiSessionSummaries"]), set(&[BOB_SESSION]));
+    assert_eq!(bob["aiSessionSummary"], Value::Null);
+    assert!(ids(&bob["aiMessageSummaries"]).is_empty());
+
+    // Revocation reaches the composed projection set too.
+    access.denied_scopes.lock().unwrap().insert("p1".to_owned());
+    let revoked = ok_json(schema.execute(as_caller(&query, "alice")).await);
+    assert_eq!(
+        ids(&revoked["aiSessionSummaries"]),
+        set(&[ALICE_SECOND_SESSION])
+    );
+    assert_eq!(revoked["aiSessionSummary"], Value::Null);
+    assert!(ids(&revoked["aiMessageSummaries"]).is_empty());
+}
+
+#[test]
+fn private_columns_never_serialize() {
+    let session = AiSessionSummary {
+        id: ALICE_SESSION,
+        owner_principal_kind: "user".to_owned(),
+        owner_subject: "owner-secret".to_owned(),
+        tenant_id: Some("tenant-secret".to_owned()),
+        scope_kind: "project".to_owned(),
+        scope_id: "p1".to_owned(),
+        title: "title".to_owned(),
+        state: "active".to_owned(),
+        last_activity_at: 1,
+        archived_at: None,
+        deleted_at: Some(1),
+        runs: Vec::new(),
+        messages: Vec::new(),
+        attachments: Vec::new(),
+    };
+    let text = serde_json::to_string(&session).unwrap();
+    for private in [
+        "owner_principal_kind",
+        "owner-secret",
+        "tenant-secret",
+        "deleted_at",
+    ] {
+        assert!(!text.contains(private), "{private} serialized: {text}");
     }
 }

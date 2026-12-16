@@ -35,8 +35,12 @@ stored-data or existing GraphQL change (`AI_SCHEMA_MODULE_VERSION` remains
   owned by the caller, live and visible; children of such sessions), and per
   row re-checks ownership and the host `AiAccessPolicy` for the session and its
   scope. Every other decision is forwarded to the host policy with its
-  authority. Missing providers or a missing `AuthorizedScanConfig` fail closed
-  with `AUTHORIZATION_MISCONFIGURED`. See
+  authority. `AiProjectionPolicy::install` fills both slots in one call.
+  Missing providers, either half installed alone,
+  `AuthorizationMode::LegacyPermissive` or a missing `AuthorizedScanConfig`
+  fail closed with `AUTHORIZATION_MISCONFIGURED`. The projections can also
+  form their own `external_read_only` root set beside a `managed` host set on
+  the same backend in `compose_schema_roots!` (graphql-orm 0.335.0). See
   [policy-safe AI projections](docs/policy-safe-projections.md).
 
 ## Unreleased - 0.423.1

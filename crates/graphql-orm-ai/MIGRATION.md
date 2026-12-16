@@ -22,13 +22,49 @@ To expose AI sessions, runs, messages and attachments through generated host
 roots and relations, opt in:
 
 1. List `AiSessionSummary`, `AiRunSummary`, `AiMessageSummary` and
-   `AiAttachmentSummary` in the host's `schema_roots!` (or an
-   `external_read_only` root set of `compose_schema_roots!`).
-2. Install `AiProjectionPolicy::new(access_policy, host_policy)` as both the
-   entity policy and the row policy, each around the host's own policy, and
-   configure an `AuthorizedScanConfig`.
+   `AiAttachmentSummary` in the host's `schema_roots!`, or in their own
+   `external_read_only` root set of `compose_schema_roots!`. With graphql-orm
+   0.335.0 or later that set may share the host's backend: give both sets a
+   distinct `source_label`, open a second handle on the same pool with
+   `with_schema_policy(SchemaPolicy::ExternalReadOnly)` and
+   `with_source_label(...)`, and install the policy on it:
+
+   ```rust,ignore
+   graphql_orm::compose_schema_roots! {
+       root_sets: {
+           host: {
+               backend: "sqlite",
+               source_label: "host",
+               schema_policy: "managed",
+               generated_mutations: "all",
+               generated_subscriptions: "all",
+               entities: [Record],
+           },
+           ai: {
+               backend: "sqlite",
+               source_label: "ai",
+               schema_policy: "external_read_only",
+               generated_mutations: "none",
+               generated_subscriptions: "none",
+               entities: [AiSessionSummary, AiRunSummary, AiMessageSummary, AiAttachmentSummary],
+           },
+       },
+   }
+   ```
+
+2. Install the policy on the handle that serves the projections with
+   `AiProjectionPolicy::install(&mut database, access_policy, host_entity_policy, host_row_policy)`,
+   which wraps the host's own entity and row policies in one call, and
+   configure an `AuthorizedScanConfig`. Installing only one half, or using
+   `AuthorizationMode::LegacyPermissive`, fails every projection read closed
+   with `AUTHORIZATION_MISCONFIGURED`.
 3. Keep building migration and backup targets from the host's own entities
-   plus `AiSchemaModule`, not from a target that lists the projections.
+   plus `AiSchemaModule`, never from a target that lists the projections: a
+   single `managed` `schema_roots!` that lists them includes them in its
+   `graphql_orm_schema_target()`.
+4. Filter child list roots by `sessionId`, and size `AuthorizedScanConfig` for
+   them: each run, message or attachment row reads its parent session and asks
+   `AiAccessPolicy` again, per row and per request.
 
 See [policy-safe AI projections](docs/policy-safe-projections.md).
 

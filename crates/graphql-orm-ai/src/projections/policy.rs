@@ -6,7 +6,7 @@ use std::sync::Arc;
 use agql_auth::AuthPrincipal;
 use graphql_orm::db::Database;
 use graphql_orm::futures::future::BoxFuture;
-use graphql_orm::graphql::auth::PolicyAuthority;
+use graphql_orm::graphql::auth::{AuthorizationMode, PolicyAuthority};
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::orm::{
     EntityAccessKind, EntityAccessSurface, EntityPolicy, PostImageReader, ReadPredicate,
@@ -82,8 +82,25 @@ const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
 /// not declared, and the policy declares
 /// [`ReadVisibilityCapability::ResidualOnly`] for the projections.
 ///
-/// Under `AuthorizationMode::LegacyPermissive` the ORM does not require these
-/// providers at all, so the projections must not be exposed in that mode.
+/// # Wiring
+///
+/// Prefer [`AiProjectionPolicy::install`], which fills both slots in one
+/// call. Each half also checks, on every projection decision, that it is not
+/// running alone, and fails closed with `AUTHORIZATION_MISCONFIGURED`
+/// otherwise:
+///
+/// - Both halves refuse every projection decision under
+///   `AuthorizationMode::LegacyPermissive`, where the ORM requires no
+///   provider for a declared policy key.
+/// - The entity half refuses unless the installed row policy is this
+///   wrapper (it declares `ResidualOnly` for the projection and answers the
+///   wrapper's private wiring probe). A host row policy left unwrapped would
+///   otherwise decide projection rows by itself.
+/// - The row half refuses when no entity policy is installed.
+///
+/// Under `LegacyPermissive` with neither half installed, no code of this
+/// crate runs for the projections, so never list them in a schema whose
+/// handle uses that mode.
 pub struct AiProjectionPolicy<H> {
     access_policy: Arc<dyn AiAccessPolicy>,
     inner: H,
@@ -102,6 +119,54 @@ impl<H> AiProjectionPolicy<H> {
     /// The wrapped host policy.
     pub fn inner(&self) -> &H {
         &self.inner
+    }
+}
+
+/// Why [`AiProjectionPolicy::install`] refused a database handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AiProjectionPolicyError {
+    /// The handle uses `AuthorizationMode::LegacyPermissive`, under which the
+    /// ORM requires no policy provider for a declared policy key. The
+    /// projections refuse every read in that mode.
+    #[error("AI projections cannot be served under AuthorizationMode::LegacyPermissive")]
+    LegacyPermissive,
+}
+
+impl AiProjectionPolicy<()> {
+    /// Installs the wrapper as both the entity policy and the row policy of
+    /// `database`, around the host's own `host_entity_policy` and
+    /// `host_row_policy`, deciding the projections with `access_policy`.
+    ///
+    /// Filling both slots in one call is the supported wiring: either half
+    /// alone fails closed. Install it after any other change to the entity or
+    /// row policy of the handle, because a later `set_entity_policy` or
+    /// `set_row_policy` replaces this wrapper.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiProjectionPolicyError::LegacyPermissive`], leaving the
+    /// handle unchanged, when `database` uses
+    /// `AuthorizationMode::LegacyPermissive`.
+    pub fn install<E, R>(
+        database: &mut Database<Backend>,
+        access_policy: Arc<dyn AiAccessPolicy>,
+        host_entity_policy: E,
+        host_row_policy: R,
+    ) -> Result<(), AiProjectionPolicyError>
+    where
+        E: EntityPolicy<Backend> + 'static,
+        R: RowPolicy<Backend> + 'static,
+    {
+        if permissive(database) {
+            return Err(AiProjectionPolicyError::LegacyPermissive);
+        }
+        database.set_entity_policy(AiProjectionPolicy::new(
+            Arc::clone(&access_policy),
+            host_entity_policy,
+        ));
+        database.set_row_policy(AiProjectionPolicy::new(access_policy, host_row_policy));
+        Ok(())
     }
 }
 
@@ -124,6 +189,49 @@ impl<H> std::fmt::Debug for AiProjectionPolicy<H> {
 
 fn forbidden() -> async_graphql::Error {
     OrmPublicError::new(OrmErrorCode::Forbidden).into_graphql_error()
+}
+
+fn misconfigured() -> async_graphql::Error {
+    OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured).into_graphql_error()
+}
+
+/// An entity name no generated entity has. The row half of the wrapper
+/// answers it with [`ReadVisibilityCapability::Complete`]; with
+/// `ResidualOnly` for the projections, that identifies the row half, so the
+/// entity half can refuse to run beside a host row policy that was left
+/// unwrapped.
+const ROW_HALF_PROBE: &str = "graphql_orm_ai::AiProjectionPolicy::row_half";
+
+fn permissive(db: &Database<Backend>) -> bool {
+    db.authorization_mode() == AuthorizationMode::LegacyPermissive
+}
+
+/// The entity half decides a projection only beside the row half, and never
+/// under `LegacyPermissive`.
+fn entity_half_wired(
+    db: &Database<Backend>,
+    entity_name: &'static str,
+    policy_key: Option<&'static str>,
+) -> async_graphql::Result<()> {
+    let row_half = db.row_policy().is_some_and(|row_policy| {
+        row_policy.read_visibility_capability(entity_name, policy_key)
+            == ReadVisibilityCapability::ResidualOnly
+            && row_policy.read_visibility_capability(ROW_HALF_PROBE, None)
+                == ReadVisibilityCapability::Complete
+    });
+    if permissive(db) || !row_half {
+        return Err(misconfigured());
+    }
+    Ok(())
+}
+
+/// The row half decides a projection only beside an entity policy, and never
+/// under `LegacyPermissive`.
+fn row_half_wired(db: &Database<Backend>) -> async_graphql::Result<()> {
+    if permissive(db) || db.entity_policy().is_none() {
+        return Err(misconfigured());
+    }
+    Ok(())
 }
 
 /// The admitted request principal, or `None` without a request, without a
@@ -322,6 +430,7 @@ impl<H> AiProjectionPolicy<H> {
         surface: EntityAccessSurface,
         row: &(dyn Any + Send + Sync),
     ) -> async_graphql::Result<bool> {
+        row_half_wired(db)?;
         if !admits_entity(ctx, EntityAccessKind::Read, surface) {
             return Ok(false);
         }
@@ -378,7 +487,10 @@ impl<H: EntityPolicy<Backend>> EntityPolicy<Backend> for AiProjectionPolicy<H> {
         surface: EntityAccessSurface,
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
         if Projection::of(entity_name).is_some() {
-            return Box::pin(async move { Ok(admits_entity(ctx, kind, surface)) });
+            return Box::pin(async move {
+                entity_half_wired(db, entity_name, policy_key)?;
+                Ok(admits_entity(ctx, kind, surface))
+            });
         }
         self.inner
             .can_access_entity(ctx, db, entity_name, policy_key, kind, surface)
@@ -395,7 +507,10 @@ impl<H: EntityPolicy<Backend>> EntityPolicy<Backend> for AiProjectionPolicy<H> {
         surface: EntityAccessSurface,
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
         if Projection::of(entity_name).is_some() {
-            return Box::pin(async move { Ok(admits_entity(ctx, kind, surface)) });
+            return Box::pin(async move {
+                entity_half_wired(db, entity_name, policy_key)?;
+                Ok(admits_entity(ctx, kind, surface))
+            });
         }
         self.inner.can_access_entity_with_authority(
             authority,
@@ -418,6 +533,9 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         if Projection::of(entity_name).is_some() {
             return ReadVisibilityCapability::ResidualOnly;
         }
+        if entity_name == ROW_HALF_PROBE {
+            return ReadVisibilityCapability::Complete;
+        }
         self.inner
             .read_visibility_capability(entity_name, policy_key)
     }
@@ -431,7 +549,10 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         surface: EntityAccessSurface,
     ) -> BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
         if let Some(projection) = Projection::of(entity_name) {
-            return Box::pin(async move { projection_visibility(projection, ctx, surface) });
+            return Box::pin(async move {
+                row_half_wired(db)?;
+                projection_visibility(projection, ctx, surface)
+            });
         }
         self.inner
             .read_visibility(ctx, db, entity_name, policy_key, surface)
@@ -447,7 +568,10 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         surface: EntityAccessSurface,
     ) -> BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
         if let Some(projection) = Projection::of(entity_name) {
-            return Box::pin(async move { projection_visibility(projection, ctx, surface) });
+            return Box::pin(async move {
+                row_half_wired(db)?;
+                projection_visibility(projection, ctx, surface)
+            });
         }
         self.inner.read_visibility_with_authority(
             authority,
