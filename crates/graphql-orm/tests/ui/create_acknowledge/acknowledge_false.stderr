@@ -1,0 +1,5 @@
+error: create_acknowledge accepts only true; omit it to keep every create a write
+ --> tests/ui/create_acknowledge/acknowledge_false.rs:8:26
+  |
+8 |     create_acknowledge = false,
+  |                          ^^^^^

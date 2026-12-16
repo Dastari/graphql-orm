@@ -79,6 +79,21 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   entity's handle, and startup refuses missing, swapped or wrongly labelled
   handles. Schemas with one root set per backend are unchanged.
   [Migration](../../MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616)
+- **No action** (ORM/macros 0.338.0, #1618). `create_acknowledge = true` lets
+  the `Before` hook of a generated create (standard, composite-key or
+  `append_only`) acknowledge an idempotent retry with
+  `acknowledge_create_without_write::<E>(key)`: no insert, `After` hook,
+  `Changed` event or `notify_with`, and `replayed: true` with the earlier row
+  re-read under the read policy. Only opted-in entities gain `replayed` on
+  `<Entity>Result`.
+  [Migration](../../MIGRATION.md#03380-create-side-acknowledge-without-write-1618)
+- **No action** (ORM/macros 0.336.0, #1617). Composite-key entities can
+  generate GraphQL `create`, `update` and `delete` mutations by listing them
+  in `mutation_shapes`; update and delete take the complete key as
+  `key: <Entity>KeyInput!` and run the full generated write pipeline. They
+  require a registered `EntityPolicy` provider. Composite entities without
+  `mutation_shapes` are unchanged.
+  [Migration](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617)
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
   `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness
   tolerance catches `finishReason: "content_filter"`, `status: "rate_limited"`,

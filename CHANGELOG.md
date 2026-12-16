@@ -32,6 +32,34 @@ for historical context.
   are unchanged. `graphql-orm-macros` 0.335.0 moves in lockstep.
   [Migration](MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616)
 
+## Unreleased - 0.338.0
+
+- **No action (#1618):** `create_acknowledge = true` lets the `Before` hook of
+  a generated GraphQL create acknowledge an idempotent retry without writing,
+  with `MutationContext::acknowledge_create_without_write::<E>(key)` naming
+  the earlier row's key. The create then inserts nothing and runs no `After`
+  hook, `Changed` event or `notify_with`, commits what the hook wrote, and
+  returns `replayed: true` with the row re-read from the database under the
+  read policy. A key that names no row rolls back with `CONFLICT`, and every
+  misuse is refused and leaves the transaction unable to commit. It covers
+  standard, composite-key and `append_only` creates. Only opted-in entities
+  gain `replayed: Boolean!` on `<Entity>Result`; other entities keep their
+  SDL and fingerprints.
+  [Migration](MIGRATION.md#03380-create-side-acknowledge-without-write-1618)
+
+## Unreleased - 0.336.0
+
+- **No action (#1617):** Composite-key entities can generate GraphQL
+  `create`, `update` and `delete` mutations by listing them in
+  `mutation_shapes`. Update and delete take the complete key as
+  `key: <Entity>KeyInput!`. Each runs the full generated write pipeline on the
+  exact key: locked target row, row and field write policies, input
+  transforms, mutation hooks in the same transaction and `Changed` events.
+  The mutations require a registered `EntityPolicy` provider, and their hook
+  events carry the complete key as their id. Composite entities without
+  `mutation_shapes` are unchanged.
+  [Migration](MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617)
+
 ## Unreleased - 0.334.0
 
 - **Action needed (#1564)** for SQLite hosts whose hooks or write transforms use

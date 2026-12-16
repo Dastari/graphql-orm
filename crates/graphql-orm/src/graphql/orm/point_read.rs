@@ -187,6 +187,27 @@ where
     authorize_residual(db, ctx, surface, &visibility, row).await
 }
 
+/// The row a generated create acknowledged without writing may release.
+///
+/// Always re-reads `key_query` from the database after the commit under the
+/// `GraphqlMutation`-surface read visibility, with or without a SQL
+/// predicate, and checks only that re-read row; no in-memory row is released.
+/// A missing or unreadable row is `None`.
+pub(crate) async fn replayed_mutation_output_row<T, B>(
+    db: &Database<B>,
+    ctx: &async_graphql::Context<'_>,
+    key_query: EntityQuery<T, B>,
+) -> async_graphql::Result<Option<T>>
+where
+    B: OrmBackend,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    let surface = EntityAccessSurface::GraphqlMutation;
+    let visibility = visibility_for::<T, B>(db, Some(ctx), surface).await?;
+    let row = read_key_under(db, ctx.data_opt::<DbAuthContext>(), key_query, &visibility).await?;
+    authorize_residual(db, ctx, surface, &visibility, row).await
+}
+
 /// Apply the `Repository`-surface read predicate to a repository read.
 ///
 /// Repository reads keep calling `can_read_row` for every row; the predicate

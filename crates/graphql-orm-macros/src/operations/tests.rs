@@ -1393,3 +1393,416 @@ mod entity_scoped_database_lookup {
         );
     }
 }
+
+/// Generated GraphQL create, update and delete of a composite key (#1617).
+mod composite_graphql_write_tests {
+    use super::generate_graphql_operations;
+
+    fn extract_const_str(generated: &str, const_name: &str) -> String {
+        let needle = format!("const {const_name} : & 'static str = ");
+        let start = generated
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing `{needle}` in generated output"))
+            + needle.len();
+        let rest = &generated[start..];
+        let end = rest
+            .find(" ;")
+            .unwrap_or_else(|| panic!("unterminated literal for `{const_name}`"));
+        syn::parse_str::<syn::LitStr>(&rest[..end])
+            .unwrap_or_else(|err| panic!("failed to parse `{const_name}` literal: {err}"))
+            .value()
+    }
+
+    fn body_of<'a>(generated: &'a str, signature: &str) -> &'a str {
+        let start = generated
+            .find(signature)
+            .unwrap_or_else(|| panic!("generated code missing `{signature}`"));
+        let rest = &generated[start..];
+        let end = rest[signature.len()..]
+            .find("async fn ")
+            .map_or(rest.len(), |next| next + signature.len());
+        &rest[..end]
+    }
+
+    fn lanes() -> Vec<(&'static str, &'static str, &'static str)> {
+        let lanes: Vec<(&str, &str, &str)> = vec![
+            #[cfg(feature = "sqlite")]
+            ("sqlite", "", "batch_lines"),
+            #[cfg(feature = "postgres")]
+            ("postgres", "", "batch_lines"),
+            #[cfg(feature = "mssql")]
+            (
+                "mssql",
+                r#", schema_policy = "external_writable""#,
+                "dbo.batch_lines",
+            ),
+        ];
+        assert!(!lanes.is_empty());
+        lanes
+    }
+
+    fn generated(backend: &str, policy: &str, table: &str, options: &str) -> String {
+        let input: syn::DeriveInput = syn::parse_str(&format!(
+            r#"
+            #[graphql_entity(
+                backend = "{backend}",
+                table = "{table}",
+                plural = "BatchLines",
+                default_sort = "batch_no ASC, line_no ASC"
+                {policy}
+                {options}
+            )]
+            struct BatchLine {{
+                #[primary_key]
+                #[sortable]
+                batch_no: String,
+                #[primary_key]
+                #[sortable]
+                line_no: i64,
+                note: String,
+                #[graphql_orm(version = "managed", default = "0")]
+                version: i64,
+            }}
+            "#
+        ))
+        .unwrap();
+        generate_graphql_operations(&input)
+            .unwrap_or_else(|error| panic!("{backend}: {error}"))
+            .to_string()
+    }
+
+    #[test]
+    fn selected_shapes_emit_key_addressed_resolvers_and_exact_key_sql() {
+        for (backend, policy, table) in lanes() {
+            let generated = generated(
+                backend,
+                policy,
+                table,
+                r#", mutation_shapes = "create,update,delete""#,
+            );
+            let (insert, select_for_update, created_readback, delete, update_prefix, update_where) =
+                match backend {
+                    "sqlite" => (
+                        "INSERT INTO batch_lines (version, batch_no, line_no, note) VALUES (0, ?, ?, ?)",
+                        "SELECT \"batch_no\", \"line_no\", \"note\", \"version\" FROM \"batch_lines\" WHERE \"batch_no\" = ? AND \"line_no\" = ?",
+                        "SELECT \"batch_no\", \"line_no\", \"note\", \"version\" FROM \"batch_lines\" WHERE \"batch_no\" = ? AND \"line_no\" = ?",
+                        "DELETE FROM \"batch_lines\" WHERE \"batch_no\" = ? AND \"line_no\" = ?",
+                        "UPDATE \"batch_lines\" SET ",
+                        " WHERE \"batch_no\" = ? AND \"line_no\" = ? AND \"version\" < 9223372036854775807",
+                    ),
+                    "postgres" => (
+                        "INSERT INTO batch_lines (version, batch_no, line_no, note) VALUES (0, $1, $2, $3)",
+                        "SELECT \"batch_no\", \"line_no\", \"note\", \"version\" FROM \"batch_lines\" WHERE \"batch_no\" = $1 AND \"line_no\" = $2 FOR UPDATE",
+                        "SELECT \"batch_no\", \"line_no\", \"note\", \"version\" FROM \"batch_lines\" WHERE \"batch_no\" = $1 AND \"line_no\" = $2",
+                        "DELETE FROM \"batch_lines\" WHERE \"batch_no\" = $1 AND \"line_no\" = $2",
+                        "UPDATE \"batch_lines\" SET ",
+                        " WHERE \"batch_no\" = ? AND \"line_no\" = ? AND \"version\" < 9223372036854775807",
+                    ),
+                    _ => (
+                        "INSERT INTO [dbo].[batch_lines] ([version], [batch_no], [line_no], [note]) VALUES (0, @P1, @P2, @P3)",
+                        "SELECT [batch_no], [line_no], [note], [version] FROM [dbo].[batch_lines] WITH (UPDLOCK, HOLDLOCK) WHERE [batch_no] = @P1 AND [line_no] = @P2",
+                        "SELECT [batch_no], [line_no], [note], [version] FROM [dbo].[batch_lines] WITH (UPDLOCK, HOLDLOCK) WHERE [batch_no] = @P1 AND [line_no] = @P2",
+                        "DELETE FROM [dbo].[batch_lines] WHERE [batch_no] = @P1 AND [line_no] = @P2",
+                        "UPDATE [dbo].[batch_lines] SET ",
+                        " WHERE [batch_no] = ? AND [line_no] = ? AND [version] < 9223372036854775807",
+                    ),
+                };
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_INSERT_SQL"),
+                insert,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL"),
+                select_for_update,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_SELECT_BY_KEY_CREATED_SQL"),
+                created_readback,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_DELETE_BY_KEY_SQL"),
+                delete,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_COMPOSITE_UPDATE_PREFIX_SQL"),
+                update_prefix,
+                "{backend}"
+            );
+            assert_eq!(
+                extract_const_str(&generated, "__GOM_COMPOSITE_UPDATE_WHERE_SQL"),
+                update_where,
+                "{backend}"
+            );
+
+            let update = body_of(&generated, "async fn update (");
+            assert!(update.contains("key : BatchLineKey"), "{backend}: {update}");
+            assert!(
+                update.contains("__run_generated_composite_update ::"),
+                "{backend}: {update}"
+            );
+            let delete = body_of(&generated, "async fn delete (");
+            assert!(delete.contains("key : BatchLineKey"), "{backend}: {delete}");
+            assert!(
+                delete.contains("__run_generated_composite_delete ::"),
+                "{backend}: {delete}"
+            );
+            let create = body_of(&generated, "async fn create (");
+            assert!(
+                create.contains("__composite_fetch_by_key_locking ::")
+                    && create.contains("RowLockMode :: CreatedRowReadback"),
+                "{backend}: {create}"
+            );
+            for absent in [
+                "async fn upsert (",
+                "async fn update_many (",
+                "async fn delete_many (",
+                "WritesUnavailable",
+                "GeneratedSingleKeyRepository for BatchLine",
+            ] {
+                assert!(!generated.contains(absent), "{backend}: {absent}");
+            }
+            assert!(generated.contains("GeneratedCompositeUpdate for BatchLine"));
+            assert!(generated.contains("GeneratedCompositeDelete for BatchLine"));
+            assert!(generated.contains("GeneratedCompositeKeyRepository for BatchLine"));
+        }
+    }
+
+    #[test]
+    fn composite_write_keys_cover_the_complete_key() {
+        for (backend, policy, table) in lanes() {
+            for options in ["", r#", mutation_shapes = "delete""#] {
+                let generated = generated(backend, policy, table, options);
+                let start = generated
+                    .find("fn __gom_write_key (& self)")
+                    .unwrap_or_else(|| panic!("{backend}: write key"));
+                let body = &generated[start..start + 400];
+                assert!(
+                    body.contains("composite_key_id")
+                        && body.contains("batch_no : entity . batch_no . clone ()")
+                        && body.contains("line_no : entity . line_no . clone ()"),
+                    "{backend}{options}: {body}"
+                );
+            }
+        }
+    }
+
+    /// #1617 review: `#[primary_key]` on a skipped or relation field must
+    /// refuse expansion under `mutation_shapes` instead of silently dropping
+    /// the component (3-key) or collapsing the key to single-key writes (2-key).
+    #[test]
+    fn mutation_shapes_refuse_skipped_or_relation_key_components() {
+        let skipped = "#[primary_key]\n#[skip_db]\nextra: String,";
+        let relation = "#[primary_key]\n#[relation(target = \"Batch\", from = \"batch_no\", to = \"id\")]\nbatch: Option<Batch>,";
+        for (backend, policy, table) in lanes() {
+            for (label, component) in [("skip_db", skipped), ("relation", relation)] {
+                for (arity, line_key) in [("2-key", ""), ("3-key", "#[primary_key]\n")] {
+                    let input: syn::DeriveInput = syn::parse_str(&format!(
+                        r#"
+                        #[graphql_entity(
+                            backend = "{backend}",
+                            table = "{table}",
+                            plural = "BatchLines",
+                            default_sort = "batch_no ASC"
+                            {policy},
+                            mutation_shapes = "create,update,delete"
+                        )]
+                        struct BatchLine {{
+                            #[primary_key]
+                            #[sortable]
+                            batch_no: String,
+                            {line_key}
+                            line_no: i64,
+                            {component}
+                            note: String,
+                        }}
+                        "#
+                    ))
+                    .unwrap();
+                    let error = generate_graphql_operations(&input)
+                        .map(|_| ())
+                        .expect_err(&format!("{backend} {arity} {label} must be refused"));
+                    assert_eq!(
+                        error.to_string(),
+                        "composite GraphQL mutation primary-key fields must be persisted scalar fields, not relations or skipped fields",
+                        "{backend} {arity} {label}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Composite update and delete address the row with `key`, so a transient
+    /// argument named `id` does not collide with a generated argument.
+    #[test]
+    fn composite_transient_input_may_be_named_id() {
+        for (backend, policy, table) in lanes() {
+            for on in ["update", "delete"] {
+                let generated = generated(
+                    backend,
+                    policy,
+                    table,
+                    &format!(
+                        r#", mutation_shapes = "create,update,delete", transient_input(type = "LineAudit", on = "{on}", name = "id")"#
+                    ),
+                );
+                let body = body_of(&generated, &format!("async fn {on} ("));
+                assert!(
+                    body.contains("key : BatchLineKey")
+                        && body.contains("# [graphql (name = \"id\" , desc = \"Transient input"),
+                    "{backend} {on}: {body}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn omitted_shapes_keep_composite_entities_without_graphql_writes() {
+        for (backend, policy, table) in lanes() {
+            for options in ["", ", repository_mutations = true"] {
+                let generated = generated(backend, policy, table, options);
+                for absent in [
+                    "async fn create (",
+                    "async fn update (",
+                    "async fn delete (",
+                    "GeneratedCompositeUpdate for",
+                    "GeneratedCompositeDelete for",
+                ] {
+                    assert!(!generated.contains(absent), "{backend}{options}: {absent}");
+                }
+                if backend != "mssql" {
+                    assert!(
+                        generated.contains("gomBatchLineWritesUnavailable"),
+                        "{backend}{options}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+mod create_acknowledge_tests {
+    //! `create_acknowledge = true` (#1618) adds the replay surface only to the
+    //! entities that declare it.
+    use super::generate_graphql_operations;
+
+    fn lanes() -> Vec<(&'static str, &'static str)> {
+        let lanes: Vec<(&str, &str)> = vec![
+            #[cfg(feature = "sqlite")]
+            ("sqlite", ""),
+            #[cfg(feature = "postgres")]
+            ("postgres", ""),
+            #[cfg(feature = "mssql")]
+            ("mssql", r#", schema_policy = "external_writable""#),
+        ];
+        assert!(!lanes.is_empty());
+        lanes
+    }
+
+    /// A standard single-key, a composite-key (#1617) and an append-only
+    /// composite-key entity.
+    fn shapes() -> [(&'static str, &'static str, &'static str); 3] {
+        [
+            (
+                "Ticket",
+                "",
+                "#[primary_key] #[sortable] id: String, title: String,",
+            ),
+            (
+                "Line",
+                r#", mutation_shapes = "create,update,delete", default_sort = "batch_no ASC""#,
+                "#[primary_key] #[sortable] batch_no: String, #[primary_key] line_no: i64, note: String,",
+            ),
+            (
+                "Entry",
+                ", append_only = true",
+                "#[primary_key] #[sortable] stream: String, #[primary_key] seq: i64, body: String,",
+            ),
+        ]
+    }
+
+    fn generated(backend: &str, policy: &str, name: &str, options: &str, fields: &str) -> String {
+        let input: syn::DeriveInput = syn::parse_str(&format!(
+            r#"
+            #[graphql_entity(
+                backend = "{backend}",
+                table = "replay_rows",
+                plural = "{name}s"
+                {policy}
+                {options}
+            )]
+            struct {name} {{ {fields} }}
+            "#
+        ))
+        .unwrap();
+        generate_graphql_operations(&input)
+            .unwrap_or_else(|error| panic!("{backend} {name}: {error}"))
+            .to_string()
+    }
+
+    #[test]
+    fn undeclared_entities_keep_their_result_shape_and_signature() {
+        for (backend, policy) in lanes() {
+            for (name, options, fields) in shapes() {
+                let generated = generated(backend, policy, name, options, fields);
+                for absent in [
+                    "replayed",
+                    "CreateAcknowledge",
+                    "create_acknowledge",
+                    "__GOM_CREATE_ACKNOWLEDGE",
+                    "__release_graphql_replayed_mutation_output",
+                ] {
+                    assert!(
+                        !generated.contains(absent),
+                        "{backend} {name}: unexpected {absent}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn declared_entities_arm_the_create_and_re_read_its_replay() {
+        for (backend, policy) in lanes() {
+            for (name, options, fields) in shapes() {
+                let options = format!("{options}, create_acknowledge = true");
+                let generated = generated(backend, policy, name, &options, fields);
+                for present in [
+                    "pub replayed : bool".to_owned(),
+                    "replayed : __gom_replayed".to_owned(),
+                    "const __GOM_CREATE_ACKNOWLEDGE : bool = true ;".to_owned(),
+                    format!("CreateAcknowledge for {name} {{ type Key = {name}Key ; }}"),
+                    "__release_graphql_replayed_mutation_output".to_owned(),
+                    "create_acknowledge=true".to_owned(),
+                    // The in-transaction existence check reuses the created-row readback.
+                    if name == "Entry" {
+                        "__append_only_fetch_created_by_key".to_owned()
+                    } else {
+                        "RowLockMode :: CreatedRowReadback".to_owned()
+                    },
+                ] {
+                    assert!(
+                        generated.contains(&present),
+                        "{backend} {name}: missing {present}"
+                    );
+                }
+                // Update, delete and refusal results report a write; an
+                // append-only result is built only by its create.
+                assert_eq!(
+                    generated.contains("replayed : false"),
+                    name != "Entry",
+                    "{backend} {name}"
+                );
+                // The trait is implemented once per entity.
+                assert_eq!(
+                    generated.matches("CreateAcknowledge for").count(),
+                    1,
+                    "{backend} {name}"
+                );
+            }
+        }
+    }
+}

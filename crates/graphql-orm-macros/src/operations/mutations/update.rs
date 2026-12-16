@@ -3,6 +3,18 @@ use crate::entity::UpdateAssuranceMetadata;
 use proc_macro2::TokenStream;
 use quote::quote;
 
+/// The complete-key argument and the composite repository parts of a
+/// composite-key update or delete (#1617).
+pub(in crate::operations) struct CompositeKeyArgument<'a> {
+    pub(in crate::operations) key_type: &'a syn::Ident,
+    pub(in crate::operations) key_arg_name: &'a str,
+    pub(in crate::operations) key_arg_description: &'a str,
+    /// Captures the client-supplied update fields of `input`.
+    pub(in crate::operations) update_client_supplied: &'a TokenStream,
+    /// Requotes the pushed `SET` clauses as the composite repository does.
+    pub(in crate::operations) requote_set_clauses: &'a TokenStream,
+}
+
 pub(in crate::operations) struct UpdateInput<'a> {
     pub(in crate::operations) update_input_str: &'a str,
     pub(in crate::operations) field_case_rule: &'a str,
@@ -52,6 +64,7 @@ pub(in crate::operations) struct UpdateInput<'a> {
     pub(in crate::operations) transient_argument: &'a TokenStream,
     pub(in crate::operations) transient_store: &'a TokenStream,
     pub(in crate::operations) has_transient_input: bool,
+    pub(in crate::operations) composite: Option<CompositeKeyArgument<'a>>,
 }
 
 pub(in crate::operations) fn update(
@@ -105,6 +118,7 @@ pub(in crate::operations) fn update(
         transient_argument,
         transient_store,
         has_transient_input,
+        composite,
     } = input;
 
     // #851: select and enforce the request's assurance level from the patch the
@@ -187,6 +201,19 @@ pub(in crate::operations) fn update(
         quote! {}
     };
 
+    // A composite-key update binds the complete key, not a single `id`.
+    let (run_update_fn, run_update_with_transient_fn, key_binding) = match &composite {
+        Some(_) => (
+            quote! { __run_generated_composite_update },
+            quote! { __run_generated_composite_update_with_transient },
+            quote! { key },
+        ),
+        None => (
+            quote! { __run_generated_update },
+            quote! { __run_generated_update_with_transient },
+            quote! { || #pk_bind_value },
+        ),
+    };
     let (prefix, run_update) = if has_transient_input {
         let transient_default_check = transient_arg_name.map(|name| {
             quote! {
@@ -207,10 +234,10 @@ pub(in crate::operations) fn update(
                 #transient_default_check
             },
             quote! {
-                ::graphql_orm::graphql::orm::__run_generated_update_with_transient::<#struct_name, #backend_marker>(
+                ::graphql_orm::graphql::orm::#run_update_with_transient_fn::<#struct_name, #backend_marker>(
                     ctx,
                     #update_scope_arguments,
-                    || #pk_bind_value,
+                    #key_binding,
                     || ::std::convert::Into::into(input),
                     __gom_expected_version,
                     move |hook_ctx| {
@@ -225,10 +252,10 @@ pub(in crate::operations) fn update(
         (
             quote! {},
             quote! {
-                ::graphql_orm::graphql::orm::__run_generated_update::<#struct_name, #backend_marker>(
+                ::graphql_orm::graphql::orm::#run_update_fn::<#struct_name, #backend_marker>(
                     ctx,
                     #update_scope_arguments,
-                    || #pk_bind_value,
+                    #key_binding,
                     || ::std::convert::Into::into(input),
                     __gom_expected_version,
                     &__gom_outcome,
@@ -313,7 +340,65 @@ pub(in crate::operations) fn update(
     } else {
         quote! {}
     };
-    let update_adapter = if generates_public_update {
+    let update_adapter = if let (true, Some(composite)) = (generates_public_update, &composite) {
+        let CompositeKeyArgument {
+            update_client_supplied,
+            requote_set_clauses,
+            ..
+        } = composite;
+        let composite_version_methods = if has_managed_version {
+            quote! {
+                fn __gom_update_version(&self) -> ::std::option::Option<i64> {
+                    Self::__gom_managed_version_of(self)
+                }
+
+                fn __gom_update_version_expectation(expected: ::std::option::Option<i64>) -> ::std::string::String {
+                    Self::__gom_managed_version_expectation(expected)
+                }
+            }
+        } else {
+            quote! {}
+        };
+        quote! {
+            #assurance_impl
+            impl ::graphql_orm::graphql::orm::GeneratedCompositeUpdate for #struct_name {
+                type Input = #update_input;
+
+                fn __gom_key_predicate() -> &'static str {
+                    Self::__gom_key_where_clause()
+                }
+
+                #[allow(unused_variables)]
+                fn __gom_validate_update(input: &Self::Input) -> ::graphql_orm::async_graphql::Result<::std::collections::HashSet<&'static str>> {
+                    #input_checks
+                    #update_client_supplied
+                    ::std::result::Result::Ok(__gom_client_supplied)
+                }
+
+                #[allow(unused_mut, unused_variables, unused_imports)]
+                fn __gom_build_graphql_update_assignments(
+                    input: &Self::Input,
+                ) -> ::graphql_orm::async_graphql::Result<::graphql_orm::graphql::orm::GeneratedUpdateAssignments> {
+                    use ::graphql_orm::graphql::orm::{DatabaseEntity, SqlValue};
+                    let mut set_clauses: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
+                    let mut changed_fields: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
+                    let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
+                    #update_assignments_graphql_call
+                    #requote_set_clauses
+                    #updated_at_assignment
+                    #version_assignment
+                    ::std::result::Result::Ok(::graphql_orm::graphql::orm::GeneratedUpdateAssignments {
+                        set_clauses,
+                        changed_fields,
+                        values,
+                    })
+                }
+
+                #composite_version_methods
+                #assurance_method
+            }
+        }
+    } else if generates_public_update {
         quote! {
             #assurance_impl
             impl ::graphql_orm::graphql::orm::GeneratedUpdate for #struct_name {
@@ -329,6 +414,19 @@ pub(in crate::operations) fn update(
     } else {
         quote! {}
     };
+    let key_parameter = match &composite {
+        Some(CompositeKeyArgument {
+            key_type,
+            key_arg_name,
+            key_arg_description,
+            ..
+        }) => quote! {
+            #[graphql(name = #key_arg_name, desc = #key_arg_description)] key: #key_type,
+        },
+        None => quote! {
+            #[graphql(name = #id_arg_name, desc = #id_arg_description)] id: #pk_type,
+        },
+    };
     let update_graphql_method = if generates_public_update {
         quote! {
             #[doc = #update_operation_description]
@@ -336,7 +434,7 @@ pub(in crate::operations) fn update(
             async fn update(
                 &self,
                 ctx: &::graphql_orm::async_graphql::Context<'_>,
-                #[graphql(name = #id_arg_name, desc = #id_arg_description)] id: #pk_type,
+                #key_parameter
                 #[graphql(name = #input_arg_name, desc = #input_arg_description)] input: #graphql_update_input,
                 #expected_version_param
                 #transient_argument
@@ -349,7 +447,8 @@ pub(in crate::operations) fn update(
     } else {
         quote! {}
     };
-    let update_many_graphql_method = if generates_public_update {
+    // Composite-key entities generate no bulk update (#1617).
+    let update_many_graphql_method = if generates_public_update && composite.is_none() {
         quote! {
             #[doc = #update_many_operation_description]
             #[graphql(name = #update_many_mutation_name, #update_many_requires_scopes #authenticated_directive)]

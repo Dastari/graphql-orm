@@ -31,8 +31,17 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) create_hook_input_key_id: &'a TokenStream,
     pub(in crate::operations) create_hook_row_key_id: &'a TokenStream,
     pub(in crate::operations) is_append_only: bool,
+    /// A composite-key entity whose GraphQL create reads back and queues its
+    /// row through the composite repository (#1617).
+    pub(in crate::operations) is_composite_repository: bool,
     pub(in crate::operations) create_output_binding: &'a TokenStream,
     pub(in crate::operations) create_output_authorization: &'a TokenStream,
+    /// Releases an acknowledged replay's row, always re-read from the
+    /// database under the read policy (#1618).
+    pub(in crate::operations) create_replayed_output_authorization: &'a TokenStream,
+    /// `create_acknowledge = true`: the `Before` hook may acknowledge without
+    /// writing and the result reports `replayed` (#1618).
+    pub(in crate::operations) create_acknowledge: bool,
     pub(in crate::operations) result_error_code_none: &'a TokenStream,
     pub(in crate::operations) notify_on_created: &'a TokenStream,
     pub(in crate::operations) generates_public_create: bool,
@@ -76,8 +85,11 @@ pub(in crate::operations) fn create(
         create_hook_input_key_id,
         create_hook_row_key_id,
         is_append_only,
+        is_composite_repository,
         create_output_binding,
         create_output_authorization,
+        create_replayed_output_authorization,
+        create_acknowledge,
         result_error_code_none,
         notify_on_created,
         generates_public_create,
@@ -261,7 +273,19 @@ pub(in crate::operations) fn create(
         }
     } else if generates_public_create {
         let adapter_name = quote::format_ident!("__Gom{}CreateAdapter", struct_name);
-        let read_created_row_future = if is_append_only {
+        let read_created_row_future = if is_composite_repository {
+            quote! {
+                ::graphql_orm::__private::repository_write::__composite_fetch_by_key_locking::<
+                    #struct_name,
+                    #backend_marker,
+                >(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                    __gom_tx,
+                    __gom_key,
+                    ::graphql_orm::__private::repository_write::RowLockMode::CreatedRowReadback,
+                )
+            }
+        } else if is_append_only {
             quote! {
                 ::graphql_orm::__private::repository_write::__append_only_fetch_created_by_key::<
                     #struct_name,
@@ -285,7 +309,15 @@ pub(in crate::operations) fn create(
                 )
             }
         };
-        let queue_create_event_future = if is_append_only {
+        let queue_create_event_future = if is_composite_repository {
+            quote! {
+                <#struct_name as ::graphql_orm::__private::repository_write::GeneratedCompositeKeyRepository>::__gom_queue_change(
+                    __gom_tx,
+                    ::graphql_orm::graphql::orm::ChangeAction::Created,
+                    entity,
+                )
+            }
+        } else if is_append_only {
             quote! {
                 <#struct_name as ::graphql_orm::__private::repository_write::GeneratedAppendOnlyRepository>::__gom_queue_change(
                     __gom_tx,
@@ -301,6 +333,11 @@ pub(in crate::operations) fn create(
                     entity,
                 )
             }
+        };
+        let create_acknowledge_const = if create_acknowledge {
+            quote! { const __GOM_CREATE_ACKNOWLEDGE: bool = true; }
+        } else {
+            quote! {}
         };
         let adapter = quote! {
             // Keep the key type private even when the entity is public.
@@ -320,6 +357,7 @@ pub(in crate::operations) fn create(
                 type Key = #create_key_type;
 
                 const __GOM_INSERT_SQL: &'static str = #insert_sql;
+                #create_acknowledge_const
                 const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
                 const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<Self::Input>] = #struct_name::__GOM_CREATE_FIELDS;
 
@@ -432,6 +470,38 @@ pub(in crate::operations) fn create(
     } else {
         TokenStream::new()
     };
+    let release_and_notify = if create_acknowledge {
+        quote! {
+            // An acknowledged replay wrote nothing: its row is re-read from
+            // the database under the read policy and nothing is notified.
+            let __gom_replayed = __gom_write.__replayed();
+            let pool = db.pool();
+            let result = {
+                #create_output_binding
+                let entity = if __gom_replayed {
+                    #create_replayed_output_authorization
+                    entity
+                } else {
+                    #create_output_authorization
+                    entity
+                };
+                #result_type { success: true, error: ::std::option::Option::None, #result_error_code_none entity }
+            };
+            if !__gom_replayed {
+                #notify_on_created
+            }
+        }
+    } else {
+        quote! {
+            let pool = db.pool();
+            let result = {
+                #create_output_binding
+                #create_output_authorization
+                #result_type { success: true, error: ::std::option::Option::None, #result_error_code_none entity }
+            };
+            #notify_on_created
+        }
+    };
     let create_graphql_method = quote! {
         #[doc = #create_operation_description]
         #[graphql(name = #create_mutation_name, #create_requires_scopes #authenticated_directive)]
@@ -444,13 +514,7 @@ pub(in crate::operations) fn create(
             // The root's error reports what its write did (opt-in).
             let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
             #body
-            let pool = db.pool();
-            let result = {
-                #create_output_binding
-                #create_output_authorization
-                #result_type { success: true, error: ::std::option::Option::None, #result_error_code_none entity }
-            };
-            #notify_on_created
+            #release_and_notify
             ::std::result::Result::Ok(result)
         }
     };

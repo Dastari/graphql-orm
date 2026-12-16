@@ -15,6 +15,15 @@ backend when each declares a distinct `source_label` (#1616; **No action**).
 Generated resolvers then look up the database bound to their own entity. See
 [ORM 0.335.0](../../MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616).
 
+Version 0.338.0 adds the `create_acknowledge = true` entity option, which
+arms the generated create for an acknowledged replay and adds `replayed` to
+`<Entity>Result` (#1618; **No action**). See
+[ORM 0.338.0](../../MIGRATION.md#03380-create-side-acknowledge-without-write-1618).
+
+Version 0.336.0 lets `mutation_shapes` select `create`, `update` and `delete`
+on a composite-key entity (#1617; **No action**). See
+[ORM 0.336.0](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617).
+
 Version 0.334.0 aligns the proc-macro crate version with `graphql-orm` 0.334.0
 (#1564; no macro code changes). See
 [ORM 0.334.0](../../MIGRATION.md#run-sqlite-writes-under-the-write-lock-from-their-first-statement-1564).

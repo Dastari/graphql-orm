@@ -88,6 +88,78 @@ relation filter or registered dependent-delete cascade that would reach another
 set's handle is refused. `graphql-orm-macros` 0.335.0 moves in lockstep.
 [Composed multi-backend root sets](docs/reference/graphql-orm/composed-root-sets.md#same-backend-root-sets)
 
+## 0.338.0: create-side acknowledge without write (#1618)
+
+**No action** required. Entities without the new option keep their SDL,
+operation catalogue, fingerprints and Rust API.
+
+- `graphql-orm-macros` (`0.338.0`) accepts `create_acknowledge = true` on an
+  entity with an available generated GraphQL create: a standard create, a
+  composite-key create selected by `mutation_shapes` (#1617) or an
+  `append_only` create with a single or composite key. The entity's
+  `<Entity>Result` gains `replayed: Boolean!`, which is `false` for every
+  write and refusal. Rust code that builds that result with a struct literal
+  must add `replayed: false` after opting in; `ok` and `err` are unaffected.
+  The option is a compile error without an available create, on
+  `repository_entity` and with nested creates.
+- `graphql-orm` (`0.338.0`) adds
+  `MutationContext::acknowledge_create_without_write::<E>(key)` and
+  `can_acknowledge_create_without_write::<E>()`, with `key` the entity's
+  `<Entity>Key`, and the `CreateAcknowledge` trait the macro implements for
+  opted-in entities. Only the `Before` hook of the entity's generated GraphQL
+  create may acknowledge. The create then inserts nothing, skips the row
+  post-image check, the `After` hook, the `Changed` event, the change journal
+  and `notify_with`, and commits what the hook wrote. The named row must exist
+  in the transaction, or the create rolls back with `CONFLICT`. The payload
+  row is always re-read by key after the commit under the `GraphqlMutation`
+  read policy, so a row the caller cannot read is `null`.
+- Any other call is refused with `CONFLICT` and marks the transaction refused,
+  as `acknowledge_without_write` is: another entity, a second call, the
+  `After` phase, updates, deletes, upserts, repository and transaction writes
+  and nested hook writes. An acknowledgeable create runs in a `StateMachine`
+  transaction, like an upsert.
+
+## 0.336.0: composite-key GraphQL create, update and delete mutations (#1617)
+
+**No action** required. Existing composite-key entities, including those with
+`repository_mutations = true`, keep their SDL, operation catalogue and Rust API.
+
+- `graphql-orm-macros` (`0.336.0`) generates GraphQL mutations for a
+  composite-key entity that lists them in `mutation_shapes`, for example
+  `mutation_shapes = "create,update,delete"`:
+  - `create<Entity>(input: Create<Entity>Input!)`, where the input carries
+    every key field;
+  - `update<Entity>(key: <Entity>KeyInput!, input: Update<Entity>Input!)`,
+    where the update input has no key field;
+  - `delete<Entity>(key: <Entity>KeyInput!)`.
+
+  Entities with a managed version also get `expectedVersion: Int`, as
+  single-key update and delete do.
+- Each mutation targets exactly the complete key. Update and delete lock the
+  row first, check the row policy on it, and run the exact-key statement in
+  the same transaction as the field write policies, `WriteInputTransform`, the
+  `MutationHook` `Before` and `After` calls, the check of the written row and
+  the `Changed` event. A row that is missing or that the caller cannot see is
+  reported as not found.
+- The opt-in also generates the composite repository writes that
+  `repository_mutations = true` generates. Both need a registered
+  `EntityPolicy` provider: a database without one refuses the GraphQL
+  mutations with `AUTHORIZATION_MISCONFIGURED`.
+- The key fields must be at least two persisted, non-null, client-supplied
+  fields. Listing `upsert`, `update_many` or `delete_many` is a compile error,
+  as are a composite key on an `external_read_only` entity, on a SQL Server
+  entity that is not `external_writable`, and a `transient_input` named like
+  the `key` argument. A `#[primary_key]` on a `#[skip_db]` or relation field
+  is also a compile error on an entity that declares `mutation_shapes` and at
+  least two primary-key fields; earlier releases silently left such a field
+  out of the key.
+- A key field named `id` is client-supplied on these entities, so a secret or
+  `non_exportable` `id` key is reported as a hidden `Create<Entity>Input`
+  member.
+- `graphql-orm` (`0.336.0`) runs the new mutations. Their hook events carry
+  the complete key as the event id, in the `composite_key_id` form that
+  composite creates already use.
+
 ## Breaking release (ORM 0.334.0, unreleased)
 
 ### Run SQLite writes under the write lock from their first statement (#1564)
