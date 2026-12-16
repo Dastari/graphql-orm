@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.337.0 separates public GraphQL `WhereInput` / `OrderByInput` exposure
+from trusted Rust repository predicates (#215; **Action needed** only for
+unreadable columns that intentionally expose a public GraphQL filter or sort,
+which now declare `filter = "public"` or `order = "public"`). Statically
+unreadable filterable/sortable columns emit `#[graphql(skip)]` on the generated
+input structs so they remain usable from trusted Rust code while staying absent
+from public GraphQL SDL and operation catalogs, and `filter = "repository"` /
+`order = "repository"` explicitly enable repository-only predicates on `private`
+or readable columns. See
+[ORM 0.337.0](../../MIGRATION.md#03370-separate-private-repository-predicates-from-public-graphql-filters-215).
+
 Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one
 backend when each declares a distinct `source_label` (#1616); generated
 resolvers then look up the database bound to their own entity. It also lets

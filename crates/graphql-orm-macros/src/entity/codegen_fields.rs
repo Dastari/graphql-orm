@@ -188,6 +188,8 @@ fn collect_persisted_field(
         persisted_columns,
         where_input_fields,
         order_by_fields,
+        public_order_by_field_count,
+        repo_only_filter_identity_checks,
         filter_to_sql,
         filter_to_entity_match,
         filter_is_empty_checks,
@@ -276,7 +278,7 @@ fn collect_persisted_field(
         );
         let is_float = matches!(type_name.as_str(), "f32" | "f64");
         let is_decimal = type_name == "Decimal";
-        let filter_input = if field_meta.filter {
+        let filter_input = if field_meta.filter_exposure().is_public() {
             match field_meta.filterable.as_deref() {
                 Some(_) if field_meta.enum_text => {
                     let filter = super::enum_text::filter_type(field_type);
@@ -342,7 +344,7 @@ fn collect_persisted_field(
             quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Count) }
         };
         let has_field_policy = field_meta.read_policy.is_some();
-        let sortable = field_meta.sortable && field_meta.order;
+        let sortable = field_meta.order_exposure().is_public();
         if let Some(lifetime) = entity_meta
             .lifetime
             .as_ref()
@@ -1111,8 +1113,15 @@ fn collect_persisted_field(
     };
     let is_readable =
         scalar_output_is_readable(field, &field_meta, owns_graphql_output, &input.attrs);
-    let is_filterable = field_meta.filter && field_meta.filterable.is_some();
-    let is_sortable = field_meta.sortable && field_meta.order;
+    let filter_exposure = field_meta.filter_exposure();
+    let order_exposure = field_meta.order_exposure();
+    // Keep public filter/sort flags false for readable fields explicitly restricted
+    // to repository-only predicates so RuntimeSchema::from_static_entities never
+    // exposes them in runtime GraphQL. Unreadable columns are already refused by
+    // public runtime conversion and keep their repository/index metadata.
+    let is_filterable =
+        filter_exposure.is_public() || (!is_readable && filter_exposure.is_enabled());
+    let is_sortable = order_exposure.is_public() || (!is_readable && order_exposure.is_enabled());
     let is_date_time = field_meta.is_date_field;
 
     if let Some(sql_type) = &field_meta.mssql_type {
@@ -1260,7 +1269,7 @@ fn collect_persisted_field(
     }
 
     // Generate WhereInput field for filterable fields
-    if field_meta.filter
+    if filter_exposure.is_enabled()
         && let Some(ref filter_type) = field_meta.filterable
     {
         let filter_field_name = rust_ident_from_graphql_name(&graphql_name, field_name.span())?;
@@ -1269,6 +1278,17 @@ fn collect_persisted_field(
                 fields.push(#graphql_name);
             }
         });
+        if filter_exposure.is_repository_only() {
+            repo_only_filter_identity_checks.push(quote! {
+                if let ::core::option::Option::Some(ref value) = self.#filter_field_name {
+                    __gom_repo_parts.push(::std::format!(
+                        "{prefix}{}={}",
+                        #rust_name,
+                        ::graphql_orm::async_graphql::InputType::to_value(value)
+                    ));
+                }
+            });
+        }
         let (input_field, sql_gen, entity_match_gen, is_empty_check, contains_spatial_check) =
             generate_filter_field(
                 backend,
@@ -1276,6 +1296,7 @@ fn collect_persisted_field(
                 field_name,
                 field_type,
                 &graphql_name,
+                filter_exposure.is_public(),
                 &quote! { __gom_column },
                 filter_type,
                 &field_meta,
@@ -1345,7 +1366,7 @@ fn collect_persisted_field(
     }
 
     // Generate OrderByInput field for sortable fields
-    if field_meta.sortable && field_meta.order {
+    if order_exposure.is_enabled() {
         let order_field_name = rust_ident_from_graphql_name(&graphql_name, field_name.span())?;
         if !order_by_graphql_names.insert(graphql_name.clone()) {
             return Err(syn::Error::new_spanned(
@@ -1368,8 +1389,14 @@ fn collect_persisted_field(
                 fields.push(#graphql_name);
             }
         });
+        let order_graphql_attr = if order_exposure.is_public() {
+            *public_order_by_field_count += 1;
+            quote! { #[graphql(name = #graphql_name)] }
+        } else {
+            quote! { #[graphql(skip)] }
+        };
         order_by_fields.push(quote! {
-                #[graphql(name = #graphql_name)]
+                #order_graphql_attr
                 pub #order_field_name: ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection>,
             });
     }
@@ -1584,6 +1611,7 @@ pub(super) fn collect_derived_scalars(
         object_field_names,
         where_input_fields,
         order_by_fields,
+        public_order_by_field_count,
         filter_to_sql,
         filter_to_entity_match,
         filter_is_empty_checks,
@@ -1889,6 +1917,7 @@ pub(super) fn collect_derived_scalars(
             derived_order_field_arms.push(quote! {
                 Self::#variant => order.#rust_ident = ::core::option::Option::Some(direction),
             });
+            *public_order_by_field_count += 1;
             order_by_fields.push(quote! {
                 #[graphql(name = #graphql_name)]
                 pub #rust_ident: ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection>,
@@ -1931,6 +1960,7 @@ pub(super) fn collect_order_expressions(
 
     let EntityCodegenAccum {
         order_by_fields,
+        public_order_by_field_count,
         sortable_columns,
         order_expression_parameter_arms,
         order_expression_context_checks,
@@ -1975,6 +2005,7 @@ pub(super) fn collect_order_expressions(
                 }
             });
         }
+        *public_order_by_field_count += 1;
         order_by_fields.push(quote! {
             #[graphql(name = #graphql_name)]
             pub #order_field_name: ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection>,

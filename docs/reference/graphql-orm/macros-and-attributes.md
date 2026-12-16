@@ -140,7 +140,7 @@ still subject to entity policy and backend/schema-policy restrictions.
 | `#[graphql_orm(classification = "…")]` | overrides the inherited public/internal/confidential/restricted/secret classification |
 | `#[graphql_orm(non_exportable)]` | structurally excludes the field from external-provider result projections while retaining ordinary GraphQL visibility |
 | `#[graphql_orm(description = "…")]` | nonempty semantic description, maximum 1,024 bytes |
-| `#[graphql_orm(read = bool, write = bool, filter = bool, order = bool, subscribe = bool)]` | per-surface capability switches; `write = false` also skips input |
+| `#[graphql_orm(read = bool, write = bool, filter = bool \| "public" \| "repository", order = bool \| "public" \| "repository", subscribe = bool)]` | per-surface capability switches; `write = false` also skips input; `"repository"` emits a `#[graphql(skip)]` Rust-only filter/order field absent from GraphQL SDL and catalogs; `"public"` explicitly opts a non-private unreadable column into public GraphQL filter/order inputs |
 | `#[graphql_orm(read_policy = "…", write_policy = "…")]` | policy identifiers for runtime enforcement |
 | `#[graphql_orm(version)]` | compare-and-swap version (`i64`, one per entity). Only `compare_and_swap` advances it; ordinary inserts, updates and upserts leave it unchanged. Not writable and omitted from inputs. Same as `version = "cas"` |
 | `#[graphql_orm(version = "managed")]` | managed record version (`i64`). See [managed versions](#managed-versions) |
@@ -196,9 +196,19 @@ Automatic read surfaces share one eligibility rule: `read = true`, no
 `private`, and no `input_only`. This covers object and relation getters,
 aggregate metrics and group-by/distinct fields, semantic scalar/relation
 catalogues, search declarations, public keyset cursors, relation aggregate
-ordering, relation filters, and subscription fields. An explicitly enabled
-scalar `filterable` or `sortable` capability on `read = false` remains usable;
-it can reveal predicates or ordering and is an intentional independent grant.
+ordering, relation filters, and subscription fields. Scalar `filterable` and
+`sortable` columns follow the same boundary by default: on statically unreadable
+fields (`read = false`, `input_only`, or `private`), the generated
+`<Entity>WhereInput` and `<Entity>OrderByInput` mark the field `#[graphql(skip)]`
+so it stays absent from public GraphQL SDL, input parsing, and operation
+catalogues while remaining usable for trusted Rust repository queries
+(`EntityQuery`, `RepositoryQuery`, `keyset_page`, `aggregate`,
+`ReadPredicate::from_filter`). Use `filter = "repository"` /
+`order = "repository"` to declare repository-only predicates explicitly on
+`private` or readable columns, or `filter = "public"` / `order = "public"` on a
+non-private unreadable column when public GraphQL predicate or ordering exposure
+is intentionally granted. `private` fields refuse `filter = "public"` and
+`order = "public"` at compile time.
 
 A readable relation requires every local `from` key, target `to` key, and
 source/target condition column to be GraphQL-readable too, or compilation fails.

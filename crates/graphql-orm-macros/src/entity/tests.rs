@@ -2359,4 +2359,159 @@ mod scalar_object_tests {
             );
         }
     }
+
+    #[test]
+    fn private_and_unreadable_predicate_exposure_separates_repository_from_graphql() {
+        use super::super::metadata::PredicateExposure;
+
+        let parse = |field_src: &str| -> syn::Result<super::super::metadata::FieldMetadata> {
+            let field: syn::Field =
+                syn::parse::Parser::parse_str(syn::Field::parse_named, field_src).unwrap();
+            super::super::field_attrs::parse_field_metadata(&field)
+        };
+
+        // Issue #215 reproducer: read=false + graphql(skip) + filterable -> RepositoryOnly.
+        let meta = parse(
+            r#"
+            #[graphql(skip)]
+            #[graphql_orm(read = false, order = false, subscribe = false)]
+            #[filterable(type = "string")]
+            source_tag: String
+            "#,
+        )
+        .unwrap();
+        assert_eq!(meta.filter_exposure(), PredicateExposure::RepositoryOnly);
+        assert_eq!(meta.order_exposure(), PredicateExposure::Disabled);
+
+        // Derive-owned read=false + filterable + sortable -> RepositoryOnly for both.
+        let meta = parse(
+            r#"
+            #[graphql_orm(read = false)]
+            #[filterable(type = "string")]
+            #[sortable]
+            custody_key: String
+            "#,
+        )
+        .unwrap();
+        assert_eq!(meta.filter_exposure(), PredicateExposure::RepositoryOnly);
+        assert_eq!(meta.order_exposure(), PredicateExposure::RepositoryOnly);
+
+        // Explicit private + filter="repository" / order="repository" -> RepositoryOnly.
+        let meta = parse(
+            r#"
+            #[graphql_orm(private, filter = "repository", order = "repository")]
+            #[filterable(type = "string")]
+            #[sortable]
+            partition: String
+            "#,
+        )
+        .unwrap();
+        assert_eq!(meta.filter_exposure(), PredicateExposure::RepositoryOnly);
+        assert_eq!(meta.order_exposure(), PredicateExposure::RepositoryOnly);
+
+        // Readable field with explicit filter="repository" / order="repository" -> RepositoryOnly.
+        let meta = parse(
+            r#"
+            #[graphql_orm(filter = "repository", order = "repository")]
+            #[filterable(type = "string")]
+            #[sortable]
+            label: String
+            "#,
+        )
+        .unwrap();
+        assert_eq!(meta.filter_exposure(), PredicateExposure::RepositoryOnly);
+        assert_eq!(meta.order_exposure(), PredicateExposure::RepositoryOnly);
+
+        // Unreadable field with explicit filter="public" / order="public" -> Public.
+        let meta = parse(
+            r#"
+            #[graphql_orm(read = false, filter = "public", order = "public")]
+            #[filterable(type = "string")]
+            #[sortable]
+            token: String
+            "#,
+        )
+        .unwrap();
+        assert_eq!(meta.filter_exposure(), PredicateExposure::Public);
+        assert_eq!(meta.order_exposure(), PredicateExposure::Public);
+
+        // Diagnostics: private + public, missing filterable/sortable, invalid values.
+        for (src, expected) in [
+            (
+                r#"#[graphql_orm(private, filter = "public")] #[filterable(type = "string")] x: String"#,
+                "private fields cannot declare filter = \"public\"",
+            ),
+            (
+                r#"#[graphql_orm(private, order = "public")] #[sortable] x: String"#,
+                "private fields cannot declare order = \"public\"",
+            ),
+            (
+                r#"#[graphql_orm(filter = "repository")] x: String"#,
+                "require #[filterable]",
+            ),
+            (
+                r#"#[graphql_orm(order = "repository")] x: String"#,
+                "require #[sortable]",
+            ),
+            (
+                r#"#[graphql_orm(filter = "internal")] #[filterable(type = "string")] x: String"#,
+                "filter must be a boolean, \"public\", or \"repository\"",
+            ),
+            (
+                r#"#[graphql_orm(order = "internal")] #[sortable] x: String"#,
+                "order must be a boolean, \"public\", or \"repository\"",
+            ),
+        ] {
+            let err = parse(src).err().expect("expected parse error");
+            assert!(
+                err.to_string().contains(expected),
+                "expected `{expected}` in `{err}` for `{src}`"
+            );
+        }
+
+        // Across all enabled backends, repository-only filter/order fields stay absent from
+        // GeneratedInputFields::FIELDS while remaining public Rust struct fields.
+        for backend in crate::backend::enabled_backends() {
+            let backend = backend.name();
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(backend = "{backend}", table = "records", plural = "Records")]
+                struct Record {{
+                    #[primary_key]
+                    #[filterable(type = "string")]
+                    #[sortable]
+                    id: String,
+                    #[graphql(skip)]
+                    #[graphql_orm(read = false, order = false, subscribe = false)]
+                    #[filterable(type = "string")]
+                    source_tag: String,
+                    #[graphql_orm(private, filter = "repository", order = "repository")]
+                    #[filterable(type = "string")]
+                    #[sortable]
+                    private_part: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_entity(&input).unwrap().to_string();
+            assert!(generated.contains("pub source_tag :"));
+            assert!(generated.contains("pub private_part :"));
+            assert!(
+                generated.contains("source_tag : :: std :: default :: Default :: default ()"),
+                "source_tag must be skipped in GraphQL InputType::parse on {backend}"
+            );
+            assert!(
+                generated.contains("private_part : :: std :: default :: Default :: default ()"),
+                "private_part must be skipped in GraphQL InputType::parse on {backend}"
+            );
+            assert!(
+                !generated.contains("InputField { name : \"sourceTag\""),
+                "sourceTag must not appear in GraphQL InputFields on {backend}"
+            );
+            assert!(
+                !generated.contains("InputField { name : \"privatePart\""),
+                "privatePart must not appear in GraphQL InputFields on {backend}"
+            );
+        }
+    }
 }

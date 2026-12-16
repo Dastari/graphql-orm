@@ -283,7 +283,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         };
 
         // Track string-filterable fields for fuzzy search
-        if meta.filter && meta.filterable.as_deref() == Some("string") {
+        if meta.filter_exposure().is_enabled() && meta.filterable.as_deref() == Some("string") {
             string_filterable_fields.push((field_name.clone(), is_option_type(field_type)));
         }
 

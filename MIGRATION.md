@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -57,6 +57,44 @@ can no longer be selected; if you need one, change the keys first or stay on the
 lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
 `subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
 coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
+
+## 0.337.0: separate private repository predicates from public GraphQL filters (#215)
+
+**Action needed** only for hosts that intentionally expose a public GraphQL
+`WhereInput` filter or `OrderByInput` sort on an unreadable (`read = false` or
+`#[input_only]`) column. **No action** for entities whose public filters and
+orderings are on readable columns, or whose `read = false` / `#[graphql(skip)]`
+filterable columns are meant for trusted Rust repository queries only.
+
+`graphql-orm` and `graphql-orm-macros` `0.337.0` move in lockstep and separate
+public GraphQL filter/order exposure from trusted Rust repository predicates:
+
+- Statically unreadable fields (`read = false`, `#[input_only]`, or `private`)
+  with `#[filterable(...)]` or `#[sortable]` no longer default into public
+  GraphQL `WhereInput`, `OrderByInput`, `KeysetOrderByInput`, SDL, or
+  operation-catalog input contracts. Instead, the generated Rust `<Entity>WhereInput`
+  and `<Entity>OrderByInput` retain their typed fields with `#[graphql(skip)]`,
+  so public GraphQL clients cannot pass or infer them through `where`, `count`,
+  pagination, or ordering while trusted Rust callers (`EntityQuery`,
+  `RepositoryQuery`, `keyset_page`, `aggregate`, `ReadPredicate::from_filter`)
+  keep full typed access and filter-bound keyset cursors.
+- `#[graphql_orm(filter = "repository")]` and `#[graphql_orm(order = "repository")]`
+  explicitly mark a filterable or sortable column as repository-only—usable on
+  `#[graphql_orm(private)]` columns (for example,
+  `#[graphql_orm(private, filter = "repository")] #[filterable(type = "string")]`)
+  as well as on GraphQL-readable columns that should not be publicly filtered
+  or ordered.
+- `#[graphql_orm(filter = "public")]` and `#[graphql_orm(order = "public")]`
+  explicitly opt a non-private unreadable column (`read = false` or
+  `#[input_only]`) into public GraphQL `WhereInput` or `OrderByInput`. If an
+  existing schema intentionally exposes a public filter or sort on a
+  `read = false` or `#[input_only]` column, add `filter = "public"` or
+  `order = "public"` to that field. `private` fields always reject
+  `filter = "public"` and `order = "public"` at compile time.
+- Protected-but-public filterable and orderable columns continue to enforce the
+  current `FieldPolicy` before any SQL runs across root lists, nested
+  `AND`/`OR`/`NOT`, count-only queries, GraphQL aliases, relation pages,
+  nested relation filters, aggregates, and keyset cursor paths.
 
 ## 0.335.0: same-backend multi-source schemas, composite-key and acknowledged GraphQL writes, and transaction lock observation (#1616, #1617, #1618, #1622)
 

@@ -47,6 +47,7 @@ pub(super) fn collect_relation_or_skipped_field(
     let EntityCodegenAccum {
         where_input_fields,
         order_by_fields,
+        public_order_by_field_count,
         filter_is_empty_checks,
         related_prepare,
         related_render,
@@ -805,6 +806,7 @@ pub(super) fn collect_relation_or_skipped_field(
                             self.__gom_relation_counts.insert(#aggregate_name.to_owned(), prepared);
                         }
                     });
+            *public_order_by_field_count += 1;
             order_by_fields.push(quote! {
                         #[graphql(name = #aggregate_name)]
                         pub #order_field_name: ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection>,

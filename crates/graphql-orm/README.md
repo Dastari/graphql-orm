@@ -3,12 +3,25 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.337.0 separates trusted Rust repository predicates from public GraphQL
+filters and orderings (#215; **Action needed** only if a schema intentionally
+exposes a public filter or sort on an unreadable `read = false` or
+`#[input_only]` column, which now opts in with `filter = "public"` or
+`order = "public"`). Unreadable filterable/sortable columns default to
+repository-only fields (`#[graphql(skip)]` on `<Entity>WhereInput` /
+`<Entity>OrderByInput`) absent from public SDL and operation catalogs, and
+`filter = "repository"` / `order = "repository"` explicitly enable typed
+repository-only predicates on `private` or readable columns. See
+[Macros and attributes](../../docs/reference/graphql-orm/macros-and-attributes.md)
+and
+[Migration](../../MIGRATION.md#03370-separate-private-repository-predicates-from-public-graphql-filters-215).
 
 Version 0.335.0 ships four opt-in changes (**No action**).
 

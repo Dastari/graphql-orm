@@ -1,0 +1,5 @@
+error: private fields cannot declare order = "public"; use order = "repository" for trusted repository ordering, or replace private with read = false, order = "public"
+ --> tests/ui/private_repository_predicates/private_public_order.rs:9:36
+  |
+9 |     #[graphql_orm(private, order = "public")]
+  |                                    ^^^^^^^^
