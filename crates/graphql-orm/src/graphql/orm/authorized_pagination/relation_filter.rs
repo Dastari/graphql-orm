@@ -204,6 +204,8 @@ impl From<(Vec<RowBoundSql>, Vec<SqlValue>)> for PreparedRelationFilter {
 #[doc(hidden)]
 pub async fn prepare_static_relation_filter<B, S, T, F>(
     ctx: &async_graphql::Context<'_>,
+    relation_name: &'static str,
+    relation_rust_name: &'static str,
     keys: &[(&str, &str)],
     alternatives: &[F],
     budget: &mut RelationFilterBudget,
@@ -236,8 +238,17 @@ where
     )
     .await
     .map_err(crate::graphql::errors::graphql_error_from_callback)?;
+    let relation_scope = RelationReadScope::__for_target::<T>(
+        S::entity_name(),
+        S::metadata().read_policy,
+        relation_name,
+        relation_rust_name,
+        None,
+        true,
+        surface,
+    );
     let visibility = db
-        .read_visibility::<T>(Some(ctx), surface)
+        .relation_read_visibility::<T>(Some(ctx), relation_scope)
         .await
         .map_err(crate::graphql::errors::graphql_error_from_callback)?;
     if visibility.requires_residual_checks() {
@@ -376,14 +387,19 @@ where
 /// through an alias allocated here, which differs from every table and
 /// alias in scope.
 #[doc(hidden)]
-pub async fn prepare_relation_count_order<B, T>(
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_relation_count_order<B, S, T>(
     ctx: &async_graphql::Context<'_>,
+    relation_name: &'static str,
+    relation_rust_name: &'static str,
+    is_multiple: bool,
     source: &str,
     keys: &[(&str, &str)],
     budget: &mut RelationFilterBudget,
 ) -> async_graphql::Result<(String, Vec<SqlValue>)>
 where
     B: OrmBackend,
+    S: Entity + 'static,
     T: Entity + super::super::RelationTraversalAuthorization + 'static,
 {
     // Related-row predicates and counts traverse the relation: the target's
@@ -400,8 +416,17 @@ where
     )
     .await
     .map_err(crate::graphql::errors::graphql_error_from_callback)?;
+    let relation_scope = RelationReadScope::__for_target::<T>(
+        S::entity_name(),
+        S::metadata().read_policy,
+        relation_name,
+        relation_rust_name,
+        None,
+        is_multiple,
+        surface,
+    );
     let visibility = db
-        .read_visibility::<T>(Some(ctx), surface)
+        .relation_read_visibility::<T>(Some(ctx), relation_scope)
         .await
         .map_err(crate::graphql::errors::graphql_error_from_callback)?;
     if visibility.requires_residual_checks() {

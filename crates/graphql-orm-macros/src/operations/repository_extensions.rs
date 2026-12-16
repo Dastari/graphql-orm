@@ -341,9 +341,49 @@ pub(super) fn emit_queue_changed_event_method(
                     &[],
                 )
                 .await?;
+                Self::__gom_propagate_relation_transitions(
+                    hook_ctx,
+                    action,
+                    before,
+                    entity,
+                    #entity_name_lit,
+                    &source_id,
+                    &mut visited,
+                )
+                .await?;
             }
         } else {
             quote! {}
+        };
+        let with_before = if has_propagation {
+            quote! {
+                #[doc(hidden)]
+                #[allow(unused_variables)]
+                async fn __gom_queue_changed_event_with_before(
+                    hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    action: ::graphql_orm::graphql::orm::ChangeAction,
+                    before: ::std::option::Option<&Self>,
+                    entity: &Self,
+                ) -> ::graphql_orm::Result<()> {
+                    #search_step
+                    #queue_direct
+                    #propagate_step
+                    ::std::result::Result::Ok(())
+                }
+            }
+        } else {
+            quote! {}
+        };
+        let queue_body = if has_propagation {
+            quote! {
+                Self::__gom_queue_changed_event_with_before(hook_ctx, action, ::std::option::Option::None, entity).await
+            }
+        } else {
+            quote! {
+                #search_step
+                #queue_direct
+                ::std::result::Result::Ok(())
+            }
         };
         quote! {
             #[doc(hidden)]
@@ -353,11 +393,46 @@ pub(super) fn emit_queue_changed_event_method(
                 action: ::graphql_orm::graphql::orm::ChangeAction,
                 entity: &Self,
             ) -> ::graphql_orm::Result<()> {
-                #search_step
-                #queue_direct
-                #propagate_step
-                ::std::result::Result::Ok(())
+                #queue_body
             }
+            #with_before
+        }
+    }
+}
+
+/// Override of a generated repository trait's before-image queue method, for
+/// an entity whose updates can move a propagated relation.
+pub(super) fn queue_change_with_before_override(
+    has_propagation: bool,
+    backend_marker: &proc_macro2::TokenStream,
+    method: proc_macro2::TokenStream,
+    note_method: Option<proc_macro2::TokenStream>,
+) -> proc_macro2::TokenStream {
+    if !has_propagation {
+        return quote! {};
+    }
+    let note_override = note_method.map(|note_method| {
+        quote! {
+            fn #note_method(
+                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                action: ::graphql_orm::graphql::orm::ChangeAction,
+                before: ::std::option::Option<&Self>,
+                after: ::std::option::Option<&Self>,
+            ) -> ::graphql_orm::Result<()> {
+                Self::__gom_record_relation_write(hook_ctx, action, before, after)
+            }
+        }
+    });
+    quote! {
+        #note_override
+
+        fn #method<'a>(
+            hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+            action: ::graphql_orm::graphql::orm::ChangeAction,
+            before: ::std::option::Option<&'a Self>,
+            entity: &'a Self,
+        ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
+            Self::__gom_queue_changed_event_with_before(hook_ctx, action, before, entity)
         }
     }
 }

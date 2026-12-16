@@ -726,6 +726,229 @@ pub(super) fn emit_subscription_propagation_helpers(
                 }
             })
         }).collect::<syn::Result<Vec<_>>>()?;
+    // Committed relation transitions (#255): an update that moves a source row
+    // away from a target also invalidates that former target, after commit and
+    // only under the default-deny historical-edge decision. Writes record each
+    // relation's tuples on the transaction before their `After` hooks run;
+    // queueing resolves the transaction's net transition (its origin against
+    // the latest recorded tuple) and supersedes the one queued before, so an
+    // intermediate tuple is never released. The runtime issues the transition
+    // and its commit receipt; this code only resolves typed tuples and targets
+    // on the transaction.
+    let relation_tuple_closure = |relation: &PropagatedRelation| {
+        let mut value_tokens = Vec::new();
+        let mut optional_checks = Vec::new();
+        for (field, ty, metadata) in &relation.source_fields {
+            if is_option_type(ty) {
+                optional_checks.push(quote! { tuple_row.#field.is_some() });
+            }
+            value_tokens.push(push_field_sql_value_tokens(
+                backend,
+                struct_name,
+                quote! { tuple_row.#field.clone() },
+                ty,
+                metadata,
+                quote! { ::graphql_orm::sqlx::Error },
+            ));
+        }
+        let source_condition_check = match &relation.source_condition {
+            Some(condition) => {
+                let field_ident = &condition.field_ident;
+                let value = propagation_condition_value_tokens(&condition.value);
+                quote! {
+                    && ::graphql_orm::graphql::subscriptions::ToPropagationSqlValue::to_propagation_sql_value(&tuple_row.#field_ident)
+                        .as_ref()
+                        .is_some_and(|actual| (#value).matches_sql_value(actual))
+                }
+            }
+            None => quote! {},
+        };
+        quote! {
+            let relation_tuple = |tuple_row: &Self| -> ::graphql_orm::Result<::std::option::Option<::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>>> {
+                if true #(&& #optional_checks)* #source_condition_check {
+                    let mut bind_values = ::std::vec::Vec::new();
+                    #(#value_tokens)*
+                    ::std::result::Result::Ok(::std::option::Option::Some(bind_values))
+                } else {
+                    ::std::result::Result::Ok(::std::option::Option::None)
+                }
+            };
+        }
+    };
+    let record_blocks = propagated_relations
+        .iter()
+        .map(|relation| {
+            let relation_name = &relation.graphql_name;
+            let relation_tuple = relation_tuple_closure(relation);
+            quote! {
+                {
+                    #relation_tuple
+                    let before_tuple = match before {
+                        ::std::option::Option::Some(row) => relation_tuple(row)?,
+                        ::std::option::Option::None => ::std::option::Option::None,
+                    };
+                    let after_tuple = match after {
+                        ::std::option::Option::Some(row) => ::std::option::Option::Some(relation_tuple(row)?),
+                        ::std::option::Option::None => ::std::option::Option::None,
+                    };
+                    hook_ctx.__record_relation_write(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        <Self as ::graphql_orm::graphql::orm::Entity>::entity_name(),
+                        &source_keys,
+                        #relation_name,
+                        before_tuple,
+                        after_tuple,
+                    );
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    let transition_blocks = propagated_relations
+        .iter()
+        .map(|relation| {
+            let relation_name = &relation.graphql_name;
+            let target_type = &relation.target_type;
+            let target_fields = &relation.target_fields;
+            let parent_action = if relation.report_as_updated {
+                quote! { ::graphql_orm::graphql::orm::ChangeAction::Updated }
+            } else {
+                quote! { action }
+            };
+            let source_names = relation
+                .source_fields
+                .iter()
+                .map(|(field, _, _)| field.to_string())
+                .collect::<Vec<_>>();
+            let source_condition_descriptor = match &relation.source_condition {
+                Some(condition) => {
+                    let member = &condition.member;
+                    let value = propagation_condition_value_tokens(&condition.value);
+                    quote! {
+                        ::std::option::Option::Some(
+                            ::graphql_orm::graphql::subscriptions::PropagationCondition {
+                                member: #member,
+                                value: #value,
+                            }
+                        )
+                    }
+                }
+                None => quote! { ::std::option::Option::None },
+            };
+            let target_condition_descriptor = match &relation.target_condition {
+                Some(condition) => {
+                    let member = &condition.normalized_member;
+                    let value = propagation_condition_value_tokens(&condition.value);
+                    quote! {
+                        ::std::option::Option::Some(
+                            ::graphql_orm::graphql::subscriptions::PropagationCondition {
+                                member: #member,
+                                value: #value,
+                            }
+                        )
+                    }
+                }
+                None => quote! { ::std::option::Option::None },
+            };
+            let relation_tuple = relation_tuple_closure(relation);
+            quote! {
+                {
+                    #relation_tuple
+                    let before_tuple = match before {
+                        ::std::option::Option::Some(row) => relation_tuple(row)?,
+                        ::std::option::Option::None => ::std::option::Option::None,
+                    };
+                    let after_tuple = relation_tuple(entity)?;
+                    let __gom_edge = ::graphql_orm::graphql::subscriptions::PropagationEdge {
+                        relation: #relation_name,
+                        parent_action: #parent_action,
+                        fields: &[#((#source_names, #target_fields)),*],
+                        source_condition: #source_condition_descriptor,
+                        target_condition: #target_condition_descriptor,
+                        source_authority: Self::__gom_authorize_changed_operation,
+                        target_authority: <#target_type>::__gom_authorize_changed_operation,
+                    };
+                    ::graphql_orm::graphql::subscriptions::propagate_relation_transition_hop::<Self, #target_type, _, #backend_marker>(
+                        hook_ctx,
+                        action,
+                        &source_keys,
+                        before_tuple,
+                        after_tuple,
+                        source_entity,
+                        source_id,
+                        visited,
+                        &__gom_edge,
+                        ::graphql_orm::graphql::subscriptions::PropagationHooks {
+                            source_keys: Self::__gom_subscription_key_values,
+                            target_keys: <#target_type>::__gom_subscription_key_values,
+                            target_key: <#target_type>::__gom_propagation_key,
+                            queue_target: <#target_type>::__gom_queue_propagated_changed_event,
+                            propagate_target: <#target_type>::__gom_propagate_changed_event,
+                        },
+                    )
+                    .await?;
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    let propagated_subscription_emitter = if transition_blocks.is_empty() {
+        propagated_subscription_emitter
+    } else {
+        quote! {
+            #propagated_subscription_emitter
+
+            /// Record a generated write of this row for committed relation
+            /// transitions, before its `After` hooks run.
+            #[doc(hidden)]
+            #subscription_key_visibility fn __gom_record_relation_write(
+                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                action: ::graphql_orm::graphql::orm::ChangeAction,
+                before: ::std::option::Option<&Self>,
+                after: ::std::option::Option<&Self>,
+            ) -> ::graphql_orm::Result<()> {
+                let ::std::option::Option::Some(keyed) = after.or(before) else {
+                    return ::std::result::Result::Ok(());
+                };
+                let source_keys = Self::__gom_subscription_key_values(keyed);
+                match action {
+                    ::graphql_orm::graphql::orm::ChangeAction::Created => hook_ctx.__note_relation_source_created(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        <Self as ::graphql_orm::graphql::orm::Entity>::entity_name(),
+                        &source_keys,
+                    ),
+                    ::graphql_orm::graphql::orm::ChangeAction::Deleted => hook_ctx.__note_relation_source_deleted(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        <Self as ::graphql_orm::graphql::orm::Entity>::entity_name(),
+                        &source_keys,
+                    ),
+                    _ => { #(#record_blocks)* }
+                }
+                ::std::result::Result::Ok(())
+            }
+
+            #[doc(hidden)]
+            #[allow(clippy::too_many_arguments)]
+            #subscription_key_visibility fn __gom_propagate_relation_transitions<'a>(
+                hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                action: ::graphql_orm::graphql::orm::ChangeAction,
+                before: ::std::option::Option<&'a Self>,
+                entity: &'a Self,
+                source_entity: &'a str,
+                source_id: &'a str,
+                visited: &'a mut ::std::collections::HashSet<::std::string::String>,
+            ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
+                ::std::boxed::Box::pin(async move {
+                    // Writes record their tuples before `After` hooks run; this
+                    // repeats the record for a write path that did not.
+                    if action != ::graphql_orm::graphql::orm::ChangeAction::Updated {
+                        return Self::__gom_record_relation_write(hook_ctx, action, before, ::std::option::Option::Some(entity));
+                    }
+                    let source_keys = Self::__gom_subscription_key_values(entity);
+                    #(#transition_blocks)*
+                    ::std::result::Result::Ok(())
+                })
+            }
+        }
+    };
     Ok(SubscriptionPropagationEmission {
         subscription_key_visibility,
         subscription_key_method,

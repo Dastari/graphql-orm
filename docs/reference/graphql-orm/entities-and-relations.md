@@ -662,6 +662,61 @@ unsupported `dummy` filter is rejected. See the
 [0.45 migration](../../../MIGRATION.md#0441-to-0450-subscriptions-authorize-each-release)
 for host policy and prior-owner snapshot responsibilities.
 
+#### Committed relation transitions
+
+An update that changes a source row's complete tuple for a propagated relation
+(`propagate_change = "up"`), from a former parent to another parent or to
+`NULL`, invalidates both parents. Every generated update path does this: GraphQL
+`update`, `updateMany` and composite-key updates, repository `update_by_id`,
+`update_where` and composite updates, `compare_and_swap`, an upsert that updates
+an existing row, and updates inside `Database::transaction`.
+
+- The update's transaction issues an opaque `RelationTransition` carrying the
+  complete source key, the relation's former and new tuples and the former and
+  new parents' complete keys. Only that transaction can issue it, and its commit
+  receipt is sealed only after a successful `COMMIT`. Before commit, on
+  rollback and on a refused or failed `COMMIT`, neither parent is invalidated;
+  once a transaction has issued a transition, `emit_queued_events` releases
+  nothing early.
+- The new parent's invalidation is the ordinary propagated event, released under
+  the current-edge rules above. An unchanged tuple emits exactly one such event.
+- The former parent's invalidation keeps the source as `sourceEntity`/`sourceId`
+  and path. Its release requires, at release time and again after the payload is
+  prepared: the commit receipt; the current source row, readable through entity
+  access, read visibility (SQL predicates and RLS) and the row policy, with its
+  key fields, mapped relation fields and relation field passing the field
+  policy; the former parent, readable the same way and still holding the former
+  tuple, with its key and mapped fields; the source's and the parent's `Changed`
+  operation scopes and assurance (parent scope alone never authorizes the
+  source); and `RowPolicy::can_read_relation_transition`, which denies by
+  default. Without that opt-in, no historical edge is disclosed.
+- Each parent is decided independently: a denied or missing new parent does not
+  block an authorized former parent, and the reverse. A deleted current source or
+  former parent suppresses that leg.
+- Within one transaction only the net transition is released: from the tuple
+  the transaction first found to the tuple it committed. Writes record their
+  tuples before their `After` hooks run, so moves made by hooks count, and each
+  later write of the same source row's relation supersedes the transition
+  queued before it. A superseded transition is never committed, never reaches
+  `can_read_relation_transition`, and its queued events, including those on the
+  host's unauthorized event channel, are dropped. Moving `A -> B -> C` reports
+  `A` and `C` once each; `A -> B -> A` reports no transition (only `A`'s
+  ordinary current-edge event); a row created or deleted in the same
+  transaction has no former parent.
+- The former parent's own ancestors are invalidated through the ordinary
+  current-edge hops, within the 16-hop and 256-target bounds.
+- On conditional upward relations (`source_condition` and/or `target_condition`),
+  the relation tuple is active only while `source_condition` matches, so
+  changing a discriminator out of a match invalidates the former parent while
+  updating a non-matching row never issues a transition. Candidate lookup and
+  release verification also enforce `target_condition` and condition-column
+  `FieldPolicy`.
+
+Implement the opt-in only where learning that a row used to reference the
+former parent is acceptable for the subscriber; the current rows alone do not
+establish that (a moved tenant or owner, field policies over record values, or
+RLS can make the historical association private).
+
 ### Filtering Changed subscriptions
 
 Mark a persisted field with `#[subscription_filterable]` alongside its

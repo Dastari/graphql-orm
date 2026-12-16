@@ -895,6 +895,12 @@ impl AuthenticatedToolBridge {
 
     /// Rehydrates the principal, builds the canonical request envelope, and
     /// executes the static request.
+    ///
+    /// Explicit identity-service unavailability during current-principal
+    /// rehydration is reported as [`ToolExecutionError::AuthorityUnavailable`]
+    /// without invoking host policy, context construction, or the executor;
+    /// refusals, expired references, and changed bindings remain
+    /// [`ToolExecutionError::Reauthorization`].
     pub async fn execute(
         &self,
         principal_reference: &PrincipalReference,
@@ -1024,7 +1030,7 @@ impl AuthenticatedToolBridge {
                 principal_reference,
             )
             .await
-            .map_err(|_| ToolExecutionError::Reauthorization)?;
+            .map_err(|error| crate::principal_projection::tool_resolution_failure(&error))?;
             let authorization = self
                 .authorization_policy
                 .authorize_request(&principal, descriptor, &request)
@@ -1096,7 +1102,9 @@ impl AuthenticatedToolBridge {
     ) -> Result<(ResolvedPrincipal, AiToolAuthorizationDecision), ToolExecutionError> {
         self.preauthorize_resolving(principal_reference, descriptor, request)
             .await
-            .unwrap_or(Err(ToolExecutionError::Reauthorization))
+            .unwrap_or_else(|error| {
+                Err(crate::principal_projection::tool_resolution_failure(&error))
+            })
     }
 
     /// Like [`Self::preauthorize`], for a durable wait that can try again later.

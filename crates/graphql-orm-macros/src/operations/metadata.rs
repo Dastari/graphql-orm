@@ -225,6 +225,7 @@ pub(super) fn emit_generated_write_config(
     delete_many_mutation_name: &str,
     delete_many_scopes: &proc_macro2::TokenStream,
     requires_entity_policy: bool,
+    has_propagation: bool,
 ) -> proc_macro2::TokenStream {
     // The entity's generated write configuration: what request admission
     // reads instead of taking it from each resolver.
@@ -268,10 +269,25 @@ pub(super) fn emit_generated_write_config(
                 const __GOM_REQUIRES_ENTITY_POLICY: bool = true;
             }
         });
+        // Committed relation transitions (#255): record each write before
+        // its `After` hooks run.
+        let note_relation_write = has_propagation.then(|| {
+            quote! {
+                fn __gom_note_relation_write(
+                    hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    action: ::graphql_orm::graphql::orm::ChangeAction,
+                    before: ::std::option::Option<&Self>,
+                    after: ::std::option::Option<&Self>,
+                ) -> ::graphql_orm::Result<()> {
+                    Self::__gom_record_relation_write(hook_ctx, action, before, after)
+                }
+            }
+        });
         quote! {
             impl ::graphql_orm::graphql::orm::GeneratedWriteConfig for #struct_name {
                 type Backend = #backend_marker;
                 #requires_entity_policy
+                #note_relation_write
 
                 fn __gom_write_operation(
                     kind: ::graphql_orm::graphql::orm::GeneratedWriteKind,

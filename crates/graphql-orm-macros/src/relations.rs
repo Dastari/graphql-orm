@@ -14,6 +14,7 @@ use syn::spanned::Spanned;
 
 struct RelationDef {
     field_name: syn::Ident,
+    rust_name: String,
     graphql_name: String,
     read_policy: Option<String>,
     statically_readable: bool,
@@ -304,9 +305,17 @@ pub(crate) fn generate_graphql_relations(
         let field_name = field.ident.clone().ok_or_else(|| {
             syn::Error::new_spanned(field, "GraphQLRelations requires named fields")
         })?;
-        let rust_name = field_name.to_string();
-        let graphql_name =
-            graphql_field_name(meta, &rust_name, graphql_rename_fields, serde_rename_all);
+        let raw_rust_name = field_name.to_string();
+        let rust_name = raw_rust_name
+            .strip_prefix("r#")
+            .unwrap_or(&raw_rust_name)
+            .to_owned();
+        let graphql_name = graphql_field_name(
+            meta,
+            &raw_rust_name,
+            graphql_rename_fields,
+            serde_rename_all,
+        );
 
         let target_type = meta
             .relation_target
@@ -480,6 +489,7 @@ pub(crate) fn generate_graphql_relations(
 
         relations.push(RelationDef {
             field_name,
+            rust_name,
             read_policy: meta.read_policy.clone(),
             statically_readable: meta.read_policy.is_none()
                 && relation_generated_output_is_statically_readable(
@@ -568,7 +578,17 @@ pub(crate) fn generate_graphql_relations(
         .iter()
         .map(|r| -> syn::Result<proc_macro2::TokenStream> {
         let field_name = &r.field_name;
+        let rust_name = &r.rust_name;
         let graphql_name = &r.graphql_name;
+        let is_multiple = r.is_multiple;
+        let parent_read_policy = match &entity_meta.read_policy {
+            Some(policy) => quote! { ::core::option::Option::Some(#policy) },
+            None => quote! { ::core::option::Option::None },
+        };
+        let relation_read_policy = match &r.read_policy {
+            Some(policy) => quote! { ::core::option::Option::Some(#policy) },
+            None => quote! { ::core::option::Option::None },
+        };
         // The relation field's read decision is asked with its declared key
         // or `None`, as for every other generated field.
         let relation_read_check = {
@@ -891,8 +911,17 @@ pub(crate) fn generate_graphql_relations(
                         ::graphql_orm::graphql::orm::EntityAccessKind::Read,
                         ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlRelation,
                     ).await.map_err(::graphql_orm::graphql::loaders::relation_authorization_error)?;
-                    let visibility = db.read_visibility::<#target_type>(
-                        ::core::option::Option::Some(ctx), ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlRelation,
+                    let visibility = db.relation_read_visibility::<#target_type>(
+                        ::core::option::Option::Some(ctx),
+                        ::graphql_orm::graphql::orm::RelationReadScope::__for_target::<#target_type>(
+                            stringify!(#struct_name),
+                            #parent_read_policy,
+                            #graphql_name,
+                            #rust_name,
+                            #relation_read_policy,
+                            #is_multiple,
+                            ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlRelation,
+                        ),
                     ).await.map_err(::graphql_orm::graphql::loaders::relation_authorization_error)?;
 
                     let mut where_input = where_input;
@@ -1043,8 +1072,17 @@ pub(crate) fn generate_graphql_relations(
                         ::graphql_orm::graphql::orm::EntityAccessKind::Read,
                         ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlRelation,
                     ).await.map_err(::graphql_orm::graphql::loaders::relation_authorization_error)?;
-                    let visibility = db.read_visibility::<#target_type>(
-                        ::core::option::Option::Some(ctx), ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlRelation,
+                    let visibility = db.relation_read_visibility::<#target_type>(
+                        ::core::option::Option::Some(ctx),
+                        ::graphql_orm::graphql::orm::RelationReadScope::__for_target::<#target_type>(
+                            stringify!(#struct_name),
+                            #parent_read_policy,
+                            #graphql_name,
+                            #rust_name,
+                            #relation_read_policy,
+                            #is_multiple,
+                            ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlRelation,
+                        ),
                     ).await.map_err(::graphql_orm::graphql::loaders::relation_authorization_error)?;
                     #source_binding_single
 

@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Breaking release (unreleased on `next/breaking`) - 0.337.0
+## Breaking release (unreleased on `next/breaking`) - 0.338.0
 
 - **Action needed — Breaking (#215).** Separates public GraphQL filter/order
   exposure from trusted Rust repository predicates. Filterable/sortable columns
@@ -38,7 +38,7 @@ for historical context.
   and keyset cursors bind only active repository-only predicate shape (never
   predicate values). `ColumnDef` / `FieldMetadata` add
   `is_repository_filterable` and `is_repository_sortable`.
-  `graphql-orm-macros` 0.337.0 moves in lockstep.
+  `graphql-orm-macros` 0.338.0 moves in lockstep.
   [Migration](MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215)
 - **Action needed — Breaking (#207):** A host can decide declared operation
   scopes with its own matching rules, such as hierarchical scopes or an
@@ -67,7 +67,7 @@ for historical context.
   `@federation__authenticated` instead of `@requiresScopes`, so a router still
   refuses unauthenticated callers and the subgraph decides the scopes. Exact
   catalogues keep every fingerprint and byte, and the generated SDL is
-  unchanged. `graphql-orm-macros` 0.337.0 moves in lockstep.
+  unchanged. `graphql-orm-macros` 0.338.0 moves in lockstep.
   [Migration](MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207)
 - **Action needed — Breaking (#211):** Upward `Changed` propagation (`propagate_change = "up"`)
   now preserves declared `source_condition` and `target_condition` predicates
@@ -87,8 +87,62 @@ for historical context.
   unreadable condition columns), while keeping `server_only_key` and
   `internal_key` propagation refusals intact. Per-relation hop execution is hoisted into shared
   runtime helpers to avoid per-entity macro state-machine growth (#677).
-  `graphql-orm-macros` 0.337.0 moves in lockstep.
+  Committed relation transitions (#255) on conditional upward relations also
+  honor `source_condition` (detecting discriminator entry/exit and suppressing
+  non-matching rows) and `target_condition` (at target lookup and release-time
+  verification, including condition-column `FieldPolicy`).
+  `graphql-orm-macros` 0.338.0 moves in lockstep.
   [Migration](MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211)
+
+## Unreleased - 0.337.0
+
+- **No action (#248):** `RowPolicy::relation_read_predicate` lets hosts bind an
+  opt-in, relation-scoped `ReadPredicate` to generated static GraphQL relations
+  (including `#[relation(filter)]` and `#[relation(order_aggregate = ...)]`)
+  without altering the target entity's global `RowPolicy::read_visibility` or
+  root-query audience. The hook receives a `RelationReadScope` carrying both the
+  exposed GraphQL field name and the case-invariant Rust field name (so it works
+  uniformly across `camelCase`, `PascalCase`, and `snake_case`), validates the
+  predicate against the target entity, backend, and composition budgets, and
+  combines it via `ReadVisibility::narrow` (`AND`) with the target entity's own
+  read visibility and validated caller filters before per-parent pagination,
+  authorized scans, and total counts. DataLoader batch and cache keys bind the
+  full effective predicate identity alongside parent tuple, order, page, and
+  authorization context. The default returns `Ok(None)`, leaving existing
+  `RowPolicy` implementations and relations unchanged. `graphql-orm-macros`
+  0.337.0 moves in lockstep.
+- **No action (#255):** A generated update that moves a source row away from a
+  propagated (`propagate_change = "up"`) relation target now also invalidates
+  the former target, after commit. It covers GraphQL `update`, `updateMany`
+  and composite-key updates, repository `update_by_id`, `update_where`,
+  composite updates, `compare_and_swap`, upserts that update and updates inside
+  `Database::transaction`. Every such update queues a commit-witnessed
+  `RelationTransition` that only its own transaction can issue; a rollback,
+  refused commit or failed `COMMIT` releases neither parent, and a transaction
+  that issues one holds all its events until commit. The new parent is
+  authorized exactly as before. The former parent additionally needs the
+  current source row and former parent to be readable with their key, mapped
+  relation and relation fields, the source's `Changed` operation scope and
+  assurance, and the new default-deny
+  `RowPolicy::can_read_relation_transition` opt-in; each parent is decided
+  independently, and every check repeats after the payload is prepared. An
+  unchanged tuple still emits one invalidation, and the former parent's
+  ancestors are invalidated through the usual hop and fan-out bounds. Without
+  the opt-in no historical edge is disclosed. `graphql-orm-macros` 0.337.0
+  moves in lockstep.
+- **No action (#255): only the net transition of a transaction is released.**
+  Writes record each source row's relation tuple before their `After` hooks
+  run, so a write nested in a hook neither drops the committed former parent
+  nor reports an uncommitted one. Each later write of the same source row's
+  relation supersedes the transition queued before it: a superseded
+  transition never counts as committed, never reaches
+  `can_read_relation_transition`, and its queued events (including the
+  unauthorized host event channel) are dropped. Moving `A -> B -> C` in one
+  transaction releases `A` and `C` once each, `A -> B -> A` releases no
+  transition, and a source row created or deleted in the transaction reports
+  no former parent. A provenance chain carrying a transition beyond its first
+  hop is refused.
+  [Migration](MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255)
 
 ## Unreleased - 0.336.0
 

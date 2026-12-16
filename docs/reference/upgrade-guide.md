@@ -70,9 +70,9 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.336.0**; **`graphql-orm-macros` 0.336.0**; `graphql-orm-operation-catalog` 0.24.1; **`graphql-orm-storage` 0.36.0**; `graphql-orm-backup` 0.45.4; **`graphql-orm-ai-tool-profiles` 0.54.0**; **`graphql-orm-ai` 0.424.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.337.0**; **`graphql-orm-macros` 0.337.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.424.1**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
-- **Action needed — Breaking** (ORM/macros 0.337.0, #215, unreleased on
+- **Action needed — Breaking** (ORM/macros 0.338.0, #215, unreleased on
   `next/breaking`). Filterable/sortable columns with `read = false`,
   `#[input_only]`, or `#[graphql(skip)]` are removed from public GraphQL
   `WhereInput`, `OrderByInput`, `KeysetOrderByInput`, SDL, and operation-catalog
@@ -89,7 +89,7 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   indexes; hand-written `ColumnDef`/`FieldMetadata` literals add
   `is_repository_filterable` and `is_repository_sortable`.
   [Migration](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215)
-- **Action needed — Breaking** (ORM/macros 0.337.0, operation catalogue 0.25.0,
+- **Action needed — Breaking** (ORM/macros 0.338.0, operation catalogue 0.25.0,
   #207, unreleased on `next/breaking`) only for code that constructs
   `GraphqlSemanticCatalog` with a struct literal: add
   `scope_matching: GraphqlScopeMatchingMode::Exact` or use a `compose*`
@@ -103,18 +103,55 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   the router export treats those requirements as subgraph-owned, and
   `federation_sdl_with_scope_matching` publishes the agreeing Federation SDL.
   [Migration](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207)
-- **Action needed — Breaking** (ORM/macros 0.337.0, #211, unreleased on
+- **Action needed — Breaking** (ORM/macros 0.338.0, #211, unreleased on
   `next/breaking`). Upward `Changed` propagation (`propagate_change = "up"`)
   preserves `source_condition` and `target_condition` discriminators in
-  server-only provenance witnesses, evaluating them in hoisted runtime helpers
-  before queueing and re-proving them against current committed rows and
-  `RowPolicy`/`FieldPolicy` before release. Compile-time checks now reject
-  `read = false` upward-propagated relations using unreadable/private keys and
-  conditional upward-propagated relations whose discriminator is
-  `subscribe = false`, `#[graphql(skip)]`, or a custom subscription resolver;
-  make those columns readable and subscribable or remove
-  `propagate_change = "up"`.
+  server-only provenance witnesses (including committed relation transitions,
+  #255), evaluating them in hoisted runtime helpers before queueing and
+  re-proving them against current committed rows and `RowPolicy`/`FieldPolicy`
+  before release. Compile-time checks now reject `read = false`
+  upward-propagated relations using unreadable/private keys and conditional
+  upward-propagated relations whose discriminator is `subscribe = false`,
+  `#[graphql(skip)]`, or a custom subscription resolver; make those columns
+  readable and subscribable or remove `propagate_change = "up"`.
   [Migration](../../MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211)
+- **No action** (ORM/macros 0.337.0, #248, #255). Adds opt-in relation-scoped
+  `ReadPredicate` binding via `RowPolicy::relation_read_predicate`,
+  `RelationReadScope`, `ReadVisibility::narrow`, and
+  `Database::relation_read_visibility` (#248), narrowing specific generated
+  static GraphQL relations, relation filters, and relation-count orderings
+  without altering the target entity's global `RowPolicy::read_visibility` or
+  root-query audience (default `Ok(None)`). Also extends generated `Changed`
+  propagation so an update that moves a child away from a propagated parent
+  invalidates the former parent after commit (#255), across GraphQL,
+  repository, composite, compare-and-swap, upsert, bulk, and transaction
+  updates, gated by current source/parent authority plus the new default-deny
+  `RowPolicy::can_read_relation_transition` opt-in; rollbacks and failed
+  commits release neither parent and transactions release only the net
+  transition per source row and relation. Row policy wrappers must forward
+  both new methods.
+  [Migration](../../MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255)
+- **No action** (AI 0.424.1, #1640, #248, #255). Explicit transient
+  identity-service dependency outages (`AuthServiceUnavailable`, `Store`) and
+  timed rate-limit/abuse-control backoffs (`AuthThrottled`, `AuthLocked`) from
+  `CurrentPrincipalResolver` now stay
+  `ToolExecutionError::AuthorityUnavailable` /
+  `AiError::ToolAuthorityUnavailable` (without provenance) or
+  `ToolPreExecutionRejectionReason::TemporarilyUnavailable` (with provenance)
+  across tool execution, preauthorization, and approved execution, with zero
+  executor calls and no mutation replay; genuine refusals, expired references,
+  delegated references, and changed bindings remain denials (#1640).
+  `AiProjectionPolicy` also forwards `RowPolicy::relation_read_predicate` and
+  `RowPolicy::can_read_relation_transition` to the wrapped host row policy for
+  host entities while keeping AI projection entities isolated (#248, #255).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04240-to-04241-principal-outage-handling-and-forwarded-row-policy-hooks-1640-248-255)
+
+### workspace-2026.12.16.3
+
+Commit `f951d9e6d33d` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.16.3)
+
+Packages (changed in bold): **`graphql-orm` 0.336.0**; **`graphql-orm-macros` 0.336.0**; `graphql-orm-operation-catalog` 0.24.1; **`graphql-orm-storage` 0.36.0**; `graphql-orm-backup` 0.45.4; **`graphql-orm-ai-tool-profiles` 0.54.0**; **`graphql-orm-ai` 0.424.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+
 - **No action** (AI tool profiles 0.54.0, AI 0.424.0, #1631). An authority
   service that gave no answer is now reported as a retryable outage, not a
   denial. Issuers and request-context factories may return

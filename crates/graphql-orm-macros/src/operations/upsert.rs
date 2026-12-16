@@ -545,6 +545,7 @@ pub(super) struct UpsertRepositoryInput<'a> {
     pub(super) upsert_change_binds_repo: &'a [proc_macro2::TokenStream],
     pub(super) repository_upsert_entity_id: &'a proc_macro2::TokenStream,
     pub(super) queue_changed_event_is_async: bool,
+    pub(super) has_propagation: bool,
 }
 
 pub(super) fn emit_upsert_repository_and_trait(
@@ -583,7 +584,14 @@ pub(super) fn emit_upsert_repository_and_trait(
         upsert_change_binds_repo,
         repository_upsert_entity_id,
         queue_changed_event_is_async,
+        has_propagation,
     } = input;
+    let queue_change_with_before = super::repository_extensions::queue_change_with_before_override(
+        has_propagation,
+        backend_marker,
+        quote! { __gom_upsert_queue_change_with_before },
+        Some(quote! { __gom_upsert_note_relation_write }),
+    );
     let queue_change_future = super::repository_extensions::queue_changed_event_future_expr(
         queue_changed_event_is_async,
         quote! { hook_ctx },
@@ -753,6 +761,8 @@ pub(super) fn emit_upsert_repository_and_trait(
                 ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
                     #queue_change_future
                 }
+
+                #queue_change_with_before
             }
 
             impl ::graphql_orm::graphql::orm::MutationContextUpsert<#backend_marker> for #struct_name {

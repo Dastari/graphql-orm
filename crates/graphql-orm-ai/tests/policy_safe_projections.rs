@@ -25,7 +25,8 @@ use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::graphql::auth::{AuthSubject, AuthorizationMode, PolicyAuthority, SystemAccess};
 use graphql_orm::graphql::orm::{
     ApplyOptions, AuthorizedScanConfig, EntityAccessKind, EntityAccessSurface, EntityPolicy,
-    FieldPolicy, GraphqlOperationKind, OrmSchemaModule, ReadVisibility, RowPolicy, SchemaPolicy,
+    FieldPolicy, GraphqlOperationKind, OrmSchemaModule, ReadPredicate, ReadPredicateOp,
+    ReadVisibility, RelationReadScope, RelationTransition, RowPolicy, SchemaPolicy, SqlValue,
     WriteBackend,
 };
 use graphql_orm::prelude::{Database, SqliteBackend};
@@ -51,6 +52,104 @@ mod host_fixture {
 
 use host_fixture::*;
 
+/// Host entities with a static collection relation for `relation_read_predicate` forwarding (#248).
+mod relation_predicate_fixture {
+    use async_graphql::SimpleObject;
+    use graphql_orm::prelude::*;
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        GraphQLRelations,
+        SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[graphql(complex)]
+    #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "project_folders",
+        plural = "ProjectFolders"
+    )]
+    pub struct ProjectFolder {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: String,
+        #[graphql(skip)]
+        #[serde(default)]
+        #[relation(
+            target = "FolderItem",
+            from = "id",
+            to = "folder_id",
+            multiple,
+            emit_fk = false
+        )]
+        pub items: Vec<FolderItem>,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(backend = "sqlite", table = "folder_items", plural = "FolderItems")]
+    pub struct FolderItem {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: String,
+        #[filterable(type = "string")]
+        #[sortable]
+        pub folder_id: String,
+        #[filterable(type = "number")]
+        #[sortable]
+        pub generation: i32,
+    }
+}
+
+use relation_predicate_fixture::*;
+
+/// Host entities whose updates can move a child between parents.
+mod transition_fixture {
+    use graphql_orm::prelude::*;
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(backend = "sqlite", table = "note_folders", plural = "NoteFolders")]
+    pub struct NoteFolder {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: String,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(backend = "sqlite", table = "filed_notes", plural = "FiledNotes")]
+    pub struct FiledNote {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: String,
+        pub folder_id: String,
+        #[graphql(skip)]
+        #[relation(
+            target = "NoteFolder",
+            from = "folder_id",
+            to = "id",
+            propagate_change = "up",
+            emit_fk = false
+        )]
+        pub folder: Option<NoteFolder>,
+    }
+}
+
+use transition_fixture::*;
+
 /// GraphQL name of a camelCase field, argument or root in this build's case.
 fn name(camel: &str) -> String {
     if cfg!(graphql_case_pascal) {
@@ -63,25 +162,54 @@ fn name(camel: &str) -> String {
     }
 }
 
-/// A camelCase query in this build's case: every name outside a string
-/// literal starts with an upper-case letter in the `PascalCase` lane.
+/// A camelCase query in this build's case: every identifier outside a string
+/// literal (except GraphQL syntax keywords) starts with an upper-case letter in
+/// the `PascalCase` lane.
 fn gql(query: &str) -> String {
     if !cfg!(graphql_case_pascal) {
         return query.to_owned();
     }
     let mut converted = String::with_capacity(query.len());
     let mut in_string = false;
-    let mut token_start = true;
-    for ch in query.chars() {
+    let mut chars = query.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
         if ch == '"' {
             in_string = !in_string;
+            converted.push(ch);
+            continue;
         }
-        if !in_string && token_start && ch.is_ascii_lowercase() {
-            converted.push(ch.to_ascii_uppercase());
+        if !in_string && (ch.is_ascii_alphabetic() || ch == '_') {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(next_idx, next_ch)) = chars.peek() {
+                if next_ch.is_ascii_alphanumeric() || next_ch == '_' {
+                    end = next_idx + next_ch.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let token = &query[start..end];
+            if matches!(
+                token,
+                "query"
+                    | "mutation"
+                    | "subscription"
+                    | "fragment"
+                    | "on"
+                    | "true"
+                    | "false"
+                    | "null"
+            ) {
+                converted.push_str(token);
+            } else if ch.is_ascii_lowercase() {
+                converted.push(ch.to_ascii_uppercase());
+                converted.push_str(&token[ch.len_utf8()..]);
+            } else {
+                converted.push_str(token);
+            }
         } else {
             converted.push(ch);
         }
-        token_start = !(ch.is_ascii_alphanumeric() || ch == '_');
     }
     converted
 }
@@ -117,6 +245,35 @@ mod host_schema {
         schema_policy: "managed",
         entities: [
             Note,
+            AiSessionSummary,
+            AiRunSummary,
+            AiMessageSummary,
+            AiAttachmentSummary,
+        ],
+    }
+}
+
+/// A host schema of entities with a propagated relation (graphql-orm #255).
+mod transition_schema {
+    use super::*;
+
+    graphql_orm::schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
+        entities: [NoteFolder, FiledNote],
+    }
+}
+
+/// Host entities with a static collection relation beside the AI projections (#248).
+mod relation_predicate_schema {
+    use super::*;
+
+    graphql_orm::schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
+        entities: [
+            ProjectFolder,
+            FolderItem,
             AiSessionSummary,
             AiRunSummary,
             AiMessageSummary,
@@ -1706,4 +1863,409 @@ fn private_columns_never_serialize() {
     ] {
         assert!(!text.contains(private), "{private} serialized: {text}");
     }
+}
+
+/// The host's row policy with an explicit historical-edge decision.
+#[derive(Clone)]
+struct TransitionHost {
+    allow: bool,
+    decisions: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl RowPolicy<SqliteBackend> for TransitionHost {
+    fn read_visibility<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+    ) -> BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
+        HostRowPolicy.read_visibility(ctx, db, entity_name, policy_key, surface)
+    }
+
+    fn can_read_row<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        HostRowPolicy.can_read_row(ctx, db, entity_name, policy_key, surface, row)
+    }
+
+    fn can_write_row<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        HostRowPolicy.can_write_row(ctx, db, entity_name, policy_key, surface, row)
+    }
+
+    fn can_read_relation_transition<'a>(
+        &'a self,
+        _ctx: Option<&'a Context<'_>>,
+        _db: &'a Database<SqliteBackend>,
+        _surface: EntityAccessSurface,
+        transition: &'a RelationTransition,
+        _source_row: &'a (dyn Any + Send + Sync),
+        _former_target_row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        self.decisions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let allow = self.allow
+            && transition.source_entity() == "FiledNote"
+            && transition.target_entity() == "NoteFolder";
+        Box::pin(async move { Ok(allow) })
+    }
+}
+
+/// Move a filed note from folder `f1` to `f2` under `AiProjectionPolicy`
+/// around `host`, and return the folders a subscriber was told about.
+async fn folders_told_of_a_move(host: TransitionHost) -> BTreeSet<String> {
+    use graphql_orm::futures::StreamExt;
+
+    let mut database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .expect("in-memory SQLite should open");
+    let plan = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-projection-transition-test-v1",
+            "AI projection relation transition test",
+            &[
+                <NoteFolder as graphql_orm::graphql::orm::Entity>::metadata(),
+                <FiledNote as graphql_orm::graphql::orm::Entity>::metadata(),
+            ],
+        )
+        .await
+        .expect("the host schema should plan");
+    database
+        .schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await
+        .expect("the host schema should apply");
+    for sql in [
+        "INSERT INTO note_folders (id) VALUES ('f1')",
+        "INSERT INTO note_folders (id) VALUES ('f2')",
+        "INSERT INTO filed_notes (id, folder_id) VALUES ('n1', 'f1')",
+    ] {
+        SqliteBackend::execute_with_binds(database.pool(), sql, &[])
+            .await
+            .unwrap();
+    }
+    let access = Arc::new(SwitchableAccess::default());
+    AiProjectionPolicy::install(&mut database, access, HostEntityPolicy, host).unwrap();
+    let database =
+        database.with_authorized_scan_config(AuthorizedScanConfig::new([5; 32], 16, 256));
+    let schema = transition_schema::schema_builder(database.clone()).finish();
+    let mut stream = Box::pin(schema.execute_stream(as_caller(
+        "subscription { noteFolderChanged { id } }",
+        "alice",
+    )));
+    // Register the subscription before the write.
+    graphql_orm::futures::future::poll_fn(|cx| match stream.poll_next_unpin(cx) {
+        std::task::Poll::Pending => std::task::Poll::Ready(()),
+        other => panic!("unexpected initial event {other:?}"),
+    })
+    .await;
+    FiledNote::update_by_id(
+        &database,
+        &"n1".to_owned(),
+        UpdateFiledNoteInput {
+            folder_id: Some("f2".into()),
+        },
+    )
+    .await
+    .unwrap()
+    .expect("the filed note exists");
+    let mut folders = BTreeSet::new();
+    while let Ok(Some(response)) =
+        tokio::time::timeout(std::time::Duration::from_millis(400), stream.next()).await
+    {
+        let event = camel_keys(ok_json(response));
+        folders.insert(
+            event["noteFolderChanged"]["id"]
+                .as_str()
+                .expect("a folder id")
+                .to_owned(),
+        );
+    }
+    folders
+}
+
+#[tokio::test]
+async fn host_relation_transition_decisions_are_forwarded() {
+    // The host opts in: the former folder is told of the committed move too.
+    let decisions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let told = folders_told_of_a_move(TransitionHost {
+        allow: true,
+        decisions: decisions.clone(),
+    })
+    .await;
+    assert_eq!(told, BTreeSet::from(["f1".to_owned(), "f2".to_owned()]));
+    assert!(decisions.load(std::sync::atomic::Ordering::SeqCst) > 0);
+
+    // The host denies: only the new folder hears of it, and the host was
+    // still the one asked.
+    let decisions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let told = folders_told_of_a_move(TransitionHost {
+        allow: false,
+        decisions: decisions.clone(),
+    })
+    .await;
+    assert_eq!(told, BTreeSet::from(["f2".to_owned()]));
+    assert!(decisions.load(std::sync::atomic::Ordering::SeqCst) > 0);
+}
+
+/// Host row policy narrowing `ProjectFolder.items` via `relation_read_predicate`
+/// while failing if ever invoked for an AI projection entity.
+#[derive(Clone)]
+struct RelationPredicateHost {
+    active_generation: i32,
+    host_calls: Arc<std::sync::atomic::AtomicUsize>,
+    projection_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl RowPolicy<SqliteBackend> for RelationPredicateHost {
+    fn read_visibility<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+    ) -> BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
+        HostRowPolicy.read_visibility(ctx, db, entity_name, policy_key, surface)
+    }
+
+    fn can_read_row<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        HostRowPolicy.can_read_row(ctx, db, entity_name, policy_key, surface, row)
+    }
+
+    fn can_write_row<'a>(
+        &'a self,
+        ctx: Option<&'a Context<'_>>,
+        db: &'a Database<SqliteBackend>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        HostRowPolicy.can_write_row(ctx, db, entity_name, policy_key, surface, row)
+    }
+
+    fn relation_read_predicate<'a>(
+        &'a self,
+        _authority: PolicyAuthority<'a>,
+        _ctx: Option<&'a Context<'_>>,
+        _db: &'a Database<SqliteBackend>,
+        scope: RelationReadScope,
+    ) -> BoxFuture<'a, async_graphql::Result<Option<ReadPredicate>>> {
+        if scope.parent_entity().starts_with("Ai") || scope.target_entity().starts_with("Ai") {
+            self.projection_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Box::pin(async {
+                Err(async_graphql::Error::new(
+                    "host relation_read_predicate must never be called for AI projections",
+                ))
+            });
+        }
+        self.host_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let active_generation = self.active_generation;
+        Box::pin(async move {
+            if scope.parent_entity() == "ProjectFolder"
+                && scope.relation_rust_name() == "items"
+                && scope.target_entity() == "FolderItem"
+            {
+                let predicate = ReadPredicate::column::<SqliteBackend, FolderItem>(
+                    "generation",
+                    ReadPredicateOp::Eq,
+                    SqlValue::Int(i64::from(active_generation)),
+                )?;
+                Ok(Some(predicate))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn host_relation_read_predicates_are_forwarded_and_projections_isolated() {
+    let mut database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .expect("in-memory SQLite should open");
+    let plan = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-projection-relation-predicate-test-v1",
+            "AI projection relation_read_predicate test",
+            &AiSchemaModule
+                .entities()
+                .iter()
+                .copied()
+                .chain([
+                    <ProjectFolder as graphql_orm::graphql::orm::Entity>::metadata(),
+                    <FolderItem as graphql_orm::graphql::orm::Entity>::metadata(),
+                ])
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .expect("the schema should plan");
+    database
+        .schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await
+        .expect("the schema should apply");
+    for sql in [
+        "INSERT INTO project_folders (id) VALUES ('f1')",
+        "INSERT INTO folder_items (id, folder_id, generation) VALUES ('i1', 'f1', 1)",
+        "INSERT INTO folder_items (id, folder_id, generation) VALUES ('i2', 'f1', 2)",
+    ] {
+        SqliteBackend::execute_with_binds(database.pool(), sql, &[])
+            .await
+            .unwrap();
+    }
+    session(&database, ALICE_SESSION, "alice", "p1", "active", None).await;
+    message(&database, ALICE_MESSAGE, ALICE_SESSION, None, 1).await;
+
+    let host_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let projection_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let host = RelationPredicateHost {
+        active_generation: 2,
+        host_calls: host_calls.clone(),
+        projection_calls: projection_calls.clone(),
+    };
+    let access = Arc::new(SwitchableAccess::default());
+    AiProjectionPolicy::install(
+        &mut database,
+        access.clone(),
+        HostEntityPolicy,
+        host.clone(),
+    )
+    .unwrap();
+    let database =
+        database.with_authorized_scan_config(AuthorizedScanConfig::new([6; 32], 16, 256));
+    let schema = relation_predicate_schema::schema_builder(database.clone()).finish();
+
+    let query = format!(
+        "{{ projectFolder(id: \"f1\") {{ id items {{ edges {{ node {{ id generation }} }} }} }} \
+           folderItems({PAGE}) {{ edges {{ node {{ id generation }} }} }} \
+           aiSessionSummary(id: \"{ALICE_SESSION}\") {{ id messages {{ edges {{ node {{ id }} }} }} }} }}"
+    );
+    let data = camel_keys(ok_json(schema.execute(as_caller(&query, "alice")).await));
+
+    let str_ids = |connection: &Value| -> BTreeSet<String> {
+        connection["edges"]
+            .as_array()
+            .unwrap_or_else(|| panic!("not a connection: {connection}"))
+            .iter()
+            .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Host relation_read_predicate was forwarded: ProjectFolder.items returns only generation 2,
+    // while the FolderItem root query still sees both generations.
+    assert_eq!(
+        str_ids(&data["projectFolder"]["items"]),
+        BTreeSet::from(["i2".to_owned()])
+    );
+    assert_eq!(
+        str_ids(&data["folderItems"]),
+        BTreeSet::from(["i1".to_owned(), "i2".to_owned()])
+    );
+    assert!(
+        host_calls.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "host relation_read_predicate must be forwarded for host entities"
+    );
+
+    // AI projection traversal succeeds via AiProjectionPolicy without invoking host relation_read_predicate.
+    assert_eq!(
+        ids(&data["aiSessionSummary"]["messages"]),
+        set(&[ALICE_MESSAGE])
+    );
+    assert_eq!(
+        projection_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "host relation_read_predicate must never be invoked for AI projections"
+    );
+
+    // Direct policy check: any scope naming an AI projection as parent or target returns Ok(None)
+    // when wired and fails closed with AUTHORIZATION_MISCONFIGURED when unwrapped.
+    let wrapped = AiProjectionPolicy::new(access, host);
+    let authority = database.policy_authority();
+    let projection_parent_scope = RelationReadScope::new(
+        "AiSessionSummary",
+        Some(AI_PROJECTION_READ_POLICY),
+        "messages",
+        "messages",
+        None,
+        "FolderItem",
+        None,
+        true,
+        EntityAccessSurface::GraphqlRelation,
+    );
+    let projection_target_scope = RelationReadScope::new(
+        "ProjectFolder",
+        None,
+        "sessions",
+        "sessions",
+        None,
+        "AiSessionSummary",
+        Some(AI_PROJECTION_READ_POLICY),
+        true,
+        EntityAccessSurface::GraphqlRelation,
+    );
+    for scope in [projection_parent_scope, projection_target_scope] {
+        assert!(
+            wrapped
+                .relation_read_predicate(authority, None, &database, scope)
+                .await
+                .expect("wired projection scope should return Ok(None)")
+                .is_none()
+        );
+    }
+    assert_eq!(
+        projection_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+
+    let unwrapped_db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .expect("in-memory SQLite should open");
+    let err = wrapped
+        .relation_read_predicate(
+            unwrapped_db.policy_authority(),
+            None,
+            &unwrapped_db,
+            projection_target_scope,
+        )
+        .await
+        .expect_err("unwrapped projection scope must fail closed");
+    assert_eq!(
+        err.extensions
+            .as_ref()
+            .and_then(|ext| ext.get("code"))
+            .and_then(|v| match v {
+                async_graphql::Value::String(code) => Some(code.as_str()),
+                _ => None,
+            }),
+        Some("AUTHORIZATION_MISCONFIGURED")
+    );
 }

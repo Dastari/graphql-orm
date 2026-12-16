@@ -312,6 +312,7 @@ struct DynamicPolicy {
     allow_source_kind: Arc<AtomicBool>,
     allow_source_relation: Arc<AtomicBool>,
     allow_target_tier: Arc<AtomicBool>,
+    allow_relation_transition: Arc<AtomicBool>,
 }
 
 impl Default for DynamicPolicy {
@@ -322,6 +323,7 @@ impl Default for DynamicPolicy {
             allow_source_kind: Arc::new(AtomicBool::new(true)),
             allow_source_relation: Arc::new(AtomicBool::new(true)),
             allow_target_tier: Arc::new(AtomicBool::new(true)),
+            allow_relation_transition: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -371,6 +373,18 @@ impl RowPolicy for DynamicPolicy {
         _: &'a (dyn std::any::Any + Send + Sync),
     ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
         Box::pin(async { Ok(true) })
+    }
+
+    fn can_read_relation_transition<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        _: &'a Database,
+        _: EntityAccessSurface,
+        _: &'a RelationTransition,
+        _: &'a (dyn std::any::Any + Send + Sync),
+        _: &'a (dyn std::any::Any + Send + Sync),
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async move { Ok(self.allow_relation_transition.load(Ordering::SeqCst)) })
     }
 }
 
@@ -1171,6 +1185,284 @@ async fn conditional_self_relation_respects_cycles_hop_bounds_and_broken_chain()
     assert_no_event(
         &mut stream,
         "nodes beyond hop bound (18..=20) must not be delivered",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn conditional_relation_transitions_enforce_source_and_target_conditions() {
+    let (db, policy) = setup().await;
+    sqlx::query("INSERT INTO cond_prop_jobs VALUES (7, 'Job 7'), (8, 'Job 8')")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO cond_prop_requests VALUES (7, 'Req 7'), (8, 'Req 8')")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO cond_prop_tier_parents VALUES (1, 'gold', 'Gold 1'), (2, 'silver', 'Silver 2')",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let schema = schema_builder(db.clone()).finish();
+    let job_sub =
+        "subscription { workJobChanged { id action changeKind sourceEntity sourceId path } }";
+    let req_sub =
+        "subscription { workRequestChanged { id action changeKind sourceEntity sourceId path } }";
+    let tier_sub =
+        "subscription { tierParentChanged { id action changeKind sourceEntity sourceId path } }";
+
+    let mut job_stream =
+        Box::pin(schema.execute_stream(Request::new(job_sub).data(AuthSubject::new("tester"))));
+    let mut req_stream =
+        Box::pin(schema.execute_stream(Request::new(req_sub).data(AuthSubject::new("tester"))));
+    let mut tier_stream =
+        Box::pin(schema.execute_stream(Request::new(tier_sub).data(AuthSubject::new("tester"))));
+    registered(&mut job_stream).await;
+    registered(&mut req_stream).await;
+    registered(&mut tier_stream).await;
+
+    // Seed entry belonging to WorkJob(7) via kind = 0.
+    WorkEntry::insert(
+        &db,
+        CreateWorkEntryInput {
+            id: 50,
+            ref_no: 7,
+            kind: Some(0),
+            label: "initial".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let _ = timeout(Duration::from_secs(2), job_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_no_event(&mut req_stream, "initial insert belongs to WorkJob only").await;
+
+    // 1. Discriminator change with SAME ref_no (kind 0 -> 2, ref_no stays 7):
+    //    with relation transitions enabled, former WorkJob(7) AND new WorkRequest(7) both receive events.
+    policy
+        .allow_relation_transition
+        .store(true, Ordering::SeqCst);
+    WorkEntry::update_by_id(
+        &db,
+        &50,
+        UpdateWorkEntryInput {
+            kind: Some(Some(2)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let job_event = timeout(Duration::from_secs(2), job_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(job_event.errors.is_empty(), "{:?}", job_event.errors);
+    let job_payload = &job_event.data.into_json().unwrap()["workJobChanged"];
+    assert_eq!(job_payload["id"], 7);
+    assert_eq!(job_payload["action"], "UPDATED");
+    assert_eq!(job_payload["changeKind"], "PROPAGATED");
+    assert_eq!(job_payload["sourceId"], "50");
+    assert_eq!(job_payload["path"], serde_json::json!(["job"]));
+
+    let req_event = timeout(Duration::from_secs(2), req_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(req_event.errors.is_empty(), "{:?}", req_event.errors);
+    let req_payload = &req_event.data.into_json().unwrap()["workRequestChanged"];
+    assert_eq!(req_payload["id"], 7);
+    assert_eq!(req_payload["action"], "UPDATED");
+    assert_eq!(req_payload["changeKind"], "PROPAGATED");
+    assert_eq!(req_payload["sourceId"], "50");
+    assert_eq!(req_payload["path"], serde_json::json!(["request"]));
+
+    // 2. Updating ref_no while kind = 2 (7 -> 8) must transition WorkRequest(7 -> 8)
+    //    and MUST NOT emit a bogus transition to WorkJob(7) whose source_condition was false!
+    WorkEntry::update_by_id(
+        &db,
+        &50,
+        UpdateWorkEntryInput {
+            ref_no: Some(8),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut req_ids = Vec::new();
+    for _ in 0..2 {
+        let ev = timeout(Duration::from_secs(2), req_stream.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(ev.errors.is_empty(), "{:?}", ev.errors);
+        req_ids.push(
+            ev.data.into_json().unwrap()["workRequestChanged"]["id"]
+                .as_i64()
+                .unwrap(),
+        );
+    }
+    req_ids.sort_unstable();
+    assert_eq!(req_ids, vec![7, 8]);
+    assert_no_event(
+        &mut job_stream,
+        "WorkJob(7) must not receive a transition when kind stayed 2",
+    )
+    .await;
+
+    // 3. Default-deny transition policy suppresses former WorkRequest(8) when moving back to kind = 0.
+    policy
+        .allow_relation_transition
+        .store(false, Ordering::SeqCst);
+    WorkEntry::update_by_id(
+        &db,
+        &50,
+        UpdateWorkEntryInput {
+            kind: Some(Some(0)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let job_ev = timeout(Duration::from_secs(2), job_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job_ev.data.into_json().unwrap()["workJobChanged"]["id"], 8);
+    assert_no_event(
+        &mut req_stream,
+        "former WorkRequest(8) must be suppressed when can_read_relation_transition denies",
+    )
+    .await;
+
+    // 4. Denied FieldPolicy on source_condition column (`kind`) suppresses transition release.
+    policy
+        .allow_relation_transition
+        .store(true, Ordering::SeqCst);
+    policy.allow_source_kind.store(false, Ordering::SeqCst);
+    WorkEntry::update_by_id(
+        &db,
+        &50,
+        UpdateWorkEntryInput {
+            kind: Some(Some(2)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_no_event(
+        &mut job_stream,
+        "denied FieldPolicy on source_condition column must suppress former-target transition",
+    )
+    .await;
+    assert_no_event(
+        &mut req_stream,
+        "denied FieldPolicy on source_condition column must suppress new-target propagation",
+    )
+    .await;
+    policy.allow_source_kind.store(true, Ordering::SeqCst);
+
+    // 5. target_condition enforcement on relation transitions:
+    //    - Moving away from a non-matching target (TierParent 2 = silver) emits NO transition to 2.
+    TierChild::insert(
+        &db,
+        CreateTierChildInput {
+            id: 60,
+            parent_id: 2,
+            kind: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_no_event(
+        &mut tier_stream,
+        "silver parent does not match target_condition",
+    )
+    .await;
+
+    TierChild::update_by_id(
+        &db,
+        &60,
+        UpdateTierChildInput {
+            parent_id: Some(1),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let tier_ev = timeout(Duration::from_secs(2), tier_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tier_ev.data.into_json().unwrap()["tierParentChanged"]["id"],
+        1
+    );
+    assert_no_event(
+        &mut tier_stream,
+        "silver former parent (id=2) must not receive a transition when target_condition is gold",
+    )
+    .await;
+
+    //    - Leaving source_condition from a matching gold parent (id=1) DOES invalidate gold parent 1.
+    TierChild::update_by_id(
+        &db,
+        &60,
+        UpdateTierChildInput {
+            kind: Some(0),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let tier_ev = timeout(Duration::from_secs(2), tier_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let tier_payload = &tier_ev.data.into_json().unwrap()["tierParentChanged"];
+    assert_eq!(tier_payload["id"], 1);
+    assert_eq!(tier_payload["action"], "UPDATED");
+    assert_eq!(tier_payload["changeKind"], "PROPAGATED");
+    assert_eq!(tier_payload["path"], serde_json::json!(["goldParent"]));
+
+    //    - Re-attach to gold parent 1, then move away and mutate target_condition before release -> suppressed!
+    TierChild::update_by_id(
+        &db,
+        &60,
+        UpdateTierChildInput {
+            kind: Some(1),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let _ = timeout(Duration::from_secs(2), tier_stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+
+    TierChild::update_by_id(
+        &db,
+        &60,
+        UpdateTierChildInput {
+            parent_id: Some(2),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE cond_prop_tier_parents SET tier_code = 'archived' WHERE id = 1")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_no_event(
+        &mut tier_stream,
+        "mutating former target's target_condition before release must suppress transition",
     )
     .await;
 }

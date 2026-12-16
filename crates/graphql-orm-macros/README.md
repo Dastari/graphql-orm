@@ -10,7 +10,7 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.337.0 (unreleased on `next/breaking`) separates public GraphQL
+Version 0.338.0 (unreleased on `next/breaking`) separates public GraphQL
 `WhereInput` / `OrderByInput` exposure from trusted Rust repository predicates
 (#215; **Action needed — Breaking**), adds the database's `ScopeMatching` to
 generated `schema_builder` helpers and checks it in `compose_schema_roots!`
@@ -30,10 +30,21 @@ unless `filter = "repository"` / `order = "repository"` is also declared
 (attribute-order independent). Keyset cursors bind only active repository-only
 predicate shape (never values), and readable `filter = "repository"` columns
 keep their generated database indexes. See
-[ORM 0.337.0 (#215)](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215),
-[ORM 0.337.0 (#207)](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207),
+[ORM 0.338.0 (#215)](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215),
+[ORM 0.338.0 (#207)](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207),
 and
-[ORM 0.337.0 (#211)](../../MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211).
+[ORM 0.338.0 (#211)](../../MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211).
+
+Version 0.337.0 passes static `RelationReadScope` metadata from generated
+`GraphQLRelations` resolvers, `#[relation(filter)]` inputs, and
+`#[relation(order_aggregate = ...)]` count orderings to `graphql-orm`'s
+`Database::relation_read_visibility` helper so hosts can opt in to
+relation-scoped `ReadPredicate` narrowing via `RowPolicy::relation_read_predicate`
+(#248; **No action**), and emits commit-witnessed `RelationTransition` records
+for propagated relation updates so generated `Changed` subscriptions can
+invalidate former parents when hosts opt in via
+`RowPolicy::can_read_relation_transition` (#255; **No action**). See
+[ORM 0.337.0](../../MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255).
 
 Version 0.336.0 aligns the proc-macro crate version with `graphql-orm` 0.336.0
 (#222; **No action**; no macro code or generated SDL changes). See
@@ -1457,6 +1468,14 @@ metadata. Deleted snapshots additionally require explicit default-deny
 permission alone does not authorize them, including under database RLS.
 See the [subscription migration](../../MIGRATION.md#0441-to-0450-subscriptions-authorize-each-release)
 for deleted preimages, raw event observers, propagation limits and action filters.
+
+Version 0.337.0 also invalidates the former parent when an update moves a
+child away from a propagated relation target, on every generated update path,
+only after commit. The former parent's invalidation requires current source and
+parent authority and the default-deny `RowPolicy::can_read_relation_transition`
+opt-in, which receives the transaction-issued `RelationTransition`. See
+[committed relation transitions](../../docs/reference/graphql-orm/entities-and-relations.md#committed-relation-transitions)
+and the [0.337.0 migration](../../MIGRATION.md#03370-relation-scoped-read-predicates-and-committed-relation-transition-invalidation-248-255).
 
 ## Install from Git
 

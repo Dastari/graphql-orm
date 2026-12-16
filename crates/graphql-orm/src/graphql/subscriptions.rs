@@ -4,7 +4,7 @@ use crate::db::Database;
 use crate::graphql::errors::{OrmPublicError, graphql_error_from_sqlx};
 use crate::graphql::orm::{
     DbAuthContext, DefaultBackend, Entity, EntityAccessKind, EntityAccessSurface, EntityQuery,
-    FromSqlRow, OrmBackend, ReadVisibility, SqlDialect, SqlValue,
+    FromSqlRow, OrmBackend, ReadVisibility, RelationTransition, SqlDialect, SqlValue,
 };
 use async_graphql::Context;
 use futures::future::BoxFuture;
@@ -20,7 +20,7 @@ pub use changed::{
 };
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
-pub use changed::{PropagationHooks, propagate_relation_hop};
+pub use changed::{PropagationHooks, propagate_relation_hop, propagate_relation_transition_hop};
 #[doc(hidden)]
 pub use changed_where::{
     ChangedWhereField, ChangedWhereInput, ChangedWhereOperands, changed_where_directive,
@@ -133,6 +133,16 @@ type RelationSourceCheck<B> = for<'a, 'ctx> fn(
     Option<PropagationCondition>,
 ) -> BoxFuture<'a, async_graphql::Result<()>>;
 
+type RelationTransitionCheck<B> = for<'a, 'ctx> fn(
+    &'a Database<B>,
+    &'a Context<'ctx>,
+    &'a RelationTransition,
+    &'a [SqlValue],
+    &'a [(&'static str, &'static str)],
+    Option<PropagationCondition>,
+    Option<PropagationCondition>,
+) -> BoxFuture<'a, async_graphql::Result<()>>;
+
 /// Server-only source identity. It retains typed keys, never source snapshots.
 #[doc(hidden)]
 #[derive(Clone)]
@@ -148,6 +158,7 @@ pub struct SubscriptionEventSource<B: OrmBackend = DefaultBackend> {
     source_condition: Option<PropagationCondition>,
     target_condition: Option<PropagationCondition>,
     relation_check: Option<RelationSourceCheck<B>>,
+    transition: Option<(Arc<RelationTransition>, RelationTransitionCheck<B>)>,
     check: SourceCheck<B>,
     deleted_origin: bool,
 }
@@ -197,6 +208,7 @@ impl<B: OrmBackend> SubscriptionEventSource<B> {
             source_condition: None,
             target_condition: None,
             relation_check: None,
+            transition: None,
             check: check_source::<T, B>,
             deleted_origin: false,
         }
@@ -286,6 +298,63 @@ impl<B: OrmBackend> SubscriptionEventSource<B> {
         source.relation_check = Some(changed::check_relation_source::<S, T, B>);
         source
     }
+
+    /// Bind the first hop of a former target's invalidation to the committed
+    /// relation transition its transaction issued.
+    ///
+    /// Only a [`MutationContext`](crate::graphql::orm::MutationContext) issues
+    /// a [`RelationTransition`]. Release requires its commit receipt, the
+    /// current source row and former target, and
+    /// [`RowPolicy::can_read_relation_transition`](crate::graphql::orm::RowPolicy::can_read_relation_transition).
+    pub fn new_relation_transition<S, T>(
+        transition: RelationTransition,
+        fields: Vec<(&'static str, &'static str)>,
+        operation_authority: for<'ctx> fn(&Context<'ctx>) -> async_graphql::Result<()>,
+    ) -> Self
+    where
+        S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+        T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    {
+        Self::new_relation_transition_conditional::<S, T>(
+            transition,
+            fields,
+            None,
+            None,
+            operation_authority,
+        )
+    }
+
+    /// Bind the first hop of a former target's invalidation to the committed
+    /// relation transition its transaction issued, preserving any declared
+    /// `source_condition` and `target_condition` predicates for release-time
+    /// verification.
+    pub fn new_relation_transition_conditional<S, T>(
+        transition: RelationTransition,
+        fields: Vec<(&'static str, &'static str)>,
+        source_condition: Option<PropagationCondition>,
+        target_condition: Option<PropagationCondition>,
+        operation_authority: for<'ctx> fn(&Context<'ctx>) -> async_graphql::Result<()>,
+    ) -> Self
+    where
+        S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+        T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    {
+        let relation = transition.relation();
+        let mut source = Self::new::<S>(
+            transition.source_keys().to_vec(),
+            relation,
+            "",
+            operation_authority,
+        );
+        source.relation_fields = fields;
+        source.source_condition = source_condition;
+        source.target_condition = target_condition;
+        source.transition = Some((
+            Arc::new(transition),
+            changed::check_relation_transition::<S, T, B>,
+        ));
+        source
+    }
 }
 
 /// Trusted host emission envelope used by generated code.
@@ -366,7 +435,23 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
                 .get(index + 1)
                 .map_or(self.keys.as_slice(), |next| next.keys.as_slice());
             (source.operation_authority)(ctx)?;
-            if let Some(check) = source.relation_check {
+            if let Some((transition, check)) = &source.transition {
+                // A transition witnesses only the first hop of a former
+                // target's invalidation.
+                if index != 0 {
+                    return Err(OrmPublicError::forbidden().into_graphql_error());
+                }
+                check(
+                    db,
+                    ctx,
+                    transition,
+                    target_keys,
+                    &source.relation_fields,
+                    source.source_condition,
+                    source.target_condition,
+                )
+                .await?;
+            } else if let Some(check) = source.relation_check {
                 check(
                     db,
                     ctx,

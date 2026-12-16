@@ -10,6 +10,54 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.424.1
+
+**No action.** Behavioral and policy-forwarding fixes only; no public Rust API
+break, schema, stored-data, or GraphQL SDL change (`AI_SCHEMA_MODULE_VERSION`
+remains `"0.95.0"`). Requires `graphql-orm` 0.337.0. See the
+[migration guide](MIGRATION.md#04240-to-04241-principal-outage-handling-and-forwarded-row-policy-hooks-1640-248-255).
+
+- **Fixed (#1640): preserve current-principal outages through tool admission.**
+  `AuthenticatedToolBridge` now maps explicit transient identity-service
+  dependency outages (`AuthServiceUnavailable`, `Store`) and timed
+  rate-limit/abuse-control backoffs (`AuthThrottled`, `AuthLocked`) from
+  `CurrentPrincipalResolver` to `ToolExecutionError::AuthorityUnavailable`
+  instead of `ToolExecutionError::Reauthorization` across tool execution,
+  preauthorization (`preauthorize_tool`, `preauthorize_prepared_mutation`,
+  `preauthorize_query_capability`), and approved execution
+  (`execute_approved_tool`, `execute_approved_prepared_mutation`). Without
+  durable provenance, callers receive `AiError::ToolAuthorityUnavailable`
+  (`AI_TOOL_AUTHORITY_UNAVAILABLE`) and the retryable `temporarily_unavailable`
+  failure code; with durable provenance, the exact attempt is attested as
+  `ToolPreExecutionRejectionReason::TemporarilyUnavailable`
+  (`not_started_temporarily_unavailable`) with zero policy, context-factory, or
+  executor calls and no mutation replay.
+- **Security (#1640): preserve denials for refusals, expiry, and changed
+  bindings.** Genuine refusals (`Forbidden`, `Unauthenticated`, `TokenRevoked`,
+  `ApiTokenRevoked`, `UserDisabled`, `InvalidAccessToken`), expired references
+  (checked before calling the host resolver as well as on completion), stale
+  resolved principals, delegated/narrowed stored references, and changed
+  bindings remain denials (`ToolExecutionError::Reauthorization` /
+  `AiError::ReauthorizationFailed` or `AuthenticationRequired` with provenance,
+  and `AiError::Forbidden` for mismatched approval bindings), even during an
+  identity-service outage. The pre-resolver and on-error reference expiry
+  enforcement and injected-clock principal expiry checks in
+  `AiCurrentPrincipalResolver` also apply to durable callers.
+- **Fixed (graphql-orm #248): `AiProjectionPolicy` forwards
+  `RowPolicy::relation_read_predicate`.** For relations between host entities
+  the hook is forwarded unchanged to the wrapped host row policy so a host's
+  relation-scoped `ReadPredicate` narrowing works with `AiProjectionPolicy`
+  installed. Any relation scope whose parent or target is one of the four AI
+  projections verifies policy wiring and returns `Ok(None)` without invoking
+  the wrapped host policy, keeping the projection's own `read_visibility` and
+  `can_read_row` authoritative.
+- **Fixed (graphql-orm #255): `AiProjectionPolicy` forwards
+  `RowPolicy::can_read_relation_transition`.** For host entities the decision
+  is now forwarded unchanged to the wrapped host row policy, so a host's
+  opt-in to former-parent invalidations is no longer shadowed by the trait's
+  default denial. A transition whose source or target is one of the four AI
+  projections is denied; the projections generate no `Changed` subscription.
+
 ## Unreleased - 0.424.0
 
 **No action.** Additive public Rust API and opt-in GraphQL types only; no

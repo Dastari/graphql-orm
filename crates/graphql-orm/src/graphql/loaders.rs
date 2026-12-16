@@ -560,6 +560,8 @@ where
             None => predicate,
         });
         key.where_signature = Some(format!("{:?}", key.filter));
+    } else if key.where_signature.is_none() && key.filter.is_some() {
+        key.where_signature = Some(format!("{:?}", key.filter));
     }
     Ok(key)
 }

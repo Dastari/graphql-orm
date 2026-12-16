@@ -577,7 +577,9 @@ pub enum PropagationConditionValue {
 }
 
 impl PropagationConditionValue {
-    pub(super) fn matches_sql_value(self, actual: &SqlValue) -> bool {
+    /// Compare a runtime scalar value against this static condition literal.
+    #[doc(hidden)]
+    pub fn matches_sql_value(self, actual: &SqlValue) -> bool {
         match (self, actual) {
             (Self::String(expected), SqlValue::String(actual)) => actual == expected,
             (Self::Int(expected), SqlValue::Int(actual)) => *actual == expected,
@@ -921,6 +923,110 @@ where
     })
 }
 
+/// Release check for the first hop of a former target's invalidation.
+///
+/// The former edge no longer exists, so the current-edge predicate cannot
+/// prove it. Instead require the transaction's commit receipt; that the hop
+/// names exactly the transition's source, relation and former target; the
+/// current source row and former target, each readable under entity,
+/// visibility and row policies, with key, mapped-field, condition-field and
+/// relation-field policies; that the former target still holds the former
+/// tuple and any declared `target_condition`; and the host's explicit,
+/// default-deny historical-edge decision.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_relation_transition<'a, 'ctx, S, T, B>(
+    db: &'a Database<B>,
+    ctx: &'a Context<'ctx>,
+    transition: &'a crate::graphql::orm::RelationTransition,
+    target_keys: &'a [SqlValue],
+    fields: &'a [(&'static str, &'static str)],
+    source_condition: Option<PropagationCondition>,
+    target_condition: Option<PropagationCondition>,
+) -> BoxFuture<'a, Result<()>>
+where
+    B: OrmBackend,
+    S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    Box::pin(async move {
+        let denied = || OrmPublicError::forbidden().into_graphql_error();
+        if !transition.is_committed()
+            || transition.source_entity() != S::entity_name()
+            || transition.target_entity() != T::entity_name()
+            || fields.is_empty()
+            || fields.len() > S::columns().len()
+            || fields.len() != transition.former_tuple().len()
+            || target_keys.is_empty()
+            || target_keys.len() != T::PRIMARY_KEYS.len()
+            || target_keys != transition.former_target_keys()
+        {
+            return Err(denied());
+        }
+        let mut source_fields = Vec::new();
+        let mut target_fields = Vec::new();
+        let mut former_link = Vec::new();
+        let mut former_values = transition.former_tuple().to_vec();
+        for (source, target) in fields {
+            let source = find_source_column::<S>(source).ok_or_else(denied)?;
+            let target = find_target_join_column::<T, B>(target).ok_or_else(denied)?;
+            former_link.push(format!(
+                "{} = ?",
+                B::DIALECT.quote_identifier_path(target.name)
+            ));
+            source_fields.push(source.api_name);
+            target_fields.push(target.api_name);
+        }
+        if let Some(condition) = source_condition {
+            let col = find_source_column::<S>(condition.member).ok_or_else(denied)?;
+            if !condition.value.matches_logical_type(col.logical_type) {
+                return Err(denied());
+            }
+            source_fields.push(col.api_name);
+        }
+        if let Some(condition) = target_condition {
+            let col = find_target_condition_column::<T, B>(condition.member).ok_or_else(denied)?;
+            if !condition.value.matches_logical_type(col.logical_type) {
+                return Err(denied());
+            }
+            former_link.push(format!(
+                "{} = ?",
+                B::DIALECT.quote_identifier_path(col.name)
+            ));
+            former_values.push(condition.value.to_sql_value_for_column::<T, B>(col));
+            target_fields.push(col.api_name);
+        }
+        let source = authorize_subscription_row::<S, B>(db, ctx, transition.source_keys(), None)
+            .await?
+            .ok_or_else(denied)?;
+        authorize_subscription_keys::<S, B>(db, ctx, &source).await?;
+        for field in source_fields {
+            super::check_field::<S, B>(db, ctx, Some(&source), field).await?;
+        }
+        super::check_field::<S, B>(db, ctx, Some(&source), transition.relation()).await?;
+        let target = super::authorize_subscription_row_matching::<T, B>(
+            db,
+            ctx,
+            target_keys,
+            None,
+            Some((former_link.join(" AND "), former_values)),
+        )
+        .await?
+        .ok_or_else(denied)?;
+        authorize_subscription_keys::<T, B>(db, ctx, &target).await?;
+        for field in target_fields {
+            super::check_field::<T, B>(db, ctx, Some(&target), field).await?;
+        }
+        if !db
+            .can_read_relation_transition(Some(ctx), transition, &source, &target)
+            .await
+            .map_err(graphql_error_from_callback)?
+        {
+            return Err(denied());
+        }
+        Ok(())
+    })
+}
+
 /// Static descriptor for one upward `Changed` propagation relation edge.
 #[doc(hidden)]
 pub struct PropagationEdge {
@@ -1164,4 +1270,145 @@ where
         }
     }
     Ok(())
+}
+
+/// Evaluate one committed relation transition hop inside the pinned mutation transaction.
+///
+/// Hoisted out of macro expansions to keep per-entity generated code minimal (#677).
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub async fn propagate_relation_transition_hop<'a, S, T, K, B>(
+    hook_ctx: &'a mut crate::graphql::orm::MutationContext<'_, B>,
+    action: ChangeAction,
+    source_keys: &'a [SqlValue],
+    before_tuple: Option<Vec<SqlValue>>,
+    after_tuple: Option<Vec<SqlValue>>,
+    source_entity: &'a str,
+    source_id: &'a str,
+    visited: &'a mut std::collections::HashSet<String>,
+    edge: &PropagationEdge,
+    hooks: PropagationHooks<S, T, K, B>,
+) -> crate::Result<()>
+where
+    B: crate::graphql::orm::WriteBackend,
+    S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
+    let Some((former_tuple, new_tuple)) = hook_ctx.__begin_relation_transition(
+        crate::__private::GeneratedCallToken::__generated_code_only(),
+        S::entity_name(),
+        source_keys,
+        edge.relation,
+        before_tuple,
+        after_tuple,
+    ) else {
+        return Ok(());
+    };
+    let queued: crate::Result<()> = async {
+        if visited.len() >= super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS {
+            return Ok(());
+        }
+        let target_fields: Vec<&str> = edge.fields.iter().map(|(_, target)| *target).collect();
+        let new_target_keys = match new_tuple.as_ref() {
+            Some(values) => {
+                let targets = propagation_targets_matching::<T, B>(
+                    hook_ctx,
+                    &target_fields,
+                    values,
+                    edge.target_condition,
+                    super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS - visited.len(),
+                )
+                .await?;
+                match targets.as_slice() {
+                    [target] => Some((hooks.target_keys)(target)),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        let former_targets = propagation_targets_matching::<T, B>(
+            hook_ctx,
+            &target_fields,
+            &former_tuple,
+            edge.target_condition,
+            super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS - visited.len(),
+        )
+        .await?;
+        let source_identity = vec![(
+            S::entity_name(),
+            crate::graphql::orm::composite_key_id(source_keys),
+            edge.relation,
+        )];
+        for parent_entity in former_targets {
+            if visited.len() >= super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS {
+                return Ok(());
+            }
+            let parent_keys = (hooks.target_keys)(&parent_entity);
+            let parent_id_string = crate::graphql::orm::composite_key_id(&parent_keys);
+            if S::entity_name() == T::entity_name() && source_identity[0].1 == parent_id_string {
+                continue;
+            }
+            // The same identity the transition's provenance reports, checked
+            // before anything is issued.
+            let dedupe_key = serde_json::to_string(&(
+                T::entity_name(),
+                &parent_id_string,
+                source_entity,
+                source_id,
+                &source_identity,
+            ))
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            if !visited.insert(dedupe_key) {
+                continue;
+            }
+            let parent_id = (hooks.target_key)(&parent_entity);
+            let transition = hook_ctx.__issue_relation_transition::<S, T>(
+                crate::__private::GeneratedCallToken::__generated_code_only(),
+                edge.relation,
+                source_keys.to_vec(),
+                former_tuple.clone(),
+                new_tuple.clone(),
+                parent_keys,
+                new_target_keys.clone(),
+            );
+            let next_path = vec![edge.relation.to_string()];
+            let next_provenance = vec![
+                super::SubscriptionEventSource::<B>::new_relation_transition_conditional::<S, T>(
+                    transition,
+                    edge.fields.to_vec(),
+                    edge.source_condition,
+                    edge.target_condition,
+                    edge.source_authority,
+                ),
+            ];
+            (hooks.queue_target)(
+                hook_ctx,
+                edge.parent_action,
+                action,
+                parent_id,
+                Some(&parent_entity),
+                source_entity,
+                source_id,
+                next_path.clone(),
+                next_provenance.clone(),
+            );
+            (hooks.propagate_target)(
+                hook_ctx,
+                action,
+                &parent_entity,
+                source_entity,
+                source_id,
+                next_path,
+                visited,
+                &next_provenance,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+    hook_ctx
+        .__end_relation_transition(crate::__private::GeneratedCallToken::__generated_code_only());
+    queued
 }

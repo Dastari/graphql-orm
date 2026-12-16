@@ -23,7 +23,7 @@ fingerprint, and the router-protocol export describes those requirements as
 Federation SDL must agree: `graphql-orm` publishes it with
 `federation_sdl_with_scope_matching`. Exact catalogues keep every fingerprint
 and serialized byte. See
-[ORM 0.337.0](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207).
+[ORM 0.338.0](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207).
 
 Version 0.24.1 moves its inline `serde` dependency declaration to
 `{ workspace = true }` with identical resolved dependencies and packaged

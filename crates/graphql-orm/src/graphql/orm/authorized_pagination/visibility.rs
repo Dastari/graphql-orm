@@ -42,6 +42,36 @@ impl ReadVisibility {
     pub fn requires_residual_checks(&self) -> bool {
         matches!(self, Self::CallbackOnly | Self::Prefilter(_))
     }
+
+    /// Narrow this read visibility with an additional validated SQL
+    /// [`ReadPredicate`] using logical conjunction (`AND`).
+    ///
+    /// This only narrows visibility; it never broadens access or removes
+    /// residual row-callback checks:
+    /// - `Unrestricted` becomes `Complete(predicate)`.
+    /// - `Complete(existing)` becomes `Complete(existing.and(predicate)?)`.
+    /// - `Prefilter(existing)` becomes `Prefilter(existing.and(predicate)?)`.
+    /// - `CallbackOnly` becomes `Prefilter(predicate)` (residual row callbacks
+    ///   still run on every surviving candidate).
+    ///
+    /// Fails closed with `AUTHORIZATION_MISCONFIGURED` if `predicate` targets a
+    /// different entity or backend, or if the conjunction exceeds any
+    /// [`ReadPredicate`] composition budget.
+    pub fn narrow<T: Entity + 'static, B: OrmBackend>(
+        self,
+        predicate: ReadPredicate,
+    ) -> async_graphql::Result<Self> {
+        self.validate::<T, B>()?;
+        Self::Complete(predicate.clone()).validate::<T, B>()?;
+        let narrowed = match self {
+            Self::Unrestricted => Self::Complete(predicate),
+            Self::Complete(existing) => Self::Complete(existing.and(predicate)?),
+            Self::Prefilter(existing) => Self::Prefilter(existing.and(predicate)?),
+            Self::CallbackOnly => Self::Prefilter(predicate),
+        };
+        narrowed.validate::<T, B>()?;
+        Ok(narrowed)
+    }
     pub(crate) fn validate<T: Entity + 'static, B: OrmBackend>(&self) -> async_graphql::Result<()> {
         // A predicate attached to a statement over `T` names its rows by
         // `T`'s table: a hand-built entity over a generated name is refused
