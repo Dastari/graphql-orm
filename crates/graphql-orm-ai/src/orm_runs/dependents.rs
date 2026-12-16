@@ -18,7 +18,7 @@ pub(crate) use dispatch::{
     CONSEQUENTIAL_CALL_STARTED, OWNER_CANCELLED_EFFECT_UNCERTAIN_CODE,
     carried_effect_free_generation, is_consequential_risk,
     run_consequential_tool_dispatch_possible, run_produced_assistant_output,
-    run_provider_dispatch_possible,
+    run_provider_dispatch_possible, visible_provider_reservation_open,
 };
 pub(super) use quarantine::quarantine_unclaimable_run;
 pub(crate) use tool_calls::{

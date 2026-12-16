@@ -251,6 +251,12 @@ async fn terminal_completion_commits_one_protected_exactly_once_graph() {
         .expect("run should exist");
     assert_eq!(run.state, AiRunState::Completed.as_str());
     assert_eq!(run.latest_checkpoint_id, Some(message_id));
+    // The answer is recorded on the run row in the same transaction (#1606).
+    assert_eq!(
+        run.assistant_output_generation,
+        Some(test.fixture.lease.lease_generation())
+    );
+    assert_eq!(run.assistant_output_generation, Some(run.lease_generation));
     let (terminal_events, terminal_inbox_events) = test
         .fixture
         .database
@@ -525,6 +531,8 @@ async fn failed_incomplete_and_cancelled_responses_commit_without_output() {
             .expect("run lookup should succeed")
             .expect("run should exist");
         assert_eq!(run.error_code.as_deref(), Some(expected_error));
+        // No answer was stored, so the run row records none (#1606).
+        assert_eq!(run.assistant_output_generation, None);
         let budget = AiBudgetReservationRecord::find_by_id(
             &test.fixture.database,
             &test.accepted.budget_reservation_id().0,

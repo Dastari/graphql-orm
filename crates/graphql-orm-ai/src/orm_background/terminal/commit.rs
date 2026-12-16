@@ -208,6 +208,9 @@ async fn commit_background_terminal_graph(
                 next_attempt_at: Some(None),
                 error_code: Some(safe_error_code.map(str::to_owned)),
                 latest_checkpoint_id: Some(message_id),
+                // The answer is recorded on the run row as well, like the
+                // answer of a provider turn.
+                assistant_output_generation: message_id.map(|_| Some(run.lease_generation)),
                 ..Default::default()
             },
         )

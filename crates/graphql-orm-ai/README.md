@@ -10,14 +10,31 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.422.0 (**Action needed** for custom `AiProvider` implementations, direct
+AI 0.423.0 (**Action needed** for custom `AiProvider` implementations, direct
 provider calls and matches on Codex-named errors; `AI_SCHEMA_MODULE_VERSION` remains
-`"0.94.0"`) identifies provider adapters by kind and provider profile, so one
+`"0.95.0"`) identifies provider adapters by kind and provider profile, so one
 runtime can hold several local harnesses, makes provider errors provider-neutral,
 and drops unknown informational fields and notifications of a harness (#1036). See
 the
-[migration guide](MIGRATION.md#04190-to-04220-provider-adapters-by-identity-and-neutral-provider-errors-1036)
+[migration guide](MIGRATION.md#04210-to-04230-provider-adapters-by-identity-and-neutral-provider-errors-1036)
 and [several harnesses in one runtime](docs/local-harness.md#several-harnesses-in-one-runtime).
+
+AI 0.421.0 (**Action needed:** apply AI schema module `0.95.0`, which adds one
+nullable column to `graphql_orm_ai_runs`) records a stored assistant answer on the
+run row, so `retryAiRun` refuses, and owner cancellation leaves alone, a run that
+already answered, also through a handle that hides its message rows (#1606). See
+the
+[migration guide](MIGRATION.md#04200-to-04210-answers-recorded-on-the-run-row-1606).
+
+AI 0.420.0 (**Action needed** if a host serves `retryAiRun` or runs workers
+through a handle that may hide rows, or on SQL Server, calls `classify_run_retry`,
+or runs workers of several versions; `AI_SCHEMA_MODULE_VERSION` remains
+`"0.94.0"`) refuses the retry of a `recovery_required` run that may have changed
+something, also when its budget rows are hidden (#1600), resumes an approval of an
+ordinary provider turn that parked its provider session (#1601), and lets owners
+retry a cancelled run that provably changed nothing on every database (#1586).
+See the
+[migration guide](MIGRATION.md#04190-to-04200-retry-evidence-and-parked-ordinary-approvals-1586-1600-1601).
 
 AI 0.419.0 (**Action needed if** the retention worker's database handle has an
 ORM row policy or active PostgreSQL row-level security and

@@ -195,6 +195,7 @@ pub(super) async fn parked_wait_fixture() -> ParkFixture {
         &database,
         crate::persistence::CreateAiRunRecordInput {
             effect_free_generation: None,
+            assistant_output_generation: None,
             recovery_epoch_id: Some(test_epoch),
             execution_selection: None,
             id: run_id.0,

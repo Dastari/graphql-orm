@@ -13,6 +13,8 @@ mod support;
 mod tool_cleanup;
 mod validation;
 
+#[cfg(test)]
+mod tests_answered_retry;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests_attachments;
 #[cfg(test)]
@@ -23,6 +25,8 @@ mod tests_failed_run_retry;
 mod tests_native_checkpoints;
 #[cfg(test)]
 mod tests_retry_after_cancel;
+#[cfg(test)]
+mod tests_retry_evidence;
 #[cfg(test)]
 mod tests_review_parity;
 #[cfg(all(test, feature = "sqlite"))]

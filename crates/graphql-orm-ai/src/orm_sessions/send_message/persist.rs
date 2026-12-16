@@ -195,6 +195,7 @@ impl OrmAiSessionService {
                     }
                     tx.insert::<AiRunRecord>(CreateAiRunRecordInput {
                         effect_free_generation: None,
+                        assistant_output_generation: None,
                         recovery_epoch_id: None,
                         execution_selection: current.execution_selection.clone(),
                         id: run_id,

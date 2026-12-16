@@ -88,17 +88,38 @@ impl OrmAiConsequentialToolCallService {
             if reservation.attempt_id != lease.attempt_id()
                 || reservation.lease_generation != lease.lease_generation()
             {
-                crate::orm_support::heap_future(|| {
-                    self.application_tools
-                        .run_service
-                        .validate_native_approved_budget(
+                // The call was proposed by an earlier attempt that parked for
+                // the approval: a native turn keeps a candidate row, and an
+                // ordinary turn that held a provider session does not.
+                let native = crate::persistence::AiNativeApprovalCandidateRecord::find_by_id(
+                    self.application_tools.run_service.custody_database(),
+                    &tool_call_id.0,
+                )
+                .await
+                .map_err(|error| map_orm(OrmPublicError::from(error)))?
+                .is_some();
+                let run_service = &self.application_tools.run_service;
+                if native {
+                    crate::orm_support::heap_future(|| {
+                        run_service.validate_native_approved_budget(
                             lease,
                             approval_id,
                             tool_call_id,
                             budget_reservation_id,
                         )
-                })
-                .await?;
+                    })
+                    .await?;
+                } else {
+                    crate::orm_support::heap_future(|| {
+                        run_service.validate_parked_approved_budget(
+                            lease,
+                            approval_id,
+                            tool_call_id,
+                            budget_reservation_id,
+                        )
+                    })
+                    .await?;
+                }
             }
             if reservation.session_id != lease.session_id().0
                 || reservation.run_id != lease.run_id().0
