@@ -11,22 +11,14 @@ supersedes: []
 # `graphql-orm-macros`
 
 Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one
-backend when each declares a distinct `source_label` (#1616; **No action**).
-Generated resolvers then look up the database bound to their own entity. See
-[ORM 0.335.0](../../MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616).
-
-Version 0.338.0 adds the `create_acknowledge = true` entity option, which
+backend when each declares a distinct `source_label` (#1616); generated
+resolvers then look up the database bound to their own entity. It also lets
+`mutation_shapes` select `create`, `update` and `delete` on a composite-key
+entity (#1617), and adds the `create_acknowledge = true` entity option, which
 arms the generated create for an acknowledged replay and adds `replayed` to
-`<Entity>Result` (#1618; **No action**). See
-[ORM 0.338.0](../../MIGRATION.md#03380-create-side-acknowledge-without-write-1618).
-
-Version 0.336.0 lets `mutation_shapes` select `create`, `update` and `delete`
-on a composite-key entity (#1617; **No action**). See
-[ORM 0.336.0](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617).
-
-Version 0.337.0 aligns the proc-macro crate version with `graphql-orm` 0.337.0
-(#1622; no macro code changes). See
-[ORM 0.337.0](../../MIGRATION.md#03370-classify-internal-error-causes-and-observe-transaction-lock-timing-1622).
+`<Entity>Result` (#1618). The version also aligns with `graphql-orm` 0.335.0
+for #1622, which changes no macro code. **No action** for any of them. See
+[ORM 0.335.0](../../MIGRATION.md#03350-same-backend-multi-source-schemas-composite-key-and-acknowledged-graphql-writes-and-transaction-lock-observation-1616-1617-1618-1622).
 
 Version 0.334.0 aligns the proc-macro crate version with `graphql-orm` 0.334.0
 (#1564; no macro code changes). See

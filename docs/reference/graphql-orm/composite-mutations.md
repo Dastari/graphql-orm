@@ -158,7 +158,7 @@ transaction fails closed.
 
 ## GraphQL create, update and delete
 
-Since 0.336.0, a composite-key entity can generate GraphQL mutations by naming them in
+Since 0.335.0, a composite-key entity can generate GraphQL mutations by naming them in
 [`mutation_shapes`](macros-and-attributes.md#generated-mutation-shapes):
 
 ```rust

@@ -58,7 +58,13 @@ lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
 `subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
 coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
 
-## 0.335.0: same-backend multi-source composed schemas (#1616)
+## 0.335.0: same-backend multi-source schemas, composite-key and acknowledged GraphQL writes, and transaction lock observation (#1616, #1617, #1618, #1622)
+
+**No action** required for existing schemas and hosts. `graphql-orm` and
+`graphql-orm-macros` 0.335.0 move in lockstep and ship four independent,
+opt-in changes.
+
+### 1. Same-backend multi-source composed schemas (#1616)
 
 **No action** required for existing schemas. A schema with one root set per
 backend builds, registers and resolves its databases as before, and needs no
@@ -88,43 +94,12 @@ relation filter or registered dependent-delete cascade that would reach another
 set's handle is refused. `graphql-orm-macros` 0.335.0 moves in lockstep.
 [Composed multi-backend root sets](docs/reference/graphql-orm/composed-root-sets.md#same-backend-root-sets)
 
-## 0.338.0: create-side acknowledge without write (#1618)
-
-**No action** required. Entities without the new option keep their SDL,
-operation catalogue, fingerprints and Rust API.
-
-- `graphql-orm-macros` (`0.338.0`) accepts `create_acknowledge = true` on an
-  entity with an available generated GraphQL create: a standard create, a
-  composite-key create selected by `mutation_shapes` (#1617) or an
-  `append_only` create with a single or composite key. The entity's
-  `<Entity>Result` gains `replayed: Boolean!`, which is `false` for every
-  write and refusal. Rust code that builds that result with a struct literal
-  must add `replayed: false` after opting in; `ok` and `err` are unaffected.
-  The option is a compile error without an available create, on
-  `repository_entity` and with nested creates.
-- `graphql-orm` (`0.338.0`) adds
-  `MutationContext::acknowledge_create_without_write::<E>(key)` and
-  `can_acknowledge_create_without_write::<E>()`, with `key` the entity's
-  `<Entity>Key`, and the `CreateAcknowledge` trait the macro implements for
-  opted-in entities. Only the `Before` hook of the entity's generated GraphQL
-  create may acknowledge. The create then inserts nothing, skips the row
-  post-image check, the `After` hook, the `Changed` event, the change journal
-  and `notify_with`, and commits what the hook wrote. The named row must exist
-  in the transaction, or the create rolls back with `CONFLICT`. The payload
-  row is always re-read by key after the commit under the `GraphqlMutation`
-  read policy, so a row the caller cannot read is `null`.
-- Any other call is refused with `CONFLICT` and marks the transaction refused,
-  as `acknowledge_without_write` is: another entity, a second call, the
-  `After` phase, updates, deletes, upserts, repository and transaction writes
-  and nested hook writes. An acknowledgeable create runs in a `StateMachine`
-  transaction, like an upsert.
-
-## 0.336.0: composite-key GraphQL create, update and delete mutations (#1617)
+### 2. Composite-key GraphQL create, update and delete mutations (#1617)
 
 **No action** required. Existing composite-key entities, including those with
 `repository_mutations = true`, keep their SDL, operation catalogue and Rust API.
 
-- `graphql-orm-macros` (`0.336.0`) generates GraphQL mutations for a
+- `graphql-orm-macros` (`0.335.0`) generates GraphQL mutations for a
   composite-key entity that lists them in `mutation_shapes`, for example
   `mutation_shapes = "create,update,delete"`:
   - `create<Entity>(input: Create<Entity>Input!)`, where the input carries
@@ -156,9 +131,84 @@ operation catalogue, fingerprints and Rust API.
 - A key field named `id` is client-supplied on these entities, so a secret or
   `non_exportable` `id` key is reported as a hidden `Create<Entity>Input`
   member.
-- `graphql-orm` (`0.336.0`) runs the new mutations. Their hook events carry
+- `graphql-orm` (`0.335.0`) runs the new mutations. Their hook events carry
   the complete key as the event id, in the `composite_key_id` form that
   composite creates already use.
+
+### 3. Create-side acknowledge without write (#1618)
+
+**No action** required. Entities without the new option keep their SDL,
+operation catalogue, fingerprints and Rust API.
+
+- `graphql-orm-macros` (`0.335.0`) accepts `create_acknowledge = true` on an
+  entity with an available generated GraphQL create: a standard create, a
+  composite-key create selected by `mutation_shapes` (#1617) or an
+  `append_only` create with a single or composite key. The entity's
+  `<Entity>Result` gains `replayed: Boolean!`, which is `false` for every
+  write and refusal. Rust code that builds that result with a struct literal
+  must add `replayed: false` after opting in; `ok` and `err` are unaffected.
+  The option is a compile error without an available create, on
+  `repository_entity` and with nested creates.
+- `graphql-orm` (`0.335.0`) adds
+  `MutationContext::acknowledge_create_without_write::<E>(key)` and
+  `can_acknowledge_create_without_write::<E>()`, with `key` the entity's
+  `<Entity>Key`, and the `CreateAcknowledge` trait the macro implements for
+  opted-in entities. Only the `Before` hook of the entity's generated GraphQL
+  create may acknowledge. The create then inserts nothing, skips the row
+  post-image check, the `After` hook, the `Changed` event, the change journal
+  and `notify_with`, and commits what the hook wrote. The named row must exist
+  in the transaction, or the create rolls back with `CONFLICT`. The payload
+  row is always re-read by key after the commit under the `GraphqlMutation`
+  read policy, so a row the caller cannot read is `null`.
+- Any other call is refused with `CONFLICT` and marks the transaction refused,
+  as `acknowledge_without_write` is: another entity, a second call, the
+  `After` phase, updates, deletes, upserts, repository and transaction writes
+  and nested hook writes. An acknowledgeable create runs in a `StateMachine`
+  transaction, like an upsert.
+
+### 4. Classify internal-error causes and observe transaction lock timing (#1622)
+
+**No action.** This change alters no GraphQL response, schema, migration or
+signature.
+
+- Every `graphql_orm::internal_error` event now has the fields `cause` and
+  `retryable`, also without `GRAPHQL_ORM_LOG_INTERNAL_ERRORS`. A failed commit
+  of `Database::transaction` or `Database::retention_transaction` adds
+  `outcome = "unknown"`. Log pipelines that match on the exact field set of the
+  event see the new fields; `detail` still appears only under the opt-in.
+- A `TransactionError::Retryable` returned because the transaction could not
+  begin now holds a public error whose `is_retryable()` is `true`, as one raised
+  inside the callback already did. After a failed commit the public error's
+  `is_retryable()` stays `false`, whatever the variant, and the event carries
+  `retryable = false` with `outcome = "unknown"`: the server may have kept the
+  write, so re-running non-idempotent work could apply it twice. A transaction
+  refused and rolled back before `COMMIT` has no `outcome` field.
+- To find long lock holders, install an observer and label the operations:
+
+```rust
+use graphql_orm::db::{TransactionObservation, TransactionOperationLabels, with_transaction_operation};
+use std::time::Duration;
+
+let db = db.with_transaction_observer(|observation: &TransactionObservation| {
+    if observation.hold_duration > Some(Duration::from_millis(500)) {
+        tracing::warn!(
+            operation = observation.operation.as_deref(),
+            outcome = observation.outcome.as_str(),
+            lock_wait_ms = observation.lock_wait.as_millis() as u64,
+            hold_ms = observation.hold_duration.map(|held| held.as_millis() as u64),
+            "long write transaction"
+        );
+    }
+});
+let schema = schema_builder(db.clone())
+    .extension(TransactionOperationLabels)
+    .finish();
+with_transaction_operation("nightly-import", run_import(&db)).await;
+```
+
+The observer runs inline when each transaction ends; keep it fast and
+non-blocking. See
+[runtime and writes](docs/reference/graphql-orm/runtime-and-writes.md#observing-transaction-lock-timing).
 
 ## Breaking release (ORM 0.334.0, unreleased)
 
@@ -225,50 +275,6 @@ Move slow work to `defer` as well, or do it before the mutation.
 - `Database::transaction(TransactionMode::Default, ...)` is unchanged: it stays
   deferred, so use `TransactionMode::StateMachine` when the callback reads before
   it writes.
-
-## 0.337.0: classify internal-error causes and observe transaction lock timing (#1622)
-
-**No action.** `graphql-orm` and `graphql-orm-macros` `0.337.0` change no
-GraphQL response, schema, migration or signature.
-
-- Every `graphql_orm::internal_error` event now has the fields `cause` and
-  `retryable`, also without `GRAPHQL_ORM_LOG_INTERNAL_ERRORS`. A failed commit
-  of `Database::transaction` or `Database::retention_transaction` adds
-  `outcome = "unknown"`. Log pipelines that match on the exact field set of the
-  event see the new fields; `detail` still appears only under the opt-in.
-- A `TransactionError::Retryable` returned because the transaction could not
-  begin now holds a public error whose `is_retryable()` is `true`, as one raised
-  inside the callback already did. After a failed commit the public error's
-  `is_retryable()` stays `false`, whatever the variant, and the event carries
-  `retryable = false` with `outcome = "unknown"`: the server may have kept the
-  write, so re-running non-idempotent work could apply it twice. A transaction
-  refused and rolled back before `COMMIT` has no `outcome` field.
-- To find long lock holders, install an observer and label the operations:
-
-```rust
-use graphql_orm::db::{TransactionObservation, TransactionOperationLabels, with_transaction_operation};
-use std::time::Duration;
-
-let db = db.with_transaction_observer(|observation: &TransactionObservation| {
-    if observation.hold_duration > Some(Duration::from_millis(500)) {
-        tracing::warn!(
-            operation = observation.operation.as_deref(),
-            outcome = observation.outcome.as_str(),
-            lock_wait_ms = observation.lock_wait.as_millis() as u64,
-            hold_ms = observation.hold_duration.map(|held| held.as_millis() as u64),
-            "long write transaction"
-        );
-    }
-});
-let schema = schema_builder(db.clone())
-    .extension(TransactionOperationLabels)
-    .finish();
-with_transaction_operation("nightly-import", run_import(&db)).await;
-```
-
-The observer runs inline when each transaction ends; keep it fast and
-non-blocking. See
-[runtime and writes](docs/reference/graphql-orm/runtime-and-writes.md#observing-transaction-lock-timing).
 
 ## 0.333.6: primary-key paging for in-transaction mutation queries (#1577)
 

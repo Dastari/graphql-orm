@@ -10,7 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.335.0 lets two or more `compose_schema_roots!` root sets share one
+Version 0.335.0 ships four opt-in changes (**No action**).
+
+It lets two or more `compose_schema_roots!` root sets share one
 backend, for example a read-only and an `external_writable` SQL Server set
 reached through two logins in one schema. Each set on a shared backend declares
 a distinct `source_label`, and its `Database` carries the same label
@@ -22,25 +24,25 @@ the set's policy. Handwritten resolvers use `request_root_set_database::<R>`.
 Schemas with one root set per backend are unchanged (#1616). See
 [Composed multi-backend root sets](../../docs/reference/graphql-orm/composed-root-sets.md#same-backend-root-sets)
 and
-[Migration](../../MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616).
+[Migration](../../MIGRATION.md#1-same-backend-multi-source-composed-schemas-1616).
 
-Version 0.338.0 lets the `Before` hook of a generated create acknowledge an
-idempotent retry without writing (`create_acknowledge = true`), returning
-`replayed: true` and the earlier row re-read under the read policy (#1618;
-**No action**). [Migration](../../MIGRATION.md#03380-create-side-acknowledge-without-write-1618).
-
-Version 0.336.0 generates GraphQL `create`, `update` and `delete` mutations for
+It generates GraphQL `create`, `update` and `delete` mutations for
 composite-key entities that list them in `mutation_shapes`, addressed by the
 complete key (#1617; **No action**).
-[Migration](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617).
+[Migration](../../MIGRATION.md#2-composite-key-graphql-create-update-and-delete-mutations-1617).
 
-Version 0.337.0 adds a non-sensitive `cause` (`lock_timeout`, `pool_timeout`,
+It lets the `Before` hook of a generated create acknowledge an
+idempotent retry without writing (`create_acknowledge = true`), returning
+`replayed: true` and the earlier row re-read under the read policy (#1618;
+**No action**). [Migration](../../MIGRATION.md#3-create-side-acknowledge-without-write-1618).
+
+It adds a non-sensitive `cause` (`lock_timeout`, `pool_timeout`,
 `driver`, `callback` and others) and `retryable` to every
 `graphql_orm::internal_error` event without the detail opt-in, and an optional
 `TransactionObserver` on `Database` that reports each ORM-managed write
 transaction's lock wait, hold time, outcome and operation label (#1622;
 **No action**).
-[Migration](../../MIGRATION.md#03370-classify-internal-error-causes-and-observe-transaction-lock-timing-1622).
+[Migration](../../MIGRATION.md#4-classify-internal-error-causes-and-observe-transaction-lock-timing-1622).
 
 Version 0.334.0 runs SQLite writes and migrations under the write lock from their
 first statement, so they wait for `busy_timeout` behind another writer instead of

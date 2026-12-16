@@ -70,36 +70,43 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
-- **No action** (ORM and macros 0.335.0, #1616). `compose_schema_roots!` accepts
+- **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`
   and its `Database` carries it. Each generated resolver reaches its own
   entity's handle, and startup refuses missing, swapped or wrongly labelled
   handles. Schemas with one root set per backend are unchanged.
-  [Migration](../../MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616)
-- **No action** (ORM/macros 0.338.0, #1618). `create_acknowledge = true` lets
+  [Migration](../../MIGRATION.md#1-same-backend-multi-source-composed-schemas-1616)
+- **No action** (ORM/macros 0.335.0, #1617). Composite-key entities can
+  generate GraphQL `create`, `update` and `delete` mutations by listing them
+  in `mutation_shapes`; update and delete take the complete key as
+  `key: <Entity>KeyInput!` and run the full generated write pipeline. They
+  require a registered `EntityPolicy` provider. Composite entities without
+  `mutation_shapes` are unchanged.
+  [Migration](../../MIGRATION.md#2-composite-key-graphql-create-update-and-delete-mutations-1617)
+- **No action** (ORM/macros 0.335.0, #1618). `create_acknowledge = true` lets
   the `Before` hook of a generated create (standard, composite-key or
   `append_only`) acknowledge an idempotent retry with
   `acknowledge_create_without_write::<E>(key)`: no insert, `After` hook,
   `Changed` event or `notify_with`, and `replayed: true` with the earlier row
   re-read under the read policy. Only opted-in entities gain `replayed` on
   `<Entity>Result`.
-  [Migration](../../MIGRATION.md#03380-create-side-acknowledge-without-write-1618)
-- **No action** (ORM/macros 0.336.0, #1617). Composite-key entities can
-  generate GraphQL `create`, `update` and `delete` mutations by listing them
-  in `mutation_shapes`; update and delete take the complete key as
-  `key: <Entity>KeyInput!` and run the full generated write pipeline. They
-  require a registered `EntityPolicy` provider. Composite entities without
-  `mutation_shapes` are unchanged.
-  [Migration](../../MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617)
-- **No action** (ORM and macros 0.337.0, #1622). Internal-error events carry a
+  [Migration](../../MIGRATION.md#3-create-side-acknowledge-without-write-1618)
+- **No action** (ORM/macros 0.335.0, #1622). Internal-error events carry a
   non-sensitive `cause` and `retryable` without `GRAPHQL_ORM_LOG_INTERNAL_ERRORS`,
   and an optional transaction observer on `Database` reports lock wait, hold
   time, outcome and an operation label for ORM-managed write transactions.
   Client responses are unchanged.
-  [Migration](../../MIGRATION.md#03370-classify-internal-error-causes-and-observe-transaction-lock-timing-1622)
+  [Migration](../../MIGRATION.md#4-classify-internal-error-causes-and-observe-transaction-lock-timing-1622)
+
+### workspace-2026.12.16.1
+
+Commit `3326646e5438` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.16.1)
+
+Packages (changed in bold): **`graphql-orm` 0.334.0**; **`graphql-orm-macros` 0.334.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; **`graphql-orm-ai` 0.423.1**; **`graphql-orm-ai-harnesses` 0.11.0**; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.38.4**.
+
 - **No action** (AI 0.423.1, #1615). Known JSON Lines events now refuse any
   `"id"` key (including `"id": null`) uniformly with Codex and Grok, harness
   tolerance catches `finishReason: "content_filter"`, `status: "rate_limited"`,

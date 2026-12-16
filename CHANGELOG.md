@@ -30,10 +30,17 @@ for historical context.
   (`DatabaseAccessModeMismatch`). Handwritten resolvers reach a set's handle
   with `request_root_set_database::<R>`. Schemas with one root set per backend
   are unchanged. `graphql-orm-macros` 0.335.0 moves in lockstep.
-  [Migration](MIGRATION.md#03350-same-backend-multi-source-composed-schemas-1616)
-
-## Unreleased - 0.338.0
-
+  [Migration](MIGRATION.md#1-same-backend-multi-source-composed-schemas-1616)
+- **No action (#1617):** Composite-key entities can generate GraphQL
+  `create`, `update` and `delete` mutations by listing them in
+  `mutation_shapes`. Update and delete take the complete key as
+  `key: <Entity>KeyInput!`. Each runs the full generated write pipeline on the
+  exact key: locked target row, row and field write policies, input
+  transforms, mutation hooks in the same transaction and `Changed` events.
+  The mutations require a registered `EntityPolicy` provider, and their hook
+  events carry the complete key as their id. Composite entities without
+  `mutation_shapes` are unchanged.
+  [Migration](MIGRATION.md#2-composite-key-graphql-create-update-and-delete-mutations-1617)
 - **No action (#1618):** `create_acknowledge = true` lets the `Before` hook of
   a generated GraphQL create acknowledge an idempotent retry without writing,
   with `MutationContext::acknowledge_create_without_write::<E>(key)` naming
@@ -45,23 +52,7 @@ for historical context.
   standard, composite-key and `append_only` creates. Only opted-in entities
   gain `replayed: Boolean!` on `<Entity>Result`; other entities keep their
   SDL and fingerprints.
-  [Migration](MIGRATION.md#03380-create-side-acknowledge-without-write-1618)
-
-## Unreleased - 0.336.0
-
-- **No action (#1617):** Composite-key entities can generate GraphQL
-  `create`, `update` and `delete` mutations by listing them in
-  `mutation_shapes`. Update and delete take the complete key as
-  `key: <Entity>KeyInput!`. Each runs the full generated write pipeline on the
-  exact key: locked target row, row and field write policies, input
-  transforms, mutation hooks in the same transaction and `Changed` events.
-  The mutations require a registered `EntityPolicy` provider, and their hook
-  events carry the complete key as their id. Composite entities without
-  `mutation_shapes` are unchanged.
-  [Migration](MIGRATION.md#03360-composite-key-graphql-create-update-and-delete-mutations-1617)
-
-## Unreleased - 0.337.0
-
+  [Migration](MIGRATION.md#3-create-side-acknowledge-without-write-1618)
 - **No action (#1622):** Every `graphql_orm::internal_error` event now carries
   `cause` (`lock_timeout`, `transaction_conflict`, `pool_timeout`, `pool_closed`,
   `driver`, `callback` or `other`) and `retryable`, and a failed commit of
@@ -78,7 +69,7 @@ for historical context.
   (`with_transaction_operation`, or the root field via the
   `TransactionOperationLabels` schema extension). Without an observer nothing is
   timed.
-  [Migration](MIGRATION.md#03370-classify-internal-error-causes-and-observe-transaction-lock-timing-1622)
+  [Migration](MIGRATION.md#4-classify-internal-error-causes-and-observe-transaction-lock-timing-1622)
 
 ## Unreleased - 0.334.0
 
