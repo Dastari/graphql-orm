@@ -2514,4 +2514,136 @@ mod scalar_object_tests {
             );
         }
     }
+
+    #[test]
+    fn predicate_exposure_is_order_independent_for_enum_text_private_and_graphql_skip() {
+        use super::super::metadata::PredicateExposure;
+
+        let parse = |field_src: &str| -> syn::Result<super::super::metadata::FieldMetadata> {
+            let field: syn::Field =
+                syn::parse::Parser::parse_str(syn::Field::parse_named, field_src).unwrap();
+            super::super::field_attrs::parse_field_metadata(&field)
+        };
+
+        // M1: enum_text + filter = "repository" + #[filterable(type = "enum")] in any order.
+        for src in [
+            r#"#[graphql_orm(filter = "repository", enum_text)] #[filterable(type = "enum")] status: Stage"#,
+            r#"#[graphql_orm(enum_text, filter = "repository")] #[filterable(type = "enum")] status: Stage"#,
+            r#"#[filterable(type = "enum")] #[graphql_orm(filter = "repository", enum_text)] status: Stage"#,
+        ] {
+            let meta =
+                parse(src).unwrap_or_else(|err| panic!("unexpected error for `{src}`: {err}"));
+            assert_eq!(
+                meta.filter_exposure(),
+                PredicateExposure::RepositoryOnly,
+                "expected RepositoryOnly for `{src}`"
+            );
+        }
+
+        // L2 & L3: `private` defaults to Disabled and is order-independent with filter/order.
+        let bare_private = parse(
+            r#"
+            #[graphql_orm(private)]
+            #[filterable(type = "string")]
+            #[sortable]
+            secret: String
+            "#,
+        )
+        .unwrap();
+        assert_eq!(bare_private.filter_exposure(), PredicateExposure::Disabled);
+        assert_eq!(bare_private.order_exposure(), PredicateExposure::Disabled);
+
+        for src in [
+            r#"#[graphql_orm(filter = "repository", private)] #[filterable(type = "string")] x: String"#,
+            r#"#[graphql_orm(private, filter = "repository")] #[filterable(type = "string")] x: String"#,
+            r#"#[graphql_orm(filter = "repository")] #[graphql_orm(private)] #[filterable(type = "string")] x: String"#,
+        ] {
+            let meta =
+                parse(src).unwrap_or_else(|err| panic!("unexpected error for `{src}`: {err}"));
+            assert_eq!(
+                meta.filter_exposure(),
+                PredicateExposure::RepositoryOnly,
+                "expected RepositoryOnly for `{src}`"
+            );
+        }
+
+        for src in [
+            r#"#[graphql_orm(order = "repository", private)] #[sortable] x: String"#,
+            r#"#[graphql_orm(private, order = "repository")] #[sortable] x: String"#,
+            r#"#[graphql_orm(order = "repository")] #[graphql_orm(private)] #[sortable] x: String"#,
+        ] {
+            let meta =
+                parse(src).unwrap_or_else(|err| panic!("unexpected error for `{src}`: {err}"));
+            assert_eq!(
+                meta.order_exposure(),
+                PredicateExposure::RepositoryOnly,
+                "expected RepositoryOnly for `{src}`"
+            );
+        }
+
+        for (src, expected) in [
+            (
+                r#"#[graphql_orm(filter = "public", private)] #[filterable(type = "string")] x: String"#,
+                "private fields cannot declare filter = \"public\"",
+            ),
+            (
+                r#"#[graphql_orm(order = "public", private)] #[sortable] x: String"#,
+                "private fields cannot declare order = \"public\"",
+            ),
+        ] {
+            let err = parse(src).err().expect("expected private+public refusal");
+            assert!(
+                err.to_string().contains(expected),
+                "expected `{expected}` in `{err}` for `{src}`"
+            );
+        }
+
+        // M3: #[graphql(skip)] alone (without read = false) defaults to RepositoryOnly,
+        // while #[graphql(skip = false)] stays Public and explicit public opt-in works.
+        let skip_only = parse(
+            r#"
+            #[graphql(skip)]
+            #[filterable(type = "string")]
+            #[sortable]
+            skip_only_tag: String
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            skip_only.filter_exposure(),
+            PredicateExposure::RepositoryOnly
+        );
+        assert_eq!(
+            skip_only.order_exposure(),
+            PredicateExposure::RepositoryOnly
+        );
+
+        let skip_false = parse(
+            r#"
+            #[graphql(skip = false)]
+            #[filterable(type = "string")]
+            #[sortable]
+            public_tag: String
+            "#,
+        )
+        .unwrap();
+        assert_eq!(skip_false.filter_exposure(), PredicateExposure::Public);
+        assert_eq!(skip_false.order_exposure(), PredicateExposure::Public);
+
+        let skip_with_public = parse(
+            r#"
+            #[graphql(skip)]
+            #[graphql_orm(filter = "public", order = "public")]
+            #[filterable(type = "string")]
+            #[sortable]
+            explicit_public_tag: String
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            skip_with_public.filter_exposure(),
+            PredicateExposure::Public
+        );
+        assert_eq!(skip_with_public.order_exposure(), PredicateExposure::Public);
+    }
 }

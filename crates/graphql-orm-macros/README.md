@@ -10,16 +10,19 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.337.0 separates public GraphQL `WhereInput` / `OrderByInput` exposure
-from trusted Rust repository predicates (#215; **Action needed** only for
-unreadable columns that intentionally expose a public GraphQL filter or sort,
-which now declare `filter = "public"` or `order = "public"`). Statically
-unreadable filterable/sortable columns emit `#[graphql(skip)]` on the generated
-input structs so they remain usable from trusted Rust code while staying absent
-from public GraphQL SDL and operation catalogs, and `filter = "repository"` /
-`order = "repository"` explicitly enable repository-only predicates on `private`
-or readable columns. See
-[ORM 0.337.0](../../MIGRATION.md#03370-separate-private-repository-predicates-from-public-graphql-filters-215).
+Version 0.337.0 (unreleased on `next/breaking`) separates public GraphQL
+`WhereInput` / `OrderByInput` exposure from trusted Rust repository predicates
+(#215; **Action needed — Breaking**). Filterable/sortable columns marked
+`read = false`, `#[input_only]`, or `#[graphql(skip)]` emit `#[graphql(skip)]`
+on the generated input structs by default so they remain usable from trusted
+Rust code while staying absent from public GraphQL SDL and operation catalogs
+unless `filter = "public"` or `order = "public"` is explicitly declared.
+`#[graphql_orm(private)]` continues to default to no filter/order (`Disabled`)
+unless `filter = "repository"` / `order = "repository"` is also declared
+(attribute-order independent). Keyset cursors bind only active repository-only
+predicate shape (never values), and readable `filter = "repository"` columns
+keep their generated database indexes. See
+[ORM 0.337.0](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215).
 
 Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one
 backend when each declares a distinct `source_label` (#1616); generated

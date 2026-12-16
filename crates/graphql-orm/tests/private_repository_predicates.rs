@@ -23,9 +23,9 @@
 //!    keyset cursor paths — with zero SQL executed when denied and immediate response
 //!    to dynamic revocation on the same schema.
 
-use graphql_orm::async_graphql::{Request, Response};
+use graphql_orm::async_graphql::{InputType, Request, Response};
 use graphql_orm::futures::future::BoxFuture;
-use graphql_orm::graphql::orm::ReadQueryObserver;
+use graphql_orm::graphql::orm::{DatabaseFilter, MigrationStep, ReadQueryObserver, RuntimeSchema};
 use graphql_orm::prelude::*;
 use std::any::Any;
 use std::collections::HashSet;
@@ -359,10 +359,109 @@ mod fixture {
         pub records: Vec<CustodyRecord>,
     }
 
+    /// M3 fixture: `#[graphql(skip)]` without `read = false` must default
+    /// `filter` and `order` exposure to `RepositoryOnly`.
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "skip_only_records",
+        plural = "SkipOnlyRecords",
+        auth = "none",
+        default_sort = "id ASC"
+    )]
+    pub struct SkipOnlyRecord {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+
+        #[graphql(skip)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub skip_only_tag: String,
+    }
+
+    /// M2 fixture: public-only entity with no repository-only fields must keep
+    /// byte-identical `keyset_filter_identity`.
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "public_only_records",
+        plural = "PublicOnlyRecords",
+        auth = "none",
+        default_sort = "id ASC",
+        keyset = "id asc"
+    )]
+    pub struct PublicOnlyRecord {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+
+        #[filterable(type = "string")]
+        #[sortable]
+        pub label: String,
+    }
+
+    /// M5 fixture (before): readable column with public filter/order.
+    #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "indexed_repo_items",
+        plural = "IndexedRepoItemsBefore",
+        auth = "none",
+        default_sort = "id ASC"
+    )]
+    pub struct IndexedRepoItemBefore {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        pub id: String,
+
+        #[filterable(type = "string")]
+        #[sortable]
+        pub public_label: String,
+
+        #[filterable(type = "string")]
+        #[sortable]
+        pub tenant_code: String,
+    }
+
+    /// M5 fixture (after): same readable column switched to `filter = "repository"`,
+    /// `order = "repository"` — must keep its generated DB index while staying off
+    /// `RuntimeSchema::from_static_entities` public filters.
+    #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "indexed_repo_items",
+        plural = "IndexedRepoItemsAfter",
+        auth = "none",
+        default_sort = "id ASC"
+    )]
+    pub struct IndexedRepoItemAfter {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        pub id: String,
+
+        #[filterable(type = "string")]
+        #[sortable]
+        pub public_label: String,
+
+        #[graphql_orm(filter = "repository", order = "repository")]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub tenant_code: String,
+    }
+
     schema_roots! {
         backend: "sqlite",
         query_custom_ops: [],
-        entities: [CustodyFolder, CustodyRecord],
+        entities: [CustodyFolder, CustodyRecord, SkipOnlyRecord, PublicOnlyRecord],
     }
 }
 
@@ -639,7 +738,8 @@ async fn trusted_repository_queries_retain_typed_private_predicates_and_ordering
     let ck_ids: Vec<&str> = ck_rows.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ck_ids, vec!["r3", "r2"]);
 
-    // 3. Keyset pagination with repository-only filter binds cursor to the private predicate
+    // 3. Keyset pagination with repository-only filter binds ONLY predicate shape
+    //    (field path + active operator names), NEVER predicate values (M2 + I1).
     let alpha_filter = fixture::CustodyRecordWhereInput {
         source_tag: Some(str_eq("tenant-alpha")),
         ..Default::default()
@@ -648,6 +748,115 @@ async fn trusted_repository_queries_retain_typed_private_predicates_and_ordering
         source_tag: Some(str_eq("tenant-beta")),
         ..Default::default()
     };
+    let in_list_filter = fixture::CustodyRecordWhereInput {
+        source_tag: Some(StringFilter {
+            in_list: Some(vec!["tenant-alpha".into()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let different_field_filter = fixture::CustodyRecordWhereInput {
+        custody_key: Some(str_eq("ck-100")),
+        ..Default::default()
+    };
+    let nested_and_filter = fixture::CustodyRecordWhereInput {
+        and: Some(vec![alpha_filter.clone()]),
+        ..Default::default()
+    };
+    let nested_not_filter = fixture::CustodyRecordWhereInput {
+        not: Some(Box::new(alpha_filter.clone())),
+        ..Default::default()
+    };
+
+    let alpha_identity = alpha_filter
+        .keyset_filter_identity()
+        .expect("alpha identity");
+    let beta_identity = beta_filter.keyset_filter_identity().expect("beta identity");
+    assert_eq!(
+        alpha_identity, beta_identity,
+        "filters differing ONLY in repository-only predicate value must have identical cursor identity"
+    );
+    assert!(
+        !alpha_identity.contains("tenant-alpha") && !beta_identity.contains("tenant-beta"),
+        "repository-only predicate values must never enter cursor identity: {alpha_identity}"
+    );
+    assert_ne!(
+        alpha_identity,
+        in_list_filter.keyset_filter_identity().unwrap(),
+        "different repository-only operator shape must yield distinct cursor identity"
+    );
+    assert_ne!(
+        alpha_identity,
+        different_field_filter.keyset_filter_identity().unwrap(),
+        "different repository-only field path must yield distinct cursor identity"
+    );
+    assert_ne!(
+        alpha_identity,
+        nested_and_filter.keyset_filter_identity().unwrap(),
+        "nested AND repository-only shape must differ from top-level shape"
+    );
+    assert_ne!(
+        alpha_identity,
+        nested_not_filter.keyset_filter_identity().unwrap(),
+        "nested NOT repository-only shape must differ from top-level shape"
+    );
+
+    // Relation filter recursion (I1): parent filter inherits target repository-only shape,
+    // never target repository-only values.
+    let folder_alpha = fixture::CustodyFolderWhereInput {
+        records: Some(vec![alpha_filter.clone()]),
+        ..Default::default()
+    };
+    let folder_beta = fixture::CustodyFolderWhereInput {
+        records: Some(vec![beta_filter.clone()]),
+        ..Default::default()
+    };
+    let folder_other_field = fixture::CustodyFolderWhereInput {
+        records: Some(vec![different_field_filter.clone()]),
+        ..Default::default()
+    };
+    let folder_public_only = fixture::CustodyFolderWhereInput {
+        records: Some(vec![fixture::CustodyRecordWhereInput {
+            label: Some(str_eq("First")),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    let folder_alpha_id = folder_alpha
+        .keyset_filter_identity()
+        .expect("folder alpha identity");
+    assert_eq!(
+        folder_alpha_id,
+        folder_beta.keyset_filter_identity().unwrap(),
+        "relation filters differing only in target repo-only value must share cursor identity"
+    );
+    assert!(
+        !folder_alpha_id.contains("tenant-alpha")
+            && folder_alpha_id.contains("records[0].source_tag:"),
+        "relation filter identity must bind shape path only: {folder_alpha_id}"
+    );
+    assert_ne!(
+        folder_alpha_id,
+        folder_other_field.keyset_filter_identity().unwrap(),
+        "relation filters with different target repo-only field must have distinct identity"
+    );
+    assert_eq!(
+        folder_public_only.keyset_filter_identity().unwrap(),
+        InputType::to_value(&folder_public_only).to_string(),
+        "relation filter with no active repo-only predicates must stay byte-identical"
+    );
+
+    // Public-only entity keeps byte-identical keyset_filter_identity.
+    let public_filter = fixture::PublicOnlyRecordWhereInput {
+        label: Some(str_eq("First")),
+        ..Default::default()
+    };
+    assert_eq!(
+        public_filter.keyset_filter_identity().unwrap(),
+        InputType::to_value(&public_filter).to_string(),
+        "public-only entity keyset_filter_identity must stay byte-identical"
+    );
+
     let page1 = fixture::CustodyRecord::keyset_page(
         &db,
         alpha_filter.clone(),
@@ -677,10 +886,10 @@ async fn trusted_repository_queries_retain_typed_private_predicates_and_ordering
     assert_eq!(page2.edges.len(), 1);
     assert_eq!(page2.edges[0].node.id, "r3");
 
-    // Replaying that cursor under a different private filter must fail!
-    let cross_tenant = fixture::CustodyRecord::keyset_page(
+    // Replaying that cursor under a different repository-only predicate SHAPE must fail.
+    let cross_shape = fixture::CustodyRecord::keyset_page(
         &db,
-        beta_filter,
+        in_list_filter,
         KeysetPageInput {
             after: Some(cursor),
             limit: Some(1),
@@ -689,8 +898,8 @@ async fn trusted_repository_queries_retain_typed_private_predicates_and_ordering
     )
     .await;
     assert!(
-        cross_tenant.is_err(),
-        "keyset cursor issued under one repository-only filter must be refused under another"
+        cross_shape.is_err(),
+        "keyset cursor issued under one repository-only filter shape must be refused under another"
     );
 
     // 4. ReadPredicate::from_filter works directly on the private filterable column.
@@ -745,13 +954,160 @@ async fn trusted_repository_queries_retain_typed_private_predicates_and_ordering
     assert_eq!(part_ids, vec!["r3", "r1"]);
 
     // 7. `ColumnDef` keeps public `is_filterable`/`is_sortable` false for readable
-    //    repository-only fields so `RuntimeSchema::from_static_entities` never leaks them.
+    //    repository-only fields while preserving `is_repository_filterable`/`is_repository_sortable`.
     let repo_lbl_col = fixture::CustodyRecord::columns()
         .iter()
         .find(|c| c.rust_name == "repo_filtered_label")
         .expect("repo_filtered_label column");
     assert!(!repo_lbl_col.is_filterable);
+    assert!(repo_lbl_col.is_repository_filterable);
     assert!(!repo_lbl_col.is_sortable);
+    assert!(repo_lbl_col.is_repository_sortable);
+}
+
+#[tokio::test]
+async fn graphql_skip_alone_defaults_filter_and_order_to_repository_only() {
+    let db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    let target = SchemaModel::from_entities(&[fixture::SkipOnlyRecord::metadata()]);
+    let plan = build_migration_plan(
+        DatabaseBackend::Sqlite,
+        &SchemaModel {
+            extensions: Vec::new(),
+            tables: Vec::new(),
+        },
+        &target,
+    );
+    for statement in &plan.statements {
+        graphql_orm::sqlx::query(statement)
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    graphql_orm::sqlx::query(
+        "INSERT INTO skip_only_records (id, skip_only_tag) VALUES ('s1', 'zeta'), ('s2', 'alpha')",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let schema = fixture::schema_builder(db.clone()).finish();
+    let sdl = schema.sdl();
+    let where_sdl = sdl_block(&sdl, "input SkipOnlyRecordWhereInput {");
+    let order_sdl = sdl_block(&sdl, "input SkipOnlyRecordOrderByInput {");
+    let skip_tag_name = field_name("skipOnlyTag");
+    assert!(
+        !where_sdl.contains(&skip_tag_name),
+        "#[graphql(skip)] field must not appear in public WhereInput:\n{where_sdl}"
+    );
+    assert!(
+        !order_sdl.contains(&skip_tag_name),
+        "#[graphql(skip)] field must not appear in public OrderByInput:\n{order_sdl}"
+    );
+
+    // Trusted Rust repository queries still filter and order by `skip_only_tag`.
+    let rows = EntityQuery::<fixture::SkipOnlyRecord>::new()
+        .filter(&fixture::SkipOnlyRecordWhereInput {
+            skip_only_tag: Some(StringFilter {
+                in_list: Some(vec!["alpha".into(), "zeta".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .order_by(&fixture::SkipOnlyRecordOrderByInput {
+            skip_only_tag: Some(OrderDirection::Asc),
+            ..Default::default()
+        })
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, vec!["s2", "s1"]);
+}
+
+#[test]
+fn repository_only_columns_retain_generated_indexes_without_public_runtime_leak() {
+    // 1. Both readable and unreadable repository-only filterable columns retain
+    //    automatic single-column indexes in SchemaModel.
+    let custody_model = SchemaModel::from_entities(&[fixture::CustodyRecord::metadata()]);
+    let custody_table = custody_model
+        .tables
+        .iter()
+        .find(|t| t.table_name == "custody_records")
+        .expect("custody_records table");
+    for col in [
+        "repo_filtered_label",
+        "source_tag",
+        "custody_key",
+        "private_partition",
+    ] {
+        assert!(
+            custody_table
+                .indexes
+                .iter()
+                .any(|idx| idx.columns.len() == 1 && idx.columns[0] == col),
+            "expected automatic single-column index on repository-only column `{col}`, found: {:?}",
+            custody_table.indexes
+        );
+    }
+
+    // 2. Switching an existing readable column from public filterable to
+    //    `filter = "repository"` produces zero DropIndex steps.
+    let before = SchemaModel::from_entities(&[fixture::IndexedRepoItemBefore::metadata()]);
+    let after = SchemaModel::from_entities(&[fixture::IndexedRepoItemAfter::metadata()]);
+    let plan = build_migration_plan(DatabaseBackend::Sqlite, &before, &after);
+    assert!(
+        !plan
+            .steps
+            .iter()
+            .any(|step| matches!(step, MigrationStep::DropIndex { .. })),
+        "switching readable column to filter = \"repository\" must not drop its index: {:?}",
+        plan.steps
+    );
+    assert!(
+        plan.steps.is_empty(),
+        "switching readable column to filter = \"repository\" should be a schema no-op: {:?}",
+        plan.steps
+    );
+
+    // 3. Public `RuntimeSchema::from_static_entities` excludes readable
+    //    `filter = "repository"` / `order = "repository"` columns from public filters/sorts,
+    //    while `from_static_entities_for_repository` keeps them enabled.
+    let public_runtime =
+        RuntimeSchema::from_static_entities(&[fixture::IndexedRepoItemAfter::metadata()])
+            .expect("readable entity converts to public RuntimeSchema");
+    let public_collection = &public_runtime.collections[0];
+    let public_label = public_collection
+        .fields
+        .iter()
+        .find(|f| f.physical_column == "public_label")
+        .expect("public_label");
+    let tenant_code = public_collection
+        .fields
+        .iter()
+        .find(|f| f.physical_column == "tenant_code")
+        .expect("tenant_code");
+    assert!(public_label.filterable);
+    assert!(public_label.sortable);
+    assert!(
+        !tenant_code.filterable,
+        "readable filter = \"repository\" column must stay off public RuntimeSchema filters"
+    );
+    assert!(
+        !tenant_code.sortable,
+        "readable order = \"repository\" column must stay off public RuntimeSchema sorts"
+    );
+
+    let repo_runtime = RuntimeSchema::from_static_entities_for_repository(&[
+        fixture::IndexedRepoItemAfter::metadata(),
+    ])
+    .expect("repository RuntimeSchema conversion");
+    let repo_tenant = repo_runtime.collections[0]
+        .fields
+        .iter()
+        .find(|f| f.physical_column == "tenant_code")
+        .expect("tenant_code in repo runtime");
+    assert!(repo_tenant.filterable);
+    assert!(repo_tenant.sortable);
 }
 
 #[tokio::test]
@@ -848,14 +1204,19 @@ async fn protected_public_filter_enforces_current_field_policy_with_zero_sql_on_
         ),
     ];
 
-    // 1. While allowed, every probe invokes FieldPolicy and succeeds.
+    // 1. While allowed, every probe invokes FieldPolicy, touches custody_records, and succeeds.
     for probe in &root_probes {
+        observer.clear();
         policy.reset_calls();
         let allowed = schema.execute(Request::new(probe).data(subject())).await;
         assert!(allowed.errors.is_empty(), "{probe}: {:?}", allowed.errors);
         assert!(
             policy.call_count() > 0,
             "FieldPolicy must be invoked on allowed request: {probe}"
+        );
+        assert!(
+            observer.count_touching("custody_records") > 0,
+            "allowed root probe must observe SQL touching custody_records so zero-SQL denial proof is non-vacuous: {probe}"
         );
     }
 
@@ -882,39 +1243,80 @@ async fn protected_public_filter_enforces_current_field_policy_with_zero_sql_on_
 
     // 3. Relation page probes (filter, nested NOT, alias, orderBy): zero SQL touches `custody_records` when denied.
     let relation_probes = [
-        format!(
-            "{{ {r_folder}({a_id}: \"f1\") {{ {f_records}({a_where}: {{ {f_protected}: {{ {f_eq}: \"classified-one\" }} }}) {{ {f_page_info} {{ {f_total_count} }} }} }} }}"
+        (
+            "filter count",
+            format!(
+                "{{ {r_folder}({a_id}: \"f1\") {{ {f_records}({a_where}: {{ {f_protected}: {{ {f_eq}: \"classified-one\" }} }}) {{ {f_page_info} {{ {f_total_count} }} }} }} }}"
+            ),
         ),
-        format!(
-            "{{ {r_folder}({a_id}: \"f1\") {{ relAlias: {f_records}({a_where}: {{ {f_not}: {{ {f_protected}: {{ {f_eq}: \"classified-one\" }} }} }}) {{ pi: {f_page_info} {{ tc: {f_total_count} }} }} }} }}"
+        (
+            "alias NOT count",
+            format!(
+                "{{ {r_folder}({a_id}: \"f1\") {{ relAlias: {f_records}({a_where}: {{ {f_not}: {{ {f_protected}: {{ {f_eq}: \"classified-one\" }} }} }}) {{ pi: {f_page_info} {{ tc: {f_total_count} }} }} }} }}"
+            ),
         ),
-        format!(
-            "{{ {r_folder}({a_id}: \"f1\") {{ {f_records}({a_order}: {{ {f_protected}: DESC }}, {a_page}: {{ {f_limit}: 1 }}) {{ {f_edges} {{ {f_node} {{ {f_id} }} }} }} }} }}"
+        (
+            "orderBy edges",
+            format!(
+                "{{ {r_folder}({a_id}: \"f1\") {{ {f_records}({a_order}: {{ {f_protected}: DESC }}, {a_page}: {{ {f_limit}: 1 }}) {{ {f_edges} {{ {f_node} {{ {f_id} }} }} }} }} }}"
+            ),
         ),
     ];
 
-    for probe in &relation_probes {
+    for (label, probe) in &relation_probes {
         observer.clear();
+        policy.reset_calls();
         let denied = schema.execute(Request::new(probe).data(subject())).await;
         assert!(
             refused(&denied),
-            "revoked FieldPolicy must refuse relation page filter/order: {probe}"
+            "revoked FieldPolicy must refuse relation page ({label}): {probe}"
+        );
+        assert!(
+            policy.call_count() > 0,
+            "FieldPolicy must be invoked on denied relation page ({label}): {probe}"
         );
         assert_eq!(
             observer.count_touching("custody_records"),
             0,
-            "denied relation page filter/order must execute ZERO SQL against custody_records: {probe}"
+            "denied relation page ({label}) must execute ZERO SQL against custody_records: {probe}"
         );
     }
 
-    // 4. Re-grant dynamically on the SAME schema: relation pages and root queries succeed again immediately.
+    // 4. Re-grant dynamically on the SAME schema: relation pages execute observed SQL
+    //    against `custody_records` (> 0) and return the expected filtered/ordered rows.
     policy.allow("custody.protected_note");
-    for probe in &relation_probes {
+    for (idx, (label, probe)) in relation_probes.iter().enumerate() {
+        observer.clear();
+        policy.reset_calls();
         let allowed = schema.execute(Request::new(probe).data(subject())).await;
         assert!(
             allowed.errors.is_empty(),
-            "re-granted FieldPolicy must allow relation probe: {probe}: {:?}",
+            "re-granted FieldPolicy must allow relation probe ({label}): {probe}: {:?}",
             allowed.errors
         );
+        assert!(
+            policy.call_count() > 0,
+            "FieldPolicy must be invoked on allowed relation probe ({label}): {probe}"
+        );
+        assert!(
+            observer.count_touching("custody_records") > 0,
+            "allowed relation probe ({label}) must observe SQL touching custody_records so zero-SQL denial proof is real: {probe}"
+        );
+        let json = allowed.data.into_json().unwrap();
+        match idx {
+            0 => assert_eq!(
+                json[&r_folder][&f_records][&f_page_info][&f_total_count], 1,
+                "expected 1 matching record in f1 for classified-one: {json}"
+            ),
+            1 => assert_eq!(
+                json[&r_folder]["relAlias"]["pi"]["tc"], 1,
+                "expected 1 non-matching record in f1 for NOT classified-one: {json}"
+            ),
+            2 => assert_eq!(
+                json[&r_folder][&f_records][&f_edges][0][&f_node][&f_id], "r2",
+                "expected r2 (classified-two) first under protectedNote DESC: {json}"
+            ),
+            _ => unreachable!(),
+        }
     }
 }

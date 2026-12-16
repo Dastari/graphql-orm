@@ -434,6 +434,9 @@ pub(crate) struct FieldMetadata {
     /// Useful for fields that should be writable but never exposed in queries.
     pub(crate) input_only: bool,
     pub(crate) graphql_skip: bool,
+    /// True when `#[graphql(skip)]` / `#[graphql(skip = true)]` / `#[graphql(skip_output)]`
+    /// hides the field from GraphQL output (unlike `#[graphql(skip = false)]`).
+    pub(crate) graphql_object_skip: bool,
     pub(crate) subscription_custom_resolver: bool,
     pub(crate) read: bool,
     pub(crate) write: bool,
@@ -650,6 +653,7 @@ impl Default for FieldMetadata {
             backup_policy: None,
             input_only: false,
             graphql_skip: false,
+            graphql_object_skip: false,
             subscription_custom_resolver: false,
             read: true,
             write: true,
@@ -693,10 +697,11 @@ impl FieldMetadata {
 
     /// Resolved filter exposure for a persisted scalar field.
     ///
-    /// Unreadable fields (`private`, `read = false`, `#[input_only]`) never
-    /// default into public GraphQL `WhereInput`; they generate a `#[graphql(skip)]`
-    /// Rust repository filter unless `filter = "public"` is declared on a
-    /// non-private field.
+    /// Statically unreadable or skipped fields (`read = false`, `#[input_only]`,
+    /// `#[graphql(skip)]`) never default into public GraphQL `WhereInput`; they
+    /// generate a `#[graphql(skip)]` Rust repository filter unless
+    /// `filter = "public"` is declared on a non-private field. `private` fields
+    /// default to `Disabled` unless `filter = "repository"` is declared.
     pub(crate) fn filter_exposure(&self) -> PredicateExposure {
         if self.filterable.is_none() || !self.filter {
             return PredicateExposure::Disabled;
@@ -706,7 +711,7 @@ impl FieldMetadata {
             Some(PredicateExposureOption::Repository) => PredicateExposure::RepositoryOnly,
             Some(PredicateExposureOption::Public) => PredicateExposure::Public,
             Some(PredicateExposureOption::Enabled) | None => {
-                if self.graphql_readable() {
+                if self.graphql_readable() && !self.graphql_object_skip {
                     PredicateExposure::Public
                 } else {
                     PredicateExposure::RepositoryOnly
@@ -717,10 +722,11 @@ impl FieldMetadata {
 
     /// Resolved ordering exposure for a persisted scalar field.
     ///
-    /// Unreadable fields (`private`, `read = false`, `#[input_only]`) never
-    /// default into public GraphQL `OrderByInput`; they generate a `#[graphql(skip)]`
-    /// Rust repository sort field unless `order = "public"` is declared on a
-    /// non-private field.
+    /// Statically unreadable or skipped fields (`read = false`, `#[input_only]`,
+    /// `#[graphql(skip)]`) never default into public GraphQL `OrderByInput`; they
+    /// generate a `#[graphql(skip)]` Rust repository sort field unless
+    /// `order = "public"` is declared on a non-private field. `private` fields
+    /// default to `Disabled` unless `order = "repository"` is declared.
     pub(crate) fn order_exposure(&self) -> PredicateExposure {
         if !self.sortable || !self.order {
             return PredicateExposure::Disabled;
@@ -730,7 +736,7 @@ impl FieldMetadata {
             Some(PredicateExposureOption::Repository) => PredicateExposure::RepositoryOnly,
             Some(PredicateExposureOption::Public) => PredicateExposure::Public,
             Some(PredicateExposureOption::Enabled) | None => {
-                if self.graphql_readable() {
+                if self.graphql_readable() && !self.graphql_object_skip {
                     PredicateExposure::Public
                 } else {
                     PredicateExposure::RepositoryOnly

@@ -3363,8 +3363,10 @@ impl RuntimeSchema {
                     value_kind,
                     nullable: field.nullable,
                     unique: field.is_unique,
-                    filterable: field.is_filterable,
-                    sortable: field.is_sortable,
+                    filterable: field.is_filterable
+                        || (repository_only && field.is_repository_filterable),
+                    sortable: field.is_sortable
+                        || (repository_only && field.is_repository_sortable),
                     generated: field.is_generated,
                     default,
                     format: None,

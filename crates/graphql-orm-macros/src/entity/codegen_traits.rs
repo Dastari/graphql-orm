@@ -390,70 +390,70 @@ pub(super) fn emit_full_entity_traits(
         }
     };
 
-    let (keyset_filter_identity_impl, repo_filter_identity_method) =
-        if has_repository_entity_attribute(&input.attrs) {
-            (quote! {}, quote! {})
-        } else if repo_only_filter_identity_checks.is_empty() {
-            (
-                quote! {
-                    fn keyset_filter_identity(&self) -> ::core::option::Option<::std::string::String> {
-                        if ::graphql_orm::graphql::orm::DatabaseFilter::is_empty(self) { return ::core::option::Option::None; }
-                        ::core::option::Option::Some(::graphql_orm::async_graphql::InputType::to_value(self).to_string())
+    let keyset_filter_identity_impl = if has_repository_entity_attribute(&input.attrs) {
+        quote! {}
+    } else if repo_only_filter_identity_checks.is_empty() {
+        quote! {
+            fn keyset_filter_identity(&self) -> ::core::option::Option<::std::string::String> {
+                if ::graphql_orm::graphql::orm::DatabaseFilter::is_empty(self) { return ::core::option::Option::None; }
+                ::core::option::Option::Some(::graphql_orm::async_graphql::InputType::to_value(self).to_string())
+            }
+        }
+    } else {
+        quote! {
+            fn keyset_filter_identity(&self) -> ::core::option::Option<::std::string::String> {
+                if ::graphql_orm::graphql::orm::DatabaseFilter::is_empty(self) { return ::core::option::Option::None; }
+                let public_identity = ::graphql_orm::async_graphql::InputType::to_value(self).to_string();
+                let mut __gom_repo_parts = ::std::vec::Vec::new();
+                ::graphql_orm::graphql::orm::DatabaseFilter::__gom_append_repo_filter_shape(
+                    self,
+                    "",
+                    &mut __gom_repo_parts,
+                );
+                if __gom_repo_parts.is_empty() {
+                    ::core::option::Option::Some(public_identity)
+                } else {
+                    ::core::option::Option::Some(::std::format!(
+                        "{public_identity}|repo-shape:{}",
+                        __gom_repo_parts.join(",")
+                    ))
+                }
+            }
+
+            fn __gom_append_repo_filter_shape(
+                &self,
+                prefix: &str,
+                __gom_repo_parts: &mut ::std::vec::Vec<::std::string::String>,
+            ) {
+                #(#repo_only_filter_identity_checks)*
+                if let ::core::option::Option::Some(ref and_filters) = self.and {
+                    for (idx, filter) in and_filters.iter().enumerate() {
+                        ::graphql_orm::graphql::orm::DatabaseFilter::__gom_append_repo_filter_shape(
+                            filter,
+                            &::std::format!("{prefix}and[{idx}]."),
+                            __gom_repo_parts,
+                        );
                     }
-                },
-                quote! {},
-            )
-        } else {
-            (
-                quote! {
-                    fn keyset_filter_identity(&self) -> ::core::option::Option<::std::string::String> {
-                        if ::graphql_orm::graphql::orm::DatabaseFilter::is_empty(self) { return ::core::option::Option::None; }
-                        let public_identity = ::graphql_orm::async_graphql::InputType::to_value(self).to_string();
-                        let mut __gom_repo_parts = ::std::vec::Vec::new();
-                        self.__gom_append_repo_filter_identity("", &mut __gom_repo_parts);
-                        if __gom_repo_parts.is_empty() {
-                            ::core::option::Option::Some(public_identity)
-                        } else {
-                            ::core::option::Option::Some(::std::format!(
-                                "{public_identity}|repo:{}",
-                                __gom_repo_parts.join(",")
-                            ))
-                        }
+                }
+                if let ::core::option::Option::Some(ref or_filters) = self.or {
+                    for (idx, filter) in or_filters.iter().enumerate() {
+                        ::graphql_orm::graphql::orm::DatabaseFilter::__gom_append_repo_filter_shape(
+                            filter,
+                            &::std::format!("{prefix}or[{idx}]."),
+                            __gom_repo_parts,
+                        );
                     }
-                },
-                quote! {
-                    fn __gom_append_repo_filter_identity(
-                        &self,
-                        prefix: &str,
-                        __gom_repo_parts: &mut ::std::vec::Vec<::std::string::String>,
-                    ) {
-                        #(#repo_only_filter_identity_checks)*
-                        if let ::core::option::Option::Some(ref and_filters) = self.and {
-                            for (idx, filter) in and_filters.iter().enumerate() {
-                                filter.__gom_append_repo_filter_identity(
-                                    &::std::format!("{prefix}and[{idx}]."),
-                                    __gom_repo_parts,
-                                );
-                            }
-                        }
-                        if let ::core::option::Option::Some(ref or_filters) = self.or {
-                            for (idx, filter) in or_filters.iter().enumerate() {
-                                filter.__gom_append_repo_filter_identity(
-                                    &::std::format!("{prefix}or[{idx}]."),
-                                    __gom_repo_parts,
-                                );
-                            }
-                        }
-                        if let ::core::option::Option::Some(ref not_filter) = self.not {
-                            not_filter.__gom_append_repo_filter_identity(
-                                &::std::format!("{prefix}not."),
-                                __gom_repo_parts,
-                            );
-                        }
-                    }
-                },
-            )
-        };
+                }
+                if let ::core::option::Option::Some(ref not_filter) = self.not {
+                    ::graphql_orm::graphql::orm::DatabaseFilter::__gom_append_repo_filter_shape(
+                        not_filter.as_ref(),
+                        &::std::format!("{prefix}not."),
+                        __gom_repo_parts,
+                    );
+                }
+            }
+        }
+    };
     let related_storage = if related_prepare.is_empty() {
         quote! {}
     } else {
@@ -1265,7 +1265,6 @@ pub(super) fn emit_full_entity_traits(
 
         impl #where_input_name {
             #derived_clock_methods
-            #repo_filter_identity_method
 
             fn __gom_validate_without_clock(&self) -> ::graphql_orm::Result<()> {
                 #validate_without_clock_body

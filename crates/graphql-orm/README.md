@@ -10,18 +10,23 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.337.0 separates trusted Rust repository predicates from public GraphQL
-filters and orderings (#215; **Action needed** only if a schema intentionally
-exposes a public filter or sort on an unreadable `read = false` or
-`#[input_only]` column, which now opts in with `filter = "public"` or
-`order = "public"`). Unreadable filterable/sortable columns default to
-repository-only fields (`#[graphql(skip)]` on `<Entity>WhereInput` /
-`<Entity>OrderByInput`) absent from public SDL and operation catalogs, and
-`filter = "repository"` / `order = "repository"` explicitly enable typed
-repository-only predicates on `private` or readable columns. See
+Version 0.337.0 (unreleased on `next/breaking`) separates trusted Rust
+repository predicates from public GraphQL filters and orderings (#215;
+**Action needed — Breaking**). Filterable/sortable columns marked `read = false`,
+`#[input_only]`, or `#[graphql(skip)]` default to repository-only fields
+(`#[graphql(skip)]` on `<Entity>WhereInput` / `<Entity>OrderByInput`) absent
+from public SDL and operation catalogs unless explicitly opted in with
+`filter = "public"` or `order = "public"` (breaking client queries/persisted
+operations that reference them, diagnosing empty `OrderByInput`, and
+invalidating outstanding keyset cursors for affected entities).
+`#[graphql_orm(private)]` continues to default to no filter/order (`Disabled`)
+unless `filter = "repository"` / `order = "repository"` is also specified.
+Readable `filter = "repository"` columns keep their generated database indexes,
+and keyset cursors bind only active repository-only predicate shape (never
+predicate values). See
 [Macros and attributes](../../docs/reference/graphql-orm/macros-and-attributes.md)
 and
-[Migration](../../MIGRATION.md#03370-separate-private-repository-predicates-from-public-graphql-filters-215).
+[Migration](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215).
 
 Version 0.335.0 ships four opt-in changes (**No action**).
 

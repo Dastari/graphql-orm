@@ -197,18 +197,25 @@ Automatic read surfaces share one eligibility rule: `read = true`, no
 aggregate metrics and group-by/distinct fields, semantic scalar/relation
 catalogues, search declarations, public keyset cursors, relation aggregate
 ordering, relation filters, and subscription fields. Scalar `filterable` and
-`sortable` columns follow the same boundary by default: on statically unreadable
-fields (`read = false`, `input_only`, or `private`), the generated
-`<Entity>WhereInput` and `<Entity>OrderByInput` mark the field `#[graphql(skip)]`
-so it stays absent from public GraphQL SDL, input parsing, and operation
-catalogues while remaining usable for trusted Rust repository queries
-(`EntityQuery`, `RepositoryQuery`, `keyset_page`, `aggregate`,
-`ReadPredicate::from_filter`). Use `filter = "repository"` /
-`order = "repository"` to declare repository-only predicates explicitly on
-`private` or readable columns, or `filter = "public"` / `order = "public"` on a
-non-private unreadable column when public GraphQL predicate or ordering exposure
-is intentionally granted. `private` fields refuse `filter = "public"` and
-`order = "public"` at compile time.
+`sortable` columns follow the same boundary by default (and also treat
+`#[graphql(skip)]` without `read = false` as non-public): on `read = false`,
+`input_only`, or `#[graphql(skip)]` fields, the generated `<Entity>WhereInput`
+and `<Entity>OrderByInput` mark the field `#[graphql(skip)]` so it stays absent
+from public GraphQL SDL, input parsing, and operation catalogues while
+remaining usable for trusted Rust repository queries (`EntityQuery`,
+`RepositoryQuery`, `keyset_page`, `aggregate`, `ReadPredicate::from_filter`).
+`#[graphql_orm(private)]` defaults to no filter or ordering (`Disabled`, no
+`WhereInput` or `OrderByInput` field) unless `filter = "repository"` or
+`order = "repository"` is also specified (independent of attribute order). Use
+`filter = "repository"` / `order = "repository"` to declare repository-only
+predicates explicitly on `private` or readable columns (keeping generated
+single-column indexes while staying off `RuntimeSchema::from_static_entities`
+public filters/sorts), or `filter = "public"` / `order = "public"` on a
+non-private unreadable or `#[graphql(skip)]` column when public GraphQL
+predicate or ordering exposure is intentionally granted. `private` fields
+refuse `filter = "public"` and `order = "public"` at compile time. Keyset
+cursors bind only the active shape (field paths and operator names, never
+values) of repository-only predicates.
 
 A readable relation requires every local `from` key, target `to` key, and
 source/target condition column to be GraphQL-readable too, or compilation fails.

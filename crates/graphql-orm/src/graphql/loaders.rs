@@ -1522,7 +1522,7 @@ where
 
         let (count_rows, rows) = match (count_query, row_query) {
             (Some((count_sql, count_values)), Some((row_sql, row_values))) => {
-                crate::graphql::orm::fetch_rows_pair_with_auth::<B>(
+                let (count_rows, rows) = crate::graphql::orm::fetch_rows_pair_with_auth::<B>(
                     db.pool(),
                     &count_sql,
                     &count_values,
@@ -1531,7 +1531,10 @@ where
                     sample.auth_context.as_ref(),
                 )
                 .await
-                .map_err(crate::graphql::errors::loader_error_from_sqlx)?
+                .map_err(crate::graphql::errors::loader_error_from_sqlx)?;
+                db.observe_read(&count_sql, count_rows.len());
+                db.observe_read(&row_sql, rows.len());
+                (count_rows, rows)
             }
             (Some((count_sql, count_values)), None) => {
                 let count_rows = crate::graphql::orm::fetch_rows_with_auth::<B>(
@@ -1542,6 +1545,7 @@ where
                 )
                 .await
                 .map_err(crate::graphql::errors::loader_error_from_sqlx)?;
+                db.observe_read(&count_sql, count_rows.len());
                 (count_rows, Vec::new())
             }
             (None, Some((row_sql, row_values))) => {
@@ -1553,6 +1557,7 @@ where
                 )
                 .await
                 .map_err(crate::graphql::errors::loader_error_from_sqlx)?;
+                db.observe_read(&row_sql, rows.len());
                 (Vec::new(), rows)
             }
             (None, None) => (Vec::new(), Vec::new()),
@@ -1654,6 +1659,7 @@ where
     )
     .await
     .map_err(crate::graphql::errors::loader_error_from_sqlx)?;
+    db.observe_read(&rendered.sql, rows.len());
 
     let mut grouped_entities: HashMap<RelationKey, Vec<T>> = parent_key_order
         .iter()
@@ -1913,14 +1919,16 @@ where
     };
     let fetch = |sql: String, values: Vec<SqlValue>| async move {
         ensure_within_bind_limit(dialect, values.len())?;
-        crate::graphql::orm::fetch_rows_with_auth::<B>(
+        let rows = crate::graphql::orm::fetch_rows_with_auth::<B>(
             db.pool(),
             &sql,
             &values,
             sample.auth_context.as_ref(),
         )
         .await
-        .map_err(crate::graphql::errors::loader_error_from_sqlx)
+        .map_err(crate::graphql::errors::loader_error_from_sqlx)?;
+        db.observe_read(&sql, rows.len());
+        Ok::<_, String>(rows)
     };
     let ordinal = format!("{RELATION_PARENTS}.{RELATION_ORDINAL}");
     let entity_columns = T::column_names().join(", ");
@@ -2014,7 +2022,7 @@ where
             (Some((count_sql, count_values)), Some((page_sql, page_values))) => {
                 ensure_within_bind_limit(dialect, count_values.len())?;
                 ensure_within_bind_limit(dialect, page_values.len())?;
-                crate::graphql::orm::fetch_rows_pair_with_auth::<B>(
+                let (count_rows, page_rows) = crate::graphql::orm::fetch_rows_pair_with_auth::<B>(
                     db.pool(),
                     &count_sql,
                     &count_values,
@@ -2023,7 +2031,10 @@ where
                     sample.auth_context.as_ref(),
                 )
                 .await
-                .map_err(crate::graphql::errors::loader_error_from_sqlx)?
+                .map_err(crate::graphql::errors::loader_error_from_sqlx)?;
+                db.observe_read(&count_sql, count_rows.len());
+                db.observe_read(&page_sql, page_rows.len());
+                (count_rows, page_rows)
             }
             (Some((sql, values)), None) => (fetch(sql, values).await?, Vec::new()),
             (None, Some((sql, values))) => (Vec::new(), fetch(sql, values).await?),
@@ -2485,6 +2496,7 @@ where
     )
     .await
     .map_err(crate::graphql::errors::loader_error_from_sqlx)?;
+    db.observe_read(&rendered.sql, rows.len());
 
     let mut resolved: HashMap<RelationKey, T> = HashMap::new();
     for row in rows {

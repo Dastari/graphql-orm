@@ -14,25 +14,32 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - 0.337.0
+## Breaking release (unreleased on `next/breaking`) - 0.337.0
 
-- **Action needed (#215)** only if an entity intentionally exposes a public
-  GraphQL `WhereInput` filter or `OrderByInput` sort on a statically unreadable
-  (`read = false` or `#[input_only]`) column. Unreadable filterable/sortable
-  columns (`read = false`, `#[input_only]`, `#[graphql_orm(private)]`) now
-  default to trusted Rust repository-only predicates (`#[graphql(skip)]` on the
-  generated `<Entity>WhereInput` / `<Entity>OrderByInput`), keeping them absent
-  from public GraphQL SDL, `InputType` parsing, and operation-catalog input
-  members so public clients cannot pass or infer them through `where`, `count`,
-  pagination, or ordering. Trusted Rust repository queries (`EntityQuery`,
+- **Action needed — Breaking (#215).** Separates public GraphQL filter/order
+  exposure from trusted Rust repository predicates. Filterable/sortable columns
+  marked `read = false`, `#[input_only]`, or `#[graphql(skip)]` now default to
+  trusted Rust repository-only predicates (`#[graphql(skip)]` on generated
+  `<Entity>WhereInput` / `<Entity>OrderByInput`), removing them from public
+  GraphQL SDL, `InputType` parsing, and operation-catalog input members unless
+  explicitly opted in with `filter = "public"` or `order = "public"`. Existing
+  client queries and persisted operations referencing those fields fail GraphQL
+  validation; entities whose only sortable columns were unreadable/skipped now
+  fail compilation with an empty-`OrderByInput` diagnostic; and outstanding
+  keyset cursors for affected entities are invalidated (`CURSOR_INVALID`),
+  while public-only entities keep byte-identical cursor identities.
+  `#[graphql_orm(private)]` continues to default to no filter/order (`Disabled`)
+  unless `filter = "repository"` or `order = "repository"` is also specified
+  (order-independent with `private`), and always rejects `filter = "public"` /
+  `order = "public"`. Trusted Rust repository queries (`EntityQuery`,
   `RepositoryQuery`, `keyset_page`, `aggregate`, `ReadPredicate::from_filter`)
-  retain typed access with keyset cursor binding for repository-only filters.
-  `#[graphql_orm(filter = "repository" | "public")]` and
-  `#[graphql_orm(order = "repository" | "public")]` allow explicit per-field
-  selection, including repository-only filtering/ordering on `private` or
-  readable fields and explicit public opt-in on non-private `read = false`
-  fields. `graphql-orm-macros` 0.337.0 moves in lockstep.
-  [Migration](MIGRATION.md#03370-separate-private-repository-predicates-from-public-graphql-filters-215)
+  retain typed access, repository-only columns keep their generated automatic
+  database indexes without leaking into `RuntimeSchema::from_static_entities`,
+  and keyset cursors bind only active repository-only predicate shape (never
+  predicate values). `ColumnDef` / `FieldMetadata` add
+  `is_repository_filterable` and `is_repository_sortable`.
+  `graphql-orm-macros` 0.337.0 moves in lockstep.
+  [Migration](MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215)
 
 ## Unreleased - 0.335.0
 

@@ -72,16 +72,23 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
-- **Action needed** (ORM/macros 0.337.0, #215) only if a schema intentionally
-  exposes a public GraphQL `WhereInput` or `OrderByInput` field on a
-  `read = false` or `#[input_only]` column: add `filter = "public"` or
-  `order = "public"` to that field. Otherwise **No action**: unreadable
-  filterable/sortable columns now stay off public GraphQL `WhereInput`,
-  `OrderByInput`, SDL, and operation-catalog contracts while remaining typed
-  Rust repository fields (`#[graphql(skip)]`), and `filter = "repository"` /
-  `order = "repository"` explicitly enable repository-only predicates on
-  `private` or readable columns.
-  [Migration](../../MIGRATION.md#03370-separate-private-repository-predicates-from-public-graphql-filters-215)
+- **Action needed — Breaking** (ORM/macros 0.337.0, #215, unreleased on
+  `next/breaking`). Filterable/sortable columns with `read = false`,
+  `#[input_only]`, or `#[graphql(skip)]` are removed from public GraphQL
+  `WhereInput`, `OrderByInput`, `KeysetOrderByInput`, SDL, and operation-catalog
+  input members by default (kept as `#[graphql(skip)]` typed Rust repository
+  fields); existing client queries and persisted operations using them fail
+  validation unless the field adds `filter = "public"` or `order = "public"`.
+  Entities whose only sortable fields were unreadable/skipped now emit an
+  empty-`OrderByInput` compile diagnostic, and outstanding keyset cursors for
+  affected entities fail with `CURSOR_INVALID` (public-only entities keep
+  byte-identical cursors; repository-only predicate values are never digested
+  into cursors). `#[graphql_orm(private)]` continues to default to no
+  filter/order unless `filter = "repository"` / `order = "repository"` is also
+  declared. Readable `filter = "repository"` columns retain their generated DB
+  indexes; hand-written `ColumnDef`/`FieldMetadata` literals add
+  `is_repository_filterable` and `is_repository_sortable`.
+  [Migration](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215)
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`

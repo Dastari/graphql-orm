@@ -48,6 +48,7 @@ pub(super) fn collect_relation_or_skipped_field(
         where_input_fields,
         order_by_fields,
         public_order_by_field_count,
+        repo_only_filter_identity_checks,
         filter_is_empty_checks,
         related_prepare,
         related_render,
@@ -585,6 +586,17 @@ pub(super) fn collect_relation_or_skipped_field(
                 /// Match any authorized related row satisfying one of these alternatives; an empty list matches nothing.
                 #[graphql(name = #graphql_name)]
                 pub #field_name: ::core::option::Option<::std::vec::Vec<#target_where>>,
+            });
+            repo_only_filter_identity_checks.push(quote! {
+                if let ::core::option::Option::Some(ref alts) = self.#field_name {
+                    for (idx, alt) in alts.iter().enumerate() {
+                        ::graphql_orm::graphql::orm::DatabaseFilter::__gom_append_repo_filter_shape(
+                            alt,
+                            &::std::format!("{prefix}{}[{idx}].", #rust_name),
+                            __gom_repo_parts,
+                        );
+                    }
+                }
             });
             filter_is_empty_checks.push(quote! { if self.#field_name.is_some() { return false; } });
             related_present.push(quote! { self.#field_name.is_some() });

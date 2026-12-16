@@ -1115,13 +1115,14 @@ fn collect_persisted_field(
         scalar_output_is_readable(field, &field_meta, owns_graphql_output, &input.attrs);
     let filter_exposure = field_meta.filter_exposure();
     let order_exposure = field_meta.order_exposure();
-    // Keep public filter/sort flags false for readable fields explicitly restricted
-    // to repository-only predicates so RuntimeSchema::from_static_entities never
-    // exposes them in runtime GraphQL. Unreadable columns are already refused by
-    // public runtime conversion and keep their repository/index metadata.
-    let is_filterable =
-        filter_exposure.is_public() || (!is_readable && filter_exposure.is_enabled());
-    let is_sortable = order_exposure.is_public() || (!is_readable && order_exposure.is_enabled());
+    // Keep public filter/sort flags true only for publicly exposed predicates so
+    // `RuntimeSchema::from_static_entities` never leaks repository-only columns,
+    // while recording `is_repository_filterable` / `is_repository_sortable` for
+    // automatic predicate index generation and trusted repository conversion.
+    let is_filterable = filter_exposure.is_public();
+    let is_repository_filterable = filter_exposure.is_enabled();
+    let is_sortable = order_exposure.is_public();
+    let is_repository_sortable = order_exposure.is_enabled();
     let is_date_time = field_meta.is_date_field;
 
     if let Some(sql_type) = &field_meta.mssql_type {
@@ -1143,7 +1144,9 @@ fn collect_persisted_field(
             is_generated: #is_generated,
             is_readable: #is_readable,
             is_filterable: #is_filterable,
+            is_repository_filterable: #is_repository_filterable,
             is_sortable: #is_sortable,
+            is_repository_sortable: #is_repository_sortable,
             is_date_time: #is_date_time,
             backup_policy: #backup_policy,
             default: #default_expr,
@@ -1210,7 +1213,9 @@ fn collect_persisted_field(
                 is_generated: false,
                 is_readable: false,
                 is_filterable: false,
+                is_repository_filterable: false,
                 is_sortable: false,
+                is_repository_sortable: false,
                 is_date_time: false,
                 backup_policy: #shadow_backup_policy,
                 default: ::core::option::Option::None,
@@ -1281,11 +1286,12 @@ fn collect_persisted_field(
         if filter_exposure.is_repository_only() {
             repo_only_filter_identity_checks.push(quote! {
                 if let ::core::option::Option::Some(ref value) = self.#filter_field_name {
-                    __gom_repo_parts.push(::std::format!(
-                        "{prefix}{}={}",
+                    ::graphql_orm::graphql::orm::__append_repo_filter_operator_shape(
+                        prefix,
                         #rust_name,
-                        ::graphql_orm::async_graphql::InputType::to_value(value)
-                    ));
+                        &::graphql_orm::async_graphql::InputType::to_value(value),
+                        __gom_repo_parts,
+                    );
                 }
             });
         }
