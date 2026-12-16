@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.339.0 emits compact condition descriptors and hoisted runtime
+propagation calls for upward `Changed` relations carrying `source_condition`
+and/or `target_condition`, and validates at compile time that propagated
+condition columns exist, match their literal types, and remain GraphQL-readable
+and subscribable (#211; **No action**). See
+[ORM 0.339.0](../../MIGRATION.md#03390-conditional-relation-discriminators-in-changed-propagation-witnesses-211).
+
 Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one
 backend when each declares a distinct `source_label` (#1616); generated
 resolvers then look up the database bound to their own entity. It also lets

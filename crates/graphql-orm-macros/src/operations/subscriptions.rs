@@ -3,8 +3,9 @@ use super::queries;
 use super::sql_binds::push_field_sql_value_tokens;
 use crate::backend::BackendKind;
 use crate::entity::{
-    EntityMetadata, FieldMetadata, decimal_definition_tokens, is_bool_type, is_option_type,
-    is_string_type, is_uuid_type, option_inner_type, parse_field_metadata, type_path_last_ident,
+    EntityMetadata, FieldMetadata, RelationConditionValue, decimal_definition_tokens, is_bool_type,
+    is_option_type, is_string_type, is_uuid_type, option_inner_type, parse_field_metadata,
+    relation_column_identity, type_path_last_ident,
 };
 use crate::naming::{GraphqlNameCase, apply_graphql_case, graphql_field_name, selected_field_case};
 use quote::quote;
@@ -137,17 +138,72 @@ fn classify_propagation_value_type(ty: &syn::Type) -> Option<(PropagationValueKi
     }
 }
 
+fn propagation_condition_value_matches_kind(
+    value: &RelationConditionValue,
+    kind: PropagationValueKind,
+) -> bool {
+    matches!(
+        (value, kind),
+        (
+            RelationConditionValue::String(_),
+            PropagationValueKind::String
+        ) | (
+            RelationConditionValue::Integer(_),
+            PropagationValueKind::Int
+        ) | (
+            RelationConditionValue::Float(_),
+            PropagationValueKind::Float
+        ) | (
+            RelationConditionValue::Boolean(_),
+            PropagationValueKind::Bool
+        )
+    )
+}
+
+fn propagation_condition_value_tokens(value: &RelationConditionValue) -> proc_macro2::TokenStream {
+    match value {
+        RelationConditionValue::String(value) => {
+            quote! { ::graphql_orm::graphql::subscriptions::PropagationConditionValue::String(#value) }
+        }
+        RelationConditionValue::Integer(value) => {
+            quote! { ::graphql_orm::graphql::subscriptions::PropagationConditionValue::Int(#value) }
+        }
+        RelationConditionValue::Float(value) => {
+            quote! { ::graphql_orm::graphql::subscriptions::PropagationConditionValue::Float(#value) }
+        }
+        RelationConditionValue::Boolean(value) => {
+            quote! { ::graphql_orm::graphql::subscriptions::PropagationConditionValue::Bool(#value) }
+        }
+    }
+}
+
+struct PropagatedSourceCondition {
+    field_ident: syn::Ident,
+    member: String,
+    value: RelationConditionValue,
+}
+
+struct PropagatedTargetCondition {
+    raw_member: String,
+    normalized_member: String,
+    value: RelationConditionValue,
+}
+
 pub(super) struct PropagatedRelation {
     graphql_name: String,
     report_as_updated: bool,
     source_fields: Vec<(syn::Ident, syn::Type, FieldMetadata)>,
     target_fields: Vec<String>,
     target_type: syn::Ident,
+    source_condition: Option<PropagatedSourceCondition>,
+    target_condition: Option<PropagatedTargetCondition>,
 }
 
 pub(super) fn collect_propagated_relations(
     fields: &syn::punctuated::Punctuated<Field, syn::token::Comma>,
     pk_field: &syn::Ident,
+    backend: BackendKind,
+    is_repository_entity: bool,
     graphql_rename_fields: Option<&str>,
     serde_rename_all: Option<&str>,
 ) -> syn::Result<Vec<PropagatedRelation>> {
@@ -202,6 +258,78 @@ pub(super) fn collect_propagated_relations(
                 metadata,
             ));
         }
+        let source_condition = if let Some(condition) = &meta.relation_source_condition {
+            let candidate = fields
+                .iter()
+                .find(|candidate| {
+                    candidate
+                        .ident
+                        .as_ref()
+                        .is_some_and(|ident| ident == condition.member.as_str())
+                })
+                .ok_or_else(|| {
+                    syn::Error::new_spanned(
+                        field,
+                        format!(
+                            "Relation '{rust_name}' source_condition references unknown field '{}'",
+                            condition.member
+                        ),
+                    )
+                })?;
+            let cond_meta = parse_field_metadata(candidate)?;
+            if cond_meta.is_relation
+                || cond_meta.skip_db
+                || cond_meta.enum_text
+                || cond_meta.is_json_field
+                || cond_meta.spatial.is_some()
+            {
+                return Err(syn::Error::new_spanned(
+                    candidate,
+                    "propagate_change source_condition requires a persisted scalar field",
+                ));
+            }
+            let (kind, _) = classify_propagation_value_type(&candidate.ty).ok_or_else(|| {
+                syn::Error::new_spanned(
+                    &candidate.ty,
+                    "propagate_change source_condition fields must be String/int/float/bool (optionals allowed)",
+                )
+            })?;
+            if !propagation_condition_value_matches_kind(&condition.value, kind) {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "propagate_change source_condition value does not match the source field type",
+                ));
+            }
+            if !is_repository_entity
+                && (!cond_meta.graphql_readable()
+                    || cond_meta.graphql_skip
+                    || !cond_meta.subscribe
+                    || cond_meta.subscription_custom_resolver)
+            {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    format!(
+                        "propagate_change source_condition field `{}` must be statically GraphQL-readable and subscribable; remove private/input_only/graphql(skip) and keep read = true and subscribe = true",
+                        condition.member
+                    ),
+                ));
+            }
+            Some(PropagatedSourceCondition {
+                field_ident: candidate.ident.clone().expect("named field"),
+                member: condition.member.clone(),
+                value: condition.value.clone(),
+            })
+        } else {
+            None
+        };
+        let target_condition =
+            meta.relation_target_condition
+                .as_ref()
+                .map(|condition| PropagatedTargetCondition {
+                    raw_member: condition.member.clone(),
+                    normalized_member: relation_column_identity(backend, &condition.member, true),
+                    value: condition.value.clone(),
+                });
         let target_type = crate::entity::relation_target_ident(
             meta.relation_target.as_deref().unwrap_or("Unknown"),
             meta.relation_target_span.unwrap_or_else(|| field.span()),
@@ -212,6 +340,8 @@ pub(super) fn collect_propagated_relations(
             source_fields,
             target_fields,
             target_type,
+            source_condition,
+            target_condition,
         });
     }
     Ok(propagated_relations)
@@ -455,10 +585,17 @@ pub(super) fn emit_subscription_propagation_helpers(
             #propagated_witness_emission
         }
     };
+    let is_repository_entity = crate::entity::has_repository_entity_attribute(&input.attrs);
+    let case_sensitive = backend == BackendKind::Postgres;
     let propagation_blocks: Vec<proc_macro2::TokenStream> = propagated_relations.iter()
         .map(|relation| -> syn::Result<proc_macro2::TokenStream> {
             let relation_name = &relation.graphql_name;
             let target_type = &relation.target_type;
+            let target_const_type = if target_type == "Self" {
+                struct_name
+            } else {
+                target_type
+            };
             let target_fields = &relation.target_fields;
             // This edge controls the emitted action. The original action still
             // controls delete provenance and traversal through subsequent edges.
@@ -476,56 +613,116 @@ pub(super) fn emit_subscription_propagation_helpers(
                 value_tokens.push(push_field_sql_value_tokens(backend, struct_name,
                     quote! { entity.#field.clone() }, ty, metadata, quote! { ::graphql_orm::sqlx::Error }));
             }
-            Ok(quote! {
-                if true #(&& #optional_checks)* {
-                    if visited.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS { return ::std::result::Result::Ok(()); }
+            let (source_condition_descriptor, source_condition_value) = match &relation.source_condition {
+                Some(condition) => {
+                    let member = &condition.member;
+                    let field_ident = &condition.field_ident;
+                    let value = propagation_condition_value_tokens(&condition.value);
+                    (
+                        quote! {
+                            ::std::option::Option::Some(
+                                ::graphql_orm::graphql::subscriptions::PropagationCondition {
+                                    member: #member,
+                                    value: #value,
+                                }
+                            )
+                        },
+                        quote! {
+                            ::graphql_orm::graphql::subscriptions::ToPropagationSqlValue::to_propagation_sql_value(&entity.#field_ident)
+                        },
+                    )
+                }
+                None => (
+                    quote! { ::std::option::Option::None },
+                    quote! { ::std::option::Option::None },
+                ),
+            };
+            let (target_condition_descriptor, target_condition_check) = match &relation.target_condition {
+                Some(condition) => {
+                    let member = &condition.normalized_member;
+                    let raw_member = &condition.raw_member;
+                    let value = propagation_condition_value_tokens(&condition.value);
+                    let compile_check = if is_repository_entity {
+                        quote! {}
+                    } else {
+                        let message = format!(
+                            "propagate_change relation `{struct_name}.{relation_name}` uses unreadable or unknown target_condition column `{target_type}.{raw_member}`; target_condition columns must be declared and GraphQL-readable"
+                        );
+                        quote! {
+                            const _: () = assert!(
+                                ::graphql_orm::graphql::orm::generated_relation_column_is_readable(
+                                    <#target_const_type as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::COLUMNS,
+                                    #member,
+                                    #case_sensitive,
+                                ),
+                                concat!(#message),
+                            );
+                        }
+                    };
+                    (
+                        quote! {
+                            ::std::option::Option::Some(
+                                ::graphql_orm::graphql::subscriptions::PropagationCondition {
+                                    member: #member,
+                                    value: #value,
+                                }
+                            )
+                        },
+                        compile_check,
+                    )
+                }
+                None => (quote! { ::std::option::Option::None }, quote! {}),
+            };
+            let bind_values_expr = if optional_checks.is_empty() {
+                quote! {{
                     let mut bind_values = ::std::vec::Vec::new();
                     #(#value_tokens)*
-                    let parent_entities = ::graphql_orm::graphql::subscriptions::propagation_targets::<#target_type, #backend_marker>(
-                        hook_ctx, &[#(#target_fields),*], &bind_values,
-                        ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS - visited.len(),
-                    ).await?;
-                    for parent_entity in parent_entities {
-                        let parent_id = <#target_type>::__gom_propagation_key(&parent_entity);
-                        let parent_keys = <#target_type>::__gom_subscription_key_values(&parent_entity);
-                        let parent_id_string = ::graphql_orm::graphql::orm::composite_key_id(&parent_keys);
-                        // Reject cycles within this path, without discarding a
-                        // different path with different authorization witnesses.
-                        if provenance.iter().any(|source| {
-                            let (entity, id, _) = source.propagation_identity();
-                            entity == <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name()
-                                && id == parent_id_string
-                        }) || (<Self as ::graphql_orm::graphql::orm::Entity>::entity_name()
-                            == <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name()
-                            && ::graphql_orm::graphql::orm::composite_key_id(&Self::__gom_subscription_key_values(entity)) == parent_id_string) {
-                            continue;
-                        }
-                        let mut next_path = path.clone();
-                        next_path.push(#relation_name.to_string());
-                        let mut next_provenance = provenance.to_vec();
-                        if action == ::graphql_orm::graphql::orm::ChangeAction::Deleted && provenance.is_empty() {
-                            // The FK tuple came from the deleted preimage inside this transaction.
-                            // Retain only the surviving parent's identity and authority.
-                            next_provenance.push(::graphql_orm::graphql::subscriptions::SubscriptionEventSource::<#backend_marker>::new_delete_target::<#target_type>(
-                                parent_keys.clone(), #relation_name, <#target_type>::__gom_authorize_changed_operation,
-                            ));
-                        } else {
-                            next_provenance.push(::graphql_orm::graphql::subscriptions::SubscriptionEventSource::<#backend_marker>::new_relation::<Self, #target_type>(
-                                Self::__gom_subscription_key_values(entity), #relation_name, ::std::vec![#((#source_names, #target_fields)),*], Self::__gom_authorize_changed_operation,
-                            ));
-                        }
-                        let dedupe_key = ::graphql_orm::serde_json::to_string(&(
-                            <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name(),
-                            parent_id_string, source_entity, source_id,
-                            next_provenance.iter().map(|source| source.propagation_identity()).collect::<::std::vec::Vec<_>>(),
-                        )).map_err(|error| ::graphql_orm::sqlx::Error::Protocol(error.to_string()))?;
-                        if visited.insert(dedupe_key) {
-                            <#target_type>::__gom_queue_propagated_changed_event(hook_ctx, #parent_action, action, parent_id,
-                                ::std::option::Option::Some(&parent_entity), source_entity, source_id, next_path.clone(), next_provenance.clone());
-                            <#target_type>::__gom_propagate_changed_event(hook_ctx, action, &parent_entity,
-                                source_entity, source_id, next_path, visited, &next_provenance).await?;
-                        }
+                    ::std::option::Option::Some(bind_values)
+                }}
+            } else {
+                quote! {
+                    if true #(&& #optional_checks)* {
+                        let mut bind_values = ::std::vec::Vec::new();
+                        #(#value_tokens)*
+                        ::std::option::Option::Some(bind_values)
+                    } else {
+                        ::std::option::Option::None
                     }
+                }
+            };
+            Ok(quote! {
+                {
+                    #target_condition_check
+                    let __gom_edge = ::graphql_orm::graphql::subscriptions::PropagationEdge {
+                        relation: #relation_name,
+                        parent_action: #parent_action,
+                        fields: &[#((#source_names, #target_fields)),*],
+                        source_condition: #source_condition_descriptor,
+                        target_condition: #target_condition_descriptor,
+                        source_authority: Self::__gom_authorize_changed_operation,
+                        target_authority: <#target_type>::__gom_authorize_changed_operation,
+                    };
+                    let __gom_bind_values = #bind_values_expr;
+                    ::graphql_orm::graphql::subscriptions::propagate_relation_hop::<Self, #target_type, _, #backend_marker>(
+                        hook_ctx,
+                        action,
+                        entity,
+                        source_entity,
+                        source_id,
+                        &path,
+                        visited,
+                        provenance,
+                        &__gom_edge,
+                        #source_condition_value,
+                        __gom_bind_values,
+                        ::graphql_orm::graphql::subscriptions::PropagationHooks {
+                            source_keys: Self::__gom_subscription_key_values,
+                            target_keys: <#target_type>::__gom_subscription_key_values,
+                            target_key: <#target_type>::__gom_propagation_key,
+                            queue_target: <#target_type>::__gom_queue_propagated_changed_event,
+                            propagate_target: <#target_type>::__gom_propagate_changed_event,
+                        },
+                    ).await?;
                 }
             })
         }).collect::<syn::Result<Vec<_>>>()?;

@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **No action** (ORM/macros 0.339.0, #211). Upward `Changed` propagation
+  (`propagate_change = "up"`) preserves `source_condition` and
+  `target_condition` discriminators in server-only provenance witnesses,
+  evaluating them in hoisted runtime helpers before queueing and re-proving
+  them against current committed rows and `RowPolicy`/`FieldPolicy` before
+  release. Unmatched, null, changed, or unauthorized discriminators suppress
+  the hop; existing unconditional propagation is unchanged.
+  [Migration](../../MIGRATION.md#03390-conditional-relation-discriminators-in-changed-propagation-witnesses-211)
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`

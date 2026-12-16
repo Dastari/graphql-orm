@@ -14,9 +14,13 @@ mod changed;
 mod changed_where;
 #[doc(hidden)]
 pub use changed::{
-    ChangedEventView, ChangedSubscriptionAdapter, open_generated_changed,
-    open_generated_changed_after, open_generated_changed_filtered,
+    ChangedEventView, ChangedSubscriptionAdapter, PropagationCondition, PropagationConditionValue,
+    PropagationEdge, ToPropagationSqlValue, open_generated_changed, open_generated_changed_after,
+    open_generated_changed_filtered,
 };
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+#[doc(hidden)]
+pub use changed::{PropagationHooks, propagate_relation_hop};
 #[doc(hidden)]
 pub use changed_where::{
     ChangedWhereField, ChangedWhereInput, ChangedWhereOperands, changed_where_directive,
@@ -114,6 +118,8 @@ type SourceCheck<B> = for<'a, 'ctx> fn(
     &'a [SqlValue],
     &'static str,
     &'static str,
+    Option<PropagationCondition>,
+    Option<PropagationCondition>,
 ) -> BoxFuture<'a, async_graphql::Result<()>>;
 
 type RelationSourceCheck<B> = for<'a, 'ctx> fn(
@@ -123,6 +129,8 @@ type RelationSourceCheck<B> = for<'a, 'ctx> fn(
     &'a [SqlValue],
     &'static str,
     &'a [(&'static str, &'static str)],
+    Option<PropagationCondition>,
+    Option<PropagationCondition>,
 ) -> BoxFuture<'a, async_graphql::Result<()>>;
 
 /// Server-only source identity. It retains typed keys, never source snapshots.
@@ -137,6 +145,8 @@ pub struct SubscriptionEventSource<B: OrmBackend = DefaultBackend> {
     relation: &'static str,
     source_field: &'static str,
     relation_fields: Vec<(&'static str, &'static str)>,
+    source_condition: Option<PropagationCondition>,
+    target_condition: Option<PropagationCondition>,
     relation_check: Option<RelationSourceCheck<B>>,
     check: SourceCheck<B>,
     deleted_origin: bool,
@@ -184,6 +194,8 @@ impl<B: OrmBackend> SubscriptionEventSource<B> {
             relation,
             source_field,
             relation_fields: Vec::new(),
+            source_condition: None,
+            target_condition: None,
             relation_check: None,
             check: check_source::<T, B>,
             deleted_origin: false,
@@ -202,7 +214,32 @@ impl<B: OrmBackend> SubscriptionEventSource<B> {
     {
         let mut source = Self::new::<T>(keys, relation, "", operation_authority);
         source.deleted_origin = true;
-        source.check = check_delete_target::<T, B>;
+        source.check = changed::check_delete_target::<T, B>;
+        source
+    }
+
+    /// Capture the first surviving parent of a transactional delete, preserving any
+    /// declared `source_condition` field policy and `target_condition` for release-time re-proof.
+    pub fn new_delete_target_conditional<S, T>(
+        keys: Vec<SqlValue>,
+        relation: &'static str,
+        source_condition: Option<PropagationCondition>,
+        target_condition: Option<PropagationCondition>,
+        operation_authority: for<'ctx> fn(&Context<'ctx>) -> async_graphql::Result<()>,
+    ) -> Self
+    where
+        S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+        T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    {
+        let mut source = Self::new::<T>(keys, relation, "", operation_authority);
+        source.deleted_origin = true;
+        source.source_condition = source_condition;
+        source.target_condition = target_condition;
+        source.check = if source_condition.is_some() {
+            changed::check_delete_target_conditional::<S, T, B>
+        } else {
+            changed::check_delete_target::<T, B>
+        };
         source
     }
 
@@ -218,9 +255,35 @@ impl<B: OrmBackend> SubscriptionEventSource<B> {
         S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
         T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
     {
+        Self::new_relation_conditional::<S, T>(
+            keys,
+            relation,
+            fields,
+            None,
+            None,
+            operation_authority,
+        )
+    }
+
+    /// Bind an upward relation to its complete source/target column mapping and
+    /// any declared `source_condition` / `target_condition` predicates.
+    pub fn new_relation_conditional<S, T>(
+        keys: Vec<SqlValue>,
+        relation: &'static str,
+        fields: Vec<(&'static str, &'static str)>,
+        source_condition: Option<PropagationCondition>,
+        target_condition: Option<PropagationCondition>,
+        operation_authority: for<'ctx> fn(&Context<'ctx>) -> async_graphql::Result<()>,
+    ) -> Self
+    where
+        S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+        T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    {
         let mut source = Self::new::<S>(keys, relation, "", operation_authority);
         source.relation_fields = fields;
-        source.relation_check = Some(check_relation_source::<S, T, B>);
+        source.source_condition = source_condition;
+        source.target_condition = target_condition;
+        source.relation_check = Some(changed::check_relation_source::<S, T, B>);
         source
     }
 }
@@ -311,6 +374,8 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
                     target_keys,
                     source.relation,
                     &source.relation_fields,
+                    source.source_condition,
+                    source.target_condition,
                 )
                 .await?;
             } else {
@@ -321,6 +386,8 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
                     target_keys,
                     source.relation,
                     source.source_field,
+                    source.source_condition,
+                    source.target_condition,
                 )
                 .await?;
             }
@@ -383,7 +450,7 @@ where
 {
     authorize_subscription_row_matching(db, ctx, keys, deleted_preimage, None).await
 }
-async fn authorize_subscription_row_matching<T, B>(
+pub(super) async fn authorize_subscription_row_matching<T, B>(
     db: &Database<B>,
     ctx: &Context<'_>,
     keys: &[SqlValue],
@@ -575,7 +642,7 @@ where
     Ok(())
 }
 
-async fn check_field<T, B>(
+pub(super) async fn check_field<T, B>(
     db: &Database<B>,
     ctx: &Context<'_>,
     row: Option<&T>,
@@ -599,26 +666,7 @@ where
     )
     .await
 }
-fn check_delete_target<'a, 'ctx, T, B>(
-    db: &'a Database<B>,
-    ctx: &'a Context<'ctx>,
-    keys: &'a [SqlValue],
-    _: &'a [SqlValue],
-    _: &'static str,
-    _: &'static str,
-) -> BoxFuture<'a, async_graphql::Result<()>>
-where
-    B: OrmBackend,
-    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
-{
-    Box::pin(async move {
-        let row = authorize_subscription_row::<T, B>(db, ctx, keys, None)
-            .await?
-            .ok_or_else(|| OrmPublicError::forbidden().into_graphql_error())?;
-        authorize_subscription_keys::<T, B>(db, ctx, &row).await
-    })
-}
-
+#[allow(clippy::too_many_arguments)]
 fn check_source<'a, 'ctx, T, B>(
     db: &'a Database<B>,
     ctx: &'a Context<'ctx>,
@@ -626,6 +674,8 @@ fn check_source<'a, 'ctx, T, B>(
     target_keys: &'a [SqlValue],
     relation: &'static str,
     source_field: &'static str,
+    _: Option<PropagationCondition>,
+    _: Option<PropagationCondition>,
 ) -> BoxFuture<'a, async_graphql::Result<()>>
 where
     B: OrmBackend,
@@ -658,87 +708,6 @@ where
     })
 }
 
-fn check_relation_source<'a, 'ctx, S, T, B>(
-    db: &'a Database<B>,
-    ctx: &'a Context<'ctx>,
-    keys: &'a [SqlValue],
-    target_keys: &'a [SqlValue],
-    relation: &'static str,
-    fields: &'a [(&'static str, &'static str)],
-) -> BoxFuture<'a, async_graphql::Result<()>>
-where
-    B: OrmBackend,
-    S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
-    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
-{
-    Box::pin(async move {
-        let denied = || OrmPublicError::forbidden().into_graphql_error();
-        if fields.is_empty()
-            || fields.len() > S::columns().len()
-            || target_keys.len() != T::PRIMARY_KEYS.len()
-            || target_keys.is_empty()
-        {
-            return Err(denied());
-        }
-        let mut predicates = T::PRIMARY_KEYS
-            .iter()
-            .map(|column| {
-                format!(
-                    "__gom_propagation_target.{} = ?",
-                    B::DIALECT.render_identifier_path(column)
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut source_fields = Vec::new();
-        let mut target_fields = Vec::new();
-        for (source, target) in fields {
-            let source = S::columns()
-                .iter()
-                .find(|column| column.rust_name == *source)
-                .ok_or_else(denied)?;
-            let target = T::columns()
-                .iter()
-                .find(|column| column.rust_name == *target)
-                .ok_or_else(denied)?;
-            predicates.push(format!(
-                "__gom_propagation_target.{} = {}.{}",
-                B::DIALECT.quote_identifier_path(target.name),
-                B::DIALECT.render_table_identifier_path(S::TABLE_NAME),
-                B::DIALECT.quote_identifier_path(source.name)
-            ));
-            source_fields.push(source.api_name);
-            target_fields.push(target.api_name);
-        }
-        let clause = format!(
-            "EXISTS (SELECT 1 FROM {} AS __gom_propagation_target WHERE {})",
-            B::DIALECT.render_table_identifier_path(T::TABLE_NAME),
-            predicates.join(" AND ")
-        );
-        let row = authorize_subscription_row_matching::<S, B>(
-            db,
-            ctx,
-            keys,
-            None,
-            Some((clause, target_keys.to_vec())),
-        )
-        .await?
-        .ok_or_else(denied)?;
-        authorize_subscription_keys::<S, B>(db, ctx, &row).await?;
-        for field in source_fields {
-            check_field::<S, B>(db, ctx, Some(&row), field).await?;
-        }
-        check_field::<S, B>(db, ctx, Some(&row), relation).await?;
-        let target = authorize_subscription_row::<T, B>(db, ctx, target_keys, None)
-            .await?
-            .ok_or_else(denied)?;
-        authorize_subscription_keys::<T, B>(db, ctx, &target).await?;
-        for field in target_fields {
-            check_field::<T, B>(db, ctx, Some(&target), field).await?;
-        }
-        Ok(())
-    })
-}
-
 /// Read bounded propagation targets on the same pinned mutation transaction.
 /// This grants no release authority: every hop is revalidated for each subscriber.
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
@@ -753,42 +722,7 @@ where
     B: crate::graphql::orm::WriteBackend,
     T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
 {
-    if fields.is_empty()
-        || fields.len() != values.len()
-        || remaining == 0
-        || remaining > MAX_SUBSCRIPTION_PROPAGATION_EVENTS
-    {
-        return Err(sqlx::Error::Protocol(
-            "invalid generated propagation tuple/budget".into(),
-        ));
-    }
-    let mut query = EntityQuery::<T, B>::new();
-    for (field, value) in fields.iter().zip(values) {
-        let column = T::columns()
-            .iter()
-            .find(|column| column.rust_name == *field)
-            .ok_or_else(|| {
-                sqlx::Error::Protocol("unknown generated propagation target column".into())
-            })?;
-        query = query.where_clause(
-            &format!("{} = ?", B::DIALECT.quote_identifier_path(column.name)),
-            value.clone(),
-        );
-    }
-    // One lookahead detects a fanout that cannot be represented completely.
-    let rows = query
-        .paginate(&crate::graphql::orm::PageInput {
-            limit: Some(remaining.min(MAX_SUBSCRIPTION_PROPAGATION_EVENTS) as i64 + 1),
-            offset: Some(0),
-        })
-        .fetch_all_in_transaction(context)
-        .await?;
-    if rows.len() > remaining {
-        return Err(sqlx::Error::Protocol(
-            "generated propagation target budget exceeded".into(),
-        ));
-    }
-    Ok(rows)
+    changed::propagation_targets_matching::<T, B>(context, fields, values, None, remaining).await
 }
 
 /// `extensions.code` of the refusal of a generated `Changed` subscription whose

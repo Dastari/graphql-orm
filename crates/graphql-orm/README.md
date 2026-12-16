@@ -3,12 +3,23 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.339.0 preserves `source_condition` and `target_condition`
+discriminators in generated upward `Changed` propagation witnesses (#211;
+**No action**). Hoisted runtime helpers evaluate source and target predicates
+before queueing each hop and re-prove them against current committed rows and
+`RowPolicy`/`FieldPolicy` before releasing any event, suppressing false, null,
+or mutated discriminators even across colliding parent keys. See
+[Conditional Polymorphic Relations](../../docs/reference/graphql-orm/entities-and-relations.md#conditional-polymorphic-relations),
+[Subscription release authorization](../../docs/reference/graphql-orm/entities-and-relations.md#subscription-release-authorization),
+and
+[Migration](../../MIGRATION.md#03390-conditional-relation-discriminators-in-changed-propagation-witnesses-211).
 
 Version 0.335.0 ships four opt-in changes (**No action**).
 

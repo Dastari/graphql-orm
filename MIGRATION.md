@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -57,6 +57,38 @@ can no longer be selected; if you need one, change the keys first or stay on the
 lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
 `subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
 coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
+
+## 0.339.0: conditional relation discriminators in Changed propagation witnesses (#211)
+
+**No action** required for existing schemas and hosts. `graphql-orm` and
+`graphql-orm-macros` 0.339.0 move in lockstep and are strictly additive on
+existing unconditional `Changed` propagation.
+
+- Upward relations (`#[relation(..., propagate_change = "up")]`) that also
+  declare `source_condition(field = "...", equals = ...)` and/or
+  `target_condition(column = "...", equals = ...)` now carry those static
+  predicates in compact `PropagationEdge` descriptors and server-only
+  `SubscriptionEventSource` provenance witnesses.
+- At write/queue time, hoisted runtime helpers (`propagate_relation_hop`) check
+  `source_condition` against the source row and apply `target_condition` when
+  selecting candidate parents inside the mutation transaction. False, null, or
+  unmatched discriminators suppress the hop cleanly without inferring parent
+  ownership from colliding keys.
+- At subscriber release time, `authorize_provenance` re-proves `source_condition`
+  and `target_condition` against the current committed source and target rows
+  and checks `RowPolicy` and `FieldPolicy` (including condition columns and
+  delete-origin `target_condition` and `source_condition` field authority).
+  Mutating a discriminator, changing the target column, deleting the source row,
+  rolling back the transaction, or revoking authorization between queueing and
+  release suppresses delivery.
+- Compile-time checks reject unknown, type-mismatched, private, unreadable, or
+  unsubscribable condition columns on upward-propagated relations, and preserve
+  existing `server_only_key` and `internal_key` propagation refusals.
+- Read-only external parents (`schema_policy = "external_read_only"`) remain
+  strictly read-only with no schema or target writes. See
+  [Conditional Polymorphic Relations](docs/reference/graphql-orm/entities-and-relations.md#conditional-polymorphic-relations)
+  and
+  [Subscription release authorization](docs/reference/graphql-orm/entities-and-relations.md#subscription-release-authorization).
 
 ## 0.335.0: same-backend multi-source schemas, composite-key and acknowledged GraphQL writes, and transaction lock observation (#1616, #1617, #1618, #1622)
 
