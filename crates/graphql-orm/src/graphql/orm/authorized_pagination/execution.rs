@@ -930,7 +930,7 @@ where
                 let authority = db.policy_authority().without_policy_clock();
                 let visibility = Self::resolve_read_visibility(db, authority, ctx, surface).await?;
                 let base = self.with_read_visibility(&visibility)?;
-                if uses_clock || base.has_clock_conflict() || base.policy_clock.is_some() {
+                if uses_clock || base.has_clock_conflict() {
                     return Err(invalid());
                 }
                 let position = after
@@ -956,6 +956,10 @@ where
                 if base.has_clock_conflict() {
                     return Err(invalid());
                 }
+                // Keep clock resolution identical to `fetch_authorized_scan`:
+                // `with_read_visibility` never alters `policy_clock`, so this
+                // yields the same clock as `pre_resolved` while also covering
+                // any `pre_resolved == None` caller.
                 let ctx_clock = ctx.and_then(super::super::policy_clock_from_context);
                 let resolved = match (base.policy_clock, ctx_clock) {
                     (Some(a), Some(b)) if a != b => return Err(invalid()),

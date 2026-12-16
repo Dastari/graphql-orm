@@ -377,6 +377,13 @@ pub(crate) fn scoped_policy_clock() -> Option<PolicyClock> {
 /// Read the active [`PolicyClock`] from a pinned-clock resolution scope (if
 /// inside [`PinnedClockNode`] / [`with_scoped_policy_clock`]) or from the
 /// GraphQL request context (`Request::data(clock)`).
+///
+/// On non-clock-bound `gomp1` authorized pages, clock suppression applies to
+/// [`PolicyAuthority`](crate::graphql::auth::PolicyAuthority) only and does not
+/// hide a request-level `PolicyClock` from this function. Row policies that
+/// require cursor-stable time across pages must read
+/// [`PolicyAuthority::cursor_policy_clock`](crate::graphql::auth::PolicyAuthority::cursor_policy_clock)
+/// instead.
 pub fn policy_clock_from_context(ctx: &async_graphql::Context<'_>) -> Option<PolicyClock> {
     scoped_policy_clock().or_else(|| ctx.data_opt::<PolicyClock>().copied())
 }

@@ -1048,15 +1048,16 @@ where
             Some(clock) => self.db.policy_authority().with_policy_clock(clock),
             None => self.db.policy_authority(),
         };
-        let visibility = self
-            .db
-            .read_visibility_as::<T>(
-                authority,
-                None,
-                super::super::EntityAccessSurface::Repository,
-            )
-            .await
-            .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
+        let call = self.db.read_visibility_as::<T>(
+            authority,
+            None,
+            super::super::EntityAccessSurface::Repository,
+        );
+        let visibility = match authority.policy_clock() {
+            Some(clock) => super::super::with_scoped_policy_clock(clock, call).await,
+            None => call.await,
+        }
+        .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
         if visibility.requires_residual_checks() {
             return Err(residual_visibility_refused(
                 "aggregate group pages require complete SQL row authorization",
@@ -1213,11 +1214,14 @@ where
             Some(clock) => self.db.policy_authority().with_policy_clock(clock),
             None => self.db.policy_authority(),
         };
-        let visibility = self
+        let call = self
             .db
-            .aggregate_read_visibility_as::<T, A>(authority, context)
-            .await
-            .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
+            .aggregate_read_visibility_as::<T, A>(authority, context);
+        let visibility = match authority.policy_clock() {
+            Some(clock) => super::super::with_scoped_policy_clock(clock, call).await,
+            None => call.await,
+        }
+        .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
         if visibility.requires_residual_checks() {
             return Err(residual_visibility_refused(
                 "aggregate queries require complete SQL row authorization",

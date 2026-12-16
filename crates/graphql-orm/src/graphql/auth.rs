@@ -590,8 +590,15 @@ impl<'a> PolicyAuthority<'a> {
     /// During other reads (including nested relations resolved under
     /// [`PinnedClockNode`](crate::graphql::orm::PinnedClockNode)), it returns
     /// the bound query, scoped, or GraphQL request `PolicyClock`. On
-    /// non-clock-bound `gomp1` authorized pages it returns `None` so row
-    /// policies never silently drift across pages.
+    /// non-clock-bound `gomp1` authorized pages, `PolicyAuthority` suppresses
+    /// the clock (`policy_clock()` and `cursor_policy_clock()` both return
+    /// `None`); note that this suppression applies to `PolicyAuthority` only,
+    /// not to
+    /// [`policy_clock_from_context`](crate::graphql::orm::policy_clock_from_context)
+    /// (which still reads any request-level `PolicyClock` stored on GraphQL
+    /// `Context`). Row policies that require cursor-stable time across pages
+    /// must read [`Self::cursor_policy_clock`] (and fail closed when it is
+    /// `None`).
     pub fn policy_clock(self) -> Option<crate::graphql::orm::PolicyClock> {
         match self.policy_clock {
             PolicyClockBinding::Cursor(clock) => Some(clock.effective_clock()),
@@ -608,8 +615,10 @@ impl<'a> PolicyAuthority<'a> {
     /// On page 1 this carries the host-supplied request clock; on continuations
     /// it is delivered only after the `gomp2` cursor has been authenticated
     /// against `AuthorizedPageBinding`, key ring, entity, filter fingerprint,
-    /// and `cursor_ttl`. Policies that strictly require a cursor-bound clock
-    /// can fail closed when this returns `None`.
+    /// and `cursor_ttl`. Policies that strictly require cursor-stable time
+    /// across pages must read this method (rather than
+    /// [`policy_clock_from_context`](crate::graphql::orm::policy_clock_from_context))
+    /// and fail closed when it returns `None`.
     pub fn cursor_policy_clock(self) -> Option<crate::graphql::orm::CursorPolicyClock> {
         match self.policy_clock {
             PolicyClockBinding::Cursor(clock) => Some(clock),

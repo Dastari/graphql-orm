@@ -103,6 +103,7 @@ struct RetentionArchive {
         table = "retention_entries",
         plural = "RetentionEntries",
         auth = "none",
+        aggregate = true,
         keyset = "seq asc, id asc"
     )
 )]
@@ -113,6 +114,7 @@ struct RetentionArchive {
         table = "retention_entries",
         plural = "RetentionEntries",
         auth = "none",
+        aggregate = true,
         keyset = "seq asc, id asc"
     )
 )]
@@ -124,6 +126,7 @@ struct RetentionArchive {
         table = "retention_entries",
         plural = "RetentionEntries",
         auth = "none",
+        aggregate = true,
         keyset = "seq asc, id asc"
     )
 )]
@@ -189,6 +192,38 @@ struct PinnedRetentionArchivePage {
     #[graphql_orm(maximum_items = 20)]
     nodes: Vec<PinnedClockNode<RetentionArchive>>,
     page_info: ScanPageInfo,
+}
+
+#[derive(Clone, Debug)]
+struct ClockedFilter<F> {
+    inner: F,
+    clock: PolicyClock,
+}
+
+impl<F: DatabaseFilter> DatabaseFilter for ClockedFilter<F> {
+    fn validate(&self) -> graphql_orm::Result<()> {
+        self.inner.validate()
+    }
+
+    fn to_sql_conditions(&self) -> (Vec<String>, Vec<SqlValue>) {
+        self.inner.to_sql_conditions()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    fn keyset_filter_identity(&self) -> Option<String> {
+        self.inner.keyset_filter_identity()
+    }
+
+    fn referenced_fields(&self) -> Vec<&'static str> {
+        self.inner.referenced_fields()
+    }
+
+    fn policy_clock(&self) -> Option<PolicyClock> {
+        Some(self.clock)
+    }
 }
 
 #[derive(Default)]
@@ -270,6 +305,80 @@ impl RetentionPageQueries {
         let query = EntityQuery::<RetentionEntry, DefaultBackend>::new()
             .filter_with_entity_matching(&filter);
         graphql_orm::graphql::orm::fetch_authorized_point_row(db, ctx, query).await
+    }
+
+    /// Non-clock-bound `gomp1` page of retention archives inside a GraphQL resolver.
+    async fn gomp1_retention_archives(
+        &self,
+        ctx: &Context<'_>,
+        limit: Option<i64>,
+    ) -> async_graphql::Result<Vec<RetentionArchive>> {
+        let db = ctx.data::<Database>()?;
+        let scope = ctx.data::<RequestScope>()?;
+        let page = EntityQuery::<RetentionArchive, DefaultBackend>::new()
+            .fetch_authorized_page(
+                db,
+                Some(ctx),
+                None,
+                AuthorizedPageRequest::new(scope.binding()).limit(limit),
+            )
+            .await?;
+        Ok(page.nodes)
+    }
+
+    /// Non-clock-bound `gomp1` page of retention entries inside a GraphQL resolver.
+    async fn gomp1_retention_entries(
+        &self,
+        ctx: &Context<'_>,
+        limit: Option<i64>,
+    ) -> async_graphql::Result<Vec<RetentionEntry>> {
+        let db = ctx.data::<Database>()?;
+        let scope = ctx.data::<RequestScope>()?;
+        let page = EntityQuery::<RetentionEntry, DefaultBackend>::new()
+            .fetch_authorized_page(
+                db,
+                Some(ctx),
+                None,
+                AuthorizedPageRequest::new(scope.binding()).limit(limit),
+            )
+            .await?;
+        Ok(page.nodes)
+    }
+
+    /// GraphQL aggregate count with an explicit filter timestamp.
+    async fn aggregate_retention_entries_at_clock(
+        &self,
+        ctx: &Context<'_>,
+        filter_clock_secs: i64,
+    ) -> async_graphql::Result<i64> {
+        let db = ctx.data::<Database>()?;
+        let filter_clock = PolicyClock::from_unix_seconds(filter_clock_secs).map_err(|err| {
+            OrmPublicError::new(OrmErrorCode::InvalidInput)
+                .with_internal(err.to_string())
+                .into_graphql_error()
+        })?;
+        let filter = ClockedFilter {
+            inner: RetentionEntryWhereInput::default(),
+            clock: filter_clock,
+        };
+        let rows = GroupedAggregateQuery::<
+            RetentionEntry,
+            ClockedFilter<RetentionEntryWhereInput>,
+            RetentionEntryAggregateField,
+            DefaultBackend,
+        >::new(db)
+        .filter(filter)
+        .count_rows()?
+        .fetch_with_graphql_context(ctx)
+        .await?;
+        match rows
+            .first()
+            .and_then(|row| row.metrics.first())
+            .map(|metric| &metric.value)
+        {
+            Some(AggregateValue::Count(count)) => Ok(*count),
+            _ => Ok(0),
+        }
     }
 }
 
@@ -1301,8 +1410,7 @@ async fn tampered_forged_replayed_skewed_and_expired_cursors_fail_before_row_pol
     );
     assert!(fixture.policy.take_visibility_calls().is_empty());
 
-    // Policy requiring an authenticated cursor-bound clock fails closed on gomp1 (no clock)
-    // even when Request::data(PolicyClock) is present on ctx!
+    // Policy requiring an authenticated cursor-bound clock fails closed on gomp1 (no clock).
     fixture
         .policy
         .require_cursor_clock_for_entries
@@ -1797,6 +1905,224 @@ async fn keyset_scan_repository_page_and_row_policy_revocation_contracts()
     assert_eq!(repo_vis.len(), 1);
     assert_eq!(repo_vis[0].policy_clock, Some(t_plus_60));
     assert_eq!(repo_vis[0].cursor_clock, None);
+
+    fixture.owner.cleanup()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn gomp1_accepts_non_clock_query_with_policy_clock_and_suppresses_authority_clock()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture =
+        setup_fixture("cursor-clock-gomp1-compat", VisibilityMode::CompleteSql).await?;
+    let t0 = PolicyClock::from_unix_seconds(BASE_TS)?;
+    let scope = RequestScope::base();
+
+    // 1. Existing hosts that attach `.with_policy_clock(t0)` to a query on a non-clock-dependent
+    //    entity continue working on `gomp1`, while `PolicyAuthority` suppresses the clock.
+    fixture.policy.take_visibility_calls();
+    let page1 = EntityQuery::<RetentionArchive, DefaultBackend>::new()
+        .with_policy_clock(t0)
+        .fetch_authorized_page(
+            &fixture.db,
+            None,
+            None,
+            AuthorizedPageRequest::new(scope.binding()).limit(Some(1)),
+        )
+        .await
+        .expect("gomp1 non-clock query with .with_policy_clock(t0) must succeed");
+    assert_eq!(
+        page1
+            .nodes
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["arch-1"]
+    );
+    let cursor = page1
+        .page_info
+        .continuation
+        .clone()
+        .expect("gomp1 continuation cursor");
+    assert!(cursor.starts_with("gomp1.k1."));
+    let vis1 = fixture.policy.take_visibility_calls();
+    assert_eq!(vis1.len(), 1);
+    assert_eq!(vis1[0].entity, RetentionArchive::entity_name());
+    assert_eq!(vis1[0].policy_clock, None);
+    assert_eq!(vis1[0].cursor_clock, None);
+
+    let page2 = EntityQuery::<RetentionArchive, DefaultBackend>::new()
+        .with_policy_clock(t0)
+        .fetch_authorized_page(
+            &fixture.db,
+            None,
+            None,
+            AuthorizedPageRequest::new(scope.binding())
+                .after(Some(cursor))
+                .limit(Some(2)),
+        )
+        .await
+        .expect("gomp1 continuation with .with_policy_clock(t0) must succeed");
+    assert_eq!(
+        page2
+            .nodes
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["arch-2"]
+    );
+    let vis2 = fixture.policy.take_visibility_calls();
+    assert_eq!(vis2.len(), 1);
+    assert_eq!(vis2[0].policy_clock, None);
+    assert_eq!(vis2[0].cursor_clock, None);
+
+    // 2. A filter carrying a `PolicyClock` on a non-clock-dependent entity
+    //    likewise succeeds on `gomp1` with `PolicyAuthority` clocks suppressed.
+    let filter = ClockedFilter {
+        inner: RetentionArchiveWhereInput::default(),
+        clock: t0,
+    };
+    let filtered = EntityQuery::<RetentionArchive, DefaultBackend>::new()
+        .filter_with_entity_matching(&filter)
+        .fetch_authorized_page(
+            &fixture.db,
+            None,
+            None,
+            AuthorizedPageRequest::new(scope.binding()).limit(Some(10)),
+        )
+        .await
+        .expect("gomp1 non-clock filter with .with_policy_clock(t0) must succeed");
+    assert_eq!(
+        filtered
+            .nodes
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["arch-1", "arch-2"]
+    );
+    let vis_filter = fixture.policy.take_visibility_calls();
+    assert_eq!(vis_filter.len(), 1);
+    assert_eq!(vis_filter[0].policy_clock, None);
+    assert_eq!(vis_filter[0].cursor_clock, None);
+
+    // 3. GraphQL resolver calling `fetch_authorized_page` (`gomp1`) with `Request::data(t0)`
+    //    suppresses `authority.policy_clock()` and `authority.cursor_policy_clock()` (while
+    //    `policy_clock_from_context(ctx)` still exposes the request clock), and a RowPolicy
+    //    requiring `cursor_policy_clock()` still fails closed even with `Request::data(t0)`.
+    let schema = schema_builder(fixture.db.clone()).finish();
+    fixture.policy.take_visibility_calls();
+    let gql_ok = schema
+        .execute(
+            Request::new("{ gomp1RetentionArchives(limit: 10) { id } }")
+                .data(scope.clone())
+                .data(t0),
+        )
+        .await;
+    assert!(gql_ok.errors.is_empty(), "{:?}", gql_ok.errors);
+    let gql_vis = fixture.policy.take_visibility_calls();
+    assert_eq!(gql_vis.len(), 1);
+    assert_eq!(gql_vis[0].entity, RetentionArchive::entity_name());
+    assert_eq!(gql_vis[0].policy_clock, None);
+    assert_eq!(gql_vis[0].cursor_clock, None);
+    assert_eq!(gql_vis[0].ctx_clock, Some(t0));
+
+    fixture
+        .policy
+        .require_cursor_clock_for_entries
+        .store(true, Ordering::SeqCst);
+    fixture.policy.take_visibility_calls();
+    let gql_refused = schema
+        .execute(
+            Request::new("{ gomp1RetentionEntries(limit: 10) { id } }")
+                .data(scope)
+                .data(t0),
+        )
+        .await;
+    assert_eq!(
+        response_error_ext(&gql_refused, "code").as_deref(),
+        Some("AUTHORIZATION_MISCONFIGURED")
+    );
+    let refused_vis = fixture.policy.take_visibility_calls();
+    assert_eq!(refused_vis.len(), 1);
+    assert_eq!(refused_vis[0].entity, RetentionEntry::entity_name());
+    assert_eq!(refused_vis[0].policy_clock, None);
+    assert_eq!(refused_vis[0].cursor_clock, None);
+    assert_eq!(refused_vis[0].ctx_clock, Some(t0));
+
+    fixture.owner.cleanup()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn aggregate_visibility_scopes_filter_policy_clock_to_match_authority()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture =
+        setup_fixture("cursor-clock-aggregate-scope", VisibilityMode::CompleteSql).await?;
+    let t0 = PolicyClock::from_unix_seconds(BASE_TS)?;
+    let t_plus_60 = PolicyClock::from_unix_seconds(BASE_TS + 60)?;
+    let scope = RequestScope::base();
+    let schema = schema_builder(fixture.db.clone()).finish();
+
+    // Request carries T + 60, while the aggregate filter carries T.
+    // Inside the aggregate RowPolicy callback, `authority.policy_clock()` AND
+    // `policy_clock_from_context(ctx)` MUST agree on T (and count all 4 entries live at T).
+    fixture.policy.take_visibility_calls();
+    let res = schema
+        .execute(
+            Request::new(format!(
+                "{{ aggregateRetentionEntriesAtClock(filterClockSecs: {BASE_TS}) }}"
+            ))
+            .data(scope)
+            .data(t_plus_60),
+        )
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let json = res.data.into_json()?;
+    assert_eq!(json["aggregateRetentionEntriesAtClock"], 4);
+
+    let vis = fixture.policy.take_visibility_calls();
+    assert_eq!(vis.len(), 1);
+    assert_eq!(vis[0].entity, RetentionEntry::entity_name());
+    assert_eq!(vis[0].policy_clock, Some(t0));
+    assert_eq!(vis[0].cursor_clock, None);
+    assert_eq!(
+        vis[0].ctx_clock, vis[0].policy_clock,
+        "aggregate RowPolicy callback must observe identical authority.policy_clock() and policy_clock_from_context(ctx)"
+    );
+
+    // Also exercise the repository `fetch_group_page` aggregate path with a filter PolicyClock.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    {
+        fixture.policy.take_visibility_calls();
+        let filter = ClockedFilter {
+            inner: RetentionEntryWhereInput::default(),
+            clock: t0,
+        };
+        let group_page = GroupedAggregateQuery::<
+            RetentionEntry,
+            ClockedFilter<RetentionEntryWhereInput>,
+            RetentionEntryAggregateField,
+            DefaultBackend,
+        >::new(&fixture.db)
+        .filter(filter)
+        .group_by(RetentionEntryAggregateField::ArchiveId)?
+        .count_rows()?
+        .fetch_group_page(
+            AggregateGroupPageOptions {
+                order: AggregateGroupOrder::Binary,
+                exclude_blank: false,
+                context: "cursor-clock-aggregate-group".into(),
+            },
+            None,
+        )
+        .await?;
+        assert_eq!(group_page.rows.len(), 2);
+        let group_vis = fixture.policy.take_visibility_calls();
+        assert_eq!(group_vis.len(), 1);
+        assert_eq!(group_vis[0].entity, RetentionEntry::entity_name());
+        assert_eq!(group_vis[0].policy_clock, Some(t0));
+        assert_eq!(group_vis[0].cursor_clock, None);
+    }
 
     fixture.owner.cleanup()?;
     Ok(())

@@ -1060,8 +1060,13 @@ mode, continuations refuse any clock mismatch before calling `RowPolicy` or
 reading rows with
 `CURSOR_INVALID` and `reason: "AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE"`.
 Existing `gomp1` cursors remain valid for `fetch_authorized_page`, expose
-`policy_clock() == None` and `cursor_policy_clock() == None` to `RowPolicy`,
-and are never accepted by `gomp2` endpoints.
+`authority.policy_clock() == None` and `authority.cursor_policy_clock() == None`
+to `RowPolicy`, and are never accepted by `gomp2` endpoints. Note that `gomp1`
+suppression applies to `PolicyAuthority` only—not to
+`policy_clock_from_context(ctx)`, which still reads any request-level
+`PolicyClock` stored on the GraphQL `Context`. Row policies that require
+cursor-stable time across pages must read `authority.cursor_policy_clock()` and
+fail closed when it returns `None`.
 
 Errors carry the default message for their code and never the cursor, the
 binding, a position value, a timestamp or key material.
