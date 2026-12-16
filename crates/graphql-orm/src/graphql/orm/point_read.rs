@@ -221,10 +221,16 @@ where
     B: OrmBackend,
     T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
 {
-    let visibility = db
-        .read_visibility::<T>(None, EntityAccessSurface::Repository)
-        .await
-        .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
+    let authority = match query.policy_clock {
+        Some(clock) => db.policy_authority().with_policy_clock(clock),
+        None => db.policy_authority(),
+    };
+    let call = db.read_visibility_as::<T>(authority, None, EntityAccessSurface::Repository);
+    let visibility = match authority.policy_clock() {
+        Some(clock) => super::with_scoped_policy_clock(clock, call).await,
+        None => call.await,
+    }
+    .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
     query
         .with_read_visibility(&visibility)
         .map_err(crate::graphql::errors::sqlx_error_from_graphql)

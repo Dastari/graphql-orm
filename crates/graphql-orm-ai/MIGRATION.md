@@ -3,12 +3,95 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.423.1 to 0.424.0: retryable authority outages and policy-safe read-only projections (#1631, #184)
+
+**No action.** There is no breaking Rust API, existing GraphQL SDL, feature/default,
+or persistence change (`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`), and no data
+migration is needed. Update `graphql-orm-ai-tool-profiles` to 0.54.0 with this
+release.
+
+### 0.423.1 to 0.424.0: retryable authority outages (#1631)
+
+- An `AiRemoteGraphqlAuthorityIssuer` or `GraphqlRequestContextFactory` may
+  return `ToolExecutionError::AuthorityUnavailable` when its authority service
+  gives no answer (unreachable, timeout, 5xx). Keep
+  `ToolExecutionError::Authorization` for a completed refusal. Hosts that
+  returned `RequestContext` as a workaround may switch.
+- Direct runtime callers receive `AiError::ToolAuthorityUnavailable`
+  (`AI_TOOL_AUTHORITY_UNAVAILABLE`) and may retry later with fresh authority.
+  The model receives `{"code": "temporarily_unavailable", "retryable": true}`.
+  A registered tool invocation with durable provenance records
+  `not_started_temporarily_unavailable`. A generated automatic mutation has no
+  such provenance, so an outage there still ends recovery-required, as other
+  unattested pre-executor failures already do.
+- An executor or transport that returns `AuthorityUnavailable` for a mutation
+  (or any other operation that is not a query)
+  after it was invoked is treated as an uncertain `Execution` failure; return
+  the outage before transport instead.
+
+### 0.423.1 to 0.424.0: policy-safe read-only projections (#184)
+
+The projection change is additive: new public Rust items and GraphQL types that
+appear only in a schema that lists them. There is no persistence change
+(`AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`, the module fingerprint and backup
+identity are unchanged), no change to existing roots, and no data migration.
+
+To expose AI sessions, runs, messages and attachments through generated host
+roots and relations, opt in:
+
+1. List `AiSessionSummary`, `AiRunSummary`, `AiMessageSummary` and
+   `AiAttachmentSummary` in the host's `schema_roots!`, or in their own
+   `external_read_only` root set of `compose_schema_roots!`. With graphql-orm
+   0.335.0 or later that set may share the host's backend: give both sets a
+   distinct `source_label`, open a second handle on the same pool with
+   `with_schema_policy(SchemaPolicy::ExternalReadOnly)` and
+   `with_source_label(...)`, and install the policy on it:
+
+   ```rust,ignore
+   graphql_orm::compose_schema_roots! {
+       root_sets: {
+           host: {
+               backend: "sqlite",
+               source_label: "host",
+               schema_policy: "managed",
+               generated_mutations: "all",
+               generated_subscriptions: "all",
+               entities: [Record],
+           },
+           ai: {
+               backend: "sqlite",
+               source_label: "ai",
+               schema_policy: "external_read_only",
+               generated_mutations: "none",
+               generated_subscriptions: "none",
+               entities: [AiSessionSummary, AiRunSummary, AiMessageSummary, AiAttachmentSummary],
+           },
+       },
+   }
+   ```
+
+2. Install the policy on the handle that serves the projections with
+   `AiProjectionPolicy::install(&mut database, access_policy, host_entity_policy, host_row_policy)`,
+   which wraps the host's own entity and row policies in one call, and
+   configure an `AuthorizedScanConfig`. Installing only one half, or using
+   `AuthorizationMode::LegacyPermissive`, fails every projection read closed
+   with `AUTHORIZATION_MISCONFIGURED`.
+3. Keep building migration and backup targets from the host's own entities
+   plus `AiSchemaModule`, never from a target that lists the projections: a
+   single `managed` `schema_roots!` that lists them includes them in its
+   `graphql_orm_schema_target()`.
+4. Filter child list roots by `sessionId`, and size `AuthorizedScanConfig` for
+   them: each run, message or attachment row reads its parent session and asks
+   `AiAccessPolicy` again, per row and per request.
+
+See [policy-safe AI projections](docs/policy-safe-projections.md).
 
 ## 0.423.0 to 0.423.1: harness tolerance and retained-turn adapter-lookup follow-ups (#1615)
 

@@ -18,7 +18,9 @@ use rustix::{
 #[cfg(test)]
 use std::collections::VecDeque;
 
-use super::{Dir, Entry, Info, Kind, LINK, check_readable, outcome_unknown, refused};
+use super::{
+    Dir, Entry, Info, Kind, LINK, LocalCapacityStats, check_readable, outcome_unknown, refused,
+};
 
 pub(super) struct Handle(OwnedFd);
 
@@ -58,6 +60,82 @@ pub(super) fn open_root_nofollow(root: &Path) -> io::Result<Handle> {
 pub(super) fn directory_identity(handle: &Handle) -> io::Result<(u64, u64)> {
     let info = from_stat(&rfs::fstat(&handle.0)?);
     Ok(info.identity)
+}
+
+/// Queries non-privileged filesystem capacity on the held root descriptor via
+/// `fstatvfs` (`f_bavail * f_frsize`, excluding root-reserved blocks and kept
+/// distinct from `f_bfree`).
+///
+/// This does **not** query per-user or per-group `quotactl` disk quotas.
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::unnecessary_cast,
+    clippy::useless_conversion
+)]
+pub(super) fn capacity_stats(dir: &Dir, _canonical_path: &Path) -> io::Result<LocalCapacityStats> {
+    let stat = rfs::fstat(&dir.handle.0)?;
+    let vfs = rfs::fstatvfs(&dir.handle.0)?;
+    let (caller_available_bytes, total_bytes, physical_free_bytes) = compute_statvfs_bytes(
+        vfs.f_bavail as u64,
+        vfs.f_bfree as u64,
+        vfs.f_blocks as u64,
+        vfs.f_frsize as u64,
+        vfs.f_bsize as u64,
+    )?;
+    let euid = rustix::process::geteuid().as_raw();
+    let egid = rustix::process::getegid().as_raw();
+    Ok(LocalCapacityStats {
+        caller_available_bytes,
+        total_bytes,
+        physical_free_bytes,
+        placement_identity: format!(
+            "unix-fs:dev={}:fsid={}:ino={}",
+            stat.st_dev as u64, vfs.f_fsid as u64, stat.st_ino as u64
+        ),
+        account_identity: format!("unix:euid={euid}:egid={egid}"),
+    })
+}
+
+fn compute_statvfs_bytes(
+    f_bavail: u64,
+    f_bfree: u64,
+    f_blocks: u64,
+    f_frsize: u64,
+    f_bsize: u64,
+) -> io::Result<(u64, u64, u64)> {
+    let unit = if f_frsize > 0 { f_frsize } else { f_bsize };
+    if unit == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "filesystem reported zero block size",
+        ));
+    }
+    let caller_available_bytes = f_bavail.checked_mul(unit).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "caller-available filesystem capacity overflow",
+        )
+    })?;
+    let total_bytes = f_blocks.checked_mul(unit).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "total filesystem capacity overflow",
+        )
+    })?;
+    let physical_free_bytes = f_bfree.checked_mul(unit).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "physical free filesystem capacity overflow",
+        )
+    })?;
+    crate::capacity::validate_reported_capacity_bytes(
+        caller_available_bytes,
+        total_bytes,
+        physical_free_bytes,
+    )
+    .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+    Ok((caller_available_bytes, total_bytes, physical_free_bytes))
 }
 
 pub(super) fn try_clone(handle: &Handle) -> io::Result<Handle> {
@@ -533,5 +611,37 @@ mod tests {
             assert!(crate::local_fs::is_refusal(&err), "{bad:?}: {err:?}");
         }
         crate::local_fs::check_windows_component("normal-file_1.bin").unwrap();
+    }
+
+    #[test]
+    fn statvfs_math_keeps_caller_available_distinct_from_physical_free_and_checks_overflow() {
+        // f_bavail (100) < f_bfree (250) reflects root-reserved blocks or quota.
+        let (available, total, physical_free) =
+            compute_statvfs_bytes(100, 250, 1_000, 4_096, 8_192).expect("valid statvfs");
+        assert_eq!(available, 100 * 4_096);
+        assert_eq!(physical_free, 250 * 4_096);
+        assert_eq!(total, 1_000 * 4_096);
+        assert_ne!(available, physical_free);
+
+        // Falls back to f_bsize only when f_frsize is zero.
+        let (available, total, physical_free) =
+            compute_statvfs_bytes(10, 20, 30, 0, 4_096).expect("fallback to f_bsize");
+        assert_eq!((available, total, physical_free), (40_960, 122_880, 81_920));
+
+        // Zero block sizes fail closed.
+        let err = compute_statvfs_bytes(10, 20, 30, 0, 0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // Overflow fails closed.
+        let err = compute_statvfs_bytes(u64::MAX, u64::MAX, u64::MAX, 4_096, 4_096).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // available > total fails closed.
+        let err = compute_statvfs_bytes(101, 50, 100, 4_096, 4_096).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // physical_free > total fails closed.
+        let err = compute_statvfs_bytes(50, 101, 100, 4_096, 4_096).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

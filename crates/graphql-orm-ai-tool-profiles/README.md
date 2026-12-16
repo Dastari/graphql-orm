@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm-ai-tool-profiles`
 
+Version 0.54.0 (**No action**) adds `ToolExecutionError::AuthorityUnavailable`
+for an authority service that gave no answer, and the retryable
+`AiError::ToolAuthorityUnavailable` (`AI_TOOL_AUTHORITY_UNAVAILABLE`), so an
+outage is no longer reported as a denial (#1631).
+[Migration guide](MIGRATION.md#0540-retryable-authority-unavailable-errors-1631)
+
 Version 0.53.1 moves repeated inline manifest dependencies to workspace
 inheritance with identical resolved dependencies and packaged requirements
 (#1539; **No action**).
@@ -488,6 +494,8 @@ owner/scope/tool/row/field, approval, egress, and output-bound checks apply.
 
 Errors are `AiError` with stable public codes such as
 `AI_INVALID_CONFIGURATION`, `AI_EGRESS_DENIED`, and `AI_TOOL_EXECUTION_FAILED`.
+`AI_TOOL_AUTHORITY_UNAVAILABLE` reports a retryable authority outage, never a
+denial.
 Treat invalid/stale fingerprints, SDL drift, duplicate roots, unknown fields,
 and missing bounds as fail-closed configuration errors. Browser preview is
 closed unless its explicit policy is present, and that policy supplies only

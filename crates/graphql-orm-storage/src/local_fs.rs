@@ -150,6 +150,16 @@ pub(crate) struct Entry {
     pub(crate) kind: Kind,
 }
 
+/// Observed filesystem capacity and placement facts for an opened local root.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LocalCapacityStats {
+    pub(crate) caller_available_bytes: u64,
+    pub(crate) total_bytes: u64,
+    pub(crate) physical_free_bytes: u64,
+    pub(crate) placement_identity: String,
+    pub(crate) account_identity: String,
+}
+
 /// A directory at or below the root, held open.
 pub(crate) struct Dir {
     path: PathBuf,
@@ -254,6 +264,17 @@ impl Dir {
             path: self.path.clone(),
             handle: sys::try_clone(&self.handle)?,
         })
+    }
+
+    /// Returns this directory's stable volume/file identity.
+    pub(crate) fn identity(&self) -> io::Result<(u64, u64)> {
+        sys::directory_identity(&self.handle)
+    }
+
+    /// Queries caller-available capacity and volume/account placement facts on
+    /// this held directory handle.
+    pub(crate) fn capacity_stats(&self, canonical_path: &Path) -> io::Result<LocalCapacityStats> {
+        sys::capacity_stats(self, canonical_path)
     }
 
     /// Compares identities obtained from two opened child directory handles.

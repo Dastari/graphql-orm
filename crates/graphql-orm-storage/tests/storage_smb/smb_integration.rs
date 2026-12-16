@@ -68,6 +68,30 @@ async fn samba_round_trip_streaming_listing_and_atomic_create() {
     assert!(probe.write_request_payload_limit <= 1024 * 1024);
 
     let store = Arc::new(SmbStorageBackend::connect(config).await.expect("connect"));
+    let capacity = store
+        .observe_capacity()
+        .await
+        .expect("observe smb capacity");
+    assert_eq!(
+        capacity.binding.backend,
+        graphql_orm_storage::StorageBackend::Smb
+    );
+    assert!(
+        capacity
+            .binding
+            .placement_identity
+            .as_deref()
+            .is_some_and(|placement| placement.contains(&probe.server_guid.to_string()))
+    );
+    assert_eq!(
+        capacity.semantics,
+        graphql_orm_storage::StorageCapacitySemantics::CallerAvailableQuota
+    );
+    assert!(
+        capacity
+            .caller_available_bytes()
+            .is_some_and(|bytes| bytes > 0)
+    );
     store
         .put_blob(
             "nested/small.bin",

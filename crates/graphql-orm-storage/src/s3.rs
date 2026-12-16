@@ -110,6 +110,37 @@ impl fmt::Debug for S3StorageConfig {
     }
 }
 
+/// Capacity admission mode for an [`S3StorageBackend`].
+///
+/// S3-compatible APIs expose no universal caller-available byte-capacity query,
+/// so [`S3StorageBackend`] defaults to [`Self::Unsupported`]. Hosts that have
+/// verified their S3 provider manages capacity without a physical byte-capacity
+/// API may opt into [`Self::ProviderManaged`] via
+/// [`S3StorageBackend::with_capacity_mode`]; even then,
+/// [`StorageCapacitySemantics::ProviderManaged`](crate::StorageCapacitySemantics::ProviderManaged)
+/// reports no available byte count and is never an unlimited reservation grant.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum S3CapacityMode {
+    /// Fail closed as [`StorageCapacitySemantics::Unsupported`](crate::StorageCapacitySemantics::Unsupported)
+    /// (default).
+    #[default]
+    Unsupported,
+    /// Report [`StorageCapacitySemantics::ProviderManaged`](crate::StorageCapacitySemantics::ProviderManaged)
+    /// with no physical byte-capacity estimate. Consuming services must still
+    /// enforce a finite service-owned quota.
+    ProviderManaged,
+}
+
+impl S3CapacityMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported",
+            Self::ProviderManaged => "provider_managed",
+        }
+    }
+}
+
 /// S3-compatible storage backend.
 #[derive(Clone, Debug)]
 pub struct S3StorageBackend {
@@ -118,6 +149,7 @@ pub struct S3StorageBackend {
     pub(crate) multipart_max_part_size: u64,
     multipart_buffer_budget: usize,
     allow_insecure_http: bool,
+    capacity_mode: S3CapacityMode,
     connect_timeout: Duration,
     read_timeout: Duration,
     operation_attempt_timeout: Duration,
@@ -162,6 +194,7 @@ impl S3StorageBackend {
             multipart_max_part_size: crate::s3_multipart::DEFAULT_MAX_PART_SIZE,
             multipart_buffer_budget: DEFAULT_MULTIPART_BUFFER_BUDGET,
             allow_insecure_http: false,
+            capacity_mode: S3CapacityMode::Unsupported,
             connect_timeout,
             read_timeout,
             operation_attempt_timeout,
@@ -177,6 +210,20 @@ impl S3StorageBackend {
     #[must_use]
     pub fn with_allow_insecure_http(mut self, allow: bool) -> Self {
         self.allow_insecure_http = allow;
+        self
+    }
+
+    /// Configures how [`BlobStore::observe_capacity`] classifies this S3
+    /// backend (default [`S3CapacityMode::Unsupported`]).
+    ///
+    /// S3 exposes no universal caller-available quota API, so this backend
+    /// never fabricates byte counts or falls back to local disk. Opt into
+    /// [`S3CapacityMode::ProviderManaged`] only when the host has verified
+    /// provider-managed capacity semantics and enforces a finite service-owned
+    /// quota separately.
+    #[must_use]
+    pub fn with_capacity_mode(mut self, mode: S3CapacityMode) -> Self {
+        self.capacity_mode = mode;
         self
     }
 
@@ -307,6 +354,48 @@ impl S3StorageBackend {
     #[must_use]
     pub const fn config(&self) -> &S3StorageConfig {
         &self.config
+    }
+
+    fn capacity_binding(&self) -> Result<crate::StorageCapacityBinding, StorageError> {
+        let normalized_prefix = match self.config.key_prefix.as_deref() {
+            Some(prefix) => {
+                let trimmed = prefix.trim_matches('/');
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    validate_blob_key(trimmed)?;
+                    Some(trimmed)
+                }
+            }
+            None => None,
+        };
+        let endpoint = validate_and_normalize_s3_endpoint_url(&self.config.endpoint_url)?;
+        let bucket = self.config.bucket.trim();
+        let destination = match normalized_prefix {
+            Some(prefix) => format!("s3:{endpoint}#{bucket}/{prefix}"),
+            None => format!("s3:{endpoint}#{bucket}"),
+        };
+        let account_identity = format!("s3:access_key_id={}", self.config.access_key_id.trim());
+        let placement_identity = Some(format!(
+            "s3-region:{}:path_style={}",
+            self.config.region.trim(),
+            self.config.path_style
+        ));
+        let allow_insecure_http = if self.allow_insecure_http {
+            "true"
+        } else {
+            "false"
+        };
+        Ok(crate::StorageCapacityBinding::new(
+            StorageBackend::S3,
+            destination,
+            account_identity,
+            placement_identity,
+            &[
+                ("capacity_mode", self.capacity_mode.as_str()),
+                ("allow_insecure_http", allow_insecure_http),
+            ],
+        ))
     }
 
     /// Checks that the provider enforces `If-None-Match: *`, which
@@ -809,6 +898,27 @@ impl BlobStore for S3StorageBackend {
 
     fn as_multipart(&self) -> Option<&dyn crate::MultipartBlobStore> {
         Some(self)
+    }
+
+    async fn observe_capacity(&self) -> Result<crate::StorageCapacityObservation, StorageError> {
+        self.check_transport_policy("observe_capacity")?;
+        let binding = self.capacity_binding()?;
+        let observed_at = OffsetDateTime::now_utc();
+        let expires_at = Some(crate::capacity::default_expires_at(observed_at));
+        match self.capacity_mode {
+            S3CapacityMode::Unsupported => Ok(crate::StorageCapacityObservation::unsupported(
+                binding,
+                observed_at,
+            )
+            .with_expires_at(expires_at)),
+            S3CapacityMode::ProviderManaged => {
+                Ok(crate::StorageCapacityObservation::provider_managed(
+                    binding,
+                    observed_at,
+                    expires_at,
+                ))
+            }
+        }
     }
 
     async fn put_blob(
@@ -1414,6 +1524,119 @@ fn percent_encode_segment(out: &mut String, input: &str) {
     }
 }
 
+/// Validates and normalizes an S3 endpoint URL for capacity binding.
+///
+/// Fails closed if the endpoint is malformed or contains URL userinfo (`@`),
+/// query strings (`?`), fragments (`#`), backslashes (`\`), or whitespace so
+/// embedded credentials or signed query parameters can never leak into
+/// [`StorageCapacityBinding::destination`](crate::StorageCapacityBinding::destination).
+fn validate_and_normalize_s3_endpoint_url(endpoint: &str) -> Result<String, StorageError> {
+    let invalid = |message: &'static str| StorageError::RemoteProvider {
+        backend: StorageBackend::S3.as_str().to_string(),
+        kind: crate::StorageProviderErrorKind::Protocol,
+        operation: "observe_capacity".to_string(),
+        message: message.to_string(),
+        retryable: false,
+    };
+
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(invalid(
+            "S3 endpoint URL is empty or contains invalid characters",
+        ));
+    }
+    let Some((raw_scheme, rest)) = trimmed.split_once("://") else {
+        return Err(invalid(
+            "S3 endpoint URL must include an http:// or https:// scheme",
+        ));
+    };
+    let scheme = raw_scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return Err(invalid("S3 endpoint URL must use http:// or https://"));
+    }
+    // Reject any userinfo (`@`, even when a password contains `/`), query
+    // string (`?`), fragment (`#`), or backslash authority-confusion sequence
+    // anywhere in the URL.
+    if rest.contains(['@', '?', '#', '\\']) {
+        return Err(invalid(
+            "S3 endpoint URL must not include userinfo, query strings, or fragments",
+        ));
+    }
+
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() {
+        return Err(invalid("S3 endpoint URL is missing a host"));
+    }
+
+    validate_s3_authority(authority)
+        .map_err(|()| invalid("S3 endpoint URL has an invalid host or port"))?;
+
+    let host_port = authority.to_ascii_lowercase();
+    let path = path.trim_end_matches('/');
+    Ok(format!("{scheme}://{host_port}{path}"))
+}
+
+fn validate_s3_authority(authority: &str) -> Result<(), ()> {
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, remainder)) = after_open.split_once(']') else {
+            return Err(());
+        };
+        ipv6.parse::<std::net::Ipv6Addr>().map_err(|_| ())?;
+        if let Some(port) = remainder.strip_prefix(':') {
+            return validate_port(port);
+        }
+        return if remainder.is_empty() {
+            Ok(())
+        } else {
+            Err(())
+        };
+    }
+
+    if authority.contains(['[', ']']) {
+        return Err(());
+    }
+
+    let host = match authority.split_once(':') {
+        Some((host, port)) => {
+            if port.contains(':') {
+                return Err(());
+            }
+            validate_port(port)?;
+            host
+        }
+        None => authority,
+    };
+
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
+    {
+        return Err(());
+    }
+    Ok(())
+}
+
+fn validate_port(port: &str) -> Result<(), ()> {
+    if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(());
+    }
+    let parsed = port.parse::<u16>().map_err(|_| ())?;
+    if parsed == 0 {
+        return Err(());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1510,6 +1733,49 @@ mod tests {
             timeouts.operation_attempt_timeout(),
             Some(Duration::from_secs(45))
         );
+    }
+
+    #[test]
+    fn validate_and_normalize_s3_endpoint_url_accepts_safe_endpoints_and_rejects_unsafe_ones() {
+        assert_eq!(
+            validate_and_normalize_s3_endpoint_url("HTTPS://S3.Example.Test/").unwrap(),
+            "https://s3.example.test"
+        );
+        assert_eq!(
+            validate_and_normalize_s3_endpoint_url("https://s3.example.test:8443/minio/").unwrap(),
+            "https://s3.example.test:8443/minio"
+        );
+        assert_eq!(
+            validate_and_normalize_s3_endpoint_url("http://127.0.0.1:9000").unwrap(),
+            "http://127.0.0.1:9000"
+        );
+        assert_eq!(
+            validate_and_normalize_s3_endpoint_url("https://[::1]:9000/").unwrap(),
+            "https://[::1]:9000"
+        );
+
+        for bad in [
+            "",
+            "s3.example.com",
+            "ftp://s3.example.com",
+            "https://",
+            "https://u:p@s3.example.com",
+            "https://u:pa/ss@s3.example.com",
+            "https://u:80/ss@s3.example.com",
+            "https://@s3.example.com",
+            "https://u:pass\\@s3.example.com",
+            "https://s3.example.com?query=1",
+            "https://s3.example.com/base?X-Amz-Security-Token=abc",
+            "https://s3.example.com#frag",
+            "https://s3.example.com/base#frag",
+            "https://s3.example.com:0",
+            "https://s3.example.com:notaport",
+            "https://[::1",
+        ] {
+            let err = validate_and_normalize_s3_endpoint_url(bad)
+                .expect_err(&format!("expected rejection for {bad:?}"));
+            assert!(!err.is_retryable());
+        }
     }
 }
 

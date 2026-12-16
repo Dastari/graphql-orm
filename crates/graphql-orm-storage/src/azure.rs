@@ -126,6 +126,10 @@ impl BlobStore for AzureBlobStorageBackend {
     async fn delete_blob(&self, _key: &str) -> Result<(), StorageError> {
         Err(unsupported_backend(StorageBackend::AzureBlob))
     }
+
+    async fn observe_capacity(&self) -> Result<crate::StorageCapacityObservation, StorageError> {
+        Err(unsupported_backend(StorageBackend::AzureBlob))
+    }
 }
 
 #[async_trait]

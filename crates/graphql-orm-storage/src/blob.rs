@@ -370,6 +370,29 @@ pub trait BlobStore: Send + Sync {
     fn as_multipart(&self) -> Option<&dyn crate::MultipartBlobStore> {
         None
     }
+
+    /// Performs a read-only capacity observation bound to this store's exact
+    /// destination, account, placement, and backend configuration.
+    ///
+    /// The default implementation returns an explicit
+    /// [`StorageCapacitySemantics::Unsupported`](crate::StorageCapacitySemantics::Unsupported)
+    /// observation with an unbound descriptor so custom [`BlobStore`]
+    /// implementations remain source-compatible and fail closed without
+    /// fabricating capacity numbers or falling back to an unrelated local
+    /// filesystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the provider cannot safely inspect the
+    /// configured destination (for example, missing local root, symlink/reparse
+    /// refusal, transport policy refusal, authentication/permission failure, or
+    /// invalid provider capacity response).
+    async fn observe_capacity(&self) -> Result<crate::StorageCapacityObservation, StorageError> {
+        Ok(crate::StorageCapacityObservation::unsupported(
+            crate::StorageCapacityBinding::unbound(self.backend()),
+            OffsetDateTime::now_utc(),
+        ))
+    }
 }
 
 fn ranged_storage_stream(body: StorageByteStream, skip: u64, length: u64) -> StorageByteStream {

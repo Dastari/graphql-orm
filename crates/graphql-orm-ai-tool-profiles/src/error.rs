@@ -113,6 +113,15 @@ pub enum AiError {
     /// Host GraphQL execution failed safely.
     #[error("AI tool execution failed")]
     ToolExecutionFailed,
+    /// The authority needed to execute a tool could not be confirmed: the
+    /// authority service gave no answer, timed out, or failed transiently.
+    ///
+    /// Nothing refused the request, so this is never [`Self::Forbidden`]. A
+    /// caller may retry later with fresh authority. This variant does not by
+    /// itself attest that no effect occurred: a mutation lifecycle that cannot
+    /// prove its attempt crossed no effect boundary keeps its recovery fence.
+    #[error("AI tool authority is temporarily unavailable")]
+    ToolAuthorityUnavailable,
     /// The authenticated bridge validated exact trusted no-effect evidence.
     /// This is not an inference from a generic resolver or transport failure.
     #[error("AI tool was refused before execution")]
@@ -178,6 +187,7 @@ impl AiError {
             Self::ResultBudgetExceeded => "AI_RESULT_BUDGET_EXCEEDED",
             Self::ReauthorizationFailed => "AI_REAUTHORIZATION_FAILED",
             Self::ToolExecutionFailed => "AI_TOOL_EXECUTION_FAILED",
+            Self::ToolAuthorityUnavailable => "AI_TOOL_AUTHORITY_UNAVAILABLE",
             Self::ToolRejectedBeforeExecution(_) => "AI_TOOL_NOT_STARTED",
             Self::ProviderFailed => "AI_PROVIDER_FAILED",
             Self::ProviderExecutionLimit => "AI_PROVIDER_EXECUTION_LIMIT",
@@ -219,6 +229,7 @@ impl AiError {
             Self::ResultBudgetExceeded => "result_budget_exceeded",
             Self::ReauthorizationFailed => "reauthorization_failed",
             Self::ToolExecutionFailed => "tool_execution_failed",
+            Self::ToolAuthorityUnavailable => "tool_authority_unavailable",
             Self::ToolRejectedBeforeExecution(_) => "tool_rejected_before_execution",
             Self::ProviderFailed => "provider_failed",
             Self::ProviderExecutionLimit => "provider_execution_limit",
@@ -308,6 +319,49 @@ mod tests {
     }
 
     #[test]
+    fn tool_authority_unavailable_is_distinct_from_denial_and_generic_failure() {
+        let error = AiError::ToolAuthorityUnavailable;
+        assert_eq!(error.public_code(), "AI_TOOL_AUTHORITY_UNAVAILABLE");
+        assert_eq!(error.classification(), "tool_authority_unavailable");
+        for other in [
+            AiError::Forbidden,
+            AiError::ReauthorizationFailed,
+            AiError::ToolExecutionFailed,
+        ] {
+            assert_ne!(error.public_code(), other.public_code());
+            assert_ne!(error.classification(), other.classification());
+            assert_ne!(error.to_string(), other.to_string());
+        }
+        let graphql = error.extend();
+        assert_eq!(
+            graphql.message,
+            "AI tool authority is temporarily unavailable"
+        );
+        let extensions = serde_json::to_value(&graphql.extensions).expect("extensions");
+        assert_eq!(
+            extensions,
+            serde_json::json!({"code": "AI_TOOL_AUTHORITY_UNAVAILABLE"})
+        );
+    }
+
+    #[test]
+    fn tool_execution_authority_unavailable_is_content_free_and_not_a_denial() {
+        let unavailable = crate::ToolExecutionError::AuthorityUnavailable;
+        assert_eq!(
+            unavailable.to_string(),
+            "tool authority is temporarily unavailable"
+        );
+        assert_ne!(
+            unavailable.to_string(),
+            crate::ToolExecutionError::Authorization.to_string()
+        );
+        assert_ne!(
+            unavailable.to_string(),
+            crate::ToolExecutionError::RequestContext.to_string()
+        );
+    }
+
+    #[test]
     fn classifications_are_distinct_and_never_include_payload_text() {
         let errors = [
             AiError::InvalidConfiguration("secret-configuration-detail".to_owned()),
@@ -327,6 +381,7 @@ mod tests {
             AiError::ResultBudgetExceeded,
             AiError::ReauthorizationFailed,
             AiError::ToolExecutionFailed,
+            AiError::ToolAuthorityUnavailable,
             AiError::ProviderFailed,
             AiError::ProviderExecutionLimit,
             AiError::ProviderUsageIncomplete,

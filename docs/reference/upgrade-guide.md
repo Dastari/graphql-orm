@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,56 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.336.0**; **`graphql-orm-macros` 0.336.0**; `graphql-orm-operation-catalog` 0.24.1; **`graphql-orm-storage` 0.36.0**; `graphql-orm-backup` 0.45.4; **`graphql-orm-ai-tool-profiles` 0.54.0**; **`graphql-orm-ai` 0.424.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+
+- **No action** (AI tool profiles 0.54.0, AI 0.424.0, #1631). An authority
+  service that gave no answer is now reported as a retryable outage, not a
+  denial. Issuers and request-context factories may return
+  `ToolExecutionError::AuthorityUnavailable` (keep `Authorization` for a
+  completed refusal); the runtime reports `AiError::ToolAuthorityUnavailable`
+  (`AI_TOOL_AUTHORITY_UNAVAILABLE`) and the model sees the retryable
+  `temporarily_unavailable` tool failure. A mutation executor that claims the
+  outage after transport still fails as uncertain.
+  [AI tool profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0540-retryable-authority-unavailable-errors-1631) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#04231-to-04240-retryable-authority-outages-1631)
+- **No action** (AI 0.424.0, #184). Hosts can list the new read-only
+  `AiSessionSummary`, `AiRunSummary`, `AiMessageSummary` and
+  `AiAttachmentSummary` projections in their own `schema_roots!`, or as an
+  `external_read_only` root set beside a `managed` one on the same backend,
+  and wrap their entity and row policies with `AiProjectionPolicy::install`.
+  The projections expose only safe columns, generate no writes or `Changed`
+  subscriptions, enforce owner, tenant and `AiAccessPolicy` row decisions, and
+  fail closed under partial wiring or `LegacyPermissive`; nothing changes for
+  hosts that do not opt in, and `AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04231-to-04240-policy-safe-read-only-projections-184)
+- **No action** (ORM/macros 0.336.0, #222). Exposes verified request and
+  authenticated cursor-bound `PolicyClock` values (`CursorPolicyClock`) to
+  `RowPolicy::read_visibility_with_authority` and
+  `RowPolicy::can_read_row_with_authority` via `PolicyAuthority::policy_clock`
+  and `PolicyAuthority::cursor_policy_clock`. Clock-bound `gomp2` cursors are
+  authenticated before `RowPolicy` runs, delivering the pinned cutoff clock
+  across SQL-predicate and residual callbacks while still re-checking current
+  authorization on every page. Existing `RowPolicy` implementations and
+  generated SDL/fingerprints are unchanged.
+  [Migration](../../MIGRATION.md#03360-authenticated-cursor-bound-policy-clocks-for-row-policies-222)
+- **No action** (Storage 0.36.0, #172). Adds strictly additive read-only,
+  destination- and account-bound capacity observations
+  (`BlobStore::observe_capacity`, `StorageService::observe_capacity`,
+  `StorageCapacityObservation`, `StorageCapacityBinding`,
+  `StorageCapacitySemantics`, `StorageCapacityInvalidationReason`, and
+  `S3CapacityMode`) across local (`fstatvfs` non-privileged filesystem free
+  space excluding root-reserved blocks on Unix — not per-user/group `quotactl`
+  disk quotas; `GetDiskFreeSpaceExW` bound to the effective token user SID on
+  Windows), native SMB (`FileFsFullSizeInformation`), and S3 backends while
+  keeping custom `BlobStore` implementations backwards-compatible as
+  `Unsupported`.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0352-to-0360-destination-and-account-bound-capacity-observations-172)
+
+### workspace-2026.12.16.2
+
+Commit `723f0ac4726d` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.16.2)
+
+Packages (changed in bold): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL

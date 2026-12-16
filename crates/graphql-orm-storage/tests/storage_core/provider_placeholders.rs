@@ -115,6 +115,7 @@ async fn azure_placeholder_backend_returns_unsupported_errors() {
         "azure_blob",
     );
     assert_unsupported(backend.delete_blob("objects/test").await, "azure_blob");
+    assert_unsupported(backend.observe_capacity().await, "azure_blob");
     assert_unsupported(
         backend.put_object(object.clone(), b"bytes".to_vec()).await,
         "azure_blob",

@@ -10,6 +10,24 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.336.0 exposes verified request and authenticated cursor-bound
+`PolicyClock` values (`CursorPolicyClock`) to `RowPolicy` callbacks through
+`PolicyAuthority::policy_clock` and `PolicyAuthority::cursor_policy_clock`
+(#222; **No action**). On clock-bound authorized pages
+(`EntityQuery::fetch_authorized_page_with_clock` and `fetch_authorized_page`
+with `AuthorizedPageRequest::with_pinned_clock` / `with_exact_clock`), `gomp2`
+continuation cursors are now authenticated and validated against
+`AuthorizedPageBinding`, key ring, entity, filter fingerprint, and `cursor_ttl`
+before `RowPolicy::read_visibility_with_authority` or
+`RowPolicy::can_read_row_with_authority` runs, delivering the same verified
+pinned clock across SQL-predicate and residual callbacks while re-checking
+current entity, row, and field authorization on every page. Existing
+`RowPolicy` implementations and generated SDL/fingerprints are unchanged. See
+[Pagination migration](../../docs/reference/graphql-orm/pagination-migration.md#context-bound-authorized-pages-for-handwritten-resolvers-01620),
+[Strict authorization](../../docs/reference/graphql-orm/strict-authorization.md),
+and
+[Migration](../../MIGRATION.md#03360-authenticated-cursor-bound-policy-clocks-for-row-policies-222).
+
 Version 0.335.0 ships four opt-in changes (**No action**).
 
 It lets two or more `compose_schema_roots!` root sets share one

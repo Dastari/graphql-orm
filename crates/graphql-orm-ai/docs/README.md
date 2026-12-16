@@ -40,6 +40,7 @@ tool-free, and network-free; production integration comes later.
 - [Capability index, compact planning, durable broker and conversation bootstrap](capability-discovery-and-execution.md).
 - [Per-message entity references](entity-references.md) — host-resolved `{kind, id}` references on a message, with no authority and no existence oracle.
 - [Immutable session execution selection](session-execution-selection.md) — owner admission, lease-fenced routing, exact legacy pinning and title isolation.
+- [Policy-safe AI projections](policy-safe-projections.md) — read-only session, run, message and attachment entities for host `schema_roots!`, with owner, tenant and access-policy row decisions and no custody columns.
 - [Host-bound principal projection](host-principal-projection.md) — opt-in namespace stamping of durable principal references for strict host resolvers, submission admission and stream admission.
 - [Session reliability adoption contract](session-reliability-adoption.md) — bootstrap watermark semantics, stream close envelopes, run failure records, retry/acknowledge, and retained-thread disclosure.
 - [AI harness control plane](harness-control-plane.md) — Phase 1 discovery, model/option catalogs, maintenance advisories, redacted account/auth flows (`statusMessage` contract), quota pooling, per-instance list filtering, and secret-variable tracing guidance.

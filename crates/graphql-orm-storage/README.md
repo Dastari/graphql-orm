@@ -3,12 +3,21 @@ title: "graphql-orm-storage"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-16
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-storage
+
+Version 0.36.0 adds read-only, destination- and account-bound capacity
+observations (`BlobStore::observe_capacity`, `StorageService::observe_capacity`,
+`StorageCapacityObservation`, `StorageCapacityBinding`,
+`StorageCapacitySemantics`, `StorageCapacityInvalidationReason`, and
+`S3CapacityMode`) across local (`fstatvfs` / `GetDiskFreeSpaceExW`), native SMB
+(`FileFsFullSizeInformation`), and S3 backends without breaking custom
+`BlobStore` implementations (#172; **No action**).
+[Migration](MIGRATION.md#0352-to-0360-destination-and-account-bound-capacity-observations-172).
 
 Version 0.35.2 moves repeated inline manifest dependencies to workspace
 inheritance with identical resolved dependencies and packaged requirements
@@ -221,7 +230,7 @@ owner-local directory-stream backport. See the [native SMB reference](docs/nativ
 and [migration guide](MIGRATION.md) before updating a consuming lockfile.
 
 The library forbids unsafe Rust except for the Windows local provider’s
-atomic no-replace rename.
+narrowly scoped Win32 filesystem and token API calls.
 
 ## Install
 

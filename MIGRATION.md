@@ -58,6 +58,29 @@ lists each change. Router 0.38.0 keeps everything 0.37.9 added, including
 `subscriptions.maxResultBytes` and the per-connection WebSocket result budget;
 coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
 
+## 0.336.0: authenticated cursor-bound policy clocks for row policies (#222)
+
+**No action** required for existing schemas, hosts, or `RowPolicy`
+implementations. `graphql-orm` and `graphql-orm-macros` 0.336.0 move in
+lockstep with no SDL, cursor-format, or trait-signature changes.
+
+Hosts whose `RowPolicy` enforces time-windowed row visibility (such as
+timestamp-based expiry cutoffs) across multi-page continuations can opt in by
+reading `PolicyAuthority::cursor_policy_clock` or
+`PolicyAuthority::policy_clock` inside `RowPolicy::read_visibility_with_authority`
+and `RowPolicy::can_read_row_with_authority`:
+
+- On clock-bound authorized pages
+  (`EntityQuery::fetch_authorized_page_with_clock` or `fetch_authorized_page`
+  configured with `AuthorizedPageRequest::with_pinned_clock` /
+  `with_exact_clock`), page 1 delivers the host-supplied request clock and
+  continuations authenticate the `gomp2` cursor before invoking `RowPolicy`,
+  delivering the verified pinned clock as `CursorPolicyClock::effective_clock`.
+- Policies that strictly require a cursor-bound clock fail closed when
+  `authority.cursor_policy_clock()` is `None` (including on `gomp1` pages).
+- Current entity, row, and field authorization is still evaluated fresh on
+  every page; a pinned cutoff clock never freezes caller authority.
+
 ## 0.335.0: same-backend multi-source schemas, composite-key and acknowledged GraphQL writes, and transaction lock observation (#1616, #1617, #1618, #1622)
 
 **No action** required for existing schemas and hosts. `graphql-orm` and

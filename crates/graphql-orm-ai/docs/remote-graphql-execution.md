@@ -72,6 +72,25 @@ delegation request, but no incoming bearer token. It must:
 - enforce the exclusive expiry and prevent reuse; and
 - record only redacted identifiers or `stable_hash()` in issuer audit.
 
+Report the issuer's outcome precisely:
+
+- return `ToolExecutionError::Authorization` only when the authority service
+  completed its decision and refused the exact request;
+- return `ToolExecutionError::AuthorityUnavailable` when it gave no answer
+  (unreachable, timeout, 5xx, or another transient outage). Nothing was
+  refused and nothing ran, so the runtime reports `AI_TOOL_AUTHORITY_UNAVAILABLE`
+  and the model receives the retryable `temporarily_unavailable` tool failure
+  rather than `authorization_denied`. A durable invocation is instead attested
+  as `not_started_temporarily_unavailable`; and
+- return `ToolExecutionError::Reauthorization` when the principal must
+  authenticate again.
+
+Issuance runs while the adapter builds the request context, before the
+mutation transport claim and before any transport. The authenticated bridge
+treats `AuthorityUnavailable` returned by an executor or transport for a
+mutation (any operation other than a query) as an ordinary uncertain `Execution` failure, because a claim made
+after transport cannot prove the mutation had no effect.
+
 Implement `AiRemoteGraphqlTransport` at the isolated private egress boundary.
 It must:
 

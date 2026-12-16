@@ -3,12 +3,66 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.424.0
+
+**No action.** Additive public Rust API and opt-in GraphQL types only; no
+schema, stored-data, or existing GraphQL SDL change
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`). Requires
+`graphql-orm-ai-tool-profiles` 0.54.0. See the migration guide for
+[retryable authority outages (#1631)](MIGRATION.md#04231-to-04240-retryable-authority-outages-1631)
+and
+[policy-safe read-only projections (#184)](MIGRATION.md#04231-to-04240-policy-safe-read-only-projections-184).
+
+- **Added (#1631): retryable authority outages.**
+  `ToolExecutionError::AuthorityUnavailable` from request-context construction
+  or `AiRemoteGraphqlAuthorityIssuer` now maps to
+  `AiError::ToolAuthorityUnavailable` (`AI_TOOL_AUTHORITY_UNAVAILABLE`) and the
+  retryable `temporarily_unavailable` application-tool failure, never to
+  `AiError::Forbidden`, `authorization_denied`, or the generic
+  `AiError::ToolExecutionFailed`. With durable provenance, the exact attempt is
+  attested as `not_started_temporarily_unavailable`, as before for other
+  pre-executor outages; a generated automatic mutation, which has no such
+  provenance, still ends recovery-required.
+- **Security (#1631): no replay after transport.** The authenticated bridge
+  treats `AuthorityUnavailable` returned by an executor or transport for a
+  mutation as an ordinary uncertain `ToolExecutionError::Execution`, so
+  mutation recovery fences and the one-shot transport claim are unchanged.
+  Durable automatic and approved mutations still close as recovery-required.
+- **Documented (#1631):** `AiRemoteGraphqlAuthorityIssuer` returns
+  `AuthorityUnavailable` for no answer and `Authorization` only for a
+  completed refusal.
+- **Added (#184): policy-safe read-only projections for host schemas.**
+  `AiSessionSummary`, `AiRunSummary`, `AiMessageSummary` and
+  `AiAttachmentSummary` are generated entities over the existing AI session,
+  run, message and attachment tables that a host can list in its own
+  `schema_roots!`. Each maps only an explicit allowlist of safe columns, with
+  owner, tenant and deletion columns as `private` row-policy inputs, and
+  generates no mutations, no `Changed` subscription and no backup descriptor.
+  Relations: session to runs, messages and attachments; run to session and
+  messages; message to session, run and attachments; attachment to session and
+  message. The persistence records stay crate-private and are not part of the
+  change; the projections are not part of `AiSchemaModule`.
+- **Added (#184): `AiProjectionPolicy`.** A wrapper installed as both the
+  entity and the row policy around the host's own. For the projections it
+  admits only reads by an authenticated, non-delegated principal on generated
+  query roots and relations, returns an SQL ownership prefilter (sessions
+  owned by the caller, live and visible; children of such sessions), and per
+  row re-checks ownership and the host `AiAccessPolicy` for the session and its
+  scope. Every other decision is forwarded to the host policy with its
+  authority. `AiProjectionPolicy::install` fills both slots in one call.
+  Missing providers, either half installed alone,
+  `AuthorizationMode::LegacyPermissive` or a missing `AuthorizedScanConfig`
+  fail closed with `AUTHORIZATION_MISCONFIGURED`. The projections can also
+  form their own `external_read_only` root set beside a `managed` host set on
+  the same backend in `compose_schema_roots!` (graphql-orm 0.335.0). See
+  [policy-safe AI projections](docs/policy-safe-projections.md).
 
 ## Unreleased - 0.423.1
 

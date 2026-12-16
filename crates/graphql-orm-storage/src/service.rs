@@ -195,6 +195,19 @@ impl StorageService {
     ) -> Result<Option<BlobMetadata>, StorageError> {
         self.backend.head_blob(&object.storage_key).await
     }
+
+    /// Performs a read-only capacity observation bound to the configured
+    /// backend's exact destination and account.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the backend cannot safely inspect its
+    /// configured destination.
+    pub async fn observe_capacity(
+        &self,
+    ) -> Result<crate::StorageCapacityObservation, StorageError> {
+        self.backend.observe_capacity().await
+    }
 }
 
 fn build_stream_stored_object(
