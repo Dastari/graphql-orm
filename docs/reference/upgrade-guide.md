@@ -72,13 +72,17 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
-- **No action** (ORM/macros 0.339.0, #211). Upward `Changed` propagation
-  (`propagate_change = "up"`) preserves `source_condition` and
-  `target_condition` discriminators in server-only provenance witnesses,
-  evaluating them in hoisted runtime helpers before queueing and re-proving
-  them against current committed rows and `RowPolicy`/`FieldPolicy` before
-  release. Unmatched, null, changed, or unauthorized discriminators suppress
-  the hop; existing unconditional propagation is unchanged.
+- **Action needed — Breaking** (`next/breaking`, ORM/macros 0.339.0, #211).
+  Upward `Changed` propagation (`propagate_change = "up"`) preserves
+  `source_condition` and `target_condition` discriminators in server-only
+  provenance witnesses, evaluating them in hoisted runtime helpers before
+  queueing and re-proving them against current committed rows and
+  `RowPolicy`/`FieldPolicy` before release. Compile-time checks now reject
+  `read = false` upward-propagated relations using unreadable/private keys and
+  conditional upward-propagated relations whose discriminator is
+  `subscribe = false`, `#[graphql(skip)]`, or a custom subscription resolver;
+  make those columns readable and subscribable or remove
+  `propagate_change = "up"`.
   [Migration](../../MIGRATION.md#03390-conditional-relation-discriminators-in-changed-propagation-witnesses-211)
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL

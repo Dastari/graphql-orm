@@ -60,8 +60,20 @@ coming from 0.37.8 or earlier, apply the router's 0.37.8 to 0.37.9 steps too.
 
 ## 0.339.0: conditional relation discriminators in Changed propagation witnesses (#211)
 
-**No action** required for existing schemas and hosts. `graphql-orm` and
-`graphql-orm-macros` 0.339.0 move in lockstep and are strictly additive on
+**Action needed — Breaking** (`next/breaking`, unreleased) if any entity
+declares either of two previously accepted shapes on an upward-propagated
+relation (`propagate_change = "up"`):
+
+1. A `read = false` relation with `propagate_change = "up"` whose local or
+   target join keys are unreadable/private (now rejected at compile time).
+2. A conditional `propagate_change = "up"` relation whose `source_condition` or
+   `target_condition` column is `subscribe = false`, `#[graphql(skip)]`, or
+   uses a custom subscription resolver (now rejected at compile time).
+
+To migrate affected entities, either make the join key / discriminator column
+statically GraphQL-readable and subscribable or remove `propagate_change = "up"`
+from that relation. Hosts without those two shapes require no action:
+`graphql-orm` and `graphql-orm-macros` 0.339.0 move in lockstep and preserve
 existing unconditional `Changed` propagation.
 
 - Upward relations (`#[relation(..., propagate_change = "up")]`) that also

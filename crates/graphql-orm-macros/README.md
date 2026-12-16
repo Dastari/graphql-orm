@@ -14,7 +14,9 @@ Version 0.339.0 emits compact condition descriptors and hoisted runtime
 propagation calls for upward `Changed` relations carrying `source_condition`
 and/or `target_condition`, and validates at compile time that propagated
 condition columns exist, match their literal types, and remain GraphQL-readable
-and subscribable (#211; **No action**). See
+and subscribable (#211; **Action needed — Breaking** on `next/breaking` for
+`read = false` upward-propagated relations with unreadable keys or
+`subscribe = false` / `#[graphql(skip)]` discriminators). See
 [ORM 0.339.0](../../MIGRATION.md#03390-conditional-relation-discriminators-in-changed-propagation-witnesses-211).
 
 Version 0.335.0 lets `compose_schema_roots!` hold several root sets on one

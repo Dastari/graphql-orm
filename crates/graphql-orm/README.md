@@ -10,9 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.339.0 preserves `source_condition` and `target_condition`
-discriminators in generated upward `Changed` propagation witnesses (#211;
-**No action**). Hoisted runtime helpers evaluate source and target predicates
+Version 0.339.0 (`next/breaking`) preserves `source_condition` and
+`target_condition` discriminators in generated upward `Changed` propagation
+witnesses (#211; **Action needed — Breaking** if an upward-propagated relation
+uses `read = false` with unreadable keys or a `subscribe = false` /
+`#[graphql(skip)]` discriminator). Hoisted runtime helpers evaluate source and target predicates
 before queueing each hop and re-prove them against current committed rows and
 `RowPolicy`/`FieldPolicy` before releasing any event, suppressing false, null,
 or mutated discriminators even across colliding parent keys. See

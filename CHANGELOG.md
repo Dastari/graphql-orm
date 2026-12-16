@@ -14,9 +14,9 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - 0.339.0
+## Unreleased (`next/breaking`) - 0.339.0
 
-- **No action (#211):** Upward `Changed` propagation (`propagate_change = "up"`)
+- **Action needed — Breaking (#211):** Upward `Changed` propagation (`propagate_change = "up"`)
   now preserves declared `source_condition` and `target_condition` predicates
   inside server-only provenance witnesses. Before queueing a hop, the hoisted
   runtime propagation helper evaluates `source_condition` against the source row
@@ -25,10 +25,14 @@ for historical context.
   predicates against the current committed rows together with row, key,
   relation, and condition-column field policies. False, missing, null, or
   changed discriminators fail closed and suppress the hop rather than inferring
-  parent ownership from matching keys alone. Compile-time checks reject unknown,
-  type-mismatched, private, unreadable, or unsubscribable condition columns on
-  propagated relations, while keeping `server_only_key` and `internal_key`
-  propagation refusals intact. Per-relation hop execution is hoisted into shared
+  parent ownership from matching keys alone. Compile-time checks now reject two
+  previously compiling shapes: (1) `read = false` relations with
+  `propagate_change = "up"` that reference unreadable local or target keys, and
+  (2) conditional `propagate_change = "up"` relations whose discriminator column
+  is `subscribe = false`, `#[graphql(skip)]`, or served via a custom
+  subscription resolver (as well as unknown, type-mismatched, private, or
+  unreadable condition columns), while keeping `server_only_key` and
+  `internal_key` propagation refusals intact. Per-relation hop execution is hoisted into shared
   runtime helpers to avoid per-entity macro state-machine growth (#677).
   `graphql-orm-macros` 0.339.0 moves in lockstep.
   [Migration](MIGRATION.md#03390-conditional-relation-discriminators-in-changed-propagation-witnesses-211)
