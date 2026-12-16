@@ -33,16 +33,19 @@ where
         Ok(self)
     }
 
-    async fn authorize_pagination(
-        &self,
-        db: &Database<B>,
-        ctx: Option<&async_graphql::Context<'_>>,
-    ) -> async_graphql::Result<ReadVisibility> {
-        let surface = if ctx.is_some() {
+    fn access_surface(ctx: Option<&async_graphql::Context<'_>>) -> EntityAccessSurface {
+        if ctx.is_some() {
             EntityAccessSurface::GraphqlQuery
         } else {
             EntityAccessSurface::Repository
-        };
+        }
+    }
+
+    async fn authorize_entity_access(
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+    ) -> async_graphql::Result<EntityAccessSurface> {
+        let surface = Self::access_surface(ctx);
         db.ensure_entity_access(
             ctx,
             T::entity_name(),
@@ -52,9 +55,21 @@ where
         )
         .await
         .map_err(crate::graphql::errors::graphql_error_from_callback)?;
-        db.read_visibility::<T>(ctx, surface)
-            .await
-            .map_err(crate::graphql::errors::graphql_error_from_callback)
+        Ok(surface)
+    }
+
+    async fn resolve_read_visibility(
+        db: &Database<B>,
+        authority: crate::graphql::auth::PolicyAuthority<'_>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        surface: EntityAccessSurface,
+    ) -> async_graphql::Result<ReadVisibility> {
+        let call = db.read_visibility_as::<T>(authority, ctx, surface);
+        match authority.policy_clock() {
+            Some(clock) => super::super::with_scoped_policy_clock(clock, call).await,
+            None => call.await,
+        }
+        .map_err(crate::graphql::errors::graphql_error_from_callback)
     }
 
     async fn authorize_page_fields(
@@ -285,6 +300,7 @@ where
     async fn refuse_unreached_null_in_scan(
         &self,
         db: &Database<B>,
+        authority: crate::graphql::auth::PolicyAuthority<'_>,
         ctx: Option<&async_graphql::Context<'_>>,
         auth: Option<&DbAuthContext>,
         visibility: &ReadVisibility,
@@ -303,7 +319,7 @@ where
         // More candidates than this stay unjudged, so the scan is not complete.
         let mut unreached = rows.len() == CANDIDATES;
         for row in &rows {
-            unreached |= Self::can_read_candidate(db, ctx, row).await?;
+            unreached |= Self::can_read_candidate(db, authority, ctx, row).await?;
         }
         if unreached {
             Err(query_error(super::super::query::null_in_not_null_column()))
@@ -314,21 +330,23 @@ where
 
     async fn can_read_candidate(
         db: &Database<B>,
+        authority: crate::graphql::auth::PolicyAuthority<'_>,
         ctx: Option<&async_graphql::Context<'_>>,
         row: &T,
     ) -> async_graphql::Result<bool> {
-        db.can_read_row(
+        let surface = Self::access_surface(ctx);
+        let call = db.can_read_row_as(
+            authority,
             ctx,
             T::entity_name(),
             T::metadata().read_policy,
-            if ctx.is_some() {
-                EntityAccessSurface::GraphqlQuery
-            } else {
-                EntityAccessSurface::Repository
-            },
+            surface,
             row,
-        )
-        .await
+        );
+        match authority.policy_clock() {
+            Some(clock) => super::super::with_scoped_policy_clock(clock, call).await,
+            None => call.await,
+        }
         .map_err(crate::graphql::errors::graphql_error_from_callback)
     }
 
@@ -367,22 +385,27 @@ where
 
     async fn check_repository_candidate(
         db: &Database<B>,
+        authority: crate::graphql::auth::PolicyAuthority<'_>,
         visibility: &ReadVisibility,
         row: &T,
     ) -> async_graphql::Result<()> {
-        if visibility.requires_residual_checks()
-            && !db
-                .can_read_row(
-                    None,
-                    T::entity_name(),
-                    T::metadata().read_policy,
-                    EntityAccessSurface::Repository,
-                    row,
-                )
-                .await
-                .map_err(crate::graphql::errors::graphql_error_from_callback)?
-        {
-            return Err(OrmPublicError::forbidden().into_graphql_error());
+        if visibility.requires_residual_checks() {
+            let call = db.can_read_row_as(
+                authority,
+                None,
+                T::entity_name(),
+                T::metadata().read_policy,
+                EntityAccessSurface::Repository,
+                row,
+            );
+            let allowed = match authority.policy_clock() {
+                Some(clock) => super::super::with_scoped_policy_clock(clock, call).await,
+                None => call.await,
+            }
+            .map_err(crate::graphql::errors::graphql_error_from_callback)?;
+            if !allowed {
+                return Err(OrmPublicError::forbidden().into_graphql_error());
+            }
         }
         Ok(())
     }
@@ -498,7 +521,12 @@ where
             .validate(PaginationConfig::DEFAULT_LIMIT, i64::MAX)
             .map_err(|e| e.into_graphql_error())?;
         let backward = page.direction == KeysetWindowDirection::Backward;
-        let visibility = self.authorize_pagination(db, ctx).await?;
+        let surface = Self::authorize_entity_access(db, ctx).await?;
+        let authority = match effective_clock {
+            Some(clock) => db.policy_authority().with_policy_clock(clock),
+            None => db.policy_authority(),
+        };
+        let visibility = Self::resolve_read_visibility(db, authority, ctx, surface).await?;
         Self::authorize_keyset_order_fields(db, ctx, order, runtime.is_some(), None).await?;
         if visibility.requires_residual_checks() {
             // A GraphQL Keyset root cannot advance through rows a callback rejects.
@@ -582,7 +610,7 @@ where
             .bounded_rows_with_source(db, auth, limit.saturating_add(1))
             .await?;
         for (_, row) in &rows {
-            Self::check_repository_candidate(db, &visibility, row).await?;
+            Self::check_repository_candidate(db, authority, &visibility, row).await?;
         }
         let has_more = rows.len() > limit as usize;
         rows.truncate(limit as usize);
@@ -619,7 +647,7 @@ where
                 // The row callback has to allow one fixed row: the first in order.
                 let rows = probe.bounded_rows(db, auth, 1).await?;
                 for row in &rows {
-                    Self::check_repository_candidate(db, &visibility, row).await?;
+                    Self::check_repository_candidate(db, authority, &visibility, row).await?;
                 }
                 !rows.is_empty()
             } else {
@@ -684,7 +712,21 @@ where
         auth: Option<&DbAuthContext>,
         page: AuthorizedScanInput,
     ) -> async_graphql::Result<AuthorizedScanPage<T>> {
-        let visibility = self.authorize_pagination(db, ctx).await?;
+        let surface = Self::authorize_entity_access(db, ctx).await?;
+        if self.has_clock_conflict() {
+            return Err(invalid());
+        }
+        let ctx_clock = ctx.and_then(super::super::policy_clock_from_context);
+        let resolved_clock = match (self.policy_clock, ctx_clock) {
+            (Some(a), Some(b)) if a != b => return Err(invalid()),
+            (Some(c), _) | (_, Some(c)) => Some(c),
+            (None, None) => None,
+        };
+        let authority = match resolved_clock {
+            Some(clock) => db.policy_authority().with_policy_clock(clock),
+            None => db.policy_authority(),
+        };
+        let visibility = Self::resolve_read_visibility(db, authority, ctx, surface).await?;
         Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await?;
         let config = db.authorized_scan_config().ok_or_else(invalid)?;
         if config.batch_size == 0 || config.max_scanned_rows == 0 {
@@ -724,7 +766,8 @@ where
                 db,
                 ctx,
                 auth,
-                &visibility,
+                surface,
+                Some((visibility, authority)),
                 ScanCursors::Scan(config, binding),
                 page.after.as_deref(),
                 limit,
@@ -759,7 +802,7 @@ where
         auth: Option<&DbAuthContext>,
         request: AuthorizedPageRequest,
     ) -> async_graphql::Result<AuthorizedScanPage<T>> {
-        let visibility = self.authorize_pagination(db, ctx).await?;
+        let surface = Self::authorize_entity_access(db, ctx).await?;
         Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await?;
         let config = db.authorized_page_config().ok_or_else(invalid)?;
         if self.requires_in_memory_filtering() {
@@ -775,7 +818,8 @@ where
                 db,
                 ctx,
                 auth,
-                &visibility,
+                surface,
+                None,
                 cursors,
                 request.after.as_deref(),
                 limit,
@@ -791,7 +835,12 @@ where
     ///
     /// Requires [`AuthorizedPageRequest::with_pinned_clock`] or
     /// [`AuthorizedPageRequest::with_exact_clock`]; otherwise fails closed with
-    /// `AUTHORIZATION_MISCONFIGURED`.
+    /// `AUTHORIZATION_MISCONFIGURED`. On continuation pages, the `gomp2`
+    /// cursor is authenticated and validated before `RowPolicy::read_visibility`
+    /// or `RowPolicy::can_read_row` is called, and both callbacks receive the
+    /// verified [`CursorPolicyClock`] through
+    /// [`PolicyAuthority::cursor_policy_clock`](crate::graphql::auth::PolicyAuthority::cursor_policy_clock)
+    /// and [`PolicyAuthority::policy_clock`](crate::graphql::auth::PolicyAuthority::policy_clock).
     pub async fn fetch_authorized_page_with_clock(
         self,
         db: &Database<B>,
@@ -799,7 +848,7 @@ where
         auth: Option<&DbAuthContext>,
         request: AuthorizedPageRequest,
     ) -> async_graphql::Result<AuthorizedClockPage<T>> {
-        let visibility = self.authorize_pagination(db, ctx).await?;
+        let surface = Self::authorize_entity_access(db, ctx).await?;
         Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await?;
         let config = db.authorized_page_config().ok_or_else(invalid)?;
         let clock_mode = request.clock.ok_or_else(invalid)?;
@@ -812,7 +861,8 @@ where
                 db,
                 ctx,
                 auth,
-                &visibility,
+                surface,
+                None,
                 ScanCursors::PageWithClock(config, &request.binding, clock_mode),
                 request.after.as_deref(),
                 limit,
@@ -828,11 +878,12 @@ where
 
     #[allow(clippy::too_many_arguments)]
     async fn scan_authorized_candidates(
-        self,
+        mut self,
         db: &Database<B>,
         ctx: Option<&async_graphql::Context<'_>>,
         auth: Option<&DbAuthContext>,
-        visibility: &ReadVisibility,
+        surface: EntityAccessSurface,
+        pre_resolved: Option<(ReadVisibility, crate::graphql::auth::PolicyAuthority<'_>)>,
         cursors: ScanCursors<'_>,
         after: Option<&str>,
         limit: usize,
@@ -843,24 +894,72 @@ where
             || T::KEYSET_ORDER
                 .iter()
                 .any(|c| T::keyset_column_uses_clock(c.column));
-        let mut base = self.with_read_visibility(visibility)?;
-        base.page = None;
-        let scan_clock = match cursors {
+        self.page = None;
+        let (mut base, visibility, authority, mut position, effective_clock) = match cursors {
             ScanCursors::PageWithClock(_, _, clock_mode) => {
-                if base.has_clock_conflict() {
+                if self.has_clock_conflict() {
                     return Err(invalid());
                 }
-                if let Some(existing) = base.policy_clock
+                if let Some(existing) = self.policy_clock
                     && existing != clock_mode.now()
                 {
                     return Err(invalid());
                 }
-                Some(clock_mode.now())
+                // Authenticate and validate the gomp2 continuation cursor
+                // BEFORE exposing its pinned PolicyClock to RowPolicy or
+                // executing any database query.
+                let (position, cursor_clock) = match after {
+                    Some(cursor) => {
+                        let (pos, _, cursor_clock) = cursors.decode::<T>(
+                            cursor,
+                            &self.keyset_filter_identities,
+                            Some(clock_mode.now()),
+                        )?;
+                        (Some(pos), cursor_clock.ok_or_else(invalid)?)
+                    }
+                    None => (None, CursorPolicyClock::from_first_page(clock_mode.now())),
+                };
+                let effective = cursor_clock.effective_clock();
+                self.apply_verified_policy_clock(effective)?;
+                let authority = db.policy_authority().with_cursor_policy_clock(cursor_clock);
+                let visibility = Self::resolve_read_visibility(db, authority, ctx, surface).await?;
+                let base = self.with_read_visibility(&visibility)?;
+                (base, visibility, authority, position, Some(effective))
+            }
+            ScanCursors::Page(_, _) => {
+                let authority = db.policy_authority().without_policy_clock();
+                let visibility = Self::resolve_read_visibility(db, authority, ctx, surface).await?;
+                let base = self.with_read_visibility(&visibility)?;
+                if uses_clock || base.has_clock_conflict() {
+                    return Err(invalid());
+                }
+                let position = after
+                    .map(|c| {
+                        cursors
+                            .decode::<T>(c, &base.keyset_filter_identities, None)
+                            .map(|(pos, _, _)| pos)
+                    })
+                    .transpose()?;
+                (base, visibility, authority, position, None)
             }
             ScanCursors::Scan(_, _) => {
+                let (visibility, authority) = match pre_resolved {
+                    Some(pair) => pair,
+                    None => {
+                        let authority = db.policy_authority();
+                        let visibility =
+                            Self::resolve_read_visibility(db, authority, ctx, surface).await?;
+                        (visibility, authority)
+                    }
+                };
+                let mut base = self.with_read_visibility(&visibility)?;
                 if base.has_clock_conflict() {
                     return Err(invalid());
                 }
+                // Keep clock resolution identical to `fetch_authorized_scan`:
+                // `with_read_visibility` never alters `policy_clock`, so this
+                // yields the same clock as `pre_resolved` while also covering
+                // any `pre_resolved == None` caller.
                 let ctx_clock = ctx.and_then(super::super::policy_clock_from_context);
                 let resolved = match (base.policy_clock, ctx_clock) {
                     (Some(a), Some(b)) if a != b => return Err(invalid()),
@@ -870,26 +969,21 @@ where
                 if uses_clock && resolved.is_none() {
                     return Err(invalid());
                 }
-                uses_clock.then(|| resolved.expect("validated clock above"))
-            }
-            ScanCursors::Page(_, _) => {
-                if uses_clock || base.has_clock_conflict() {
-                    return Err(invalid());
+                let scan_clock = uses_clock.then(|| resolved.expect("validated clock above"));
+                // The continuation is authenticated before any count or row is read.
+                let decoded = after
+                    .map(|c| cursors.decode::<T>(c, &base.keyset_filter_identities, scan_clock))
+                    .transpose()?;
+                let (position, effective_clock) = match decoded {
+                    Some((pos, pinned_clock, _)) => (Some(pos), pinned_clock.or(scan_clock)),
+                    None => (None, scan_clock),
+                };
+                if let Some(clock) = effective_clock {
+                    base.apply_verified_policy_clock(clock)?;
                 }
-                None
+                (base, visibility, authority, position, effective_clock)
             }
         };
-        // The continuation is authenticated before any count or row is read.
-        let decoded = after
-            .map(|c| cursors.decode::<T>(c, &base.keyset_filter_identities, scan_clock))
-            .transpose()?;
-        let (mut position, effective_clock) = match decoded {
-            Some((pos, pinned_clock)) => (Some(pos), pinned_clock.or(scan_clock)),
-            None => (None, scan_clock),
-        };
-        if let Some(clock) = effective_clock {
-            base.apply_verified_policy_clock(clock)?;
-        }
         let mut resolved_terms = Self::resolve_keyset_terms(T::KEYSET_ORDER, effective_clock)?;
         let reader =
             super::super::query::KeysetRowReader::new::<T, B>(T::KEYSET_ORDER, &resolved_terms);
@@ -917,8 +1011,15 @@ where
                 .await?;
             let short = rows.len() < batch_size as usize;
             if short && position.is_some() {
-                base.refuse_unreached_null_in_scan(db, ctx, auth, visibility, &resolved_terms)
-                    .await?;
+                base.refuse_unreached_null_in_scan(
+                    db,
+                    authority,
+                    ctx,
+                    auth,
+                    &visibility,
+                    &resolved_terms,
+                )
+                .await?;
             }
             // Only the last row examined is a position. Its stored value goes into the
             // next bound or the encrypted continuation, never to the caller.
@@ -929,7 +1030,7 @@ where
             for (_, row) in rows {
                 scanned += 1;
                 if !visibility.requires_residual_checks()
-                    || Self::can_read_candidate(db, ctx, &row).await?
+                    || Self::can_read_candidate(db, authority, ctx, &row).await?
                 {
                     nodes.push(row);
                 }
@@ -944,12 +1045,18 @@ where
                 break 'scan ScanStatus::BudgetExhausted;
             }
         };
-        Self::authorize_page_fields(db, ctx, &nodes).await?;
-        for node in &nodes {
-            Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, Some(node))
-                .await?;
+        let authorize_fields = async {
+            Self::authorize_page_fields(db, ctx, &nodes).await?;
+            for node in &nodes {
+                Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, Some(node))
+                    .await?;
+            }
+            Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await
+        };
+        match authority.policy_clock() {
+            Some(clock) => super::super::with_scoped_policy_clock(clock, authorize_fields).await?,
+            None => authorize_fields.await?,
         }
-        Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await?;
         let continuation = if status == ScanStatus::Exhausted {
             None
         } else {

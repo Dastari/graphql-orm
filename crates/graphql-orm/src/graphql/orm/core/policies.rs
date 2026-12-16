@@ -627,6 +627,18 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     /// under. The ORM always calls this method; the default ignores
     /// `authority` and calls [`Self::read_visibility`]. See
     /// [`EntityPolicy::can_access_entity_with_authority`].
+    ///
+    /// During a clock-bound authorized page
+    /// ([`EntityQuery::fetch_authorized_page_with_clock`](super::super::EntityQuery::fetch_authorized_page_with_clock)
+    /// or [`EntityQuery::fetch_authorized_page`](super::super::EntityQuery::fetch_authorized_page)
+    /// with `with_pinned_clock` / `with_exact_clock`), `authority.cursor_policy_clock()`
+    /// and `authority.policy_clock()` carry the verified page-1 or
+    /// cursor-authenticated [`PolicyClock`](super::super::PolicyClock) (resolved
+    /// after authenticating the `gomp2` cursor). On other reads,
+    /// `authority.policy_clock()` carries any bound query, scoped, or GraphQL
+    /// request `PolicyClock`. Always re-evaluate current tenant/principal
+    /// authorization fresh on every page: a pinned cutoff clock is never frozen
+    /// authority.
     fn read_visibility_with_authority<'a>(
         &'a self,
         authority: crate::graphql::auth::PolicyAuthority<'a>,
@@ -643,6 +655,11 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     /// [`Self::can_read_row`] with the explicit authority the call is made
     /// under. The ORM always calls this method; the default ignores
     /// `authority` and calls [`Self::can_read_row`].
+    ///
+    /// During a clock-bound authorized page, `authority.cursor_policy_clock()`
+    /// and `authority.policy_clock()` carry the exact same verified
+    /// [`PolicyClock`](super::super::PolicyClock) delivered to
+    /// [`Self::read_visibility_with_authority`].
     #[allow(clippy::too_many_arguments)]
     fn can_read_row_with_authority<'a>(
         &'a self,

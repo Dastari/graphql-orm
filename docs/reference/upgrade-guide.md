@@ -92,6 +92,16 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   fail closed under partial wiring or `LegacyPermissive`; nothing changes for
   hosts that do not opt in, and `AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`.
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04231-to-04240-policy-safe-read-only-projections-184)
+- **No action** (ORM/macros 0.336.0, #222). Exposes verified request and
+  authenticated cursor-bound `PolicyClock` values (`CursorPolicyClock`) to
+  `RowPolicy::read_visibility_with_authority` and
+  `RowPolicy::can_read_row_with_authority` via `PolicyAuthority::policy_clock`
+  and `PolicyAuthority::cursor_policy_clock`. Clock-bound `gomp2` cursors are
+  authenticated before `RowPolicy` runs, delivering the pinned cutoff clock
+  across SQL-predicate and residual callbacks while still re-checking current
+  authorization on every page. Existing `RowPolicy` implementations and
+  generated SDL/fingerprints are unchanged.
+  [Migration](../../MIGRATION.md#03360-authenticated-cursor-bound-policy-clocks-for-row-policies-222)
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`

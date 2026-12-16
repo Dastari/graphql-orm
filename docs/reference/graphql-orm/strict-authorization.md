@@ -764,7 +764,9 @@ receives the existing arguments and a `PolicyAuthority`:
 | --- | --- |
 | `system()` | The named `SystemAccess` of the handle or scope, the same value as `db.system_access()` |
 | `hook_request()` | The originating request of the mutation hook making the call, when the host opted in (below). Entity and row decisions only |
-| `is_none()` | Neither is presented |
+| `policy_clock()` | The verified active `PolicyClock` for this read (authenticated `gomp2` cursor clock during clock-bound authorized pages, or bound query/scoped/request `PolicyClock` on other reads; `None` on non-clock-bound `gomp1` pages) |
+| `cursor_policy_clock()` | The authenticated `CursorPolicyClock` (`effective_clock`, `request_clock`, `issued_at`, `is_continuation`) during a clock-bound authorized page (`gomp2`); `None` on all other calls |
+| `is_none()` | Neither `system()` nor `hook_request()` is presented (unaffected by `policy_clock()`) |
 
 The default implementations ignore the authority and call the method without it, with the same
 arguments, so a policy that overrides none of them decides exactly as before. `ctx = None` with
