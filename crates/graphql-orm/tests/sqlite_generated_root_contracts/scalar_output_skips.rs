@@ -28,9 +28,12 @@ macro_rules! record {
             #[graphql(skip = true)]
             skip_true: String,
             #[graphql(skip_output)]
-            #[graphql_orm(read = true, order = "public")]
+            #[graphql_orm(order = "public")]
             #[sortable]
             output_only: String,
+            #[graphql(skip_output)]
+            #[graphql_orm(read = true)]
+            output_explicit_read: String,
             #[graphql(skip_output = true)]
             #[graphql_orm(read = false)]
             hidden: String,
@@ -74,6 +77,7 @@ const HIDDEN: &[&str] = &[
     "skipped",
     "skipTrue",
     "outputOnly",
+    "outputExplicitRead",
     "hidden",
     "explicitRead",
     "revision",
@@ -134,12 +138,15 @@ fn catalogues_and_signatures_match_scalar_readability() {
             assert!(line.contains(&format!(" output={readable} ")), "{line}");
         }
         for kind in [Create, Update] {
-            assert!(
-                semantic
-                    .generated_input_members
-                    .iter()
-                    .any(|m| m.kind == kind && m.field_name == "outputOnly")
-            );
+            for name in ["outputOnly", "outputExplicitRead"] {
+                assert!(
+                    semantic
+                        .generated_input_members
+                        .iter()
+                        .any(|m| m.kind == kind && m.field_name == name),
+                    "{name}"
+                );
+            }
         }
     }
 }
@@ -171,7 +178,7 @@ async fn every_output_path_rejects_skipped_columns_before_execution() {
         ("Composed", "composed", "composed_rows"),
         ("Delegated", "delegated", "delegated_rows"),
     ] {
-        graphql_orm::sqlx::query(&format!("INSERT INTO {table} (id, label, skipped, skip_true, output_only, hidden, explicit_read, skip_false, output_false, read_only) VALUES ('1','before','a','b','c','d','e','f','g','h')")).execute(db.pool()).await.unwrap();
+        graphql_orm::sqlx::query(&format!("INSERT INTO {table} (id, label, skipped, skip_true, output_only, output_explicit_read, hidden, explicit_read, skip_false, output_false, read_only) VALUES ('1','before','a','b','c','i','d','e','f','g','h')")).execute(db.pool()).await.unwrap();
 
         let object = block(&sdl, &format!("type {ty}"));
         let fields: Vec<_> = object
@@ -203,7 +210,7 @@ async fn every_output_path_rejects_skipped_columns_before_execution() {
             ] {
                 assert!(!input.contains(&format!("{name}:")), "{input}");
             }
-            for name in ["outputOnly", "outputFalse", "hidden"] {
+            for name in ["outputOnly", "outputExplicitRead", "outputFalse", "hidden"] {
                 assert!(input.contains(&format!("{name}:")), "{input}");
             }
         }

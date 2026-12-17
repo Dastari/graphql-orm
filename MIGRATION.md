@@ -49,11 +49,22 @@ readback. Delegated objects could advertise absent fields in catalogues.
 ### ORM-owned output options (GHSA-4pxr-w5rj-5m3f)
 
 **Action needed — Breaking** in `graphql-orm` and `graphql-orm-macros` 0.340.0.
-Earlier ORM-owned getters could return data despite an async-graphql guard
-or visibility declaration. Plain `GraphQLEntity` and
-`#[graphql_orm(object_fields)]` now reject `guard`, `visible`, `inaccessible`,
-`flatten` and `requires_scopes` in `#[graphql(...)]` on the struct or any field,
-including explicit defaults such as `visible = true`.
+Earlier ORM-owned objects could expose fields despite a guard, omit a
+federation directive from the SDL or ignore a private cache policy. Plain
+`GraphQLEntity` and `#[graphql_orm(object_fields)]` now enforce a strict
+`#[graphql(...)]` allowlist.
+
+- On the struct, only `rename_fields` is supported.
+- On fields, only `name`, `skip` and `skip_output` are supported. Use
+  `#[graphql_orm(skip_input)]` for input exclusion.
+
+Every other option fails compilation, even on skipped or relation fields
+and even with explicit defaults such as `visible = true`. This includes
+`guard`, `visible`, `directive` (including `federation_authenticated::apply()`
+and `federation_requires_scopes::apply(...)`), `requires_scopes`,
+`cache_control`, `inaccessible`, `tag`, `flatten`, `complexity`, `deprecation`,
+`shareable`, `external`, `requires`, `provides`, `override_from`, `derived`,
+`owned` and unknown options.
 
 1. Audit affected reads and mutation results before removing any annotation.
    For conditional access use `EntityPolicy`, `RowPolicy` or `FieldPolicy`
@@ -62,8 +73,10 @@ including explicit defaults such as `visible = true`.
 2. To keep async-graphql behavior, derive `SimpleObject` with
    `#[graphql(complex)]` and provide a `ComplexObject` implementation. Move
    handwritten `object_fields` resolvers to the delegated object. Use
-   `flatten` only on fields. Visibility and federation metadata do not
-   authorize reads. Test direct selections with a denied principal.
+   `flatten` and `complexity` only on fields. Verify directives and tags in
+   the federation SDL, check response cache headers and test direct
+   selections with a denied principal. Handwritten methods in
+   `#[graphql_object_fields]` impls keep their async-graphql options.
 3. On delegated objects using `graphql_policy_object`, remove
    `#[graphql(skip = false)]` from unreadable fields so the macro can install
    the required skip. Metadata-only `GraphQLSchemaEntity` leaves the object

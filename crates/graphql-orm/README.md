@@ -11,10 +11,15 @@ supersedes: []
 # `graphql-orm`
 
 Version 0.340.0 fixes GHSA-6cxv-w26w-mh9p and GHSA-4pxr-w5rj-5m3f
-(**Action needed — Breaking**). Plain and `object_fields` entities reject
-`guard`, `visible`, `inaccessible`, `flatten` and `requires_scopes` in struct
-or field `#[graphql(...)]` attributes. Use ORM policies or delegate supported
-options to `SimpleObject` with `#[graphql(complex)]`.
+(**Action needed — Breaking**). Plain and `object_fields` versions of
+`GraphQLEntity` enforce a strict `#[graphql(...)]` allowlist. Only
+`rename_fields` is accepted on structs and only `name`, `skip` and
+`skip_output` on fields. All other options, including `guard`, `visible`,
+`directive`, `requires_scopes`, `cache_control`, `inaccessible`, `tag`,
+`flatten` and `complexity`, fail compilation. Use ORM policies for access
+checks or [delegate to `SimpleObject`](../../MIGRATION.md#orm-owned-output-options-ghsa-4pxr-w5rj-5m3f)
+with `#[graphql(complex)]`.
+
 Enabled `#[graphql(skip)]` and `#[graphql(skip_output)]` hide persisted scalars
 on ORM-owned and delegated GraphQL objects, including mutation results.
 For readable fields excluded only from create and update inputs, use

@@ -24,11 +24,13 @@ for historical context.
   rule across ORM-owned and delegated objects. Use `#[graphql_orm(skip_input)]`
   for write-input exclusion alone. [Migration](MIGRATION.md#scalar-output-skips-ghsa-6cxv-w26w-mh9p)
 - **Action needed — Breaking** security hardening for GHSA-4pxr-w5rj-5m3f.
-  `graphql-orm` and `graphql-orm-macros` 0.340.0 reject `guard`, `visible`,
-  `inaccessible`, `flatten` and `requires_scopes` in struct or field
-  `#[graphql(...)]` attributes on ORM-owned objects. Earlier versions could
-  expose fields despite those declarations. Use ORM policies or delegate
-  supported options to `SimpleObject`.
+  `graphql-orm` and `graphql-orm-macros` 0.340.0 enforce a strict
+  `#[graphql(...)]` allowlist on ORM-owned objects. Only `rename_fields` on
+  structs and `name`, `skip` and `skip_output` on fields are accepted.
+  Previously ignored options such as `guard`, `visible`, `directive`,
+  `requires_scopes`, `cache_control`, `inaccessible`, `tag`, `flatten` and
+  `complexity` now fail compilation. Use ORM policies or delegate supported
+  options to `SimpleObject` with `#[graphql(complex)]`.
   [Migration](MIGRATION.md#orm-owned-output-options-ghsa-4pxr-w5rj-5m3f)
 
 ## 0.339.0

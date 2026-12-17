@@ -602,12 +602,7 @@ fn generate_entity_tokens(
     let owns_graphql_output =
         !schema_only && !legacy_graphql_complex && !has_repository_entity_attribute(&input.attrs);
     if owns_graphql_output {
-        validate_owned_graphql_options(
-            input
-                .attrs
-                .iter()
-                .chain(fields.iter().flat_map(|field| &field.attrs)),
-        )?;
+        validate_owned_graphql_options(&input.attrs, fields.iter())?;
     }
     let hosts_object_fields = entity_meta.object_fields.is_some();
     // A `graphql_policy_object` marker must come with the guard that attribute

@@ -619,11 +619,83 @@ mod object_visibility_tests {
     }
 
     #[test]
-    fn raw_guard_identifier_is_also_rejected_on_owned_objects() {
-        let attrs: [syn::Attribute; 1] = [syn::parse_quote!(#[graphql(r#guard = "Guard")])];
-        let error =
-            super::super::visibility::validate_owned_graphql_options(attrs.iter()).unwrap_err();
-        assert!(error.to_string().contains("#[graphql(guard)]"));
+    fn owned_graphql_options_are_specific_to_structs_and_fields() {
+        for backend in crate::backend::enabled_backends() {
+            let backend = backend.name();
+            for object_fields in [None, Some(quote::quote!(#[graphql_orm(object_fields)]))] {
+                let valid: DeriveInput = syn::parse_quote! {
+                    #[graphql_entity(backend = #backend, table = "records", plural = "Records")]
+                    #object_fields
+                    #[graphql(rename_fields = "snake_case")]
+                    struct Record {
+                        #[primary_key] id: i64,
+                        #[graphql(name = "label", skip_output = false)] value: String,
+                        #[graphql(skip)] hidden: String,
+                        #[graphql(skip_output)] write_only: String,
+                    }
+                };
+                generate_graphql_entity(&valid).unwrap();
+
+                let invalid: DeriveInput = syn::parse_quote! {
+                    #[graphql_entity(backend = #backend, table = "records", plural = "Records")]
+                    #object_fields
+                    #[graphql(name = "Alias", skip, skip_output)]
+                    #[graphql(complex = true, r#guard = "Guard", future_object(flag))]
+                    struct Record {
+                        #[primary_key] id: i64,
+                        #[graphql(skip_output, rename_fields = "camelCase", r#future_field)]
+                        #[graphql(directive = scopes::apply(vec!["read"]))]
+                        write_only: String,
+                    }
+                };
+                let errors = generate_graphql_entity(&invalid).unwrap_err();
+                let messages: Vec<_> = errors.into_iter().map(|e| e.to_string()).collect();
+                let expected = [
+                    "name",
+                    "skip",
+                    "skip_output",
+                    "complex",
+                    "guard",
+                    "future_object",
+                    "rename_fields",
+                    "future_field",
+                    "directive",
+                ];
+                assert_eq!(messages.len(), expected.len(), "{messages:?}");
+                for (message, option) in messages.iter().zip(expected) {
+                    assert!(
+                        message.contains(&format!("#[graphql({option})]")),
+                        "{message}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn owned_options_cannot_bypass_field_parsing() {
+        for backend in crate::backend::enabled_backends() {
+            let backend = backend.name();
+            let input: DeriveInput = syn::parse_quote! {
+                #[graphql_entity(backend = #backend, table = "records", plural = "Records")]
+                struct Record {
+                    #[primary_key] id: i64,
+                    #[graphql(r#skip_output, skip_input, derived(name = "alias"), owned)]
+                    #[r#graphql(skip)]
+                    value: String,
+                    #[graphql(skip, cache_control(private), future::option)]
+                    #[relation(target = "Record", from = "id", to = "id", emit_fk = false)]
+                    related: Option<Box<Record>>,
+                }
+            };
+            let errors = generate_graphql_entity(&input).unwrap_err();
+            let messages: Vec<_> = errors.into_iter().map(|e| e.to_string()).collect();
+            assert_eq!(messages.len(), 7, "{messages:?}");
+            assert!(messages[0].contains("without raw identifiers"));
+            assert!(messages[4].contains("without raw identifiers"));
+            assert!(messages[5].contains("cache_control"));
+            assert!(messages[6].contains("future"));
+        }
     }
 
     #[test]

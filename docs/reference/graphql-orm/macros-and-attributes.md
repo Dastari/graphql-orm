@@ -163,13 +163,25 @@ an ordinary column and put any schema qualifier in the entity's `table`
 attribute.
 
 Since 0.340.0, plain `GraphQLEntity` and `#[graphql_orm(object_fields)]`
-reject `guard`, `visible`, `inaccessible`, `flatten` and `requires_scopes`
-on structs and fields in `#[graphql(...)]`, even with explicit default values.
-ORM-owned getters do not implement these async-graphql options. Use
-`EntityPolicy`, `RowPolicy` or `FieldPolicy` for access checks, or
-`#[graphql_orm(read = false)]` or `#[graphql_orm(private)]` to hide a field.
-Delegated `SimpleObject` types retain async-graphql's supported options
-(`flatten` is field-only). See the migration notes for
+enforce a strict allowlist for `#[graphql(...)]` attributes.
+
+| Location | Supported options |
+| --- | --- |
+| Struct | `rename_fields = "…"` |
+| Field, including skipped and relation fields | `name = "…"`, `skip`, `skip_output` (both skips also accept a boolean literal) |
+
+Use the identifiers as written, without an `r#` prefix. Every other option
+fails compilation, including `guard`, `visible`, `directive`, `requires_scopes`,
+`cache_control`, `inaccessible`, `tag`, `flatten`, `complexity` and unknown
+options. Explicit defaults such as `visible = true` are also rejected.
+Use `EntityPolicy`, `RowPolicy` or `FieldPolicy` for access checks,
+`#[graphql_orm(read = false)]` or `#[graphql_orm(private)]` to hide a field,
+and `#[graphql_orm(skip_input)]` for input exclusion.
+
+Bare `#[graphql(complex)]` selects delegation to `SimpleObject`. The
+allowlist does not apply to delegated objects, `GraphQLSchemaEntity`,
+`schema_only`, repository entities or handwritten methods in
+`#[graphql_object_fields]` impls. See the migration notes for
 [GHSA-4pxr-w5rj-5m3f](../../../MIGRATION.md#orm-owned-output-options-ghsa-4pxr-w5rj-5m3f)
 and [GHSA-6cxv-w26w-mh9p](../../../MIGRATION.md#scalar-output-skips-ghsa-6cxv-w26w-mh9p).
 

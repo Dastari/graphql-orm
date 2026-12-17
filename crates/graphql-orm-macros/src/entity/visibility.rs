@@ -58,23 +58,42 @@ fn is_pure_orm_policy_object_guard(option: &syn::Meta) -> bool {
             ]
 }
 
-/// Owned getters cannot enforce SimpleObject access or output-shape options.
-/// Report every occurrence, including explicit defaults and skipped fields.
+/// Only admit options consumed by entity_attrs and field_attrs. Bare
+/// `complex` selects delegation before this check. Match the readers' exact
+/// spellings so e.g. a raw `r#skip` cannot silently leave a getter exposed.
 pub(super) fn validate_owned_graphql_options<'a>(
-    attrs: impl Iterator<Item = &'a syn::Attribute>,
+    object_attrs: &'a [syn::Attribute],
+    fields: impl Iterator<Item = &'a Field>,
 ) -> syn::Result<()> {
+    const STRUCT_OPTIONS: &[&str] = &["rename_fields"];
+    const FIELD_OPTIONS: &[&str] = &["name", "skip", "skip_output"];
+
     let mut errors: Option<syn::Error> = None;
-    for attr in attrs.filter(|attr| attr.path().is_ident("graphql")) {
+    let attrs = object_attrs
+        .iter()
+        .map(|a| (a, STRUCT_OPTIONS))
+        .chain(fields.flat_map(|field| field.attrs.iter().map(|a| (a, FIELD_OPTIONS))));
+    for (attr, allowed) in attrs {
+        let path = attr.path();
+        if !path.is_ident("graphql") && !path.is_ident("r#graphql") {
+            continue;
+        }
         attr.parse_nested_meta(|option| {
-            if let Some(name) = option.path.get_ident().map(IdentExt::unraw)
-                && matches!(
-                    name.to_string().as_str(),
-                    "guard" | "visible" | "inaccessible" | "flatten" | "requires_scopes"
-                )
-            {
-                let error = syn::Error::new(name.span(), format!(
-                    "ORM-owned GraphQLEntity cannot enforce #[graphql({name})]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]"
-                ));
+            if !path.is_ident("graphql") || !allowed.iter().any(|key| option.path.is_ident(key)) {
+                let key = &option.path;
+                let name = key.get_ident().map_or_else(
+                    || quote!(#key).to_string(),
+                    |ident| ident.unraw().to_string(),
+                );
+                let message = if allowed.contains(&name.as_str()) {
+                    format!("ORM-owned GraphQLEntity requires #[graphql({name})] without raw identifiers")
+                } else {
+                    format!(
+                        "ORM-owned GraphQLEntity does not support #[graphql({name})] here. Supported options are {}. Use ORM policies, #[graphql_orm(...)] or delegate to #[derive(async_graphql::SimpleObject)] with #[graphql(complex)]",
+                        allowed.join(", ")
+                    )
+                };
+                let error = syn::Error::new_spanned(key, message);
                 if let Some(errors) = &mut errors {
                     errors.combine(error);
                 } else {

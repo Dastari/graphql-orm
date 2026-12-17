@@ -7,7 +7,7 @@ struct Ticket {
     #[primary_key]
     #[sortable]
     id: String,
-    #[graphql(deprecation = "old", name = "RecordVersion")]
+    #[graphql(skip_output = false, name = "RecordVersion")]
     label: String,
     #[graphql_orm(version = "managed", default = "0")]
     row_version: i64,
