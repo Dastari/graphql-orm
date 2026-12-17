@@ -1081,7 +1081,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     metadata.graphql_rename_fields = Some(lit.value());
                     Ok(())
                 } else {
-                    // async-graphql owns the other object options (guards, complex, ...).
+                    // Validate output options once the object owner is known.
                     skip_foreign_option(&meta)
                 }
             })?;

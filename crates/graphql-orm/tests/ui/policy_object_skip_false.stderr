@@ -1,0 +1,7 @@
+error: graphql_policy_object cannot hide an unreadable field with #[graphql(skip = false)]. Remove that option or replace it with #[graphql(skip)]
+  --> tests/ui/policy_object_skip_false.rs:14:5
+   |
+14 | /     #[graphql_orm(private)]
+15 | |     #[graphql(skip = false)]
+16 | |     secret: String,
+   | |__________________^

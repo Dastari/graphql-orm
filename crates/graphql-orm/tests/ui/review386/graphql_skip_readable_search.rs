@@ -13,7 +13,7 @@ struct Content {
     summary: String,
 }
 
-/// Plain ORM entities still emit GraphQL getters for `#[graphql(skip)]` fields.
+/// Input-only exclusion keeps ORM getters eligible for full-text search.
 #[derive(GraphQLEntity, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 #[graphql_entity(backend = "sqlite", table = "orm_skip_records", plural = "OrmSkipRecords")]
 #[graphql_orm(search(index = true))]
@@ -21,10 +21,10 @@ struct OrmSkipRecord {
     #[primary_key]
     #[sortable]
     pub id: String,
-    #[graphql(skip)]
+    #[graphql_orm(skip_input)]
     #[graphql_orm(searchable(weight = "A"))]
     pub title: String,
-    #[graphql(skip)]
+    #[graphql_orm(skip_input)]
     #[graphql_orm(json)]
     #[graphql_orm(search_json(path = "$.summary", weight = "C"))]
     pub content: Content,

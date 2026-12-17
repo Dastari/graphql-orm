@@ -16,5 +16,6 @@ fn relation_columns_cannot_disclose_hidden_values() {
     cases.compile_fail("tests/ui/recheck386/target_key_input_only.rs");
     cases.compile_fail("tests/ui/recheck386/target_key_private.rs");
     cases.compile_fail("tests/ui/recheck386/target_key_read_false.rs");
+    cases.compile_fail("tests/ui/recheck386/target_key_skip_output.rs");
     cases.compile_fail("tests/ui/recheck386/unresolved_target_key.rs");
 }

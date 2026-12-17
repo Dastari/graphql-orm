@@ -411,8 +411,20 @@ pub fn backend_selected_graphql_entity(args: TokenStream, input: TokenStream) ->
 /// helpers, optional write inputs, and backup descriptors depending on field
 /// attributes and backend capabilities.
 ///
+/// On persisted scalars, `#[graphql(skip)]` hides both output and write inputs,
+/// `#[graphql(skip_output)]` hides output, and `#[graphql_orm(skip_input)]` keeps
+/// output readable while excluding write inputs. Relation storage skips leave
+/// generated relation resolvers intact.
+///
+/// ORM-owned objects (plain and `object_fields`) accept only `rename_fields`
+/// on the struct and `name`, `skip` and `skip_output` on fields in `#[graphql(...)]`.
+/// All other options, including `guard`, `visible`, `directive`, `requires_scopes`,
+/// `cache_control`, `inaccessible`, `tag`, `flatten` and `complexity`, are compile
+/// errors even on skipped or relation fields. Use ORM policies for access
+/// checks or delegate to `SimpleObject` with `#[graphql(complex)]`.
+///
 /// With `SimpleObject`, fields marked `private`, `read = false`, or `input_only`
-/// require `#[graphql(skip)]`. Alternatively, place
+/// require `#[graphql(skip)]` or `#[graphql(skip_output)]`. Alternatively, place
 /// `#[graphql_orm::graphql_policy_object]` before the derives with
 /// `#[graphql(complex)]` to install skips and scalar policy guards.
 pub fn derive_graphql_entity(input: TokenStream) -> TokenStream {

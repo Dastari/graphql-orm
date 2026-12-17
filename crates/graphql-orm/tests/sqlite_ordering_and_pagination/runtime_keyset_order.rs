@@ -441,14 +441,14 @@ mod skipped_key_compatibility {
     struct SkippedFixedOrderRow {
         #[primary_key]
         #[graphql_orm(auto_generated = false)]
-        #[graphql(skip)]
+        #[graphql(skip = false)]
         digest: String,
         #[sortable]
         payload: String,
     }
     schema_roots! { query_custom_ops: [], entities: [SkippedFixedOrderRow], }
     #[tokio::test]
-    async fn fixed_keyset_with_skipped_primary_key_keeps_valid_schema_without_runtime_order() {
+    async fn skip_false_on_readable_primary_key_keeps_legacy_fixed_only_keyset() {
         let schema =
             schema_builder(Database::connect_sqlite("sqlite::memory:").await.unwrap()).finish();
         let sdl = schema.sdl();

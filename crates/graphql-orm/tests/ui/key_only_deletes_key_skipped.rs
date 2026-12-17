@@ -10,6 +10,7 @@ struct Ticket {
     #[graphql(skip)]
     #[sortable]
     id: String,
+    #[sortable]
     label: String,
 }
 

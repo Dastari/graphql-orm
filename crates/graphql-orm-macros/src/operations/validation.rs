@@ -152,7 +152,7 @@ pub(super) fn validate_entity_write_modes(
             if !key.meta.graphql_readable() {
                 return Err(syn::Error::new_spanned(
                     &key.field_name,
-                    "generated Changed events disclose primary keys; remove private/input_only and set read = true on every primary-key field, or omit GraphQLOperations/use RepositoryEntity for private persistence",
+                    "generated Changed events disclose primary keys. Remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and set read = true on every key. Use #[graphql_orm(skip_input)] for input exclusion only, or omit GraphQLOperations/use RepositoryEntity for private persistence",
                 ));
             }
         }
@@ -177,8 +177,8 @@ pub(super) fn validate_entity_write_modes(
             } else if key.meta.graphql_skip {
                 Some((
                     key,
-                    "`graphql(skip)`",
-                    "this primary-key field is skipped from GraphQL",
+                    "`graphql(skip)`, even `skip = false`",
+                    "remove #[graphql(skip = false)] and use #[graphql_orm(skip_input)] for input exclusion only",
                 ))
             } else if !key.meta.graphql_readable() {
                 Some((

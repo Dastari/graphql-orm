@@ -1,4 +1,4 @@
-error: propagate_change relation uses unreadable source condition column `kind`; remove private/input_only and set read = true on the key
+error: propagate_change relation uses unreadable source condition column `kind`; remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and set read = true. Use #[graphql_orm(skip_input)] for input exclusion only
   --> tests/ui/conditional_propagation/source_condition_private.rs:22:5
    |
 22 | /     #[graphql(skip)]
@@ -10,7 +10,7 @@ error: propagate_change relation uses unreadable source condition column `kind`;
 32 | |     target: Option<Target>,
    | |__________________________^
 
-error: propagate_change source_condition field `kind` must be statically GraphQL-readable and subscribable; remove private/input_only/graphql(skip) and keep read = true and subscribe = true
+error: propagate_change source_condition field `kind` must be statically GraphQL-readable and subscribable; remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and keep read = true and subscribe = true. Use #[graphql_orm(skip_input)] for input exclusion only
   --> tests/ui/conditional_propagation/source_condition_private.rs:22:5
    |
 22 | /     #[graphql(skip)]

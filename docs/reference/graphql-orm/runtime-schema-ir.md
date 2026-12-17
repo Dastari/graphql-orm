@@ -487,9 +487,9 @@ derives and available on `ColumnDef`/`FieldMetadata` and `RelationMetadata`:
   key, naming the declared option(s) in the diagnostic message.
   Direct runtime relation declarations have no non-public key option.
 - `is_readable` — scalar output eligibility under the owning object; default conversion
-  refuses unreadable columns. Delegated and metadata-only output honors effective
-  `skip`, `skip_output`, flattening and unrepresented visibility/guards.
-  ORM-owned getters retain their generated behavior. Metadata-only repository
+  refuses unreadable columns. Enabled `skip` and `skip_output` hide persisted
+  scalars for every object owner. Delegated and metadata-only output also
+  honors flattening and unrepresented visibility/guards. Metadata-only repository
   declarations retain ordinary readable columns. Relation implementation skips
   are handled independently;
 - `api_name` — the public GraphQL field name after rename attributes and the naming variables;

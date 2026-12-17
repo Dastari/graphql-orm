@@ -1,7 +1,5 @@
 use crate::backend::{backend_marker_tokens, resolve_backend};
-use crate::entity::{
-    has_graphql_complex, has_graphql_object_skip, parse_entity_metadata, parse_field_metadata,
-};
+use crate::entity::{has_graphql_complex, parse_entity_metadata, parse_field_metadata};
 use quote::quote;
 use syn::{Attribute, Expr, ItemStruct, Lit, Meta, Token, punctuated::Punctuated};
 
@@ -123,10 +121,16 @@ pub(crate) fn expand(mut input: ItemStruct) -> syn::Result<proc_macro2::TokenStr
         .push(syn::parse_quote!(#[graphql_orm_policy_object]));
     for field in input.fields.iter_mut() {
         let metadata = parse_field_metadata(field)?;
-        if metadata.graphql_skip || has_graphql_object_skip(field) {
+        if metadata.graphql_object_skip {
             continue;
         }
-        if !metadata.graphql_readable() {
+        if !metadata.orm_readable() {
+            if metadata.graphql_skip {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "graphql_policy_object cannot hide an unreadable field with #[graphql(skip = false)]. Remove that option or replace it with #[graphql(skip)]",
+                ));
+            }
             field.attrs.push(syn::parse_quote!(#[graphql(skip)]));
             continue;
         }

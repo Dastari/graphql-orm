@@ -4,3 +4,11 @@ error: SimpleObject field read_policy is not enforced by SimpleObject; place #[g
 13 | /     #[graphql_orm(read_policy = "secret.read")]
 14 | |     secret: String,
    | |__________________^
+
+error: SimpleObject field read_policy is not enforced by SimpleObject; place #[graphql_orm::graphql_policy_object] before the derives with #[graphql(complex)], or add #[graphql(skip)] to this field
+  --> tests/ui/simple_object_field_read_policy.rs:27:5
+   |
+27 | /     #[graphql(skip = false)]
+28 | |     #[graphql_orm(read_policy = "secret.read")]
+29 | |     secret: String,
+   | |__________________^

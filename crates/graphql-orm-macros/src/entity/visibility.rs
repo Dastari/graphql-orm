@@ -3,7 +3,10 @@ use super::metadata::{FieldMetadata, ParsedField};
 use crate::backend::{BackendKind, backend_render_identifier_path};
 use quote::quote;
 use syn::Field;
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
+
+const READABLE_COLUMN_HELP: &str = "remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and set read = true. Use #[graphql_orm(skip_input)] for input exclusion only";
 
 /// Whether `graphql_policy_object` was applied to this struct. It runs before
 /// the derives and leaves the inert `graphql_orm_policy_object` helper marker.
@@ -11,31 +14,6 @@ pub(crate) fn has_policy_object_marker(attrs: &[syn::Attribute]) -> bool {
     attrs
         .iter()
         .any(|attr| attr.path().is_ident("graphql_orm_policy_object"))
-}
-
-/// Check the effective SimpleObject skip independently of the legacy ORM
-/// input/filter exclusion metadata.
-pub(crate) fn has_graphql_object_skip(field: &Field) -> bool {
-    field.attrs.iter().any(|attr| {
-        attr.path().is_ident("graphql")
-            && attr
-                .parse_args_with(
-                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-                )
-                .is_ok_and(|options| {
-                    options.iter().any(|option| match option {
-                        syn::Meta::Path(path) => path.is_ident("skip"),
-                        syn::Meta::NameValue(value) if value.path.is_ident("skip") => {
-                            if let syn::Expr::Lit(literal) = &value.value {
-                                matches!(&literal.lit, syn::Lit::Bool(value) if value.value)
-                            } else {
-                                false
-                            }
-                        }
-                        _ => false,
-                    })
-                })
-    })
 }
 
 fn is_pure_orm_policy_object_guard(option: &syn::Meta) -> bool {
@@ -78,6 +56,54 @@ fn is_pure_orm_policy_object_guard(option: &syn::Meta) -> bool {
                 "EntityFieldPolicyGuard",
                 "new",
             ]
+}
+
+/// Only admit options consumed by entity_attrs and field_attrs. Bare
+/// `complex` selects delegation before this check. Match the readers' exact
+/// spellings so e.g. a raw `r#skip` cannot silently leave a getter exposed.
+pub(super) fn validate_owned_graphql_options<'a>(
+    object_attrs: &'a [syn::Attribute],
+    fields: impl Iterator<Item = &'a Field>,
+) -> syn::Result<()> {
+    const STRUCT_OPTIONS: &[&str] = &["rename_fields"];
+    const FIELD_OPTIONS: &[&str] = &["name", "skip", "skip_output"];
+
+    let mut errors: Option<syn::Error> = None;
+    let attrs = object_attrs
+        .iter()
+        .map(|a| (a, STRUCT_OPTIONS))
+        .chain(fields.flat_map(|field| field.attrs.iter().map(|a| (a, FIELD_OPTIONS))));
+    for (attr, allowed) in attrs {
+        let path = attr.path();
+        if !path.is_ident("graphql") && !path.is_ident("r#graphql") {
+            continue;
+        }
+        attr.parse_nested_meta(|option| {
+            if !path.is_ident("graphql") || !allowed.iter().any(|key| option.path.is_ident(key)) {
+                let key = &option.path;
+                let name = key.get_ident().map_or_else(
+                    || quote!(#key).to_string(),
+                    |ident| ident.unraw().to_string(),
+                );
+                let message = if allowed.contains(&name.as_str()) {
+                    format!("ORM-owned GraphQLEntity requires #[graphql({name})] without raw identifiers")
+                } else {
+                    format!(
+                        "ORM-owned GraphQLEntity does not support #[graphql({name})] here. Supported options are {}. Use ORM policies, #[graphql_orm(...)] or delegate to #[derive(async_graphql::SimpleObject)] with #[graphql(complex)]",
+                        allowed.join(", ")
+                    )
+                };
+                let error = syn::Error::new_spanned(key, message);
+                if let Some(errors) = &mut errors {
+                    errors.combine(error);
+                } else {
+                    errors = Some(error);
+                }
+            }
+            skip_foreign_option(&option)
+        })?;
+    }
+    errors.map_or(Ok(()), Err)
 }
 
 fn graphql_attrs_have_output_restriction(
@@ -138,9 +164,9 @@ fn graphql_attrs_have_output_restriction(
 
 /// Whether a field's GraphQL output is statically readable without checking
 /// `FieldMetadata::read_policy` (which runtime per-hit checks enforce).
-/// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
-/// objects must preserve them. Custom visibility/guards cannot be copied to the IR
-/// or exposed through search documents.
+/// All scalar getters honor output skips. Delegated and metadata-only objects
+/// also preserve other SimpleObject restrictions. Custom visibility and guards
+/// cannot be copied to the IR or exposed through search documents.
 pub(super) fn graphql_output_is_statically_readable(
     field: &Field,
     metadata: &FieldMetadata,
@@ -182,9 +208,7 @@ pub(crate) fn relation_generated_output_is_statically_readable(
         && !graphql_attrs_have_output_restriction(object_attrs, false, false, has_policy_marker)
 }
 
-/// Persisted scalar conversion must follow the owner of the output getter.
-/// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
-/// objects must preserve them. Custom visibility/guards cannot be copied to the IR.
+/// Scalar conversion also excludes fields that need a runtime read policy.
 pub(super) fn scalar_output_is_readable(
     field: &Field,
     metadata: &FieldMetadata,
@@ -590,7 +614,7 @@ pub(crate) fn relation_certified_columns(
             .all(|parsed| {
                 parsed.meta.is_private
                     && parsed.meta.graphql_server_only()
-                    && (!require_object_skip || has_graphql_object_skip(&parsed.field))
+                    && (!require_object_skip || parsed.meta.graphql_object_skip)
             });
         if is_server_only {
             server_only.push(column.clone());
@@ -598,13 +622,13 @@ pub(crate) fn relation_certified_columns(
         let is_internal_unreadable = persisted()
             .filter(|parsed| same(&physical(parsed), &column))
             .all(|parsed| {
-                !parsed.meta.graphql_readable()
+                !parsed.meta.orm_readable()
                     && !parsed.meta.is_primary_key
                     && !parsed.meta.is_version
                     && parsed.meta.search.is_none()
                     && !parsed.meta.allow_search_document
                     && parsed.meta.search_json.is_empty()
-                    && (!require_object_skip || has_graphql_object_skip(&parsed.field))
+                    && (!require_object_skip || parsed.meta.graphql_object_skip)
             });
         if is_internal_unreadable {
             internal_unreadable.push(column);
@@ -685,11 +709,11 @@ pub(crate) fn validate_graphql_relation_keys(
                 if !key.meta.graphql_readable() {
                     let message = if metadata.graphql_readable() {
                         format!(
-                            "readable relation uses unreadable {side} `{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or remove private/input_only and set read = true on the key"
+                            "readable relation uses unreadable {side} `{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or {READABLE_COLUMN_HELP}"
                         )
                     } else {
                         format!(
-                            "propagate_change relation uses unreadable {side} `{column}`; remove private/input_only and set read = true on the key"
+                            "propagate_change relation uses unreadable {side} `{column}`; {READABLE_COLUMN_HELP}"
                         )
                     };
                     return Err(syn::Error::new_spanned(field, message));
@@ -961,11 +985,11 @@ pub(crate) fn graphql_relation_target_checks(
         let identity = relation_column_identity(backend, column, true);
         let message = if metadata.graphql_readable() {
             format!(
-                "readable relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column"
+                "readable relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or declare the physical target column and {READABLE_COLUMN_HELP}"
             )
         } else {
             format!(
-                "propagate_change relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column"
+                "propagate_change relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; declare the physical target column and {READABLE_COLUMN_HELP}"
             )
         };
         quote! {
