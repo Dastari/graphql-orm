@@ -266,6 +266,14 @@ fn field_options(method: &mut syn::ImplItemFn) -> syn::Result<FieldOptions> {
             for option in
                 attribute.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?
             {
+                // Darling ignores a leading `::` when matching options, but syn's
+                // is_ident does not. Reject qualified paths before forwarding them.
+                if option.path().get_ident().is_none() {
+                    return Err(syn::Error::new_spanned(
+                        option.path(),
+                        "graphql_object_fields requires plain identifier option names inside #[graphql(...)]",
+                    ));
+                }
                 options.skipped |= flag(&option, "skip")?;
                 for unsupported in ["flatten", "entity", "derived"] {
                     if option.path().is_ident(unsupported) {
@@ -832,6 +840,40 @@ mod tests {
         // The generated methods are not passed to the wrapper.
         assert_eq!(host.matches("async fn id").count(), 1, "{host}");
         assert!(host.contains("# [doc = \"A record.\"]"));
+    }
+
+    #[test]
+    fn handwritten_graphql_options_require_plain_identifiers() {
+        for options in [
+            quote!(::flatten),
+            quote!(::entity),
+            quote!(::derived(name = "other", into = "String")),
+            quote!(::skip),
+            quote!(name = "custom", ::flatten),
+            quote!(name = "custom", ::entity),
+            quote!(name = "custom", ::derived(name = "other", into = "String")),
+            quote!(name = "custom", ::skip),
+            quote!(::name = "custom"),
+            quote!(other::skip),
+        ] {
+            let expanded = composed(
+                "",
+                quote! { impl Record {
+                    #[graphql(#options)]
+                    async fn more(&self) -> async_graphql::Result<i32> { Ok(1) }
+                } },
+            )
+            .unwrap();
+            assert!(expanded.contains("compile_error"), "{options}: {expanded}");
+            assert!(
+                expanded.contains("plain identifier"),
+                "{options}: {expanded}"
+            );
+            assert!(
+                expanded.contains("@ object { Record } { } { } }"),
+                "{expanded}"
+            );
+        }
     }
 
     #[test]
