@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: propagate_change relation `Source.target` uses unreadable or unresolved target condition `Target.secret_tier`; make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column
+  --> tests/ui/conditional_propagation/target_condition_private.rs:14:10
+   |
+14 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |          ^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: propagate_change relation `Source.target` uses unreadable or unknown target_condition column `Target.secret_tier`; target_condition columns must be declared and GraphQL-readable
+  --> tests/ui/conditional_propagation/target_condition_private.rs:14:25
+   |
+14 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |                         ^^^^^^^^^^^^^^^^^ evaluation of `_::<impl Source>::__gom_propagate_changed_event::{closure#0}::_` failed here

@@ -545,3 +545,83 @@ async fn single_source_schemas_keep_the_backend_typed_handle() {
         );
     }
 }
+
+/// A test-only host matcher that admits a required scope only when the
+/// subject holds it with an `org.` prefix removed.
+struct StrippedPrefix;
+
+impl graphql_orm::graphql::auth::ScopeMatcher for StrippedPrefix {
+    fn matches(
+        &self,
+        request: graphql_orm::graphql::auth::ScopeMatchRequest<'_>,
+    ) -> Result<bool, graphql_orm::graphql::auth::ScopeMatchError> {
+        Ok(request
+            .granted_scopes()
+            .iter()
+            .any(|granted| Some(granted.as_str()) == request.required_scope().strip_prefix("org.")))
+    }
+}
+
+/// `compose_schema_roots!` serves one scope matching: every root set's
+/// handle must install the same value, which the composed schema carries.
+#[tokio::test]
+async fn composed_root_sets_agree_on_one_scope_matching() {
+    use graphql_orm::graphql::auth::ScopeMatching;
+
+    let sources = sources().await;
+    let with = |db: Database<SqliteBackend>, scope_matching: &ScopeMatching| {
+        let mut db = db;
+        db.set_scope_matching(scope_matching.clone());
+        db
+    };
+    let host = ScopeMatching::host_custom(StrippedPrefix);
+    let other = ScopeMatching::host_custom(StrippedPrefix);
+    for (archive, live, first_set, second_set) in [
+        (ScopeMatching::exact(), host.clone(), "archive", "live"),
+        (host.clone(), ScopeMatching::exact(), "archive", "live"),
+        (host.clone(), other.clone(), "archive", "live"),
+    ] {
+        let refused = schema::try_schema_builder(schema::RootSetDatabases {
+            archive: with(archive_db(&sources).await, &archive),
+            live: with(live_db(&sources).await, &live),
+        })
+        .err()
+        .expect("disagreeing scope matching must not compose");
+        assert!(
+            matches!(
+                refused,
+                RootSetCompositionError::ScopeMatchingMismatch {
+                    first_set: first,
+                    second_set: second,
+                } if first == first_set && second == second_set
+            ),
+            "{refused}"
+        );
+    }
+
+    let archive = with(archive_db(&sources).await, &host);
+    let live = with(live_db(&sources).await, &host);
+    let composed: schema::AppSchema = schema::try_schema_builder(schema::RootSetDatabases {
+        archive: archive.clone(),
+        live: live.clone(),
+    })
+    .expect("one shared matcher composes")
+    .finish();
+    let notes = "{ archivedNotes { edges { node { id } } } liveNotes { edges { node { id } } } }";
+    assert_eq!(
+        ok_json(composed.execute(request(notes)).await),
+        serde_json::json!({
+            "archivedNotes": {"edges": [{"node": {"id": "a1"}}]},
+            "liveNotes": {"edges": [{"node": {"id": "l1"}}]},
+        })
+    );
+    // The composed schema carries that matcher: a request that overrides it
+    // is refused by each root set's handle before any SQL.
+    for overriding in [ScopeMatching::exact(), other] {
+        let refused = composed.execute(request(notes).data(overriding)).await;
+        assert_eq!(
+            error_code(&refused).as_deref(),
+            Some("AUTHORIZATION_MISCONFIGURED")
+        );
+    }
+}

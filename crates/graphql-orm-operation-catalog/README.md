@@ -10,6 +10,21 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
+Version 0.25.0 adds `GraphqlScopeMatchingMode` (#207; breaking release:
+**Action needed** only for code that constructs `GraphqlSemanticCatalog` with
+a struct literal, which gains the public `scope_matching` field; the
+`compose*` constructors need no change).
+`GraphqlOperationCatalog::with_scope_matching(HostCustom)` records that the
+serving host matches declared scopes with its own rules: scope-declaring
+operations report it through `scope_matching()`, the semantic catalogue
+serializes `"scope_matching": "host_custom"` and binds it into its
+fingerprint, and the router-protocol export describes those requirements as
+`SubgraphOnly` custom policy instead of exact scopes. The subgraph's
+Federation SDL must agree: `graphql-orm` publishes it with
+`federation_sdl_with_scope_matching`. Exact catalogues keep every fingerprint
+and serialized byte. See
+[ORM 0.338.0](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207).
+
 Version 0.24.1 moves its inline `serde` dependency declaration to
 `{ workspace = true }` with identical resolved dependencies and packaged
 requirements (#1539; **No action**). See

@@ -10,6 +10,31 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.338.0 (unreleased on `next/breaking`) separates public GraphQL
+`WhereInput` / `OrderByInput` exposure from trusted Rust repository predicates
+(#215; **Action needed — Breaking**), adds the database's `ScopeMatching` to
+generated `schema_builder` helpers and checks it in `compose_schema_roots!`
+(#207), and emits compact condition descriptors and hoisted runtime propagation
+calls for upward `Changed` relations carrying `source_condition` and/or
+`target_condition` while validating at compile time that propagated condition
+columns exist, match their literal types, and remain GraphQL-readable and
+subscribable (#211; **Action needed — Breaking** for `read = false`
+upward-propagated relations with unreadable keys or `subscribe = false` /
+`#[graphql(skip)]` discriminators). Filterable/sortable columns marked
+`read = false`, `#[input_only]`, or `#[graphql(skip)]` emit `#[graphql(skip)]`
+on the generated input structs by default so they remain usable from trusted
+Rust code while staying absent from public GraphQL SDL and operation catalogs
+unless `filter = "public"` or `order = "public"` is explicitly declared.
+`#[graphql_orm(private)]` continues to default to no filter/order (`Disabled`)
+unless `filter = "repository"` / `order = "repository"` is also declared
+(attribute-order independent). Keyset cursors bind only active repository-only
+predicate shape (never values), and readable `filter = "repository"` columns
+keep their generated database indexes. See
+[ORM 0.338.0 (#215)](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215),
+[ORM 0.338.0 (#207)](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207),
+and
+[ORM 0.338.0 (#211)](../../MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211).
+
 Version 0.337.0 passes static `RelationReadScope` metadata from generated
 `GraphQLRelations` resolvers, `#[relation(filter)]` inputs, and
 `#[relation(order_aggregate = ...)]` count orderings to `graphql-orm`'s

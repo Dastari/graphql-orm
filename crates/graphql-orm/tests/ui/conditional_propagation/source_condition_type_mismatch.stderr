@@ -1,0 +1,11 @@
+error: propagate_change source_condition value does not match the source field type
+  --> tests/ui/conditional_propagation/source_condition_type_mismatch.rs:21:5
+   |
+21 | /     #[graphql(skip)]
+22 | |     #[relation(
+23 | |         target = "Target",
+24 | |         from = "target_id",
+...  |
+29 | |     )]
+30 | |     target: Option<Target>,
+   | |__________________________^

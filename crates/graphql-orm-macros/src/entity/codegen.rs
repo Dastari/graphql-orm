@@ -107,6 +107,8 @@ pub(super) struct EntityCodegenAccum {
     pub(super) persisted_columns: Vec<String>,
     pub(super) where_input_fields: Vec<TokenStream>,
     pub(super) order_by_fields: Vec<TokenStream>,
+    pub(super) public_order_by_field_count: usize,
+    pub(super) repo_only_filter_identity_checks: Vec<TokenStream>,
     pub(super) filter_to_sql: Vec<TokenStream>,
     pub(super) filter_to_entity_match: Vec<TokenStream>,
     pub(super) filter_is_empty_checks: Vec<TokenStream>,

@@ -218,27 +218,46 @@ impl RelationReadScope {
 pub enum ScopeRequirement {
     /// Admit any authenticated subject, whatever scopes it holds.
     AnyAuthenticated,
-    /// Admit a subject holding at least one of these exact scopes. An empty
-    /// list admits no subject.
+    /// Admit a subject holding at least one of these scopes. An empty list
+    /// admits no subject. Scopes match exactly unless the database installs
+    /// a host [`ScopeMatching`](crate::graphql::auth::ScopeMatching).
     AnyOf(&'static [&'static str]),
 }
 
 impl ScopeRequirement {
-    fn admits(self, subject: &crate::graphql::auth::AuthSubject) -> bool {
+    fn admits(
+        self,
+        subject: &crate::graphql::auth::AuthSubject,
+        matching: &crate::graphql::auth::ScopeMatching,
+    ) -> async_graphql::Result<bool> {
         match self {
-            Self::AnyAuthenticated => true,
-            Self::AnyOf(scopes) => scopes.iter().any(|scope| subject.has_scope(scope)),
+            Self::AnyAuthenticated => Ok(true),
+            Self::AnyOf(scopes) => {
+                for scope in scopes {
+                    match matching.holds(subject, scope) {
+                        Ok(true) => return Ok(true),
+                        Ok(false) => {}
+                        Err(error) => {
+                            return crate::graphql::auth::scope_decision(Err(error))
+                                .map(|()| false);
+                        }
+                    }
+                }
+                Ok(false)
+            }
         }
     }
 }
 
-/// Entity policy helper that gates generated access by exact scope strings.
+/// Entity policy helper that gates generated access by scope strings.
 ///
 /// `ScopeEntityPolicy` is intentionally backend- and auth-crate agnostic. It
 /// reads [`AuthSubject`](crate::graphql::auth::AuthSubject) from the
 /// `async-graphql` context through [`AuthExt`](crate::graphql::auth::AuthExt)
-/// and matches scopes exactly; wildcard or hierarchical semantics belong in an
-/// optional application/auth integration layer, not in database RLS.
+/// and matches scopes exactly, or with the host
+/// [`ScopeMatching`](crate::graphql::auth::ScopeMatching) the request is
+/// served with (the database's, for a call without a request). Database RLS
+/// stays exact.
 ///
 /// An empty scope list denies that access kind. Admitting any authenticated
 /// subject is explicit: [`ScopeEntityPolicy::authenticated`], or
@@ -309,6 +328,7 @@ impl ScopeEntityPolicy {
     fn decide(
         &self,
         subject: Option<&crate::graphql::auth::AuthSubject>,
+        matching: &crate::graphql::auth::ScopeMatching,
         kind: EntityAccessKind,
     ) -> async_graphql::Result<bool> {
         let requirement = match kind {
@@ -323,7 +343,7 @@ impl ScopeEntityPolicy {
             }
             return Ok(false);
         };
-        Ok(requirement.admits(subject))
+        requirement.admits(subject, matching)
     }
 }
 
@@ -331,13 +351,22 @@ impl<B: OrmBackend> EntityPolicy<B> for ScopeEntityPolicy {
     fn can_access_entity<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,
-        _db: &'a crate::db::Database<B>,
+        db: &'a crate::db::Database<B>,
         _entity_name: &'static str,
         _policy_key: Option<&'static str>,
         kind: EntityAccessKind,
         _surface: EntityAccessSurface,
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
-        Box::pin(async move { self.decide(ctx.and_then(AuthExt::auth_subject_opt).as_ref(), kind) })
+        Box::pin(async move {
+            match ctx {
+                Some(ctx) => self.decide(
+                    ctx.auth_subject_opt().as_ref(),
+                    crate::graphql::auth::ScopeMatching::of_request(ctx),
+                    kind,
+                ),
+                None => self.decide(None, db.scope_matching(), kind),
+            }
+        })
     }
 
     /// With a GraphQL request the decision is the one above. A mutation
@@ -349,7 +378,7 @@ impl<B: OrmBackend> EntityPolicy<B> for ScopeEntityPolicy {
         &'a self,
         authority: crate::graphql::auth::PolicyAuthority<'a>,
         ctx: Option<&'a async_graphql::Context<'_>>,
-        _db: &'a crate::db::Database<B>,
+        db: &'a crate::db::Database<B>,
         _entity_name: &'static str,
         _policy_key: Option<&'static str>,
         kind: EntityAccessKind,
@@ -357,11 +386,16 @@ impl<B: OrmBackend> EntityPolicy<B> for ScopeEntityPolicy {
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
         Box::pin(async move {
             match ctx {
-                Some(ctx) => self.decide(ctx.auth_subject_opt().as_ref(), kind),
+                Some(ctx) => self.decide(
+                    ctx.auth_subject_opt().as_ref(),
+                    crate::graphql::auth::ScopeMatching::of_request(ctx),
+                    kind,
+                ),
                 None => self.decide(
                     authority
                         .hook_request()
                         .and_then(crate::graphql::auth::HookRequestAuthority::subject),
+                    db.scope_matching(),
                     kind,
                 ),
             }

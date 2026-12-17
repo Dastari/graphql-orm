@@ -17,6 +17,7 @@ pub(super) fn generate_filter_field(
     field_name: &syn::Ident,
     field_type: &syn::Type,
     graphql_name: &str,
+    public_graphql: bool,
     db_col: &proc_macro2::TokenStream,
     filter_type: &str,
     field_meta: &FieldMetadata,
@@ -30,6 +31,11 @@ pub(super) fn generate_filter_field(
     proc_macro2::TokenStream,
 )> {
     let filter_field_name = rust_ident_from_graphql_name(graphql_name, field_name.span())?;
+    let graphql_attr = if public_graphql {
+        quote! { #[graphql(name = #graphql_name)] }
+    } else {
+        quote! { #[graphql(skip)] }
+    };
     let backend_expr = match backend {
         BackendKind::Sqlite => quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Sqlite },
         BackendKind::Postgres => quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Postgres },
@@ -52,7 +58,7 @@ pub(super) fn generate_filter_field(
             };
             let definition = decimal_definition_tokens(field_meta);
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::DecimalFilter>,
             };
             let sql = quote! {
@@ -97,7 +103,7 @@ pub(super) fn generate_filter_field(
             };
             let srid = spatial.srid;
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::SpatialFilter>,
             };
             let sql = quote! {
@@ -230,7 +236,7 @@ pub(super) fn generate_filter_field(
         }
         "bytes" => {
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::BytesFilter>,
             };
             let sql = quote! {
@@ -309,7 +315,7 @@ pub(super) fn generate_filter_field(
         "string" => {
             let sql_type = field_meta.mssql_type.as_deref().unwrap_or("");
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::StringFilter>,
             };
             let render_call = if mssql_bin2_unicode {
@@ -364,7 +370,7 @@ pub(super) fn generate_filter_field(
         "enum" => {
             let filter = super::enum_text::filter_type(field_type);
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<#filter>,
             };
             let sql = quote! {
@@ -403,7 +409,7 @@ pub(super) fn generate_filter_field(
         }
         "number" => {
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::IntFilter>,
             };
             let sql = quote! {
@@ -447,7 +453,7 @@ pub(super) fn generate_filter_field(
                 ));
             }
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::Int64Filter>,
             };
             let sql = quote! {
@@ -548,7 +554,7 @@ pub(super) fn generate_filter_field(
         }
         "uuid" => {
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::UuidFilter>,
             };
             let sql = quote! {
@@ -625,7 +631,7 @@ pub(super) fn generate_filter_field(
         }
         "boolean" | "bool" => {
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::BoolFilter>,
             };
             let sql = quote! {
@@ -655,7 +661,7 @@ pub(super) fn generate_filter_field(
         }
         "date" => {
             let input = quote! {
-                #[graphql(name = #graphql_name)]
+                #graphql_attr
                 pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::DateFilter>,
             };
             let render = if backend == BackendKind::Postgres && field_meta.time_offset_datetime {

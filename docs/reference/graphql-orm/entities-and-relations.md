@@ -600,10 +600,17 @@ admission, direct/propagated revocation and silent event filtering on SQLite and
 disposable PostgreSQL/MSSQL databases.
 
 Propagated events
-also require current authorization of each source primary key, foreign key and
-relationship for creates and updates. Deletes capture the parent tuple from the
-child preimage inside the transaction and require the first parent's current row,
-operation and key authority instead of child authority. `sourceEntity` and
+also require current authorization of each source primary key, foreign key,
+condition column (when the relation declares `source_condition` or
+`target_condition`) and
+relationship for creates and updates, and re-prove declared `source_condition`
+and `target_condition` predicates against the current committed rows before
+release. Deletes capture the parent tuple from the
+child preimage inside the transaction after verifying `source_condition` and
+`target_condition`, and require the first parent's current row, `target_condition`
+predicate and field policy, source discriminator field policy (when
+`source_condition` is declared),
+operation and key authority instead of child row authority. `sourceEntity` and
 `sourceId` are null: even the deleted entity type is withheld, along with all child
 keys and values. Event `id`/`key` and payload describe only the authorized parent.
 Later hops require current intermediate rows and authorized relationships; missing
@@ -698,6 +705,12 @@ an existing row, and updates inside `Database::transaction`.
   transaction has no former parent.
 - The former parent's own ancestors are invalidated through the ordinary
   current-edge hops, within the 16-hop and 256-target bounds.
+- On conditional upward relations (`source_condition` and/or `target_condition`),
+  the relation tuple is active only while `source_condition` matches, so
+  changing a discriminator out of a match invalidates the former parent while
+  updating a non-matching row never issues a transition. Candidate lookup and
+  release verification also enforce `target_condition` and condition-column
+  `FieldPolicy`.
 
 Implement the opt-in only where learning that a row used to reference the
 former parent is acceptable for the subscriber; the current rows alone do not
@@ -1187,6 +1200,20 @@ a target condition names a physical target column, like `to`.
 Conditional relationships must use `emit_fk = false`. They describe a logical
 join whose validity depends on a discriminator and therefore cannot represent
 an unconditional database foreign key.
+
+When a conditional relation declares `propagate_change = "up"`, generated upward
+`Changed` propagation preserves both `source_condition` and `target_condition`
+in compact descriptors passed to shared runtime helpers and server-only
+provenance witnesses. Before queueing a hop, the runtime checks
+`source_condition` on the source row and filters targets by `target_condition`;
+before releasing an event, it re-proves both predicates against the current
+committed rows and enforces `RowPolicy` and `FieldPolicy` on the join and
+condition columns. A false, null, or changed discriminator suppresses delivery
+even when distinct parent entities share identical keys. Condition columns on
+propagated relations must be statically GraphQL-readable and subscribable;
+`server_only_key` and `internal_key` relations remain ineligible for
+`propagate_change = "up"`. `tests/conditional_changed_propagation.rs` and
+`tests/ui/conditional_propagation/` cover these contracts.
 
 ### One link table with typed optional targets
 

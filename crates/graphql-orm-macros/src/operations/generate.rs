@@ -716,8 +716,14 @@ fn generate_graphql_operations_unfiltered(
         quote! { id.to_string() }
     };
 
-    let propagated_relations =
-        collect_propagated_relations(fields, &pk_field, graphql_rename_fields, serde_rename_all)?;
+    let propagated_relations = collect_propagated_relations(
+        fields,
+        &pk_field,
+        backend,
+        crate::entity::has_repository_entity_attribute(&input.attrs),
+        graphql_rename_fields,
+        serde_rename_all,
+    )?;
     // Generate type names
     let queries_struct = quote::format_ident!("{}Queries", struct_name);
     let mutations_struct = quote::format_ident!("{}Mutations", struct_name);

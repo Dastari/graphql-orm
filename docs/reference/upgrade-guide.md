@@ -70,7 +70,56 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.337.0**; **`graphql-orm-macros` 0.337.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.424.1**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.338.0**; **`graphql-orm-macros` 0.338.0**; **`graphql-orm-operation-catalog` 0.25.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.424.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+
+- **Action needed — Breaking** (ORM/macros 0.338.0, #215). Filterable/sortable
+  columns with `read = false`, `#[input_only]`, or `#[graphql(skip)]` are
+  removed from public GraphQL `WhereInput`, `OrderByInput`,
+  `KeysetOrderByInput`, SDL, and operation-catalog input members by default
+  (kept as `#[graphql(skip)]` typed Rust repository fields); existing client
+  queries and persisted operations using them fail validation unless the field
+  adds `filter = "public"` or `order = "public"`. Entities whose only sortable
+  fields were unreadable/skipped now emit an empty-`OrderByInput` compile
+  diagnostic, and outstanding keyset cursors for affected entities fail with
+  `CURSOR_INVALID` (public-only entities keep byte-identical cursors;
+  repository-only predicate values are never digested into cursors).
+  `#[graphql_orm(private)]` continues to default to no filter/order unless
+  `filter = "repository"` / `order = "repository"` is also declared. Readable
+  `filter = "repository"` columns retain their generated DB indexes;
+  hand-written `ColumnDef`/`FieldMetadata` literals add
+  `is_repository_filterable` and `is_repository_sortable`.
+  [Migration](../../MIGRATION.md#separate-private-repository-predicates-from-public-graphql-filters-215)
+- **Action needed — Breaking** (ORM/macros 0.338.0, operation catalogue 0.25.0,
+  #207) only for code that constructs `GraphqlSemanticCatalog` with a struct
+  literal: add `scope_matching: GraphqlScopeMatchingMode::Exact` or use a
+  `compose*` constructor. Everyone else: no action. A host can install its own
+  `ScopeMatcher` with `DatabaseBuilder::scope_matching` to decide declared
+  operation scopes with established rules such as hierarchical or administrator
+  scopes; exact matching stays the default. Shape, empty-requirement refusal,
+  row and tenant policy stay ORM-owned, failures and mismatched schema data
+  deny with `AUTHORIZATION_MISCONFIGURED`, and open `Changed` subscriptions
+  follow the current matcher. Catalogues declare `scope_matching: "host_custom"`,
+  the router export treats those requirements as subgraph-owned, and
+  `federation_sdl_with_scope_matching` publishes the agreeing Federation SDL.
+  [Migration](../../MIGRATION.md#host-scope-matching-for-generated-operation-authorization-207)
+- **Action needed — Breaking** (ORM/macros 0.338.0, #211). Upward `Changed`
+  propagation (`propagate_change = "up"`) preserves `source_condition` and
+  `target_condition` discriminators in server-only provenance witnesses
+  (including committed relation transitions, #255), evaluating them in hoisted
+  runtime helpers before queueing and re-proving them against current committed
+  rows and `RowPolicy`/`FieldPolicy` before release. Compile-time checks now
+  reject `read = false` upward-propagated relations using unreadable/private
+  keys and conditional upward-propagated relations whose discriminator is
+  `subscribe = false`, `#[graphql(skip)]`, or a custom subscription resolver;
+  make those columns readable and subscribable or remove
+  `propagate_change = "up"`.
+  [Migration](../../MIGRATION.md#conditional-relation-discriminators-in-changed-propagation-witnesses-211)
+
+### workspace-2026.12.16.4
+
+Commit `206e7edc73e2` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.16.4)
+
+Packages (changed in bold): **`graphql-orm` 0.337.0**; **`graphql-orm-macros` 0.337.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.424.1**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
 - **No action** (ORM/macros 0.337.0, #248, #255). Adds opt-in relation-scoped
   `ReadPredicate` binding via `RowPolicy::relation_read_predicate`,
@@ -157,7 +206,6 @@ Packages (changed in bold): **`graphql-orm` 0.336.0**; **`graphql-orm-macros` 0.
 Commit `723f0ac4726d` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.16.2)
 
 Packages (changed in bold): **`graphql-orm` 0.335.0**; **`graphql-orm-macros` 0.335.0**; `graphql-orm-operation-catalog` 0.24.1; `graphql-orm-storage` 0.35.2; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.53.1; `graphql-orm-ai` 0.423.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
-
 - **No action** (ORM/macros 0.335.0, #1616). `compose_schema_roots!` accepts
   root sets that share a backend, such as read-only and `external_writable` SQL
   Server sets behind two logins, when each declares a distinct `source_label`

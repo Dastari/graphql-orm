@@ -1,0 +1,5 @@
+error: server_only_key relations cannot propagate Changed events; generated propagation authorizes public subscribable keys only
+  --> tests/ui/conditional_propagation/server_only_key_with_condition.rs:28:9
+   |
+28 |         server_only_key(from = "partition", to = "partition"),
+   |         ^^^^^^^^^^^^^^^

@@ -1058,7 +1058,7 @@ impl From<&EntityMetadata> for OwnedTableModel {
             // SQL Server cannot use a MAX column as an index key. Keep these
             // fields queryable and leave their storage width intact. Declared
             // string indexes use an indexable column type in the derive.
-            if field.is_filterable
+            if (field.is_filterable || field.is_repository_filterable)
                 && field.spatial.is_none()
                 && !matches!(field.sql_type, "NVARCHAR(MAX)" | "VARBINARY(MAX)")
             {

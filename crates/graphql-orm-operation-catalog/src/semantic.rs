@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     GeneratedGraphqlOperationCategory, GraphqlOperationCatalog, GraphqlOperationCatalogError,
-    GraphqlOperationKind,
+    GraphqlOperationKind, GraphqlScopeMatchingMode,
 };
 
 mod client;
@@ -1177,6 +1177,15 @@ pub struct GraphqlSemanticCatalog {
     pub entities: Vec<GraphqlEntitySemanticMetadata>,
     /// Public operations ordered by root coordinate.
     pub operations: Vec<GraphqlSemanticOperationDescriptor>,
+    /// How the serving host matches declared scope requirements.
+    ///
+    /// Absent from the wire, and from the fingerprint, when exact; a document
+    /// without the field is exact. `host_custom` tells every consumer that
+    /// exact string matching of the schema's scope requirements does not
+    /// apply: only the serving host decides them. A consumer that cannot
+    /// honour that must refuse the catalogue rather than compare scopes.
+    #[serde(default, skip_serializing_if = "GraphqlScopeMatchingMode::is_exact")]
+    pub scope_matching: GraphqlScopeMatchingMode,
     /// Stable fingerprint over the public versioned semantic graph.
     /// Host-only generated input member contracts are excluded.
     pub fingerprint: String,
@@ -1199,7 +1208,7 @@ impl GraphqlSemanticCatalog {
             .filter(|operation| operation.is_exposed())
             .map(GraphqlSemanticOperationDescriptor::from_generated)
             .collect::<Result<Vec<_>, _>>()?;
-        Self::new(entities, operations)
+        Self::new(entities, operations, operation_catalog.scope_matching())
     }
 
     /// Composes generated semantics with explicitly declared custom roots.
@@ -1220,7 +1229,7 @@ impl GraphqlSemanticCatalog {
             .map(GraphqlSemanticOperationDescriptor::from_generated)
             .collect::<Result<Vec<_>, _>>()?;
         operations.extend(custom);
-        Self::new(entities, operations)
+        Self::new(entities, operations, operation_catalog.scope_matching())
     }
 
     /// Composes a static schema catalogue using each declaration's Rust provenance.
@@ -1308,12 +1317,34 @@ impl GraphqlSemanticCatalog {
         Self::new(
             normalize_composed_entities(entities),
             operations.into_iter().collect(),
+            GraphqlScopeMatchingMode::Exact,
         )
+    }
+
+    /// Returns this catalogue with its scope requirements declared as matched
+    /// by `scope_matching`, and a recomputed fingerprint.
+    ///
+    /// [`Self::compose`] takes the mode from its operation catalogue
+    /// ([`GraphqlOperationCatalog::with_scope_matching`]); use this for a
+    /// catalogue composed another way, such as from runtime descriptors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalogue fails validation.
+    pub fn with_scope_matching(
+        mut self,
+        scope_matching: GraphqlScopeMatchingMode,
+    ) -> Result<Self, GraphqlSemanticError> {
+        self.scope_matching = scope_matching;
+        self.fingerprint = self.compute_fingerprint()?;
+        self.validate()?;
+        Ok(self)
     }
 
     fn new(
         entities: Vec<GraphqlEntitySemanticMetadata>,
         mut operations: Vec<GraphqlSemanticOperationDescriptor>,
+        scope_matching: GraphqlScopeMatchingMode,
     ) -> Result<Self, GraphqlSemanticError> {
         let exportable_results = exportable_entity_results(&entities);
         for operation in &mut operations {
@@ -1357,6 +1388,7 @@ impl GraphqlSemanticCatalog {
             version: GRAPHQL_SEMANTIC_CATALOG_VERSION,
             entities,
             operations,
+            scope_matching,
             fingerprint: String::new(),
         };
         catalog.fingerprint = catalog.compute_fingerprint()?;
@@ -1651,8 +1683,18 @@ impl GraphqlSemanticCatalog {
             crate::canonical::write_canonical_json(&value, &mut writer)
                 .expect("canonical semantic operation writes");
         }
+        writer.write_all(b"]").expect("hasher write succeeds");
+        // Exact matching is omitted so existing fingerprints are unchanged.
+        // Canonical key order places it between operations and version.
+        if !self.scope_matching.is_exact() {
+            writer
+                .write_all(br#","scope_matching":"#)
+                .expect("hasher write succeeds");
+            serde_json::to_writer(&mut writer, &self.scope_matching)
+                .expect("scope matching serializes");
+        }
         writer
-            .write_all(br#"],"version":"#)
+            .write_all(br#","version":"#)
             .expect("hasher write succeeds");
         serde_json::to_writer(&mut writer, &self.version).expect("version serializes");
         writer.write_all(b"}").expect("hasher write succeeds");
@@ -3389,5 +3431,72 @@ mod filter_contract_tests {
         let reference_value = serde_json::to_value(reference).unwrap();
         let expected = hex_sha256(&canonical_json_bytes(&reference_value));
         assert_eq!(catalog.fingerprint, expected);
+    }
+
+    /// #207: exact matching stays off the wire and out of the fingerprint, so
+    /// existing catalogues are byte-identical; `host_custom` is recorded,
+    /// fingerprinted, survives both extension encodings, and cannot be
+    /// silently dropped.
+    #[test]
+    fn scope_matching_is_exact_by_default_and_host_custom_is_bound() {
+        let exact = GraphqlSemanticCatalog::compose_descriptors(
+            catalog_with_unique_type_refs(4).entities,
+            [],
+        )
+        .unwrap();
+        assert_eq!(exact.scope_matching, GraphqlScopeMatchingMode::Exact);
+        let exact_json = serde_json::to_value(&exact).unwrap();
+        assert!(exact_json.get("scope_matching").is_none());
+        // A legacy document has no field and decodes as exact.
+        let legacy: GraphqlSemanticCatalog = serde_json::from_value(exact_json.clone()).unwrap();
+        assert_eq!(legacy, exact);
+        legacy.validate().unwrap();
+
+        let host = exact
+            .clone()
+            .with_scope_matching(GraphqlScopeMatchingMode::HostCustom)
+            .unwrap();
+        assert_ne!(host.fingerprint, exact.fingerprint);
+        let host_json = serde_json::to_value(&host).unwrap();
+        assert_eq!(
+            host_json["scope_matching"],
+            serde_json::json!("host_custom")
+        );
+        // The streamed fingerprint is the canonical JSON hash with the key.
+        let reference = serde_json::json!({
+            "algorithm": GRAPHQL_SEMANTIC_FINGERPRINT_ALGORITHM,
+            "entities": host_json["entities"],
+            "operations": [],
+            "scope_matching": "host_custom",
+            "version": host.version,
+        });
+        assert_eq!(
+            host.fingerprint,
+            hex_sha256(&canonical_json_bytes(&reference))
+        );
+        for payload in [
+            host.extension_payload().unwrap(),
+            host.compact_extension_payload().unwrap(),
+        ] {
+            let decoded = GraphqlSemanticCatalog::from_extension_payload(payload).unwrap();
+            assert_eq!(decoded, host);
+            assert_eq!(decoded.scope_matching, GraphqlScopeMatchingMode::HostCustom);
+        }
+        // Dropping the declaration leaves a stale fingerprint: refused.
+        let mut downgraded = host_json.clone();
+        downgraded.as_object_mut().unwrap().remove("scope_matching");
+        assert!(GraphqlSemanticCatalog::from_extension_payload(downgraded).is_err());
+        let mut compact = host.compact_extension_payload().unwrap();
+        compact.as_object_mut().unwrap().remove("scope_matching");
+        assert!(GraphqlSemanticCatalog::from_extension_payload(compact).is_err());
+        // An unknown mode is refused rather than read as exact.
+        let mut unknown = host_json;
+        unknown["scope_matching"] = serde_json::json!("prefix");
+        assert!(GraphqlSemanticCatalog::from_extension_payload(unknown).is_err());
+
+        let restored = host
+            .with_scope_matching(GraphqlScopeMatchingMode::Exact)
+            .unwrap();
+        assert_eq!(restored, exact);
     }
 }

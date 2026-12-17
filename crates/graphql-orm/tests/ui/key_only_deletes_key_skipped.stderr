@@ -1,3 +1,9 @@
+error: GraphQLEntity `Ticket` has no orderable fields, but generated query and relation APIs require `TicketOrderByInput`; add #[sortable] to a persisted field (for example the primary key)
+ --> tests/ui/key_only_deletes_key_skipped.rs:7:8
+  |
+7 | struct Ticket {
+  |        ^^^^^^
+
 error: key_only_deletes cannot be combined with `graphql(skip)` on a primary-key field: a key-only DELETED event would release the key without evaluating that restriction
  --> tests/ui/key_only_deletes_key_skipped.rs:6:57
   |

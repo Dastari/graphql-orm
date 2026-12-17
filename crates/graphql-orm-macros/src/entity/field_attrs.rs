@@ -5,9 +5,10 @@ use super::helpers::{
     validate_spatial_geometry_type,
 };
 use super::metadata::{
-    EntityMetadata, FieldMetadata, ParsedField, RelationConditionMetadata, RelationConditionValue,
-    RelationInternalKey, RelationOrderAggregateMetadata, RelationServerOnlyKey,
-    SearchFieldMetadata, SearchJsonPathMetadata, SearchRelationMetadata, SpatialFieldMetadata,
+    EntityMetadata, FieldMetadata, ParsedField, PredicateExposureOption, RelationConditionMetadata,
+    RelationConditionValue, RelationInternalKey, RelationOrderAggregateMetadata,
+    RelationServerOnlyKey, SearchFieldMetadata, SearchJsonPathMetadata, SearchRelationMetadata,
+    SpatialFieldMetadata,
 };
 use super::sql_types::{
     chrono_temporal_type, is_mssql_string_type, is_temporal_annotation, option_inner_type,
@@ -149,11 +150,25 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             // Any `skip` keeps the legacy ORM input exclusion, even
                             // `skip = false`; `has_graphql_object_skip` decides the
                             // object getter. Consume the value so later options parse.
-                            if nested.input.peek(syn::Token![=]) {
-                                nested.value()?.parse::<syn::LitBool>()?;
-                            }
+                            let skip_enabled = if nested.input.peek(syn::Token![=]) {
+                                nested.value()?.parse::<syn::LitBool>()?.value
+                            } else {
+                                true
+                            };
                             meta.skip_input = true;
                             meta.graphql_skip = true;
+                            if skip_enabled {
+                                meta.graphql_object_skip = true;
+                            }
+                        } else if nested.path.is_ident("skip_output") {
+                            let skip_enabled = if nested.input.peek(syn::Token![=]) {
+                                nested.value()?.parse::<syn::LitBool>()?.value
+                            } else {
+                                true
+                            };
+                            if skip_enabled {
+                                meta.graphql_object_skip = true;
+                            }
                         } else {
                             skip_foreign_option(&nested)?;
                         }
@@ -167,8 +182,14 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                         if nested.path.is_ident("private") {
                             meta.is_private = true;
                             meta.read = false;
-                            meta.filter = false;
-                            meta.order = false;
+                            if meta.filter_option.is_none() {
+                                meta.filter = false;
+                                meta.filter_option = Some(PredicateExposureOption::Disabled);
+                            }
+                            if meta.order_option.is_none() {
+                                meta.order = false;
+                                meta.order_option = Some(PredicateExposureOption::Disabled);
+                            }
                             meta.subscribe = false;
                             meta.skip_input = true;
                         } else if nested.path.is_ident("allow_search_document") {
@@ -314,12 +335,82 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             }
                         } else if nested.path.is_ident("filter") {
                             let value = nested.value()?;
-                            let lit: syn::LitBool = value.parse()?;
-                            meta.filter = lit.value;
+                            let lit: syn::Lit = value.parse()?;
+                            match lit {
+                                syn::Lit::Bool(lit) => {
+                                    meta.filter = lit.value;
+                                    meta.filter_option = Some(if lit.value {
+                                        PredicateExposureOption::Enabled
+                                    } else {
+                                        PredicateExposureOption::Disabled
+                                    });
+                                    meta.filter_option_span = Some(lit.span());
+                                }
+                                syn::Lit::Str(lit) => match lit.value().as_str() {
+                                    "public" => {
+                                        meta.filter = true;
+                                        meta.filter_option = Some(PredicateExposureOption::Public);
+                                        meta.filter_option_span = Some(lit.span());
+                                    }
+                                    "repository" => {
+                                        meta.filter = true;
+                                        meta.filter_option =
+                                            Some(PredicateExposureOption::Repository);
+                                        meta.filter_option_span = Some(lit.span());
+                                    }
+                                    _ => {
+                                        return Err(syn::Error::new(
+                                            lit.span(),
+                                            "filter must be a boolean, \"public\", or \"repository\"",
+                                        ));
+                                    }
+                                },
+                                other => {
+                                    return Err(syn::Error::new(
+                                        other.span(),
+                                        "filter must be a boolean, \"public\", or \"repository\"",
+                                    ));
+                                }
+                            }
                         } else if nested.path.is_ident("order") {
                             let value = nested.value()?;
-                            let lit: syn::LitBool = value.parse()?;
-                            meta.order = lit.value;
+                            let lit: syn::Lit = value.parse()?;
+                            match lit {
+                                syn::Lit::Bool(lit) => {
+                                    meta.order = lit.value;
+                                    meta.order_option = Some(if lit.value {
+                                        PredicateExposureOption::Enabled
+                                    } else {
+                                        PredicateExposureOption::Disabled
+                                    });
+                                    meta.order_option_span = Some(lit.span());
+                                }
+                                syn::Lit::Str(lit) => match lit.value().as_str() {
+                                    "public" => {
+                                        meta.order = true;
+                                        meta.order_option = Some(PredicateExposureOption::Public);
+                                        meta.order_option_span = Some(lit.span());
+                                    }
+                                    "repository" => {
+                                        meta.order = true;
+                                        meta.order_option =
+                                            Some(PredicateExposureOption::Repository);
+                                        meta.order_option_span = Some(lit.span());
+                                    }
+                                    _ => {
+                                        return Err(syn::Error::new(
+                                            lit.span(),
+                                            "order must be a boolean, \"public\", or \"repository\"",
+                                        ));
+                                    }
+                                },
+                                other => {
+                                    return Err(syn::Error::new(
+                                        other.span(),
+                                        "order must be a boolean, \"public\", or \"repository\"",
+                                    ));
+                                }
+                            }
                         } else if nested.path.is_ident("subscribe") {
                             let value = nested.value()?;
                             let lit: syn::LitBool = value.parse()?;
@@ -1036,6 +1127,67 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
         }
     }
 
+    if meta.is_private && meta.filter_option == Some(PredicateExposureOption::Public) {
+        return Err(syn::Error::new(
+            meta.filter_option_span.unwrap_or_else(|| field.span()),
+            "private fields cannot declare filter = \"public\"; use filter = \"repository\" for trusted repository predicates, or replace private with read = false, filter = \"public\"",
+        ));
+    }
+    if meta.is_private && meta.order_option == Some(PredicateExposureOption::Public) {
+        return Err(syn::Error::new(
+            meta.order_option_span.unwrap_or_else(|| field.span()),
+            "private fields cannot declare order = \"public\"; use order = \"repository\" for trusted repository ordering, or replace private with read = false, order = \"public\"",
+        ));
+    }
+    if matches!(
+        meta.filter_option,
+        Some(PredicateExposureOption::Repository | PredicateExposureOption::Public)
+    ) {
+        let span = meta.filter_option_span.unwrap_or_else(|| field.span());
+        if meta.is_relation || meta.skip_db {
+            return Err(syn::Error::new(
+                span,
+                "filter = \"repository\" and filter = \"public\" require a persisted scalar field",
+            ));
+        }
+        if meta.is_json_field && meta.spatial.is_none() {
+            return Err(syn::Error::new(
+                span,
+                "JSON fields cannot declare filter = \"repository\" or filter = \"public\"",
+            ));
+        }
+        if meta.filterable.is_none() {
+            return Err(syn::Error::new(
+                span,
+                "filter = \"repository\" and filter = \"public\" require #[filterable]",
+            ));
+        }
+    }
+    if matches!(
+        meta.order_option,
+        Some(PredicateExposureOption::Repository | PredicateExposureOption::Public)
+    ) {
+        let span = meta.order_option_span.unwrap_or_else(|| field.span());
+        if meta.is_relation || meta.skip_db {
+            return Err(syn::Error::new(
+                span,
+                "order = \"repository\" and order = \"public\" require a persisted scalar field",
+            ));
+        }
+        if meta.is_json_field || meta.spatial.is_some() {
+            return Err(syn::Error::new(
+                span,
+                "JSON and spatial fields cannot declare order = \"repository\" or order = \"public\"",
+            ));
+        }
+        if !meta.sortable {
+            return Err(syn::Error::new(
+                span,
+                "order = \"repository\" and order = \"public\" require #[sortable]",
+            ));
+        }
+    }
+
     if meta.enum_text {
         super::enum_text::validate(field, &meta, filterable_type_declared)?;
         if meta.filterable.is_some() {
@@ -1287,7 +1439,7 @@ pub(super) fn generated_hidden_input_members(
                 quote! { ::core::option::Option<#write_type> },
             );
         }
-        if meta.filter
+        if meta.filter_exposure().is_public()
             && let Some(kind) = meta.filterable.as_deref()
         {
             let filter = if meta.enum_text {
@@ -1319,7 +1471,7 @@ pub(super) fn generated_hidden_input_members(
                 quote! { ::core::option::Option<#filter> },
             );
         }
-        if meta.sortable && meta.order {
+        if meta.order_exposure().is_public() {
             append(
                 "OrderBy",
                 format!("{struct_name}OrderByInput"),
@@ -1335,7 +1487,7 @@ pub(super) fn generated_hidden_input_members(
             && meta.graphql_readable()
             && !meta.graphql_skip
             && meta.transform_read.is_none()
-            && (is_key || (meta.sortable && meta.order))
+            && (is_key || meta.order_exposure().is_public())
             && crate::operations::runtime_keyset_value(&field.ty, &meta).is_some()
         {
             append(

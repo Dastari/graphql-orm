@@ -1,0 +1,5 @@
+error: private fields cannot declare filter = "public"; use filter = "repository" for trusted repository predicates, or replace private with read = false, filter = "public"
+ --> tests/ui/private_repository_predicates/private_public_filter.rs:9:37
+  |
+9 |     #[graphql_orm(private, filter = "public")]
+  |                                     ^^^^^^^^

@@ -1591,12 +1591,12 @@ async fn verify_criterion_2_contexts_loaders_entities_and_fail_closed(
     let mssql_delta = mssql_observer.count() - mssql_before;
     let sqlite_delta = sqlite_observer.count() - sqlite_before;
     assert_eq!(
-        mssql_delta, 1,
-        "expected 1 root MSSQL EntityQuery read for customers, got {mssql_delta}"
+        mssql_delta, 3,
+        "expected 3 MSSQL reads (1 root customers + 1 batched orders + 1 batched items), got {mssql_delta}"
     );
     assert_eq!(
-        sqlite_delta, 1,
-        "expected 1 root SQLite EntityQuery read for pickerOptionGroups, got {sqlite_delta}"
+        sqlite_delta, 2,
+        "expected 2 SQLite reads (1 root pickerOptionGroups + 1 batched options), got {sqlite_delta}"
     );
 
     // Verify `RelationLoader` batching per backend via `query_count()` (one batched

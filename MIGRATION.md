@@ -10,6 +10,210 @@ supersedes: []
 
 # Migration Guide
 
+## 0.338.0 (Breaking)
+
+### Separate private repository predicates from public GraphQL filters (#215)
+
+**Action needed — Breaking** in `graphql-orm` and `graphql-orm-macros` `0.338.0`.
+This reverses the earlier default that kept
+explicit `#[filterable]` and `#[sortable]` terms public on unreadable columns:
+
+- **Public SDL and input-field removal:** Columns marked `read = false`,
+  `#[input_only]`, or `#[graphql(skip)]` (including `#[graphql(skip)]` without
+  `read = false`) with `#[filterable(...)]` or `#[sortable]` no longer default
+  into public GraphQL `WhereInput`, `OrderByInput`, `KeysetOrderByInput`, SDL,
+  or semantic operation-catalog input members. Instead, the generated Rust
+  `<Entity>WhereInput` and `<Entity>OrderByInput` retain their typed fields
+  with `#[graphql(skip)]`, keeping them usable from trusted Rust repository
+  callers (`EntityQuery`, `RepositoryQuery`, `keyset_page`, `aggregate`,
+  `ReadPredicate::from_filter`) while keeping them off public GraphQL surfaces.
+- **Client queries and persisted operations:** Existing GraphQL client queries,
+  persisted operations, and pinned operation catalogs that filter or order by a
+  `read = false`, `#[input_only]`, or `#[graphql(skip)]` column now fail GraphQL
+  validation unless the host explicitly opts that field back in with
+  `#[graphql_orm(filter = "public")]` or `#[graphql_orm(order = "public")]`.
+  Regenerate and re-approve pinned SDL and operation catalogs where affected.
+- **Empty `OrderByInput` compile diagnostic:** An entity whose only
+  `#[sortable]` fields were unreadable or `#[graphql(skip)]` (and not opted into
+  `order = "public"`) now fails to compile with an explicit empty-`OrderByInput`
+  diagnostic instead of emitting an invalid empty GraphQL input object. Add a
+  public `#[sortable]` field, opt an existing field into `order = "public"`, or
+  remove the unusable public ordering surface.
+- **Keyset cursor invalidation:** For any entity with at least one field that
+  moved to repository-only exposure, the public `WhereInput` `to_value` identity
+  no longer includes those omitted fields, so outstanding keyset cursors issued
+  before the upgrade fail with `CURSOR_INVALID` after upgrade even when no
+  repository-only predicate is active. Public-only entities (entities without
+  repository-only filter fields) keep byte-identical cursor identities.
+  Repository-only predicate **values** are never digested into client-visible
+  cursor tokens; only active repository-only predicate **shape** (field paths
+  and active operator names, recursing through `and`/`or`/`not` and relation
+  filters) is bound.
+- **`#[graphql_orm(private)]` default and explicit selectors:**
+  `#[graphql_orm(private)]` continues to default to **no** filter or ordering
+  (`Disabled`, no `WhereInput` or `OrderByInput` member) unless
+  `filter = "repository"` or `order = "repository"` is also declared (in either
+  attribute order, e.g. `#[graphql_orm(private, filter = "repository")]` or
+  `#[graphql_orm(filter = "repository", private)]`). `private` fields always
+  reject `filter = "public"` and `order = "public"` at compile time. Readable
+  columns may also declare `filter = "repository"` / `order = "repository"` to
+  restrict filtering or ordering to trusted Rust callers while keeping their
+  automatic single-column database indexes and staying excluded from
+  `RuntimeSchema::from_static_entities` public filters/sorts.
+- **Hand-built column metadata literals:** `ColumnDef` and `FieldMetadata` add
+  `is_repository_filterable` and `is_repository_sortable` so automatic index
+  generation and trusted repository runtime conversion stay decoupled from
+  public runtime GraphQL exposure. Hosts using `ColumnDef::new(...)` need no
+  change; hand-written struct literals must include the two fields.
+- **Protected-but-public filters and orderings:** Readable columns with
+  `read_policy` remain publicly filterable/orderable and continue to enforce the
+  current `FieldPolicy` before any SQL runs across root lists, nested
+  `AND`/`OR`/`NOT`, count-only queries, GraphQL aliases, relation pages, nested
+  relation filters, aggregates, and keyset cursor paths.
+
+### Host scope matching for generated operation authorization (#207)
+
+**Action needed** only for code that constructs
+`graphql_orm_operation_catalog::GraphqlSemanticCatalog` (also re-exported as
+`graphql_orm::graphql::orm::GraphqlSemanticCatalog`) with a struct literal:
+add the new public field `scope_matching: GraphqlScopeMatchingMode::Exact`, or
+build the catalogue with a `compose*` constructor instead. Adding a field to
+this exhaustive struct is a Rust source break, so the change ships in the
+breaking release with `graphql-orm-operation-catalog` 0.25.0. Hosts that only
+use the `compose*` constructors, the generated catalogues or the serialized
+forms need no action: exact, case-sensitive scope matching stays the default,
+and exact catalogues keep every fingerprint and serialized byte.
+`graphql-orm` and `graphql-orm-macros` 0.338.0 move in lockstep.
+
+To keep a host's established scope semantics, such as hierarchical scopes or an
+administrator scope, implement `graphql_orm::graphql::auth::ScopeMatcher` and
+install it on the serving database:
+
+```rust
+use graphql_orm::graphql::auth::{ScopeMatchError, ScopeMatchRequest, ScopeMatcher, ScopeMatching};
+use graphql_orm::graphql::federation::federation_sdl_with_scope_matching;
+
+struct HostScopes;
+
+impl ScopeMatcher for HostScopes {
+    fn matches(&self, request: ScopeMatchRequest<'_>) -> Result<bool, ScopeMatchError> {
+        // Delegate to the rules the host already applies elsewhere.
+        Ok(request
+            .granted_scopes()
+            .iter()
+            .any(|granted| host_rules_cover(granted, request.required_scope())))
+    }
+}
+
+let db = Database::builder(pool)
+    .scope_matching(ScopeMatching::host_custom(HostScopes))
+    .build();
+let schema = schema_builder(db.clone()).finish();
+// Declare the same mode on every exported catalogue.
+let catalog = graphql_orm_operation_catalog()
+    .clone()
+    .with_scope_matching(db.scope_matching_mode());
+let semantic = graphql_orm_semantic_catalog()
+    .clone()
+    .with_scope_matching(db.scope_matching_mode())?;
+// A Federation subgraph publishes the SDL that agrees with that catalogue.
+let sdl = federation_sdl_with_scope_matching(
+    &schema.sdl_with_options(SDLExportOptions::new().federation()),
+    &catalog,
+)?;
+```
+
+- The matcher decides one declared (or expanded template) scope at a time. The
+  ORM keeps the any-of/all-of shape and never asks it about an empty
+  requirement, an empty set, an unauthenticated request or the unsatisfiable
+  placeholder scope. Entity, row and field policies, tenant restrictions,
+  operation assurance and PostgreSQL RLS (`graphql_orm.has_scope` stays exact)
+  are unchanged and independent of any grant.
+- `Err` or a panic denies with `AUTHORIZATION_MISCONFIGURED`. The generated
+  schema builders add the database's `ScopeMatching` to the schema data; a
+  schema built by hand must add `db.scope_matching().clone()` too. Every
+  generated entity access refuses, with `AUTHORIZATION_MISCONFIGURED` and
+  before any SQL runs, a request whose schema or request data disagrees with
+  its database: a missing or different host matcher on a host-matched
+  database, or any host matcher on an exact database. `compose_schema_roots!`
+  refuses root sets with different matchers
+  (`RootSetCompositionError::ScopeMatchingMismatch`).
+- A `#[graphql_orm_custom_operations]` root on a hand-built schema matches its
+  declared scopes with the schema data's value, exactly when there is none. A
+  handwritten resolver that reaches the pool, a repository or another resource
+  without a generated entity access calls `db.admit_scope_matching(ctx)?`
+  first.
+- Open `Changed` subscriptions and described custom subscriptions ask the
+  current matcher before each event and on the authority-recheck timer, so a
+  matcher that reads current host state revokes an open stream; a matcher
+  error or panic ends it with `SUBSCRIPTION_CONTINUITY_LOST`.
+- A `host_custom` catalogue reports `scope_matching()` per scope-declaring
+  operation, changes the authorization and router-export fingerprints (not the
+  discovery fingerprint), and exports those requirements to the router protocol
+  as `SubgraphOnly` custom policy. The semantic catalogue serializes
+  `"scope_matching": "host_custom"` and binds it into its fingerprint; a
+  consumer built before 0.25.0 refuses such a catalogue as an unknown field
+  rather than assume exact matching.
+- A Federation router also enforces the generated root `@requiresScopes`
+  directives in the subgraph SDL with its own matcher (`graphql-orm-router`
+  checks composed directives on root fields too, exactly by default). Publish
+  the SDL of a host-matched subgraph through
+  `graphql_orm::graphql::federation::federation_sdl_with_scope_matching` with
+  the host-matched catalogue: it replaces those directives on host-matched root
+  fields with `@federation__authenticated`, so the router still refuses
+  unauthenticated callers and the subgraph decides the scopes. Published
+  unchanged, the SDL fails closed: the router refuses callers only the host
+  matcher admits. No router or router-protocol change is needed.
+
+No database or AI schema module change. The generated SDL is unchanged; only
+the opt-in host-matched export rewrites it.
+
+### Conditional relation discriminators in Changed propagation witnesses (#211)
+
+**Action needed — Breaking** in `graphql-orm` and `graphql-orm-macros` `0.338.0`
+if any entity
+declares either of two previously accepted shapes on an upward-propagated
+relation (`propagate_change = "up"`):
+
+1. A `read = false` relation with `propagate_change = "up"` whose local or
+   target join keys are unreadable/private (now rejected at compile time).
+2. A conditional `propagate_change = "up"` relation whose `source_condition` or
+   `target_condition` column is `subscribe = false`, `#[graphql(skip)]`, or
+   uses a custom subscription resolver (now rejected at compile time).
+
+To migrate affected entities, either make the join key / discriminator column
+statically GraphQL-readable and subscribable or remove `propagate_change = "up"`
+from that relation. Hosts without those two shapes require no action:
+`graphql-orm` and `graphql-orm-macros` 0.338.0 move in lockstep and preserve
+existing unconditional `Changed` propagation.
+
+- Upward relations (`#[relation(..., propagate_change = "up")]`) that also
+  declare `source_condition(field = "...", equals = ...)` and/or
+  `target_condition(column = "...", equals = ...)` now carry those static
+  predicates in compact `PropagationEdge` descriptors and server-only
+  `SubscriptionEventSource` provenance witnesses.
+- At write/queue time, hoisted runtime helpers (`propagate_relation_hop`) check
+  `source_condition` against the source row and apply `target_condition` when
+  selecting candidate parents inside the mutation transaction. False, null, or
+  unmatched discriminators suppress the hop cleanly without inferring parent
+  ownership from colliding keys.
+- At subscriber release time, `authorize_provenance` re-proves `source_condition`
+  and `target_condition` against the current committed source and target rows
+  for current-parent events (and re-proves `target_condition` plus
+  `source_condition`/`target_condition` `FieldPolicy` authority for
+  delete-origin and former-parent relation-transition events). Mutating a
+  discriminator (for current-parent events), changing the target column,
+  deleting the source row, rolling back the transaction, or revoking
+  authorization between queueing and release suppresses delivery.
+- Compile-time checks reject unknown, type-mismatched, private, unreadable, or
+  unsubscribable condition columns on upward-propagated relations, and preserve
+  existing `server_only_key` and `internal_key` propagation refusals.
+- Read-only external parents (`schema_policy = "external_read_only"`) remain
+  strictly read-only with no schema or target writes. See
+  [Conditional Polymorphic Relations](docs/reference/graphql-orm/entities-and-relations.md#conditional-polymorphic-relations)
+  and
+  [Subscription release authorization](docs/reference/graphql-orm/entities-and-relations.md#subscription-release-authorization).
+
 ## Breaking release (AI 0.423.0, unreleased)
 
 ### Identify provider adapters by kind and profile (#1036)

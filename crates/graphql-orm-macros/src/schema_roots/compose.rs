@@ -1233,11 +1233,19 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
                         databases.#set_labels.exposes_uncoded_callback_messages(),
                     )),*
                 ])?;
+            let __gom_scope_matching =
+                ::graphql_orm::graphql::orm::admit_root_set_scope_matching(&[
+                    #((
+                        #set_label_strs,
+                        databases.#set_labels.scope_matching(),
+                    )),*
+                ])?;
             let builder = ::graphql_orm::async_graphql::Schema::build(
                 QueryRoot::default(),
                 ::std::default::Default::default(),
                 ::std::default::Default::default(),
             )
+            .data(__gom_scope_matching)
             .data(::graphql_orm::graphql::orm::DeclaredPageMaximum(GRAPHQL_ORM_MAX_PAGE_LIMIT))
             .extension(::graphql_orm::graphql::orm::PageMaximumValidation)
             .extension(::graphql_orm::graphql::errors::UncodedCallbackMessages(

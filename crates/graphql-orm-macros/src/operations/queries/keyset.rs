@@ -123,7 +123,7 @@ pub(in crate::operations) fn keyset(
                 || !meta.graphql_readable()
                 || meta.graphql_skip
                 || meta.transform_read.is_some()
-                || !(is_primary_key || (meta.sortable && meta.order))
+                || !(is_primary_key || meta.order_exposure().is_public())
             {
                 continue;
             }
@@ -167,7 +167,7 @@ pub(in crate::operations) fn keyset(
             });
             // The typed ordered form addresses the fields that are also
             // generated order-input fields.
-            if meta.sortable && meta.order {
+            if meta.order_exposure().is_public() {
                 let variant = crate::entity::order_field_variant(
                     &crate::entity::rust_ident_from_graphql_name(&graphql_name, ident.span())?,
                 );

@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: readable relation `Source.target` uses unreadable or unresolved target condition `Target.missing_col`; make the relation unreadable too with #[graphql_orm(read = false)], or make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column
+  --> tests/ui/conditional_propagation/target_condition_unknown.rs:12:10
+   |
+12 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |          ^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: propagate_change relation `Source.target` uses unreadable or unknown target_condition column `Target.missing_col`; target_condition columns must be declared and GraphQL-readable
+  --> tests/ui/conditional_propagation/target_condition_unknown.rs:12:25
+   |
+12 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |                         ^^^^^^^^^^^^^^^^^ evaluation of `_::<impl Source>::__gom_propagate_changed_event::{closure#0}::_` failed here

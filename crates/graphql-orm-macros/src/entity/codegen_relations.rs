@@ -47,6 +47,8 @@ pub(super) fn collect_relation_or_skipped_field(
     let EntityCodegenAccum {
         where_input_fields,
         order_by_fields,
+        public_order_by_field_count,
+        repo_only_filter_identity_checks,
         filter_is_empty_checks,
         related_prepare,
         related_render,
@@ -589,6 +591,17 @@ pub(super) fn collect_relation_or_skipped_field(
                 #[graphql(name = #graphql_name)]
                 pub #field_name: ::core::option::Option<::std::vec::Vec<#target_where>>,
             });
+            repo_only_filter_identity_checks.push(quote! {
+                if let ::core::option::Option::Some(ref alts) = self.#field_name {
+                    for (idx, alt) in alts.iter().enumerate() {
+                        ::graphql_orm::graphql::orm::DatabaseFilter::__gom_append_repo_filter_shape(
+                            alt,
+                            &::std::format!("{prefix}{}[{idx}].", #rust_name),
+                            __gom_repo_parts,
+                        );
+                    }
+                }
+            });
             filter_is_empty_checks.push(quote! { if self.#field_name.is_some() { return false; } });
             related_present.push(quote! { self.#field_name.is_some() });
             related_clock_checks.push(quote! {
@@ -812,6 +825,7 @@ pub(super) fn collect_relation_or_skipped_field(
                             self.__gom_relation_counts.insert(#aggregate_name.to_owned(), prepared);
                         }
                     });
+            *public_order_by_field_count += 1;
             order_by_fields.push(quote! {
                         #[graphql(name = #aggregate_name)]
                         pub #order_field_name: ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection>,
