@@ -400,6 +400,11 @@ impl AiHarnessInstanceConfig {
                 ));
             }
         } else {
+            if crate::driver::is_reserved_antigravity_driver_kind(&self.driver_kind) {
+                return Err(AiError::InvalidConfiguration(
+                    "cannot configure reserved antigravity driver kind alias".to_owned(),
+                ));
+            }
             if self
                 .executable_path
                 .as_deref()

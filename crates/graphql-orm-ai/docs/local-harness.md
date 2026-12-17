@@ -686,17 +686,27 @@ bound to exact profile `local_harness:acp:antigravity`
   credential fingerprints, or log readers. There is no guarantee against vendor
   account suspension; review Google Terms §5 interaction disclosure and §6
   restrictions before any real deployment.
-- **Interactive human-only & single-instance OS-user lease:** Admission permits
-  at most one foreground owner and one active process behind a nonblocking
-  exclusive lease keyed to the dedicated OS user across runtimes/processes.
-  Every dispatch (including direct `AiProvider` calls) atomically consumes a
-  short-lived, one-use host interactive authorization grant bound to the
-  authenticated principal, session/run binding, adapter identity, canonical
-  input digest, and active UI session handle; UI disconnect revokes authority
-  and terminates the process group immediately. Generic completion, autonomous
-  continuation, background workers/retries, raw inference proxies, and second
-  prompts are refused. Rate limits, auth loss, crashes, and unknown outcomes
-  stop for manual review with zero automatic failover or account rotation.
+- **Interactive human-only & mandatory cross-process OS-user lease:** Admission
+  permits at most one foreground owner and one active process behind a mandatory
+  nonblocking exclusive OS-level `flock` lease derived deterministically from
+  the dedicated OS user under a trusted non-world-writable `os_lock_dir`
+  (opened atomically with `O_NOFOLLOW` and included in the registration
+  fingerprint). Every dispatch (including direct `AiProvider` calls) enforces
+  a closed `ModelRequest` contract (`ModelRequest::validate`,
+  `conservative_egress_bytes()`, rejecting untrusted `instructions`,
+  `output_schema`, `StatelessReplay`, `reasoning_summary`, and missing/zero
+  `maximum_output_tokens`) and atomically consumes a short-lived, one-use host
+  interactive authorization grant pre-issued via
+  `AiAntigravityInteractiveGrant::new` / `for_run_lease` and bound to the
+  authenticated `UserSession` principal, `AiScope`, session/run/attempt/lease
+  generation, adapter identity, canonical input digest, and active UI session
+  handle. UI disconnect revokes authority and synchronously terminates the
+  process group without waiting for `turn_timeout`; process termination always
+  completes synchronously before the OS-user lease is released. Generic
+  completion, autonomous continuation, background workers/retries, raw
+  inference proxies, and second prompts are refused. Rate limits, auth loss,
+  crashes, and unknown outcomes stop for manual review with zero automatic
+  failover or account rotation.
 - **BrokerOnly, strict ACP parsing, fencing, and authoritative usage:** Client
   filesystem and terminal capabilities are disabled; `initialize` must attest
   exclusion of built-in tools, ambient MCP, hooks, plugins, skills, subagents,

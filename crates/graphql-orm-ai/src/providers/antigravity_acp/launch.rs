@@ -504,46 +504,33 @@ fn user_leases() -> &'static Mutex<BTreeSet<String>> {
 }
 
 /// Nonblocking exclusive lease bound to one dedicated OS user across runtimes
-/// and (when configured with an OS lock path) across host processes.
+/// and host processes via a mandatory OS-level file lock (`flock`) opened with
+/// `O_NOFOLLOW` under a trusted non-world-writable parent directory.
 pub(crate) struct AntigravityUserLeaseGuard {
     isolated_os_user: String,
-    _file_lock: Option<File>,
+    _file_lock: File,
 }
 
 impl AntigravityUserLeaseGuard {
-    /// Atomically acquires a nonblocking exclusive lease for `isolated_os_user`.
+    /// Atomically acquires a nonblocking exclusive lease for `isolated_os_user`
+    /// using both the process-local user set and the mandatory cross-process OS
+    /// lock file at `os_lock_path`.
     ///
     /// Fails immediately with [`ProviderError::RateLimited`] if another
-    /// runtime, host, or process holds the lease.
+    /// runtime, host, or process holds the lease, or with
+    /// [`ProviderError::InvalidConfiguration`] if the parent directory is
+    /// group/world-writable or a symlink, or if `os_lock_path` is a symlink or
+    /// non-regular file.
     pub(crate) fn try_acquire(
         isolated_os_user: &str,
-        os_lock_path: Option<&Path>,
+        os_lock_path: &Path,
     ) -> Result<Self, ProviderError> {
         let mut active = user_leases().lock().map_err(|_| ProviderError::Rejected)?;
         if active.contains(isolated_os_user) {
             return Err(ProviderError::RateLimited);
         }
 
-        let file_lock = if let Some(path) = os_lock_path {
-            if let Ok(meta) = fs::symlink_metadata(path)
-                && meta.file_type().is_symlink()
-            {
-                return Err(ProviderError::InvalidConfiguration(
-                    "antigravity-acp os_lock_path cannot be a symlink".to_owned(),
-                ));
-            }
-            let file = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(path)
-                .map_err(|_| ProviderError::Unavailable)?;
-            file.try_lock().map_err(|_| ProviderError::RateLimited)?;
-            Some(file)
-        } else {
-            None
-        };
+        let file_lock = acquire_os_user_file_lock(os_lock_path)?;
 
         active.insert(isolated_os_user.to_owned());
         Ok(Self {
@@ -551,6 +538,115 @@ impl AntigravityUserLeaseGuard {
             _file_lock: file_lock,
         })
     }
+}
+
+/// Verifies `os_lock_path`'s parent directory (non-symlink, safe owner, not
+/// group/world-writable) and ancestors (non-symlink, not non-sticky
+/// world-writable), opens `os_lock_path` atomically with `O_NOFOLLOW`, checks
+/// `fstat` regular-file/owner/mode invariants, and acquires a nonblocking
+/// exclusive OS file lock.
+pub(crate) fn acquire_os_user_file_lock(os_lock_path: &Path) -> Result<File, ProviderError> {
+    validate_clean_absolute_path(os_lock_path, "os_lock_path")?;
+    verify_lock_parent_chain(os_lock_path)?;
+
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(os_lock_path).map_err(|err| {
+        #[cfg(unix)]
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return ProviderError::InvalidConfiguration(
+                "antigravity-acp os_lock_path cannot be a symlink".to_owned(),
+            );
+        }
+        let _ = err;
+        ProviderError::Unavailable
+    })?;
+
+    let fd_meta = file.metadata().map_err(|_| ProviderError::Unavailable)?;
+    if !fd_meta.is_file() {
+        return Err(ProviderError::InvalidConfiguration(
+            "antigravity-acp os_lock_path must be a regular file".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        verify_safe_unix_owner(fd_meta.uid()).map_err(|_| {
+            ProviderError::InvalidConfiguration(
+                "antigravity-acp os_lock_path must be owned by root or the host user".to_owned(),
+            )
+        })?;
+        if (fd_meta.mode() & 0o022) != 0 {
+            return Err(ProviderError::InvalidConfiguration(
+                "antigravity-acp os_lock_path cannot be group or world writable".to_owned(),
+            ));
+        }
+    }
+
+    file.try_lock().map_err(|_| ProviderError::RateLimited)?;
+    Ok(file)
+}
+
+fn verify_lock_parent_chain(lock_path: &Path) -> Result<(), ProviderError> {
+    let Some(parent) = lock_path.parent() else {
+        return Err(ProviderError::InvalidConfiguration(
+            "antigravity-acp os_lock_path must have a parent directory".to_owned(),
+        ));
+    };
+    let mut current = PathBuf::new();
+    for component in parent.components() {
+        current.push(component.as_os_str());
+        if current == Path::new("/") {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&current).map_err(|_| ProviderError::Unavailable)?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(ProviderError::InvalidConfiguration(
+                "antigravity-acp os_lock_dir ancestry cannot contain symlinks".to_owned(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mode = meta.mode();
+            let is_direct_parent = current == parent;
+            if is_direct_parent {
+                if (mode & 0o022) != 0 {
+                    return Err(ProviderError::InvalidConfiguration(
+                        "antigravity-acp os_lock_dir cannot be group or world writable".to_owned(),
+                    ));
+                }
+                verify_safe_unix_owner(meta.uid()).map_err(|_| {
+                    ProviderError::InvalidConfiguration(
+                        "antigravity-acp os_lock_dir must be owned by root or the host user"
+                            .to_owned(),
+                    )
+                })?;
+            } else {
+                let is_sticky_root_dir = (mode & 0o1000) != 0 && meta.uid() == 0;
+                if !is_sticky_root_dir {
+                    if (mode & 0o022) != 0 {
+                        return Err(ProviderError::InvalidConfiguration(
+                            "antigravity-acp os_lock_dir ancestor cannot be group or world writable"
+                                .to_owned(),
+                        ));
+                    }
+                    verify_safe_unix_owner(meta.uid()).map_err(|_| {
+                        ProviderError::InvalidConfiguration(
+                            "antigravity-acp os_lock_dir ancestor has unsafe owner".to_owned(),
+                        )
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Drop for AntigravityUserLeaseGuard {
@@ -584,6 +680,15 @@ pub(in crate::providers) trait AntigravityLauncher: Send + Sync {
     ) -> Result<AiAntigravityAcpReleaseManifestEntry, ProviderError>;
 
     /// Verifies and launches one isolated `antigravity-acp` process.
+    ///
+    /// # Drop-cleanup contract
+    ///
+    /// Callers race this future against cancellation, UI disconnect, and
+    /// `startup_timeout`. If the returned future is dropped before resolving
+    /// to `Ok(LaunchedAntigravityProcess)`, implementations **must**
+    /// synchronously terminate and reap any partially spawned child process
+    /// group in the future's `Drop` implementation so no orphaned process can
+    /// outlive the caller's OS-user lease.
     async fn launch(
         &self,
         registration: &AiAntigravityAcpRegistration,

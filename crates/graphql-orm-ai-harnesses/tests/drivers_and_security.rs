@@ -2544,4 +2544,133 @@ async fn antigravity_control_plane_enforces_single_instance_no_aliases_no_overri
         spy.calls.lock().await.is_empty(),
         "antigravity control-plane paths must invoke ZERO subprocesses"
     );
+
+    // 6. Reserved custom driver kind aliases (`agy`, `antigravity_acp`,
+    //    `antigravity-acp`) are refused in both `LocalHarnessDriverRegistry::register`
+    //    and `AiHarnessInstanceConfig::validate`.
+    struct AliasDriver(AiHarnessDriverKind);
+
+    #[async_trait::async_trait]
+    impl LocalHarnessDriver for AliasDriver {
+        fn driver_kind(&self) -> AiHarnessDriverKind {
+            self.0.clone()
+        }
+        fn default_binary_name(&self) -> &'static str {
+            "custom"
+        }
+        fn profile_env_key(&self) -> &'static str {
+            "CUSTOM_HOME"
+        }
+        fn reviewed_commands(&self) -> ReviewedCliCommands {
+            ReviewedCliCommands {
+                verified_cli_version: "unverified",
+                version: &[],
+                native_update: None,
+                auth_status: None,
+                logout: None,
+            }
+        }
+        async fn probe_discovery(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverDiscoveryProbe, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn list_models(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<Vec<graphql_orm_ai::AiHarnessModelCatalogEntry>, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        fn build_update_plan(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _install_origin: AiHarnessInstallOrigin,
+        ) -> Result<Option<graphql_orm_ai::AiHarnessUpdateArgvPlan>, AiError> {
+            Ok(None)
+        }
+        fn manual_update_command(&self, _install_origin: AiHarnessInstallOrigin) -> String {
+            String::new()
+        }
+        async fn probe_account(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverAccountProbe, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn start_auth_flow(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _flow_id: &str,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverAuthStepResult, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn submit_auth_callback(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _submission: &graphql_orm_ai::AiHarnessAuthCallbackSubmission,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverAuthStepResult, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn submit_auth_credentials(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _flow_id: &str,
+            _entries: &[graphql_orm_ai::AiHarnessAuthCredentialEntry],
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverAuthStepResult, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn sign_out(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<(), AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn probe_quota(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _account: &DriverAccountProbe,
+            _checked_at: i64,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<graphql_orm_ai::AiHarnessQuotaSnapshot, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+    }
+
+    for alias in ["agy", "antigravity_acp", "antigravity-acp"] {
+        let kind = AiHarnessDriverKind::new(alias).expect("valid identifier syntax");
+        let mut custom_registry = LocalHarnessDriverRegistry::new();
+        assert!(
+            matches!(
+                custom_registry.register(Arc::new(AliasDriver(kind.clone()))),
+                Err(AiError::InvalidConfiguration(_))
+            ),
+            "reserved alias `{alias}` must be refused in driver registry"
+        );
+        let cfg = AiHarnessInstanceConfig::new(
+            AiHarnessInstanceId::new(format!("alias-{alias}")).unwrap(),
+            kind,
+            "Reserved Alias",
+        )
+        .unwrap();
+        assert!(
+            matches!(cfg.validate(), Err(AiError::InvalidConfiguration(_))),
+            "reserved alias `{alias}` must be refused in instance config"
+        );
+    }
 }

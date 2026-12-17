@@ -116,6 +116,19 @@ impl ProviderRequestContext {
         self.usage_details.clone()
     }
 
+    #[cfg(feature = "provider-antigravity-acp")]
+    pub(crate) fn model_inference_scope(&self) -> Option<&crate::AiScope> {
+        let mut scopes = self.transfers.iter().filter_map(|transfer| {
+            (transfer.manifest.capability == crate::AiEgressCapability::ModelInference)
+                .then_some(&transfer.manifest.scope)
+        });
+        let first = scopes.next()?;
+        if scopes.any(|scope| scope != first) {
+            return None;
+        }
+        Some(first)
+    }
+
     pub(crate) fn with_static_offering_reset_receipt(
         mut self,
         receipt: Arc<crate::provider_session::AiStaticOfferingResetReceipt>,

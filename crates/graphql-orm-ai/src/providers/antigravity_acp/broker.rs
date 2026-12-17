@@ -50,6 +50,7 @@ pub(crate) struct AntigravityFixedBroker {
     seen_outer: BTreeSet<String>,
     seen_inner: BTreeSet<String>,
     pending: BTreeMap<String, PendingCall>,
+    executed_tool_calls: BTreeMap<String, String>,
     maximum_calls: usize,
     maximum_frame_bytes: usize,
     maximum_total_bytes: usize,
@@ -111,6 +112,7 @@ impl AntigravityFixedBroker {
             seen_outer: BTreeSet::new(),
             seen_inner: BTreeSet::new(),
             pending: BTreeMap::new(),
+            executed_tool_calls: BTreeMap::new(),
             maximum_calls,
             maximum_frame_bytes,
             maximum_total_bytes,
@@ -127,6 +129,13 @@ impl AntigravityFixedBroker {
 
     pub(crate) fn contains_provider_tool_name(&self, name: &str) -> bool {
         self.tools.contains_key(name)
+    }
+
+    /// Returns the offered provider tool name for a recorded `mcp/broker_call`
+    /// `tools/call` inner JSON-RPC ID, if that call was actually executed
+    /// through this Fixed Broker channel.
+    pub(crate) fn recorded_tool_name(&self, rpc_id: &str) -> Option<&str> {
+        self.executed_tool_calls.get(rpc_id).map(String::as_str)
     }
 
     pub(crate) fn has_pending_calls(&self) -> bool {
@@ -314,6 +323,13 @@ impl AntigravityFixedBroker {
                         arguments,
                     )?)
                 };
+                let rpc_id_key = inner_id
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| inner_id.as_u64().map(|n| n.to_string()))
+                    .ok_or_else(rejected)?;
+                self.executed_tool_calls
+                    .insert(rpc_id_key, tool.provider_name.clone());
                 self.pending.insert(
                     call_id,
                     PendingCall {

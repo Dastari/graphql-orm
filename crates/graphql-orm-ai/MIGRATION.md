@@ -17,7 +17,7 @@ supersedes: []
 (`aiHarnessPooledQuota`, `aiHarnessQuotas`, `aiHarnessQuota`) for
 `AiHarnessDriverKind::ANTIGRAVITY`. **No data migration is needed**
 (`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`), and there is no GraphQL SDL
-change or new third-party dependency.
+change.
 
 - **Always-on Antigravity quota and pooling blocks (even with feature OFF):**
   - `pool_harness_quotas(AiHarnessDriverKind::antigravity(), ...)` now returns
@@ -33,14 +33,24 @@ change or new third-party dependency.
 - **Opt-in `provider-antigravity-acp` feature (off by default):**
   - Exposes `AiAntigravityAcpProvider` bound to `local_harness:acp:antigravity`
     with a narrow constructor requiring validated `AiAntigravityAcpRegistration`
-    (exact 3 canonical Fixed Broker tools, `BrokerOnly`) and a trusted host
-    `AiAntigravityInteractiveAuthorizer`.
+    (exact 3 canonical Fixed Broker tools, `BrokerOnly`, mandatory trusted
+    non-world-writable `os_lock_dir` for cross-process `O_NOFOLLOW` `flock`
+    leasing) and a trusted host `AiAntigravityInteractiveAuthorizer` (with
+    public pre-issuance via `AiAntigravityInteractiveGrant::new` /
+    `for_run_lease` bound to a `UserSession` principal and `AiScope`).
   - Production official binary admission remains **closed** in Slice A (empty
     reviewed allowlist -> `AiProviderLaunchRefusal::VersionUnsupported`) until
     an audited official `antigravity-acp` release proves binary digest, fixed
-    argv, native isolation, personal OAuth, and authoritative usage.
+    argv, native isolation, personal OAuth, and authoritative usage, and the
+    Slice B pre-enablement launch gates are closed.
   - Rate limits, auth loss, crashes, and unknown outcomes stop for manual
     review; never configure automatic retries, failover, or account rotation.
+- **Grok ACP write-fence hardening (No action):**
+  - `provider-grok-acp` shares the internal `providers/acp::FencedTransport`,
+    which now also poisons the write fence when a normal (non-resolved) frame
+    write errors or is dropped after polling so no subsequent frame can trail
+    partial bytes. Existing Grok public APIs and normal turn behavior are
+    unchanged.
 
 ## 0.424.1 to 0.425.0: Claude Code local harness provider Slice A (#1239)
 

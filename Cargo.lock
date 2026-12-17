@@ -3320,6 +3320,7 @@ dependencies = [
  "image",
  "jiff",
  "jsonschema 0.47.0",
+ "libc",
  "rcgen",
  "reqwest 0.13.4",
  "rust_decimal",

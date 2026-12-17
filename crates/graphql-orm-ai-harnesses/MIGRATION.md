@@ -26,8 +26,11 @@ release.
   and `initial_usage_access = Allowed` from `antigravity` instance configs;
   remove any `antigravity`/`antigravity-acp`/`agy` executable path or
   `ANTIGRAVITY_*` env forwarding from non-`antigravity` configs.
-- **No custom `antigravity` driver override:** `LocalHarnessDriverRegistry::register`
-  now refuses registering custom drivers for `AiHarnessDriverKind::ANTIGRAVITY`.
+- **No custom `antigravity` driver override or alias:**
+  `LocalHarnessDriverRegistry::register` and `AiHarnessInstanceConfig::validate`
+  now refuse registering or configuring custom drivers for
+  `AiHarnessDriverKind::ANTIGRAVITY` and its reserved aliases (`agy`,
+  `antigravity_acp`, `antigravity-acp`).
 - **Disabled generic probing, quota, and scanning:** `AntigravityHarnessDriver`
   no longer executes unverified `--version` probes (reports `installed = false`
   with all capabilities disabled), and `set_usage_access(Allowed)`,

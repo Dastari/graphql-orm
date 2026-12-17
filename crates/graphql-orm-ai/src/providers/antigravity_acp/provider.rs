@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as SyncMutex};
+use std::sync::{Arc, Mutex as SyncMutex, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -11,16 +11,19 @@ use futures::StreamExt;
 use tokio::sync::Notify;
 
 use super::launch::{
-    AntigravityLauncher, AntigravityProductionLauncher, AntigravityUserLeaseGuard,
+    AntigravityKillHandle, AntigravityLauncher, AntigravityProductionLauncher,
+    AntigravityUserLeaseGuard,
 };
-use super::profile::{AntigravityPromptInput, AntigravityWireSession};
+use super::profile::{AntigravityPromptInput, AntigravityWireSession, PreparedAntigravitySession};
 use super::registration::{AI_ANTIGRAVITY_ACP_PROFILE_ID, AiAntigravityAcpRegistration};
+use crate::provider_run::provider_run_owner_fingerprint;
 use crate::{
     AiCapabilityDeliveryMode, AiHarnessDriverKind, AiProvider, AiProviderDispatchOutcome,
     AiProviderRunBinding, AiProviderRunCloseOutcome, AiProviderRunCloseReason,
-    AiProviderRunInterruptOutcome, AiSessionId, AiUsageRecordingDetails, ModelRequest,
-    ProviderAdapterId, ProviderCapabilities, ProviderDynamicToolResponder, ProviderError,
-    ProviderEvent, ProviderEventStream, ProviderKind, ProviderRequestContext,
+    AiProviderRunInterruptOutcome, AiRunId, AiRunLease, AiScope, AiSessionId,
+    AiUsageRecordingDetails, ModelRequest, ProviderAdapterId, ProviderCapabilities,
+    ProviderDynamicToolResponder, ProviderError, ProviderEvent, ProviderEventStream, ProviderKind,
+    ProviderRequestContext,
 };
 
 /// Maximum TTL accepted for one-use interactive human authorization grants (5 minutes).
@@ -41,6 +44,7 @@ const DEFAULT_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct AiAntigravityUiSessionHandle {
     active: Arc<AtomicBool>,
     disconnect_wake: Arc<Notify>,
+    bound_terminators: Arc<SyncMutex<Vec<Weak<dyn AntigravityKillHandle>>>>,
 }
 
 impl std::fmt::Debug for AiAntigravityUiSessionHandle {
@@ -59,20 +63,53 @@ impl AiAntigravityUiSessionHandle {
         Self {
             active: Arc::new(AtomicBool::new(true)),
             disconnect_wake: Arc::new(Notify::new()),
+            bound_terminators: Arc::new(SyncMutex::new(Vec::new())),
         }
     }
 
     /// Returns whether the foreground human UI session is still connected.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Acquire)
+        self.active.load(Ordering::SeqCst)
     }
 
-    /// Revokes interactive authority for this UI session and notifies all
-    /// listeners immediately.
+    /// Revokes interactive authority for this UI session, notifies all
+    /// listeners immediately, and synchronously terminates any bound active
+    /// Antigravity ACP child process.
     pub fn disconnect(&self) {
-        self.active.store(false, Ordering::Release);
+        self.active.store(false, Ordering::SeqCst);
         self.disconnect_wake.notify_waiters();
+        let handles: Vec<Arc<dyn AntigravityKillHandle>> = self
+            .bound_terminators
+            .lock()
+            .map(|mut list| {
+                let mut live = Vec::new();
+                list.retain(|weak| {
+                    if let Some(strong) = weak.upgrade() {
+                        live.push(strong);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                live
+            })
+            .unwrap_or_default();
+        for kill in handles {
+            if !kill.is_killed() {
+                kill.terminate();
+            }
+        }
+    }
+
+    pub(crate) fn bind_kill_handle(&self, kill: &Arc<dyn AntigravityKillHandle>) {
+        if let Ok(mut list) = self.bound_terminators.lock() {
+            list.retain(|weak| weak.strong_count() > 0);
+            list.push(Arc::downgrade(kill));
+        }
+        if !self.is_active() && !kill.is_killed() {
+            kill.terminate();
+        }
     }
 
     pub(crate) fn disconnect_notified(&self) -> tokio::sync::futures::Notified<'_> {
@@ -86,12 +123,39 @@ impl Default for AiAntigravityUiSessionHandle {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct GrantKey {
+    session_id: AiSessionId,
+    run_id: AiRunId,
+    attempt_id: uuid::Uuid,
+    lease_generation: i64,
+    owner_fingerprint: [u8; 32],
+}
+
+impl GrantKey {
+    const fn from_binding(binding: AiProviderRunBinding) -> Self {
+        Self {
+            session_id: binding.session_id(),
+            run_id: binding.run_id(),
+            attempt_id: binding.attempt_id(),
+            lease_generation: binding.lease_generation(),
+            owner_fingerprint: binding.owner_fingerprint(),
+        }
+    }
+}
+
 /// Short-lived, one-use interactive human authorization grant bound to one
-/// authenticated principal, session, run, adapter, canonical input digest, and
-/// live foreground UI session.
+/// authenticated human principal (`UserSession`), [`AiScope`], session, run,
+/// attempt, lease generation, adapter, canonical input digest, and live
+/// foreground UI session.
+///
+/// Hosts pre-issue this grant before dispatch using public inputs
+/// ([`Self::new`] or [`Self::for_run_lease`]) and register it in
+/// [`AiAntigravityInteractiveGrantService`].
 #[derive(Clone)]
 pub struct AiAntigravityInteractiveGrant {
-    binding: AiProviderRunBinding,
+    key: GrantKey,
+    scope: AiScope,
     adapter_id: ProviderAdapterId,
     input_digest: String,
     ui_session: AiAntigravityUiSessionHandle,
@@ -109,22 +173,42 @@ impl std::fmt::Debug for AiAntigravityInteractiveGrant {
 }
 
 impl AiAntigravityInteractiveGrant {
-    /// Constructs a validated short-lived interactive authorization grant.
+    /// Constructs a validated short-lived interactive human authorization grant
+    /// from public host inputs so a host can pre-issue the grant before
+    /// provider dispatch.
+    ///
+    /// Requires an interactive human `UserSession` principal (API tokens and
+    /// empty subjects are refused), non-nil session/run/attempt identifiers, a
+    /// positive `lease_generation`, a valid [`AiScope`], exact adapter
+    /// `local_harness:acp:antigravity`, a valid SHA-256 `input_digest`, an
+    /// active `ui_session`, and `0 < ttl <= 5 minutes`.
     ///
     /// # Errors
     ///
-    /// Returns [`ProviderError::InvalidRequest`] when `ttl` is zero or exceeds
-    /// 5 minutes, `adapter_id` is not `local_harness:acp:antigravity`,
-    /// `input_digest` is not a valid SHA-256 hex digest, or `ui_session` is
-    /// already disconnected.
+    /// Returns [`ProviderError::InvalidRequest`] when any argument violates
+    /// interactive human-only grant invariants.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        binding: AiProviderRunBinding,
+        principal: &agql_auth::PrincipalReference,
+        scope: AiScope,
+        session_id: AiSessionId,
+        run_id: AiRunId,
+        attempt_id: uuid::Uuid,
+        lease_generation: i64,
         adapter_id: ProviderAdapterId,
         input_digest: String,
         ui_session: AiAntigravityUiSessionHandle,
         ttl: Duration,
     ) -> Result<Self, ProviderError> {
-        if ttl.is_zero()
+        if principal.kind != agql_auth::PrincipalReferenceKind::UserSession
+            || principal.subject.trim().is_empty()
+            || scope.kind.trim().is_empty()
+            || scope.id.trim().is_empty()
+            || session_id.0.is_nil()
+            || run_id.0.is_nil()
+            || attempt_id.is_nil()
+            || lease_generation <= 0
+            || ttl.is_zero()
             || ttl > MAX_INTERACTIVE_GRANT_TTL
             || adapter_id.kind() != &ProviderKind::LocalHarness
             || adapter_id.profile_id() != Some(AI_ANTIGRAVITY_ACP_PROFILE_ID)
@@ -133,8 +217,16 @@ impl AiAntigravityInteractiveGrant {
         {
             return Err(ProviderError::InvalidRequest);
         }
+        let key = GrantKey {
+            session_id,
+            run_id,
+            attempt_id,
+            lease_generation,
+            owner_fingerprint: provider_run_owner_fingerprint(principal),
+        };
         Ok(Self {
-            binding,
+            key,
+            scope,
             adapter_id,
             input_digest,
             ui_session,
@@ -142,10 +234,64 @@ impl AiAntigravityInteractiveGrant {
         })
     }
 
-    /// Run binding this grant authorizes.
+    /// Convenience constructor pre-issuing a short-lived interactive human
+    /// authorization grant directly from a claimed [`AiRunLease`] and
+    /// [`AiScope`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidRequest`] when the lease principal is
+    /// not a `UserSession` or any grant invariant fails.
+    pub fn for_run_lease(
+        lease: &AiRunLease,
+        scope: AiScope,
+        adapter_id: ProviderAdapterId,
+        input_digest: String,
+        ui_session: AiAntigravityUiSessionHandle,
+        ttl: Duration,
+    ) -> Result<Self, ProviderError> {
+        Self::new(
+            lease.principal_reference(),
+            scope,
+            lease.session_id(),
+            lease.run_id(),
+            lease.attempt_id(),
+            lease.lease_generation(),
+            adapter_id,
+            input_digest,
+            ui_session,
+            ttl,
+        )
+    }
+
+    /// Owning durable AI session identifier.
     #[must_use]
-    pub const fn binding(&self) -> AiProviderRunBinding {
-        self.binding
+    pub const fn session_id(&self) -> AiSessionId {
+        self.key.session_id
+    }
+
+    /// Durable AI run identifier.
+    #[must_use]
+    pub const fn run_id(&self) -> AiRunId {
+        self.key.run_id
+    }
+
+    /// Exact worker attempt identifier.
+    #[must_use]
+    pub const fn attempt_id(&self) -> uuid::Uuid {
+        self.key.attempt_id
+    }
+
+    /// Exact monotonic run lease generation.
+    #[must_use]
+    pub const fn lease_generation(&self) -> i64 {
+        self.key.lease_generation
+    }
+
+    /// Tenant/organization [`AiScope`] bound to this grant.
+    #[must_use]
+    pub fn scope(&self) -> &AiScope {
+        &self.scope
     }
 
     /// Exact adapter identity (`local_harness:acp:antigravity`).
@@ -174,6 +320,8 @@ pub struct AiAntigravityInteractiveGrantRequest {
     /// Exact run binding (carrying principal owner fingerprint, session, run,
     /// attempt, and lease generation).
     pub binding: AiProviderRunBinding,
+    /// Exact tenant/organization scope from the authorized inference manifest.
+    pub scope: AiScope,
     /// Exact session ID.
     pub session_id: AiSessionId,
     /// Exact adapter identity (`local_harness:acp:antigravity`).
@@ -209,7 +357,7 @@ pub trait AiAntigravityInteractiveAuthorizer: Send + Sync {
 /// [`AiAntigravityInteractiveAuthorizer`].
 #[derive(Default)]
 pub struct AiAntigravityInteractiveGrantService {
-    grants: SyncMutex<BTreeMap<AiProviderRunBinding, AiAntigravityInteractiveGrant>>,
+    grants: SyncMutex<BTreeMap<GrantKey, AiAntigravityInteractiveGrant>>,
 }
 
 impl std::fmt::Debug for AiAntigravityInteractiveGrantService {
@@ -232,7 +380,8 @@ impl AiAntigravityInteractiveGrantService {
     /// # Errors
     ///
     /// Returns [`ProviderError::Rejected`] if a grant for the same run binding
-    /// already exists or the bound UI session is already disconnected.
+    /// already exists, the grant is already expired, or the bound UI session
+    /// is already disconnected.
     pub fn issue_grant(&self, grant: AiAntigravityInteractiveGrant) -> Result<(), ProviderError> {
         if !grant.ui_session.is_active() || Instant::now() >= grant.expires_at {
             return Err(ProviderError::Rejected);
@@ -241,10 +390,10 @@ impl AiAntigravityInteractiveGrantService {
         // Prune expired or disconnected entries opportunistically.
         let now = Instant::now();
         guard.retain(|_, existing| existing.expires_at > now && existing.ui_session.is_active());
-        if guard.contains_key(&grant.binding) {
+        if guard.contains_key(&grant.key) {
             return Err(ProviderError::Rejected);
         }
-        guard.insert(grant.binding, grant);
+        guard.insert(grant.key, grant);
         Ok(())
     }
 }
@@ -255,9 +404,10 @@ impl AiAntigravityInteractiveAuthorizer for AiAntigravityInteractiveGrantService
         &self,
         request: &AiAntigravityInteractiveGrantRequest,
     ) -> Result<AiAntigravityUiSessionHandle, ProviderError> {
+        let lookup_key = GrantKey::from_binding(request.binding);
         let grant = {
             let mut guard = self.grants.lock().map_err(|_| ProviderError::Rejected)?;
-            guard.remove(&request.binding)
+            guard.remove(&lookup_key)
         }
         .ok_or(ProviderError::Rejected)?;
 
@@ -267,8 +417,9 @@ impl AiAntigravityInteractiveAuthorizer for AiAntigravityInteractiveGrantService
         if Instant::now() >= grant.expires_at {
             return Err(ProviderError::Rejected);
         }
-        if grant.binding != request.binding
-            || grant.binding.session_id() != request.session_id
+        if grant.key != lookup_key
+            || grant.key.session_id != request.session_id
+            || grant.scope != request.scope
             || grant.adapter_id != request.adapter_id
             || grant.input_digest != request.input_digest
         {
@@ -278,9 +429,31 @@ impl AiAntigravityInteractiveAuthorizer for AiAntigravityInteractiveGrantService
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct RunKey {
+    session_id: AiSessionId,
+    run_id: AiRunId,
+    attempt_id: uuid::Uuid,
+    lease_generation: i64,
+}
+
+impl RunKey {
+    const fn from_binding(binding: &AiProviderRunBinding) -> Self {
+        Self {
+            session_id: binding.session_id(),
+            run_id: binding.run_id(),
+            attempt_id: binding.attempt_id(),
+            lease_generation: binding.lease_generation(),
+        }
+    }
+}
+
 struct ActiveRunEntry {
-    _user_lease: AntigravityUserLeaseGuard,
+    // Declared BEFORE `_user_lease` (and explicitly terminated in `Drop`) so
+    // the child process is ALWAYS killed synchronously before the OS-user
+    // lease is released.
     session: Arc<AntigravityWireSession>,
+    _user_lease: AntigravityUserLeaseGuard,
     ui_session: AiAntigravityUiSessionHandle,
     owner_fingerprint: [u8; 32],
     active: AtomicBool,
@@ -288,20 +461,27 @@ struct ActiveRunEntry {
     interrupt_wake: Notify,
 }
 
+impl Drop for ActiveRunEntry {
+    fn drop(&mut self) {
+        self.session.terminate_sync();
+    }
+}
+
 impl ActiveRunEntry {
     fn mark_interrupted(&self) {
-        self.interrupted.store(true, Ordering::Release);
+        self.interrupted.store(true, Ordering::SeqCst);
         self.interrupt_wake.notify_waiters();
     }
 
     fn is_terminated(&self) -> bool {
-        self.interrupted.load(Ordering::Acquire)
+        self.interrupted.load(Ordering::SeqCst)
             || !self.ui_session.is_active()
             || self.session.is_killed()
     }
 }
 
 struct PendingLaunch {
+    owner_fingerprint: [u8; 32],
     cancelled: AtomicBool,
     wake: Notify,
 }
@@ -311,24 +491,24 @@ enum Slot {
     Installed(Arc<ActiveRunEntry>),
 }
 
-type ActiveTable = BTreeMap<AiProviderRunBinding, Slot>;
+type ActiveTable = BTreeMap<RunKey, Slot>;
 
 fn remove_exact_entry(
     table: &SyncMutex<ActiveTable>,
-    binding: &AiProviderRunBinding,
+    run_key: &RunKey,
     entry: &Arc<ActiveRunEntry>,
 ) {
     if let Ok(mut map) = table.lock()
-        && let Some(Slot::Installed(existing)) = map.get(binding)
+        && let Some(Slot::Installed(existing)) = map.get(run_key)
         && Arc::ptr_eq(existing, entry)
     {
-        map.remove(binding);
+        map.remove(run_key);
     }
 }
 
 struct TurnGuard {
     table: Arc<SyncMutex<ActiveTable>>,
-    binding: AiProviderRunBinding,
+    run_key: RunKey,
     entry: Arc<ActiveRunEntry>,
     complete: bool,
 }
@@ -339,21 +519,17 @@ impl Drop for TurnGuard {
         if !self.complete {
             self.entry.mark_interrupted();
         }
-        // Run-scoped single-prompt lifecycle: ALWAYS reap the process and
-        // release the exclusive OS-user lease when the turn ends or drops.
-        let session = self.entry.session.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                session.cancel_and_reap(Duration::from_millis(250)).await;
-            });
-        }
-        remove_exact_entry(&self.table, &self.binding, &self.entry);
+        // Run-scoped single-prompt lifecycle: ALWAYS synchronously terminate
+        // the child process BEFORE removing the active entry or releasing the
+        // exclusive OS-user lease (even when no Tokio runtime is present).
+        self.entry.session.terminate_sync();
+        remove_exact_entry(&self.table, &self.run_key, &self.entry);
     }
 }
 
 struct PendingSlotGuard {
     table: Arc<SyncMutex<ActiveTable>>,
-    binding: AiProviderRunBinding,
+    run_key: RunKey,
     pending: Arc<PendingLaunch>,
     armed: bool,
 }
@@ -362,10 +538,10 @@ impl Drop for PendingSlotGuard {
     fn drop(&mut self) {
         if self.armed
             && let Ok(mut map) = self.table.lock()
-            && let Some(Slot::Launching(existing)) = map.get(&self.binding)
+            && let Some(Slot::Launching(existing)) = map.get(&self.run_key)
             && Arc::ptr_eq(existing, &self.pending)
         {
-            map.remove(&self.binding);
+            map.remove(&self.run_key);
         }
     }
 }
@@ -469,6 +645,7 @@ impl AiAntigravityAcpProvider {
     ) -> Result<
         (
             AiProviderRunBinding,
+            AiScope,
             super::registration::AiAntigravityAcpReleaseManifestEntry,
         ),
         ProviderError,
@@ -488,8 +665,12 @@ impl AiAntigravityAcpProvider {
             request,
             AI_ANTIGRAVITY_ACP_PROFILE_ID,
         )?;
+        let scope = context
+            .model_inference_scope()
+            .ok_or(ProviderError::EgressDenied)?
+            .clone();
         let binding = context.run_binding().ok_or(ProviderError::Rejected)?;
-        Ok((binding, manifest))
+        Ok((binding, scope, manifest))
     }
 
     async fn dispatch_turn(
@@ -499,7 +680,7 @@ impl AiAntigravityAcpProvider {
         responder: Option<Arc<dyn ProviderDynamicToolResponder>>,
     ) -> AiProviderDispatchOutcome {
         let (request, references) = dispatch.into_unavailable_parts();
-        let (binding, manifest) = match self.validate_context(&request, &context) {
+        let (binding, scope, manifest) = match self.validate_context(&request, &context) {
             Ok(valid) => valid,
             Err(error) => return AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
         };
@@ -520,6 +701,7 @@ impl AiAntigravityAcpProvider {
         };
         let grant_request = AiAntigravityInteractiveGrantRequest {
             binding,
+            scope,
             session_id: context.session_id(),
             adapter_id: self.adapter_id(),
             input_digest,
@@ -536,6 +718,16 @@ impl AiAntigravityAcpProvider {
             return AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Cancelled);
         }
 
+        // Build profile, Fixed Broker codec, and usage tracker BEFORE launching
+        // so post-launch attachment is infallible and cannot leak a live child.
+        let prepared =
+            match PreparedAntigravitySession::prepare(self.registration.clone(), &manifest) {
+                Ok(prepared) => prepared,
+                Err(error) => return AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
+            };
+
+        let run_key = RunKey::from_binding(&binding);
+
         // Single foreground owner and single active process per provider AND
         // per dedicated OS user lease across runtimes/processes.
         let (pending, mut pending_guard) = {
@@ -547,7 +739,7 @@ impl AiAntigravityAcpProvider {
                     );
                 }
             };
-            if let Some(existing) = map.get(&binding) {
+            if let Some(existing) = map.get(&run_key) {
                 match existing {
                     Slot::Launching(_) => {
                         return AiProviderDispatchOutcome::RejectedBeforeDispatch(
@@ -569,13 +761,14 @@ impl AiAntigravityAcpProvider {
                 );
             }
             let pending = Arc::new(PendingLaunch {
+                owner_fingerprint: binding.owner_fingerprint(),
                 cancelled: AtomicBool::new(false),
                 wake: Notify::new(),
             });
-            map.insert(binding, Slot::Launching(pending.clone()));
+            map.insert(run_key, Slot::Launching(pending.clone()));
             let guard = PendingSlotGuard {
                 table: self.table.clone(),
-                binding,
+                run_key,
                 pending: pending.clone(),
                 armed: true,
             };
@@ -595,39 +788,44 @@ impl AiAntigravityAcpProvider {
         let input = AntigravityPromptInput::from_parts(request, &references, delivery);
         drop(references);
 
-        // Recheck release admission & UI liveness immediately before spawn.
-        if !ui_session.is_active() || pending.cancelled.load(Ordering::Acquire) {
-            return AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Cancelled);
-        }
-        if let Err(error) = self.launcher.check_release_admission(&self.registration) {
-            return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
-        }
+        // Arm waiters BEFORE checking liveness so a concurrent disconnect or
+        // interrupt between the check and `select!` cannot be lost.
+        let launched = {
+            let mut pending_wake = std::pin::pin!(pending.wake.notified());
+            pending_wake.as_mut().enable();
+            let mut disconnect_wake = std::pin::pin!(ui_session.disconnect_notified());
+            disconnect_wake.as_mut().enable();
 
-        let launched = tokio::select! {
-            biased;
-            () = pending.wake.notified() => Err(ProviderError::Cancelled),
-            () = ui_session.disconnect_notified() => Err(ProviderError::Cancelled),
-            result = tokio::time::timeout(
-                self.startup_timeout,
-                self.launcher.launch(&self.registration, &manifest),
-            ) => result
-                .map_err(|_| ProviderError::Classified(crate::AiProviderFailureCategory::Timeout))
-                .and_then(|r| r),
+            if !ui_session.is_active() || pending.cancelled.load(Ordering::SeqCst) {
+                return AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Cancelled);
+            }
+            if let Err(error) = self.launcher.check_release_admission(&self.registration) {
+                return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
+            }
+
+            tokio::select! {
+                biased;
+                () = &mut pending_wake => Err(ProviderError::Cancelled),
+                () = &mut disconnect_wake => Err(ProviderError::Cancelled),
+                result = tokio::time::timeout(
+                    self.startup_timeout,
+                    self.launcher.launch(&self.registration, &manifest),
+                ) => result
+                    .map_err(|_| ProviderError::Classified(crate::AiProviderFailureCategory::Timeout))
+                    .and_then(|r| r),
+            }
         };
         let launched = match launched {
             Ok(proc) => proc,
             Err(error) => return AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
         };
 
-        let wire_session =
-            match AntigravityWireSession::new(self.registration.clone(), &manifest, launched) {
-                Ok(session) => Arc::new(session),
-                Err(error) => return AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
-            };
+        let wire_session = Arc::new(prepared.attach(launched));
+        ui_session.bind_kill_handle(&wire_session.kill_handle());
 
         let entry = Arc::new(ActiveRunEntry {
-            _user_lease: user_lease,
             session: wire_session.clone(),
+            _user_lease: user_lease,
             ui_session: ui_session.clone(),
             owner_fingerprint: binding.owner_fingerprint(),
             active: AtomicBool::new(true),
@@ -641,17 +839,17 @@ impl AiAntigravityAcpProvider {
             match self.table.lock() {
                 Ok(mut map) => {
                     let still_ours = matches!(
-                        map.get(&binding),
+                        map.get(&run_key),
                         Some(Slot::Launching(existing)) if Arc::ptr_eq(existing, &pending)
                     );
-                    if pending.cancelled.load(Ordering::Acquire)
+                    if pending.cancelled.load(Ordering::SeqCst)
                         || !ui_session.is_active()
                         || !still_ours
                     {
                         Err(ProviderError::Cancelled)
                     } else {
                         pending_guard.armed = false;
-                        map.insert(binding, Slot::Installed(entry.clone()));
+                        map.insert(run_key, Slot::Installed(entry.clone()));
                         Ok(())
                     }
                 }
@@ -660,28 +858,40 @@ impl AiAntigravityAcpProvider {
         };
         if let Err(error) = install_result {
             wire_session.cancel_and_reap(self.cancel_timeout).await;
+            drop(entry);
             return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
         }
 
         let guard = TurnGuard {
             table: self.table.clone(),
-            binding,
+            run_key,
             entry: entry.clone(),
             complete: false,
         };
 
         // Pre-dispatch handshake: initialize + oauth-personal + session/new.
         // Zero user prompt content has been disclosed yet.
-        let init_outcome = tokio::select! {
-            biased;
-            () = entry.interrupt_wake.notified() => Err(ProviderError::Cancelled),
-            () = ui_session.disconnect_notified() => Err(ProviderError::Cancelled),
-            result = tokio::time::timeout(
-                self.startup_timeout,
-                wire_session.initialize_and_open_session(),
-            ) => result
-                .map_err(|_| ProviderError::Classified(crate::AiProviderFailureCategory::Timeout))
-                .and_then(|r| r),
+        let init_outcome = {
+            let mut interrupt_wake = std::pin::pin!(entry.interrupt_wake.notified());
+            interrupt_wake.as_mut().enable();
+            let mut disconnect_wake = std::pin::pin!(ui_session.disconnect_notified());
+            disconnect_wake.as_mut().enable();
+
+            if entry.is_terminated() {
+                Err(ProviderError::Cancelled)
+            } else {
+                tokio::select! {
+                    biased;
+                    () = &mut interrupt_wake => Err(ProviderError::Cancelled),
+                    () = &mut disconnect_wake => Err(ProviderError::Cancelled),
+                    result = tokio::time::timeout(
+                        self.startup_timeout,
+                        wire_session.initialize_and_open_session(),
+                    ) => result
+                        .map_err(|_| ProviderError::Classified(crate::AiProviderFailureCategory::Timeout))
+                        .and_then(|r| r),
+                }
+            }
         };
         if let Err(error) = init_outcome {
             wire_session.cancel_and_reap(self.cancel_timeout).await;
@@ -689,24 +899,32 @@ impl AiAntigravityAcpProvider {
             return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
         }
 
-        // Recheck UI liveness & cancellation immediately before sending prompt.
-        if entry.is_terminated() {
-            wire_session.cancel_and_reap(self.cancel_timeout).await;
-            drop(guard);
-            return AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Cancelled);
-        }
-
+        // Recheck release admission, UI liveness, and cancellation immediately
+        // before sending prompt, arming waiters BEFORE checking liveness.
         let deadline = tokio::time::Instant::now() + self.turn_timeout;
-        let prompt_result = tokio::select! {
-            biased;
-            () = entry.interrupt_wake.notified() => Err(ProviderError::Cancelled),
-            () = ui_session.disconnect_notified() => Err(ProviderError::Cancelled),
-            result = tokio::time::timeout_at(
-                deadline,
-                wire_session.send_single_prompt(input, responder),
-            ) => result
-                .map_err(|_| ProviderError::Classified(crate::AiProviderFailureCategory::Timeout))
-                .and_then(|r| r),
+        let prompt_result = {
+            let mut interrupt_wake = std::pin::pin!(entry.interrupt_wake.notified());
+            interrupt_wake.as_mut().enable();
+            let mut disconnect_wake = std::pin::pin!(ui_session.disconnect_notified());
+            disconnect_wake.as_mut().enable();
+
+            if entry.is_terminated() {
+                Err(ProviderError::Cancelled)
+            } else if let Err(error) = self.launcher.check_release_admission(&self.registration) {
+                Err(error)
+            } else {
+                tokio::select! {
+                    biased;
+                    () = &mut interrupt_wake => Err(ProviderError::Cancelled),
+                    () = &mut disconnect_wake => Err(ProviderError::Cancelled),
+                    result = tokio::time::timeout_at(
+                        deadline,
+                        wire_session.send_single_prompt(input, responder),
+                    ) => result
+                        .map_err(|_| ProviderError::Classified(crate::AiProviderFailureCategory::Timeout))
+                        .and_then(|r| r),
+                }
+            }
         };
 
         let mut stream = match prompt_result {
@@ -734,16 +952,24 @@ impl AiAntigravityAcpProvider {
             let mut text_bytes = 0_usize;
 
             loop {
-                if guard.entry.is_terminated() {
-                    wire_session.cancel_and_reap(cancel_timeout).await;
-                    Err(ProviderError::Cancelled)?;
-                }
-                let next_item = tokio::select! {
-                    biased;
-                    () = guard.entry.interrupt_wake.notified() => Err(ProviderError::Cancelled),
-                    () = guard.entry.ui_session.disconnect_notified() => Err(ProviderError::Cancelled),
-                    item = tokio::time::timeout_at(deadline, stream.next()) => {
-                        item.map_err(|_| ProviderError::Classified(crate::AiProviderFailureCategory::Timeout))
+                let next_item = {
+                    let mut interrupt_wake = std::pin::pin!(guard.entry.interrupt_wake.notified());
+                    interrupt_wake.as_mut().enable();
+                    let mut disconnect_wake =
+                        std::pin::pin!(guard.entry.ui_session.disconnect_notified());
+                    disconnect_wake.as_mut().enable();
+
+                    if guard.entry.is_terminated() {
+                        Err(ProviderError::Cancelled)
+                    } else {
+                        tokio::select! {
+                            biased;
+                            () = &mut interrupt_wake => Err(ProviderError::Cancelled),
+                            () = &mut disconnect_wake => Err(ProviderError::Cancelled),
+                            item = tokio::time::timeout_at(deadline, stream.next()) => {
+                                item.map_err(|_| ProviderError::Classified(crate::AiProviderFailureCategory::Timeout))
+                            }
+                        }
                     }
                 };
                 let next_item = match next_item {
@@ -926,11 +1152,15 @@ impl AiProvider for AiAntigravityAcpProvider {
         &self,
         binding: &AiProviderRunBinding,
     ) -> Result<AiProviderRunInterruptOutcome, ProviderError> {
+        let run_key = RunKey::from_binding(binding);
         let entry = {
             let map = self.table.lock().map_err(|_| ProviderError::Rejected)?;
-            match map.get(binding) {
+            match map.get(&run_key) {
                 Some(Slot::Launching(pending)) => {
-                    pending.cancelled.store(true, Ordering::Release);
+                    if pending.owner_fingerprint != binding.owner_fingerprint() {
+                        return Err(ProviderError::Rejected);
+                    }
+                    pending.cancelled.store(true, Ordering::SeqCst);
                     pending.wake.notify_waiters();
                     return Ok(AiProviderRunInterruptOutcome::Requested);
                 }
@@ -945,7 +1175,7 @@ impl AiProvider for AiAntigravityAcpProvider {
             }
         };
         entry.session.cancel_and_reap(self.cancel_timeout).await;
-        remove_exact_entry(&self.table, binding, &entry);
+        remove_exact_entry(&self.table, &run_key, &entry);
         Ok(AiProviderRunInterruptOutcome::Requested)
     }
 
@@ -954,11 +1184,15 @@ impl AiProvider for AiAntigravityAcpProvider {
         binding: &AiProviderRunBinding,
         _reason: AiProviderRunCloseReason,
     ) -> Result<AiProviderRunCloseOutcome, ProviderError> {
+        let run_key = RunKey::from_binding(binding);
         let entry = {
-            let mut map = self.table.lock().map_err(|_| ProviderError::Rejected)?;
-            match map.get(binding) {
+            let map = self.table.lock().map_err(|_| ProviderError::Rejected)?;
+            match map.get(&run_key) {
                 Some(Slot::Launching(pending)) => {
-                    pending.cancelled.store(true, Ordering::Release);
+                    if pending.owner_fingerprint != binding.owner_fingerprint() {
+                        return Err(ProviderError::Rejected);
+                    }
+                    pending.cancelled.store(true, Ordering::SeqCst);
                     pending.wake.notify_waiters();
                     return Ok(AiProviderRunCloseOutcome::Closed);
                 }
@@ -966,15 +1200,14 @@ impl AiProvider for AiAntigravityAcpProvider {
                     if entry.owner_fingerprint != binding.owner_fingerprint() {
                         return Err(ProviderError::Rejected);
                     }
-                    let entry = entry.clone();
                     entry.mark_interrupted();
-                    map.remove(binding);
-                    entry
+                    entry.clone()
                 }
                 None => return Ok(AiProviderRunCloseOutcome::NotActive),
             }
         };
         entry.session.cancel_and_reap(self.cancel_timeout).await;
+        remove_exact_entry(&self.table, &run_key, &entry);
         Ok(AiProviderRunCloseOutcome::Closed)
     }
 }
@@ -1044,6 +1277,7 @@ pub(crate) mod tests_support {
             manifest.exact_version_output.to_owned(),
             vec!["--stdio".to_owned()],
             os_user.to_owned(),
+            std::path::PathBuf::from("/opt/antigravity/locks"),
             std::path::PathBuf::from("/opt/antigravity/empty-cwd"),
             "gemini-2.5-pro".to_owned(),
             "Use only the three canonical Fixed Broker tools.".to_owned(),

@@ -16,38 +16,53 @@ supersedes: []
 updates, or GraphQL quota queries against `AiHarnessDriverKind::ANTIGRAVITY`
 (now hard-refused even when `provider-antigravity-acp` is disabled). Strictly
 additive persistence (`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`, no data
-migration) and zero new third-party dependencies. See the
+migration); adds a direct Unix `libc` dependency (already present in the
+transitive workspace graph) for atomic `O_NOFOLLOW | O_NONBLOCK` lock-file
+opens. See the
 [migration guide](MIGRATION.md#04250-to-04260-antigravity-acp-provider-slice-a-and-control-plane-restrictions-1240).
 
 - **Added (#1240, Slice A): opt-in `provider-antigravity-acp` interactive ACP provider.**
-  Adds `AiAntigravityAcpProvider`, `AiAntigravityAcpRegistration`,
-  `AiAntigravityAcpExecutionMode` (`BrokerOnly`), `AiAntigravityAcpPlatform`,
-  `AiAntigravityAcpReleaseManifestEntry`, `AiAntigravityAcpUsage`,
-  `AiAntigravityInteractiveAuthorizer`, `AiAntigravityInteractiveGrant`,
+  Adds `AiAntigravityAcpProvider`, `AiAntigravityAcpRegistration` (with
+  mandatory `os_lock_dir` and deterministic user-derived `os_lock_path` included
+  in the registration fingerprint), `AiAntigravityAcpExecutionMode` (`BrokerOnly`),
+  `AiAntigravityAcpPlatform`, `AiAntigravityAcpReleaseManifestEntry`,
+  `AiAntigravityAcpUsage`, `AiAntigravityInteractiveAuthorizer`,
+  `AiAntigravityInteractiveGrant` (publicly pre-issuable via `new` and
+  `for_run_lease` from `UserSession` principal, `AiScope`, session/run/attempt,
+  adapter, canonical input digest, and live UI session),
   `AiAntigravityInteractiveGrantRequest`, `AiAntigravityInteractiveGrantService`,
   `AiAntigravityUiSessionHandle`, and `AI_ANTIGRAVITY_ACP_PROFILE_ID`
   (`"acp:antigravity"`). Registers profile-bound at
   `local_harness:acp:antigravity` alongside Codex, Grok ACP, and Claude Code.
-- **Refactored (#1240): shared internal `providers/acp` primitives.**
+- **Refactored & Hardened (#1240): shared internal `providers/acp` primitives.**
   Extracts `FencedTransport`, `PoisonUnlessComplete`, bounded wire framing,
   literal non-command prompt encoding, strict duplicate-key rejecting JSON
   parsing, and sealed `AcpHarnessProfile` under private `providers/acp`
   (compiled under `any(feature = "provider-grok-acp", feature = "provider-antigravity-acp")`)
   while preserving `AiGrokAcpWireTransport` and all existing Grok ACP public
-  APIs, errors, and behaviors unchanged.
+  APIs. Hardening note: Grok's `FencedTransport::write_frame` now also poisons
+  the write fence if a normal (non-resolved) frame write errors or is dropped
+  after polling, preventing any subsequent frame (including `session/cancel`)
+  from trailing a partial write (no host action required).
 - **Security (#1240): closed Slice A production allowlist, interactive-only
-  grants, exclusive OS-user leasing, `BrokerOnly` isolation, and always-on
-  Antigravity quota blocks.**
+  grants, mandatory cross-process OS-user leasing, `BrokerOnly` isolation, and
+  always-on Antigravity quota blocks.**
   Keeps `REVIEWED_OFFICIAL_RELEASES` empty in Slice A (production launch fails
-  closed with `AiProviderLaunchRefusal::VersionUnsupported`), enforces
+  closed with `AiProviderLaunchRefusal::VersionUnsupported`), enforces closed
+  request validation (`ModelRequest::validate`, `conservative_egress_bytes()`,
+  no `instructions`/`output_schema`/`StatelessReplay`/`reasoning_summary`),
   hash-before-probe official binary validation, `env_clear()` minimal
   environment, `oauth-personal` only, exact 3-tool canonical Fixed Broker
-  surface, atomic one-use human interactive authorization grants with UI
-  disconnect revocation, nonblocking exclusive OS-user leasing, strict
-  duplicate-key JSON parsing, 3-tier tolerance, and checked once-only usage
-  attribution. Always-on control-plane code now hard-refuses `antigravity` in
-  `pool_harness_quotas` (including empty and 1-element inputs),
-  `apply_quota_update`, `resolve_quota_after_probe`,
+  surface with correlated closed-field `tool_call`/`tool_call_update`
+  validation, atomic one-use human interactive authorization grants bound to
+  `UserSession` principal and `AiScope` with race-free UI disconnect
+  termination, mandatory cross-process `O_NOFOLLOW` exclusive OS-user `flock`
+  leasing under non-world-writable parents, synchronous process termination
+  before lease release (even without a Tokio runtime), pre-prompt admission
+  recheck, strict duplicate-key JSON parsing, 3-tier tolerance, and checked
+  once-only usage attribution. Always-on control-plane code now hard-refuses
+  `antigravity` in `pool_harness_quotas` (including empty and 1-element
+  inputs), `apply_quota_update`, `resolve_quota_after_probe`,
   `AiHarnessQuotaSnapshot::validate` (forged windows/fingerprints/ProbeFailed),
   and GraphQL `aiHarnessPooledQuota` / `aiHarnessQuotas` / `aiHarnessQuota`
   before service lookup while preserving other drivers.

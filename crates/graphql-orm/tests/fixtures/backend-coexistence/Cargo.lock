@@ -1265,6 +1265,7 @@ dependencies = [
  "hex",
  "jiff",
  "jsonschema",
+ "libc",
  "rust_decimal",
  "secrecy",
  "serde",

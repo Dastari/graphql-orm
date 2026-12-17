@@ -78,6 +78,17 @@ impl AntigravityPromptInput {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        blocks: Vec<(String, Option<String>)>,
+        write_deadline: Option<std::time::Instant>,
+    ) -> Self {
+        Self {
+            blocks,
+            write_deadline,
+        }
+    }
+
     pub(crate) fn unavailable_text(&self) -> Vec<String> {
         self.blocks.iter().map(|(text, _)| text.clone()).collect()
     }
@@ -328,25 +339,21 @@ struct WireState {
     dropped_informational_count: u32,
 }
 
-/// Active run-scoped Antigravity ACP wire session.
-pub(crate) struct AntigravityWireSession {
+/// Validated per-run ACP profile, Fixed Broker codec, and usage tracker built
+/// **before** launching a child process so post-launch attachment is infallible.
+pub(in crate::providers) struct PreparedAntigravitySession {
     registration: Arc<AiAntigravityAcpRegistration>,
     profile: Arc<AntigravityAcpProfile>,
-    fence: Arc<FencedTransport>,
-    kill: Arc<dyn AntigravityKillHandle>,
+    broker: AntigravityFixedBroker,
+    usage_tracker: AntigravityUsageTracker,
     cwd: String,
     response_id: String,
-    state: Arc<Mutex<WireState>>,
-    session_id: Arc<SyncMutex<Option<String>>>,
-    dispatch_started: Arc<AtomicBool>,
-    final_usage: Arc<SyncMutex<Option<AiAntigravityAcpUsage>>>,
 }
 
-impl AntigravityWireSession {
-    pub(in crate::providers) fn new(
+impl PreparedAntigravitySession {
+    pub(in crate::providers) fn prepare(
         registration: Arc<AiAntigravityAcpRegistration>,
         manifest: &AiAntigravityAcpReleaseManifestEntry,
-        launched: LaunchedAntigravityProcess,
     ) -> Result<Self, ProviderError> {
         let cwd = registration
             .empty_cwd()
@@ -372,18 +379,33 @@ impl AntigravityWireSession {
             registration.model().to_owned(),
             u64::from(registration.maximum_model_calls()),
         );
-        let fence = Arc::new(FencedTransport::new(launched.transport));
         Ok(Self {
             registration,
             profile,
-            fence,
-            kill: launched.kill,
+            broker,
+            usage_tracker,
             cwd,
             response_id,
+        })
+    }
+
+    /// Infallibly attaches a launched process to this pre-validated session.
+    pub(in crate::providers) fn attach(
+        self,
+        launched: LaunchedAntigravityProcess,
+    ) -> AntigravityWireSession {
+        let fence = Arc::new(FencedTransport::new(launched.transport));
+        AntigravityWireSession {
+            registration: self.registration,
+            profile: self.profile,
+            fence,
+            kill: launched.kill,
+            cwd: self.cwd,
+            response_id: self.response_id,
             state: Arc::new(Mutex::new(WireState {
                 counters: AcpWireCounters::default(),
-                broker,
-                usage_tracker,
+                broker: self.broker,
+                usage_tracker: self.usage_tracker,
                 initialized: false,
                 prompted: false,
                 supports_close: false,
@@ -394,7 +416,57 @@ impl AntigravityWireSession {
             session_id: Arc::new(SyncMutex::new(None)),
             dispatch_started: Arc::new(AtomicBool::new(false)),
             final_usage: Arc::new(SyncMutex::new(None)),
-        })
+        }
+    }
+}
+
+/// Active run-scoped Antigravity ACP wire session.
+pub(crate) struct AntigravityWireSession {
+    registration: Arc<AiAntigravityAcpRegistration>,
+    profile: Arc<AntigravityAcpProfile>,
+    fence: Arc<FencedTransport>,
+    kill: Arc<dyn AntigravityKillHandle>,
+    cwd: String,
+    response_id: String,
+    state: Arc<Mutex<WireState>>,
+    session_id: Arc<SyncMutex<Option<String>>>,
+    dispatch_started: Arc<AtomicBool>,
+    final_usage: Arc<SyncMutex<Option<AiAntigravityAcpUsage>>>,
+}
+
+impl Drop for AntigravityWireSession {
+    fn drop(&mut self) {
+        self.terminate_sync();
+    }
+}
+
+impl AntigravityWireSession {
+    #[cfg(test)]
+    pub(in crate::providers) fn new(
+        registration: Arc<AiAntigravityAcpRegistration>,
+        manifest: &AiAntigravityAcpReleaseManifestEntry,
+        launched: LaunchedAntigravityProcess,
+    ) -> Result<Self, ProviderError> {
+        match PreparedAntigravitySession::prepare(registration, manifest) {
+            Ok(prepared) => Ok(prepared.attach(launched)),
+            Err(error) => {
+                // Never drop a launched process without synchronously killing it.
+                launched.kill.terminate();
+                Err(error)
+            }
+        }
+    }
+
+    /// Synchronously terminates the launched process group without requiring a
+    /// Tokio runtime. Safe to call repeatedly.
+    pub(crate) fn terminate_sync(&self) {
+        if !self.kill.is_killed() {
+            self.kill.terminate();
+        }
+    }
+
+    pub(crate) fn kill_handle(&self) -> Arc<dyn AntigravityKillHandle> {
+        self.kill.clone()
     }
 
     pub(crate) fn dispatch_started(&self) -> bool {
@@ -754,7 +826,7 @@ impl AntigravityWireSession {
                 .await;
             }
         }
-        self.kill.terminate();
+        self.terminate_sync();
     }
 
     async fn await_rpc_result(
@@ -880,8 +952,31 @@ impl AntigravityWireSession {
                     return Ok(None);
                 }
                 Some("tool_call") => {
-                    // Only Fixed Broker tool calls bound to this run's channel are permitted;
-                    // any native tool execution is refused immediately.
+                    // Only Fixed Broker tool calls bound to this run's channel AND
+                    // correlated with an actual `mcp/broker_call` execution are
+                    // permitted; any hidden/native tool execution or unknown field
+                    // is refused immediately.
+                    if !tolerates_unknown_fields(params, &["sessionId", "update"])
+                        || !tolerates_unknown_fields(
+                            update,
+                            &[
+                                "sessionUpdate",
+                                "toolCallId",
+                                "toolName",
+                                "channelId",
+                                "status",
+                            ],
+                        )
+                    {
+                        return Err(classified(Failure::ProtocolNativeTool));
+                    }
+                    if let Some(status) = update.get("status")
+                        && !status.as_str().is_some_and(|s| {
+                            matches!(s, "pending" | "in_progress" | "completed" | "failed")
+                        })
+                    {
+                        return Err(classified(Failure::ProtocolToolLifecycle));
+                    }
                     let tool_name = update
                         .get("toolName")
                         .and_then(Value::as_str)
@@ -900,6 +995,9 @@ impl AntigravityWireSession {
                         .and_then(Value::as_str)
                         .filter(|id| is_valid_acp_id(id))
                         .ok_or_else(|| classified(Failure::ProtocolToolLifecycle))?;
+                    if state.broker.recorded_tool_name(call_id) != Some(tool_name) {
+                        return Err(classified(Failure::ProtocolNativeTool));
+                    }
                     if state.seen_tool_calls.len() >= 1024
                         || !state.seen_tool_calls.insert(call_id.to_owned())
                     {
@@ -908,11 +1006,35 @@ impl AntigravityWireSession {
                     return Ok(None);
                 }
                 Some("tool_call_update") => {
+                    if !tolerates_unknown_fields(params, &["sessionId", "update"])
+                        || !tolerates_unknown_fields(
+                            update,
+                            &["sessionUpdate", "toolCallId", "channelId", "status"],
+                        )
+                    {
+                        return Err(classified(Failure::ProtocolNativeTool));
+                    }
+                    if let Some(status) = update.get("status")
+                        && !status.as_str().is_some_and(|s| {
+                            matches!(s, "pending" | "in_progress" | "completed" | "failed")
+                        })
+                    {
+                        return Err(classified(Failure::ProtocolToolLifecycle));
+                    }
+                    let channel_id = update
+                        .get("channelId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| classified(Failure::ProtocolNativeTool))?;
+                    if channel_id != state.broker.channel_id() {
+                        return Err(classified(Failure::ProtocolNativeTool));
+                    }
                     let call_id = update
                         .get("toolCallId")
                         .and_then(Value::as_str)
                         .ok_or_else(|| classified(Failure::ProtocolToolLifecycle))?;
-                    if !state.seen_tool_calls.contains(call_id) {
+                    if !state.seen_tool_calls.contains(call_id)
+                        || state.broker.recorded_tool_name(call_id).is_none()
+                    {
                         return Err(classified(Failure::ProtocolToolLifecycle));
                     }
                     return Ok(None);

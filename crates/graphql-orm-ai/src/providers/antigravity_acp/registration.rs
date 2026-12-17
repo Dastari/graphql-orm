@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 use super::launch::AiAntigravityAcpPlatform;
 use crate::{
     AI_CAPABILITY_DESCRIBE_TOOL_ID, AI_CAPABILITY_DISCOVER_TOOL_ID, AI_CAPABILITY_EXECUTE_TOOL_ID,
-    AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE, AiHarnessInstanceId, ModelInputBlock,
-    ModelReasoningEffort, ModelRequest, ModelToolDefinition, ProviderError,
-    capability_broker_definitions,
+    AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE, AiHarnessInstanceId, ModelContinuationMode,
+    ModelInputBlock, ModelReasoningEffort, ModelReasoningSummaryRequest, ModelRequest,
+    ModelToolDefinition, ProviderError, capability_broker_definitions,
 };
 
 /// Canonical deployment profile ID for the Antigravity ACP provider
@@ -156,7 +156,8 @@ pub struct AiAntigravityAcpRegistration {
     maximum_broker_calls: usize,
     resolved_entity_reference_delivery: Option<Duration>,
     provider_instance_id: Option<AiHarnessInstanceId>,
-    os_lock_path: Option<PathBuf>,
+    os_lock_dir: PathBuf,
+    os_lock_path: PathBuf,
     fingerprint: String,
 }
 
@@ -195,12 +196,17 @@ impl AiAntigravityAcpRegistration {
     /// Creates a validated immutable Antigravity ACP registration bound to
     /// `local_harness:acp:antigravity` and [`AiAntigravityAcpExecutionMode::BrokerOnly`].
     ///
+    /// `os_lock_dir` must be a clean absolute directory owned by root or the
+    /// host user and must not be a world-writable root (for example `/tmp` or
+    /// `/var/tmp`). The cross-process exclusive OS-user lock file path is
+    /// derived deterministically from `os_lock_dir` and `isolated_os_user`.
+    ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] or
     /// [`ProviderError::InvalidRequest`] when any path, digest, version, argv,
-    /// OS user namespace, model, bootstrap, tool surface, or resource bound is
-    /// invalid or violates Antigravity isolation rules.
+    /// OS user namespace, lock root, model, bootstrap, tool surface, or
+    /// resource bound is invalid or violates Antigravity isolation rules.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         platform: AiAntigravityAcpPlatform,
@@ -210,6 +216,7 @@ impl AiAntigravityAcpRegistration {
         exact_version_output: String,
         fixed_argv: Vec<String>,
         isolated_os_user: String,
+        os_lock_dir: PathBuf,
         empty_cwd: PathBuf,
         model: String,
         bootstrap: String,
@@ -257,6 +264,14 @@ impl AiAntigravityAcpRegistration {
         }
         validate_fixed_argv(&fixed_argv)?;
         validate_isolated_os_user(&isolated_os_user)?;
+        validate_clean_absolute_path(&os_lock_dir, "os_lock_dir")?;
+        if is_direct_world_writable_temp_root(&os_lock_dir) {
+            return Err(ProviderError::InvalidConfiguration(
+                "antigravity-acp os_lock_dir cannot be a world-writable temp root".to_owned(),
+            ));
+        }
+        let os_lock_path = derive_user_lock_path(&os_lock_dir, &isolated_os_user);
+        validate_clean_absolute_path(&os_lock_path, "os_lock_path")?;
         validate_clean_absolute_path(&empty_cwd, "empty_cwd")?;
         if model.is_empty()
             || model.len() > 200
@@ -309,7 +324,8 @@ impl AiAntigravityAcpRegistration {
             maximum_broker_calls,
             resolved_entity_reference_delivery: None,
             provider_instance_id: None,
-            os_lock_path: None,
+            os_lock_dir,
+            os_lock_path,
             fingerprint: String::new(),
         };
         registration.refresh_fingerprint();
@@ -342,20 +358,6 @@ impl AiAntigravityAcpRegistration {
         self.provider_instance_id = Some(instance_id);
         self.refresh_fingerprint();
         self
-    }
-
-    /// Configures an explicit host-owned non-symlink lock-file path for
-    /// cross-process nonblocking exclusive OS-user leasing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProviderError::InvalidConfiguration`] when `path` is not a
-    /// clean absolute path.
-    pub fn with_os_lock_path(mut self, path: PathBuf) -> Result<Self, ProviderError> {
-        validate_clean_absolute_path(&path, "os_lock_path")?;
-        self.os_lock_path = Some(path);
-        self.refresh_fingerprint();
-        Ok(self)
     }
 
     /// Profile ID bound to `ProviderKind::LocalHarness` (`"acp:antigravity"`).
@@ -473,10 +475,18 @@ impl AiAntigravityAcpRegistration {
         self.provider_instance_id.as_ref()
     }
 
-    /// Optional cross-process lock-file path.
+    /// Trusted host directory under which the deterministic per-OS-user lock
+    /// file is stored.
     #[must_use]
-    pub fn os_lock_path(&self) -> Option<&Path> {
-        self.os_lock_path.as_deref()
+    pub fn os_lock_dir(&self) -> &Path {
+        &self.os_lock_dir
+    }
+
+    /// Mandatory deterministic cross-process lock-file path derived from
+    /// [`Self::os_lock_dir`] and [`Self::isolated_os_user`].
+    #[must_use]
+    pub fn os_lock_path(&self) -> &Path {
+        &self.os_lock_path
     }
 
     /// Tamper-evident 64-character lowercase hex SHA-256 registration fingerprint.
@@ -507,55 +517,47 @@ impl AiAntigravityAcpRegistration {
 
     /// Validates an inbound [`ModelRequest`] against this frozen registration.
     ///
-    /// Rejects model drift, autonomous/stateless continuation, built-in tools,
-    /// widened/modified tool surfaces, unsupported input blocks, reasoning
-    /// effort overrides, and budget/input ceiling overruns.
+    /// Enforces a closed request contract: runs [`ModelRequest::validate`],
+    /// pins the model, rejects untrusted `instructions`, `output_schema`,
+    /// stateless replay or retained continuation payloads, built-in tools,
+    /// reasoning effort/summary overrides, missing/zero/excessive
+    /// `maximum_output_tokens`, widened/modified tool surfaces, unsupported
+    /// input blocks, and `conservative_egress_bytes()` input ceiling overruns.
     ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidRequest`] or [`ProviderError::Unsupported`]
     /// on any mismatch.
     pub fn validate_request(&self, request: &ModelRequest) -> Result<(), ProviderError> {
-        if request.model != self.model {
-            return Err(ProviderError::InvalidRequest);
-        }
-        if request.continuation.is_some()
-            || !request.builtin_tools.is_empty()
-            || request.maximum_builtin_tool_calls.is_some()
-            || request.native_approved_outcome_hash().is_some()
+        request.validate()?;
+        if request.model != self.model
             || request.reasoning_effort != ModelReasoningEffort::Unspecified
+            || !request.instructions.is_empty()
+            || request.continuation_mode != ModelContinuationMode::ProviderRetained
+            || request.continuation.is_some()
+            || request.native_approved_outcome_hash().is_some()
+            || !request.builtin_tools.is_empty()
+            || request.output_schema.is_some()
+            || request.maximum_builtin_tool_calls.is_some()
+            || request.reasoning_summary != ModelReasoningSummaryRequest::Disabled
+            || request
+                .maximum_output_tokens
+                .is_none_or(|tokens| tokens == 0 || tokens > self.maximum_output_tokens)
+            || request.input.is_empty()
+            || request.input.iter().any(|block| {
+                !matches!(
+                    block,
+                    ModelInputBlock::Text { .. } | ModelInputBlock::Json { .. }
+                )
+            })
+            || request.conservative_egress_bytes() > self.maximum_input_bytes
         {
             return Err(ProviderError::Unsupported);
-        }
-        if request
-            .maximum_output_tokens
-            .is_some_and(|tokens| tokens > self.maximum_output_tokens)
-        {
-            return Err(ProviderError::InvalidRequest);
         }
         let mut request_tools = request.tools.clone();
         request_tools.sort_by(|left, right| left.tool_id.cmp(&right.tool_id));
         if request_tools != self.tools {
-            return Err(ProviderError::InvalidRequest);
-        }
-        if request.input.is_empty() {
-            return Err(ProviderError::InvalidRequest);
-        }
-        let mut total_bytes = 0_u64;
-        for block in &request.input {
-            let block_len = match block {
-                ModelInputBlock::Text { text } => text.len() as u64,
-                ModelInputBlock::Json { value } => serde_json::to_vec(value)
-                    .map_err(|_| ProviderError::InvalidRequest)?
-                    .len() as u64,
-                _ => return Err(ProviderError::Unsupported),
-            };
-            total_bytes = total_bytes
-                .checked_add(block_len)
-                .ok_or(ProviderError::InvalidRequest)?;
-            if total_bytes > self.maximum_input_bytes {
-                return Err(ProviderError::InvalidRequest);
-            }
+            return Err(ProviderError::Unsupported);
         }
         Ok(())
     }
@@ -600,6 +602,7 @@ impl AiAntigravityAcpRegistration {
             &self.exact_version_output,
             self.execution_mode.as_str(),
             &self.isolated_os_user,
+            self.os_lock_path.to_str().unwrap_or_default(),
             self.empty_cwd.to_str().unwrap_or_default(),
             &self.model,
             &self.bootstrap,
@@ -725,6 +728,19 @@ pub(crate) fn validate_fixed_argv(argv: &[String]) -> Result<(), ProviderError> 
         }
     }
     Ok(())
+}
+
+pub(crate) fn derive_user_lock_path(os_lock_dir: &Path, isolated_os_user: &str) -> PathBuf {
+    os_lock_dir.join(format!("antigravity-acp-user-{isolated_os_user}.lock"))
+}
+
+fn is_direct_world_writable_temp_root(path: &Path) -> bool {
+    let Some(raw) = path.to_str() else {
+        return true;
+    };
+    let normalized = raw.trim_end_matches('/');
+    let lower = normalized.to_ascii_lowercase();
+    matches!(lower.as_str(), "" | "/tmp" | "/var/tmp" | "/dev/shm")
 }
 
 fn validate_isolated_os_user(user: &str) -> Result<(), ProviderError> {

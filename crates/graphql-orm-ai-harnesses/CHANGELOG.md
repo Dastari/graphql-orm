@@ -22,8 +22,9 @@ supersedes: []
   - Enforces single-instance Antigravity admission in
     `LocalHarnessControlPlaneHostBuilder::build` (rejects multiple instances
     with duplicate or distinct IDs) and blocks custom
-    `LocalHarnessDriverRegistry::register` overrides for reserved
-    `antigravity`.
+    `LocalHarnessDriverRegistry::register` overrides and instance configs for
+    reserved `antigravity` and its aliases (`agy`, `antigravity_acp`,
+    `antigravity-acp`).
   - Rejects `profile_dir`, `credential_owner != None`, `updater_executable_path`,
     `transcript_root` / `transcript_owner_subject`, non-empty
     `environment_allowlist`, `allow_auto_update = true`, and

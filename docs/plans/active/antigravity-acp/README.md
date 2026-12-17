@@ -63,35 +63,62 @@ authoritative in-band usage accounting.
   - Official executable verification (absolute trusted path, non-symlink regular
     non-script executable, safe owner/non-writable ancestry, hash-before-probe,
     swap detection, version-suffix refusal, unsupported OS/mutable path refusal).
+  - Closed request validation (`ModelRequest::validate`, non-empty `instructions`,
+    `output_schema`, `StatelessReplay`/retained `continuation`, `reasoning_summary`,
+    `reasoning_effort`, missing/zero/excessive `maximum_output_tokens`, widened
+    tools, and `conservative_egress_bytes()` input ceiling).
   - Minimal cleared environment (`env_clear`), `oauth-personal` only, zero
     credential/token/callback/URL relay or leakage in errors/`Debug`.
-  - Single foreground owner, nonblocking exclusive OS-user lease, atomic
-    one-use host interactive authorization grant bound to principal, scope,
-    run, adapter, input digest, and active UI session (with disconnect
-    revocation and zero direct-call bypass).
+  - Single foreground owner, strict one-process invariant (pre-launch session
+    preparation, synchronous termination on drop even without a Tokio runtime,
+    dropped launch and late-install cleanup before lease release), mandatory
+    cross-process OS-user `flock` (`O_NOFOLLOW`, non-world-writable parent,
+    deterministic user-derived lock path in registration fingerprint), public
+    pre-issuable one-use host interactive authorization grants (`UserSession`
+    principal, `AiScope`, session/run/attempt/lease-generation, adapter,
+    canonical input digest, expiry, and active UI session with disconnect-race
+    elimination and zero direct-call bypass), pre-prompt release-admission
+    recheck, and owner-only `interrupt_run` / `close_run` / single-prompt
+    enforcement.
   - `BrokerOnly` isolation attestation before `session/new`, exact three
     canonical Fixed Broker definitions, denial of `session/request_permission`,
-    sampling, fs/terminal, native tools, hidden tools, duplicate keys,
-    `id: null`, wrong session, model drift, and Slice A approval-required safe
-    termination.
-  - `FencedTransport` + `PoisonUnlessComplete`, bounded process-group reaping,
-    bounded stderr draining, 16 MiB/64 MiB/65,536 wire caps, 8 KiB/256 unknown
-    informational notification caps, and once-only checked authoritative usage.
+    sampling, fs/terminal, native tools, hidden/uncorrelated `tool_call` and
+    `tool_call_update` notifications, duplicate keys, `id: null`, wrong session,
+    model drift, and Slice A approval-required safe termination.
+  - `FencedTransport` + `PoisonUnlessComplete` (asserting both session fence
+    poisoning and kill spy with zero post-poison cancel/close bytes), bounded
+    process-group reaping, bounded stderr draining, split frames and partial
+    EOF, 16 MiB/64 MiB/65,536 wire caps, 8 KiB/256 unknown informational
+    notification caps, and once-only checked authoritative 5-channel usage
+    reaching `AiUsageRollupService`.
 - Always-on enforcement (even when `provider-antigravity-acp` is OFF) blocking
   multiple Antigravity instances, reserved executable/env aliases, custom
-  driver registry overrides, generic unverified discovery probing, quota
-  pooling (including empty/1-element inputs), quota updates/reads, forged
-  snapshots, stale cache retention, usage-access consent, auto-updates, and
-  local transcript scanning while keeping Codex/Claude/Grok unaffected.
+  driver registry overrides and reserved driver kind aliases (`antigravity`,
+  `agy`, `antigravity_acp`, `antigravity-acp`), generic unverified discovery
+  probing, quota pooling (including empty/1-element inputs), quota
+  updates/reads, forged snapshots, stale cache retention, usage-access consent,
+  auto-updates, and local transcript scanning while keeping Codex/Claude/Grok
+  unaffected.
 - Standalone `provider-antigravity-acp` and 4-harness coexistence CI lanes
   (`codex + grok + claude + antigravity`), backend checks (`postgres`, `mssql`),
   documentation, inventory, supply-chain, and release-policy checks passing.
 
-### Slice B (follow-up: verified retention, deletion, and management)
+### Slice B (follow-up: pre-enablement launch hardening, verified retention, deletion, and management)
+
+The following pre-enablement gates remain **open** and must be closed before
+any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
 
 - Official reviewed `antigravity-acp` release artifact evidence for binary
   digest, argv, `BrokerOnly` isolation, `oauth-personal`, and authoritative
   usage.
+- Execute the verified binary via OS file descriptor (`fexecve` or an
+  immutable mount) rather than re-opening by path after verification.
+- Move the `--version` probe off the async executor (non-blocking I/O /
+  `spawn_blocking`) and guard stdout draining against `setsid`'d descendants
+  holding stdout open.
+- Wire `drain_stderr_bounded` into the production child process spawn and
+  implement a production child stdio `AcpWireTransport` with pre-allocation
+  16 MiB frame caps.
 - Verified resume + authoritative idempotent deletion / confirmed absence proof
   before enabling retained sessions (`provider_session/*`) or parked broker
   approvals.
@@ -104,5 +131,5 @@ authoritative in-band usage accounting.
 - **2026-12-17:** Slice A implemented in `graphql-orm-ai` `0.426.0` and
   `graphql-orm-ai-harnesses` `0.12.0` with `AI_SCHEMA_MODULE_VERSION` pinned at
   `"0.95.0"` and the production official-binary allowlist closed/empty pending
-  audited official release evidence. Slice B remains open for verified
-  official release evidence and retention/management gates.
+  audited official release evidence and the open Slice B pre-enablement gates
+  listed above.

@@ -115,7 +115,9 @@ impl AiProviderRunBinding {
     }
 }
 
-fn provider_run_owner_fingerprint(reference: &agql_auth::PrincipalReference) -> [u8; 32] {
+pub(crate) fn provider_run_owner_fingerprint(
+    reference: &agql_auth::PrincipalReference,
+) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(b"graphql-orm-ai/provider-run-owner/v1\0");
     match &reference.kind {
