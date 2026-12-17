@@ -478,10 +478,15 @@ async fn ensure_sqlite_migration_history_table(pool: &sqlx::SqlitePool) -> crate
     super::ensure_sql_write_allowed()?;
     // Reading the migration state must work while another connection writes, so the write lock
     // is taken only when the table has to be created or upgraded.
-    let mut snapshot = pool.begin().await?;
-    let current = sqlite_migration_history(&mut snapshot).await;
-    snapshot.rollback().await?;
-    if !current?.needs_change() {
+    let current = super::sqlite_write_lease::with_connection(pool, async |connection| {
+        use sqlx::Connection as _;
+        let mut snapshot = connection.begin().await?;
+        let current = sqlite_migration_history(&mut snapshot).await;
+        snapshot.rollback().await?;
+        current
+    })
+    .await?;
+    if !current.needs_change() {
         return Ok(());
     }
     let mut lease = super::sqlite_write_lease::SqliteWriteLease::acquire(pool).await?;
@@ -887,14 +892,17 @@ async fn ensure_postgres_migration_history_table(pool: &sqlx::PgPool) -> crate::
 async fn load_sqlite_applied_migrations(
     pool: &sqlx::SqlitePool,
 ) -> crate::Result<Vec<AppliedMigrationRecord>> {
-    let rows = sqlx::query(&format!(
-        "SELECT version, description, applied_at, backend, graphql_orm_version,
+    let rows = super::sqlite_write_lease::with_connection(pool, async |connection| {
+        sqlx::query(&format!(
+            "SELECT version, description, applied_at, backend, graphql_orm_version,
                 source_schema_hash, target_schema_hash, plan_hash, policy
          FROM {}
          ORDER BY version",
-        MIGRATION_HISTORY_TABLE
-    ))
-    .fetch_all(pool)
+            MIGRATION_HISTORY_TABLE
+        ))
+        .fetch_all(connection)
+        .await
+    })
     .await?;
 
     rows.into_iter()
@@ -951,10 +959,12 @@ async fn diagnose_unowned_sqlite_rewrite_tables(pool: &sqlx::SqlitePool) -> crat
     // interrupted rebuilds; no released bookkeeping proves ownership of a table
     // left outside that transaction. A name (even with an identical target schema
     // and an existing original) is not permission to delete host data.
-    let names: Vec<String> =
+    let names: Vec<String> = super::sqlite_write_lease::with_connection(pool, async |connection| {
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-            .fetch_all(pool)
-            .await?;
+            .fetch_all(connection)
+            .await
+    })
+    .await?;
 
     for name in names {
         if name.starts_with("__graphql_orm_") && name.ends_with("_new") {

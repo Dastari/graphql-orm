@@ -738,7 +738,7 @@ impl Rig {
 }
 
 /// Poll `future` at most `polls` times, then drop it.
-async fn cancel_after<F: Future>(polls: usize, future: F) -> Option<F::Output> {
+pub(super) async fn cancel_after<F: Future>(polls: usize, future: F) -> Option<F::Output> {
     let mut future = Box::pin(future);
     let mut left = polls;
     std::future::poll_fn(move |cx| {

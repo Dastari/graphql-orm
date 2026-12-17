@@ -247,8 +247,11 @@ pub(in crate::graphql::orm) async fn introspect_owned_sqlite_schema(
     crate::graphql::orm::runtime_migration::REPLAY_OBSERVATIONS
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-    let mut connection = provider.pool().acquire().await?;
-    introspect_owned_sqlite_connection(&mut connection).await
+    crate::graphql::orm::sqlite_write_lease::with_connection(
+        provider.pool(),
+        introspect_owned_sqlite_connection,
+    )
+    .await
 }
 pub(in crate::graphql::orm) async fn introspect_owned_sqlite_connection(
     connection: &mut sqlx::SqliteConnection,

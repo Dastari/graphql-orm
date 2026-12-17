@@ -10,6 +10,51 @@ supersedes: []
 
 # Migration Guide
 
+## 0.341.0
+
+### SQLite no-wait state machine transactions (#1651)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.341.0.
+Existing `Database::transaction(TransactionMode::StateMachine, ...)` calls
+still wait for a connection and the SQLite writer.
+
+Use `Database<SqliteBackend>::try_state_machine_transaction(callback)` when
+a decision prepared outside a transaction would become stale while queued.
+Only `Ok(TryTransactionOutcome::Contended)` guarantees the callback never
+ran and no write occurred. Refresh the decision before retrying explicitly.
+`Ok(TryTransactionOutcome::Committed(value))` returns the callback value.
+Handle `Err(TransactionError)` as usual, including a closed pool, setup
+failure or a busy error from the callback. The ORM never replays the callback.
+
+The runner reuses an idle connection or opens one when the pool has spare
+capacity, including on lazy pools and after idle eviction. It returns
+`Contended` immediately when all slots are checked out. During growth, the
+checkout limit is 100 ms or the pool's acquisition timeout, whichever is
+shorter. This includes connection setup, `after_connect` and any wait behind
+another caller's transaction if it takes the last slot. Timing out returns
+`Contended` and abandons setup. If setup consistently exceeds the limit,
+each retry times out before the connection opens.
+
+ORM-owned SQLite reads, mutations and transactions eagerly return clean
+checkouts before completion and before post-commit actions. Raw `db.pool()`
+checkouts return asynchronously on drop, and yielding is not enough because
+SQLx's return ping runs on SQLite's worker thread. On a single-connection
+pool such as `Database::connect_sqlite("sqlite::memory:")`, explicitly
+acquire the raw connection and call `PoolConnection::return_to_pool().await`
+before an immediate `try_state_machine_transaction`.
+
+For external pools, SQLx 0.8.6 `Pool::try_acquire` reuses idle connections
+without the `test_before_acquire` ping or `before_acquire` hook. SQLx enforces
+`max_lifetime` on return and during background maintenance. Pool growth uses
+`Pool::acquire`, including `after_connect` for new connections and the usual
+idle checks if a connection became available. Use the blocking runner if
+your application relies on `before_acquire`.
+
+A cancelled acquisition can discard a connection during a timeout change.
+Use `Database::connect_sqlite` for in-memory databases that must survive
+connection replacement. For external pools, use SQLite's standard busy
+timeout. Setting it replaces any custom busy handler.
+
 ## 0.340.1
 
 **No action** for `graphql-orm` and `graphql-orm-macros` 0.340.1 (#1647).

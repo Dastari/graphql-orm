@@ -63,6 +63,8 @@ pub use migration_types::{
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use mutation_context::MutationContext;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub(crate) use mutation_context::PostCommit;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(super) use mutation_context::WriteEnd;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(super) use mutation_context::WriteTransaction;

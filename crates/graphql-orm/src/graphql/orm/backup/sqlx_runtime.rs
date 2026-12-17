@@ -414,11 +414,7 @@ macro_rules! sqlx_backup_runtime {
                 )
                 .await;
                 #[cfg($sqlite)]
-                if clean {
-                    lease.mark_clean();
-                } else {
-                    lease.close_uncertain().await;
-                }
+                lease.finish(clean).await;
                 #[cfg($postgres)]
                 let _ = clean;
                 result
@@ -487,9 +483,11 @@ macro_rules! sqlx_backup_runtime {
 
             #[cfg($sqlite)]
             async fn database_identity(pool: &DbPool) -> crate::Result<DatabaseIdentity> {
-                let row = sqlx::query("SELECT file FROM pragma_database_list WHERE name = 'main'")
-                    .fetch_one(pool)
-                    .await?;
+                let row = orm::sqlite_write_lease::with_connection(pool, async |connection| {
+                    sqlx::query("SELECT file FROM pragma_database_list WHERE name = 'main'")
+                        .fetch_one(connection)
+                        .await
+                }).await?;
                 Ok(DatabaseIdentity {
                     name: row
                         .try_get::<Option<String>, _>("file")?
@@ -594,11 +592,7 @@ macro_rules! sqlx_backup_runtime {
                     std::convert::identity,
                 )
                 .await;
-                if clean {
-                    lease.mark_clean();
-                } else {
-                    lease.close_uncertain().await;
-                }
+                lease.finish(clean).await;
                 result
             }
 
@@ -717,21 +711,24 @@ macro_rules! sqlx_backup_runtime {
                 window: ChangeWindow,
                 _max_wait: std::time::Duration,
             ) -> crate::Result<Vec<BackupChange>> {
-                let sequenced: i64 =
-                    sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info(?, 'main') WHERE name = ?")
-                        .bind(CHANGE_JOURNAL_TABLE)
-                        .bind(CHANGE_JOURNAL_SEQUENCE_COLUMN)
-                        .fetch_one(pool)
-                        .await?;
-                let exists: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM main.sqlite_master WHERE type = 'table' AND name = ?",
-                )
-                .bind(CHANGE_JOURNAL_TABLE)
-                .fetch_one(pool)
-                .await?;
-                if exists != 0 && sequenced == 0 {
-                    return Err(missing_change_journal_sequence());
-                }
+                orm::sqlite_write_lease::with_connection(pool, async |connection| {
+                    let sequenced: i64 =
+                        sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info(?, 'main') WHERE name = ?")
+                            .bind(CHANGE_JOURNAL_TABLE)
+                            .bind(CHANGE_JOURNAL_SEQUENCE_COLUMN)
+                            .fetch_one(&mut *connection)
+                            .await?;
+                    let exists: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM main.sqlite_master WHERE type = 'table' AND name = ?",
+                    )
+                    .bind(CHANGE_JOURNAL_TABLE)
+                    .fetch_one(&mut *connection)
+                    .await?;
+                    if exists != 0 && sequenced == 0 {
+                        return Err(missing_change_journal_sequence());
+                    }
+                    Ok(())
+                }).await?;
                 let rows = orm::fetch_rows::<SqliteBackend>(
                     pool,
                     &export_changes_sql(false),
@@ -1015,11 +1012,7 @@ macro_rules! sqlx_backup_runtime {
                 )
                 .await;
                 #[cfg($sqlite)]
-                if clean {
-                    lease.mark_clean();
-                } else {
-                    lease.close_uncertain().await;
-                }
+                lease.finish(clean).await;
                 #[cfg($postgres)]
                 let _ = clean;
                 result

@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.341.0 adds [no-wait SQLite state machine transactions](#sqlite-no-wait-transactions)
+for decisions that need refreshing after contention (#1651, **No action**).
+[Migration](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651).
+
 Version 0.340.1 fixes handwritten methods in `#[graphql_object_fields]`
 impls (#1647, **No action**). You can use `#[graphql(guard = "Check")]` or
 other supported method options without specifying `name`. The field follows
@@ -1937,6 +1941,51 @@ select `TransactionMode::StateMachine` automatically; an upsert composed inside
 `Database::transaction` must explicitly select that mode so an absent-key
 decision is fenced across every backend. See [runtime writes and repository
 operations](../../docs/reference/graphql-orm/runtime-and-writes.md#repository-helpers).
+
+### SQLite no-wait transactions
+
+Use `try_state_machine_transaction` on `Database<SqliteBackend>` when a
+decision made before the transaction should be refreshed if the writer
+is busy. The callback takes the same boxed future as `transaction`.
+`TryTransactionOutcome` is in the prelude.
+
+```rust,ignore
+let decision = prepare_decision().await?;
+match db.try_state_machine_transaction(move |tx| {
+    Box::pin(async move { apply_decision(tx, decision).await })
+}).await? {
+    TryTransactionOutcome::Committed(value) => use_result(value),
+    TryTransactionOutcome::Contended => schedule_fresh_decision(),
+}
+```
+
+The runner reuses an idle connection or opens one if the pool has room.
+A fully checked-out pool returns `Contended` immediately. During pool growth,
+checkout has a 100 ms limit or the shorter pool timeout. This includes setup
+and `after_connect`, plus any wait behind another caller's transaction if it
+takes the last slot. A timeout returns `Contended` and abandons setup. If
+setup always exceeds the limit, retries will never open a connection.
+See the [migration guide](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651)
+for SQLx hook behavior.
+
+ORM-owned SQLite reads, mutations and transactions return clean pool slots
+before they finish. Raw `db.pool()` checkouts return asynchronously on drop,
+and yielding is not enough because SQLx's return ping runs on SQLite's worker
+thread. On a single-connection pool such as `Database::connect_sqlite("sqlite::memory:")`,
+explicitly acquire the raw connection and call
+`PoolConnection::return_to_pool().await` before an immediate
+`try_state_machine_transaction`.
+
+`Contended` means checkout was unavailable or timed out, or SQLite refused
+`BEGIN IMMEDIATE` with a busy or locked result. The callback never ran and
+nothing was written. The ORM never retries the callback. A closed pool and
+failures after entry, including busy errors, return `Err(TransactionError)`.
+
+SQLite's original `busy_timeout` applies again before the callback runs.
+The usual mutation hooks, rollback, change journal and post-commit actions
+apply. A `TransactionObserver` sees contention as `BeginFailed` with
+`PoolTimeout` or `LockTimeout` and no hold duration. Ordinary
+`transaction(TransactionMode::StateMachine, ...)` still waits.
 
 ### Host timestamps with `time`
 
