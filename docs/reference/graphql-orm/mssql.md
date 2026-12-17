@@ -642,9 +642,11 @@ struct Item {
   if the declared primary key is not an `IDENTITY` column (aborted before
   `INSERT`, even when another column on the table is `IDENTITY`), if
   `SCOPE_IDENTITY()` is `NULL` (for example from an `INSTEAD OF INSERT` trigger
-  that suppresses or diverts the insert), or if the generated key overflows the
-  Rust integer type, the create fails closed and poisons the transaction against
-  commit.
+  that suppresses or diverts the insert), if `DENY VIEW DEFINITION` hides table
+  metadata or the target name resolves to a SQL Server synonym (causing
+  `OBJECT_ID` / `COLUMNPROPERTY` to return `NULL`), or if the generated key
+  overflows the Rust integer type, the create fails closed and poisons the
+  transaction against commit.
 - **Policies, hooks, `create_acknowledge`, and rollbacks:** `EntityPolicy`,
   `RowPolicy`, `FieldPolicy`, `create_acknowledge = true`,
   `MutationPhase::Before` (receiving empty `event.id == ""`, never a fake `"0"`,
