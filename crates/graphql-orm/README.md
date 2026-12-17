@@ -14,6 +14,11 @@ Version 0.341.0 adds [no-wait SQLite state machine transactions](#sqlite-no-wait
 for decisions that need refreshing after contention (#1651, **No action**).
 [Migration](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651).
 
+Version 0.340.1 fixes handwritten methods in `#[graphql_object_fields]`
+impls (#1647, **No action**). You can use `#[graphql(guard = "Check")]` or
+other supported method options without specifying `name`. The field follows
+the entity's naming rule unless you supply an explicit name.
+
 Version 0.340.0 fixes GHSA-6cxv-w26w-mh9p and GHSA-4pxr-w5rj-5m3f
 (**Action needed — Breaking**). Plain and `object_fields` versions of
 `GraphQLEntity` enforce a strict `#[graphql(...)]` allowlist. Only
