@@ -16,10 +16,13 @@ const KNOWN_USAGE_FIELDS: &[&str] = &[
     "cache_read_input_tokens",
     "cache_creation_input_tokens",
     "cache_creation",
+    "output_tokens_details",
     "server_tool_use",
     "service_tier",
     "inference_geo",
     "speed",
+    "iterations",
+    "fallback_credit",
 ];
 
 const KNOWN_MODEL_USAGE_FIELDS: &[&str] = &[
@@ -69,13 +72,38 @@ struct RawUsageCounters {
 
 /// Deduplicates per-message `assistant.message.usage` snapshots by `message.id`
 /// during one turn so multi-block assistant frames with the same `message.id`
-/// are counted once.
+/// are counted once, while enforcing the round ceiling and complete usage
+/// evidence across every observed assistant message ID.
 #[derive(Debug, Default)]
 pub(in crate::providers) struct AssistantUsageTracker {
-    by_message_id: BTreeMap<String, RawUsageCounters>,
+    by_message_id: BTreeMap<String, Option<RawUsageCounters>>,
 }
 
 impl AssistantUsageTracker {
+    /// Registers an observed `assistant` `message.id` before emitting any
+    /// content, enforcing `maximum_messages` even if no usage snapshot arrives.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed message IDs or distinct message counts above
+    /// `maximum_messages`.
+    pub(in crate::providers) fn observe_message(
+        &mut self,
+        message_id: &str,
+        maximum_messages: usize,
+    ) -> Result<(), ProviderError> {
+        if !identifier(message_id) {
+            return Err(usage_invalid());
+        }
+        if !self.by_message_id.contains_key(message_id) {
+            if self.by_message_id.len() >= maximum_messages {
+                return Err(ProviderError::Classified(Failure::ExecutionLimit));
+            }
+            self.by_message_id.insert(message_id.to_owned(), None);
+        }
+        Ok(())
+    }
+
     /// Records one `assistant.message.usage` snapshot keyed by `message.id`.
     ///
     /// # Errors
@@ -89,11 +117,9 @@ impl AssistantUsageTracker {
         usage: &Value,
         maximum_messages: usize,
     ) -> Result<(), ProviderError> {
-        if !identifier(message_id) {
-            return Err(usage_invalid());
-        }
+        self.observe_message(message_id, maximum_messages)?;
         let counters = parse_usage_object(usage, false)?;
-        if let Some(previous) = self.by_message_id.get(message_id) {
+        if let Some(Some(previous)) = self.by_message_id.get(message_id) {
             // Multiple streamed/parallel blocks for the same Anthropic
             // message.id carry identical input/cache counters and monotonic
             // output_tokens.
@@ -104,13 +130,9 @@ impl AssistantUsageTracker {
             {
                 return Err(usage_invalid());
             }
-            self.by_message_id.insert(message_id.to_owned(), counters);
-            return Ok(());
         }
-        if self.by_message_id.len() >= maximum_messages {
-            return Err(ProviderError::Classified(Failure::ExecutionLimit));
-        }
-        self.by_message_id.insert(message_id.to_owned(), counters);
+        self.by_message_id
+            .insert(message_id.to_owned(), Some(counters));
         Ok(())
     }
 
@@ -119,9 +141,9 @@ impl AssistantUsageTracker {
         self.by_message_id.len()
     }
 
-    fn summed(&self) -> Result<Option<RawUsageCounters>, ProviderError> {
+    fn summed_complete(&self) -> Result<RawUsageCounters, ProviderError> {
         if self.by_message_id.is_empty() {
-            return Ok(None);
+            return Err(usage_incomplete());
         }
         let mut total = RawUsageCounters {
             raw_input: 0,
@@ -129,7 +151,10 @@ impl AssistantUsageTracker {
             cache_read: 0,
             cache_write: 0,
         };
-        for counters in self.by_message_id.values() {
+        for maybe_counters in self.by_message_id.values() {
+            let Some(counters) = maybe_counters else {
+                return Err(usage_incomplete());
+            };
             total.raw_input = total
                 .raw_input
                 .checked_add(counters.raw_input)
@@ -147,8 +172,27 @@ impl AssistantUsageTracker {
                 .checked_add(counters.cache_write)
                 .ok_or_else(usage_invalid)?;
         }
-        Ok(Some(total))
+        Ok(total)
     }
+}
+
+/// Validates a partial usage object attached to a `stream_event`
+/// (`message_start.message.usage` or `message_delta.usage`) so unknown token
+/// counters or non-zero server tool usage cannot slip through silently.
+pub(in crate::providers) fn validate_stream_usage_object(
+    usage: &Value,
+    require_input_tokens: bool,
+) -> Result<(), ProviderError> {
+    let map = usage.as_object().ok_or_else(usage_invalid)?;
+    if !tolerates_unknown_fields(map, KNOWN_USAGE_FIELDS) {
+        return Err(usage_invalid());
+    }
+    let _raw_input = parse_u64_field(map, "input_tokens", require_input_tokens)?;
+    let output = parse_u64_field(map, "output_tokens", false)?;
+    let _cache_read = parse_u64_field(map, "cache_read_input_tokens", false)?;
+    let cache_write = parse_u64_field(map, "cache_creation_input_tokens", false)?;
+    validate_usage_auxiliary_fields(map, output, cache_write)?;
+    Ok(())
 }
 
 fn usage_incomplete() -> ProviderError {
@@ -184,6 +228,21 @@ fn parse_usage_object(
     let cache_read = parse_u64_field(map, "cache_read_input_tokens", require_cache_fields)?;
     let cache_write = parse_u64_field(map, "cache_creation_input_tokens", require_cache_fields)?;
 
+    validate_usage_auxiliary_fields(map, output, cache_write)?;
+
+    Ok(RawUsageCounters {
+        raw_input,
+        output,
+        cache_read,
+        cache_write,
+    })
+}
+
+fn validate_usage_auxiliary_fields(
+    map: &Map<String, Value>,
+    output: u64,
+    cache_write: u64,
+) -> Result<(), ProviderError> {
     if let Some(creation) = map.get("cache_creation")
         && !creation.is_null()
     {
@@ -198,6 +257,24 @@ fn parse_usage_object(
         let one_hour = parse_u64_field(creation_map, "ephemeral_1h_input_tokens", false)?;
         if five_min.checked_add(one_hour) != Some(cache_write) {
             return Err(usage_invalid());
+        }
+    }
+
+    if let Some(details) = map.get("output_tokens_details")
+        && !details.is_null()
+    {
+        let details_map = details.as_object().ok_or_else(usage_invalid)?;
+        if details_map
+            .keys()
+            .any(|key| key.as_str() != "thinking_tokens")
+        {
+            return Err(usage_invalid());
+        }
+        if let Some(thinking) = details_map.get("thinking_tokens") {
+            let thinking_tokens = thinking.as_u64().ok_or_else(usage_invalid)?;
+            if thinking_tokens > output {
+                return Err(usage_invalid());
+            }
         }
     }
 
@@ -218,6 +295,18 @@ fn parse_usage_object(
         }
     }
 
+    if let Some(iterations) = map.get("iterations")
+        && !iterations.is_null()
+        && !iterations.as_array().is_some_and(Vec::is_empty)
+    {
+        return Err(usage_invalid());
+    }
+    if let Some(fallback_credit) = map.get("fallback_credit")
+        && !fallback_credit.is_null()
+    {
+        return Err(usage_invalid());
+    }
+
     if let Some(tier) = map.get("service_tier")
         && !tier.is_null()
         && !tier.is_string()
@@ -236,13 +325,7 @@ fn parse_usage_object(
     {
         return Err(usage_invalid());
     }
-
-    Ok(RawUsageCounters {
-        raw_input,
-        output,
-        cache_read,
-        cache_write,
-    })
+    Ok(())
 }
 
 impl AiClaudeCodeUsage {
@@ -349,13 +432,13 @@ impl AiClaudeCodeUsage {
             return Err(usage_invalid());
         }
 
-        // Cross-check deduplicated per-message assistant.message.usage snapshots
-        // when assistant messages were observed in the turn.
-        if let Some(tracker) = tracker
-            && let Some(summed) = tracker.summed()?
-            && summed != counters
-        {
-            return Err(usage_invalid());
+        // Cross-check deduplicated per-message assistant.message.usage snapshots.
+        // Never skip the cross-check on an empty tracker or missing snapshot.
+        if let Some(tracker) = tracker {
+            let summed = tracker.summed_complete()?;
+            if summed != counters {
+                return Err(usage_invalid());
+            }
         }
 
         let input_tokens = counters

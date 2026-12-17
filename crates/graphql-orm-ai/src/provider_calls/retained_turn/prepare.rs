@@ -65,6 +65,14 @@ impl AiProviderCallExecutor {
             self.record_provider_error(&ProviderError::UnknownAdapter);
             return Err(AiError::PreTransportProviderFailed);
         };
+        if !self
+            .runtime
+            .provider_capabilities(&adapter)
+            .is_some_and(|capabilities| capabilities.provider_retained_continuation)
+        {
+            self.record_provider_error(&ProviderError::Unsupported);
+            return Err(AiError::PreTransportProviderFailed);
+        }
         self.require_run_selected_adapter(&lease, &adapter).await?;
         let binding = crate::AiProviderRunBinding::from_lease(&lease)
             .map_err(classify_unstarted_provider_error)?;

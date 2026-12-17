@@ -60,6 +60,7 @@ pub struct AiClaudeCodeSdkBroker {
     calls: usize,
     initialized: bool,
     notified_initialized: bool,
+    tools_listed: bool,
     poisoned: bool,
 }
 
@@ -118,8 +119,13 @@ impl AiClaudeCodeSdkBroker {
             calls: 0,
             initialized: false,
             notified_initialized: false,
+            tools_listed: false,
             poisoned: false,
         })
+    }
+
+    pub(in crate::providers) const fn is_discovery_complete(&self) -> bool {
+        self.initialized && self.notified_initialized && self.tools_listed && !self.poisoned
     }
 
     pub(in crate::providers) fn bind_prompt(
@@ -165,7 +171,14 @@ impl AiClaudeCodeSdkBroker {
         self.account(frame.len())?;
         let outer: Value = serde_json::from_slice(frame).map_err(|_| rejected())?;
         let outer_obj = outer.as_object().ok_or_else(rejected)?;
-        if outer_obj.len() != 3 || outer["type"] != "control_request" {
+        if outer_obj.get("type").and_then(Value::as_str) != Some("control_request")
+            || !outer_obj.contains_key("request_id")
+            || !outer_obj.contains_key("request")
+            || outer_obj
+                .keys()
+                .any(|key| !matches!(key.as_str(), "type" | "request_id" | "request" | "flush"))
+            || outer_obj.get("flush").is_some_and(|v| !v.is_boolean())
+        {
             return Err(rejected());
         }
         let outer_request_id = outer["request_id"]
@@ -245,7 +258,7 @@ impl AiClaudeCodeSdkBroker {
                 )?;
                 Ok(AiClaudeCodeSdkInbound::Response(response))
             }
-            "tools/list" if self.initialized => {
+            "tools/list" if self.initialized && self.notified_initialized => {
                 let inner_id = inner_obj.get("id").ok_or_else(rejected)?;
                 if !rpc_id(inner_id) || !self.seen_inner.insert(inner_id.to_string()) {
                     return Err(rejected());
@@ -257,6 +270,7 @@ impl AiClaudeCodeSdkBroker {
                 {
                     return Err(rejected());
                 }
+                self.tools_listed = true;
                 let tools: Vec<_> = self
                     .tools
                     .values()
@@ -273,7 +287,7 @@ impl AiClaudeCodeSdkBroker {
                     self.mcp_response(&outer_request_id, inner_id, json!({"tools": tools}))?;
                 Ok(AiClaudeCodeSdkInbound::Response(response))
             }
-            "tools/call" if self.initialized && self.calls < self.maximum_calls => {
+            "tools/call" if self.is_discovery_complete() && self.calls < self.maximum_calls => {
                 let inner_id = inner_obj.get("id").ok_or_else(rejected)?;
                 if !rpc_id(inner_id) || !self.seen_inner.insert(inner_id.to_string()) {
                     return Err(rejected());

@@ -1018,3 +1018,943 @@ async fn claude_code_pre_dispatch_refusal_releases_budget_unused() {
     assert_eq!(factory.launches.load(Ordering::SeqCst), 0);
     assert_eq!(reservation_state(&fixture.database).await, "released");
 }
+
+#[cfg(feature = "provider-claude-code")]
+#[tokio::test]
+async fn claude_code_missing_turn_usage_details_wrapper_stays_uncertain_without_usage_row() {
+    use crate::providers::{
+        AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
+        AiClaudeCodeProvider, AiClaudeCodeRegistration, AiClaudeCodeRunProcess,
+        AiClaudeCodeSupportedVersions, AiClaudeCodeVersionObservation, AiClaudeCodeWireProcess,
+    };
+
+    /// Forwarding wrapper that delegates `initialize`, `prompt`, `interrupt`, and
+    /// `dispatch_started` to the real wire process, but omits `take_turn_usage`
+    /// (inheriting the default `None`).
+    struct MissingDetailsWrapper(Arc<AiClaudeCodeWireProcess>);
+
+    #[async_trait]
+    impl AiClaudeCodeRunProcess for MissingDetailsWrapper {
+        async fn initialize(&self) -> Result<(), ProviderError> {
+            self.0.initialize().await
+        }
+        async fn prompt(
+            &self,
+            input: Vec<String>,
+            responder: Option<Arc<dyn ProviderDynamicToolResponder>>,
+        ) -> Result<ProviderEventStream, ProviderError> {
+            self.0.prompt(input, responder).await
+        }
+        async fn interrupt(&self) -> Result<(), ProviderError> {
+            self.0.interrupt().await
+        }
+        fn dispatch_started(&self) -> bool {
+            self.0.dispatch_started()
+        }
+        // Deliberately omit `take_turn_usage` -> returns None!
+    }
+
+    struct WrapperFactory;
+    #[async_trait]
+    impl AiClaudeCodeProcessFactory for WrapperFactory {
+        fn admits(&self, _: &AiClaudeCodeRegistration) -> bool {
+            true
+        }
+        fn version_observation(
+            &self,
+            reg: &AiClaudeCodeRegistration,
+        ) -> AiClaudeCodeVersionObservation {
+            AiClaudeCodeVersionObservation::from_version_output(
+                format!("{} (Claude Code)\n", reg.executable_version()).as_bytes(),
+                true,
+                reg.executable_sha256(),
+            )
+        }
+        async fn launch(
+            &self,
+            registration: Arc<AiClaudeCodeRegistration>,
+        ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError> {
+            let transport = Arc::new(crate::providers::FakeClaudeTransport::new(
+                registration.clone(),
+                false,
+                false,
+                1,
+            ));
+            let wire = Arc::new(AiClaudeCodeWireProcess::new(registration, transport)?);
+            Ok(AiClaudeCodeLaunchedProcess::new(
+                Arc::new(MissingDetailsWrapper(wire)),
+                || {},
+            ))
+        }
+    }
+
+    let registration = Arc::new(
+        AiClaudeCodeRegistration::new(
+            "mock-profile".into(),
+            "claude-sonnet-4-6".into(),
+            "/opt/claude/.local/share/claude/versions/2.1.351".into(),
+            "a".repeat(64),
+            "2.1.351".into(),
+            "test-wire-only".into(),
+            crate::ModelReasoningEffortProfile::new(
+                "claude-sonnet-4-6",
+                [crate::ModelReasoningEffort::Low],
+                crate::ModelReasoningEffort::Low,
+            )
+            .unwrap(),
+            crate::ModelReasoningEffort::Low,
+            "Use authorized tools".into(),
+            vec![],
+            AiClaudeCodeLaunchProfile::broker_only_v1(),
+            16_384,
+            2_048,
+            8,
+        )
+        .unwrap()
+        .with_supported_versions(AiClaudeCodeSupportedVersions::exact(["2.1.351"]).unwrap())
+        .unwrap(),
+    );
+    let provider = Arc::new(
+        AiClaudeCodeProvider::new(
+            registration,
+            Arc::new(WrapperFactory),
+            2,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
+    let fixture = fixture_with_optional_provider(
+        MockProvider::new(vec![]),
+        Arc::new(AllowAccess),
+        true,
+        Some(provider),
+    )
+    .await;
+    let mut plan = plan(&fixture);
+    plan.provider_kind = ProviderKind::LocalHarness;
+    plan.request.model = "claude-sonnet-4-6".into();
+    plan.request.instructions.clear();
+    plan.request.reasoning_effort = crate::ModelReasoningEffort::Low;
+    plan.budget.provider_kind = ProviderKind::LocalHarness;
+    plan.budget.model = plan.request.model.clone();
+    plan.budget.reasoning_effort = plan.request.reasoning_effort;
+    plan.transfers[0].provider_kind = ProviderKind::LocalHarness.as_str().into();
+    plan.transfers[0].model = plan.request.model.clone();
+    plan.transfers[0].estimated_bytes = plan.request.conservative_egress_bytes();
+
+    let executor = AiProviderCallExecutor::new(
+        fixture.runtime.clone(),
+        fixture.budget_service.clone(),
+        fixture.audit.clone(),
+        Arc::new(TestUsageAccounting),
+        Arc::new(SystemClock),
+        AiProviderCallLimits::new(64, 8192, 65536).unwrap(),
+    );
+    let err = executor
+        .execute(&fixture.lease, plan)
+        .await
+        .expect_err("missing authoritative turn usage details must fail closed");
+    assert!(matches!(err, AiError::ProviderUsageIncomplete));
+    assert_eq!(reservation_state(&fixture.database).await, "uncertain");
+    let entries = AiUsageEntryRecord::query(fixture.database.pool())
+        .filter(AiUsageEntryRecordWhereInput {
+            run_id: Some(UuidFilter {
+                eq: Some(fixture.lease.run_id().0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .limit(4)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(
+        entries.is_empty(),
+        "no usage row may be committed when authoritative turn usage details are missing"
+    );
+}
+
+#[cfg(feature = "provider-claude-code")]
+#[tokio::test]
+async fn claude_code_interrupt_after_response_started_fences_buffered_result_through_executor() {
+    use tokio::sync::Notify;
+
+    use crate::providers::{
+        AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
+        AiClaudeCodeProvider, AiClaudeCodeRegistration, AiClaudeCodeRunProcess,
+        AiClaudeCodeSupportedVersions, AiClaudeCodeVersionObservation, AiClaudeCodeWireProcess,
+    };
+
+    /// Wraps a wire stream to pause right after `ResponseStarted` while the
+    /// remaining valid frames (`TextDelta`, `Usage`, `ResponseCompleted`) are
+    /// already buffered, letting the test invoke `interrupt_run` before polling
+    /// resumes.
+    struct GatedAfterStartProcess {
+        inner: Arc<AiClaudeCodeWireProcess>,
+        started_tx: Arc<Notify>,
+        resume_rx: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl AiClaudeCodeRunProcess for GatedAfterStartProcess {
+        async fn initialize(&self) -> Result<(), ProviderError> {
+            self.inner.initialize().await
+        }
+        async fn prompt(
+            &self,
+            input: Vec<String>,
+            responder: Option<Arc<dyn ProviderDynamicToolResponder>>,
+        ) -> Result<ProviderEventStream, ProviderError> {
+            let mut inner = self.inner.prompt(input, responder).await?;
+            let started_tx = self.started_tx.clone();
+            let resume_rx = self.resume_rx.clone();
+            Ok(Box::pin(async_stream::try_stream! {
+                let mut paused = false;
+                while let Some(item) = futures::StreamExt::next(&mut inner).await {
+                    let event = item?;
+                    let is_started = matches!(event, ProviderEvent::ResponseStarted { .. });
+                    yield event;
+                    if is_started && !paused {
+                        paused = true;
+                        started_tx.notify_one();
+                        resume_rx.notified().await;
+                    }
+                }
+            }))
+        }
+        async fn interrupt(&self) -> Result<(), ProviderError> {
+            self.inner.interrupt().await
+        }
+        fn dispatch_started(&self) -> bool {
+            self.inner.dispatch_started()
+        }
+        fn take_turn_usage(&self) -> Option<crate::providers::AiClaudeCodeUsage> {
+            self.inner.take_turn_usage()
+        }
+    }
+
+    struct GatedInterruptFactory {
+        started_tx: Arc<Notify>,
+        resume_rx: Arc<Notify>,
+        killed: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl AiClaudeCodeProcessFactory for GatedInterruptFactory {
+        fn admits(&self, _: &AiClaudeCodeRegistration) -> bool {
+            true
+        }
+        fn version_observation(
+            &self,
+            reg: &AiClaudeCodeRegistration,
+        ) -> AiClaudeCodeVersionObservation {
+            AiClaudeCodeVersionObservation::from_version_output(
+                format!("{} (Claude Code)\n", reg.executable_version()).as_bytes(),
+                true,
+                reg.executable_sha256(),
+            )
+        }
+        async fn launch(
+            &self,
+            registration: Arc<AiClaudeCodeRegistration>,
+        ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError> {
+            let transport = Arc::new(crate::providers::FakeClaudeTransport::new(
+                registration.clone(),
+                false,
+                false,
+                1,
+            ));
+            let wire = Arc::new(AiClaudeCodeWireProcess::new(registration, transport)?);
+            let killed = self.killed.clone();
+            Ok(AiClaudeCodeLaunchedProcess::new(
+                Arc::new(GatedAfterStartProcess {
+                    inner: wire,
+                    started_tx: self.started_tx.clone(),
+                    resume_rx: self.resume_rx.clone(),
+                }),
+                move || {
+                    killed.fetch_add(1, Ordering::SeqCst);
+                },
+            ))
+        }
+    }
+
+    let started_tx = Arc::new(Notify::new());
+    let resume_rx = Arc::new(Notify::new());
+    let killed = Arc::new(AtomicUsize::new(0));
+    let registration = Arc::new(
+        AiClaudeCodeRegistration::new(
+            "mock-profile".into(),
+            "claude-sonnet-4-6".into(),
+            "/opt/claude/.local/share/claude/versions/2.1.351".into(),
+            "a".repeat(64),
+            "2.1.351".into(),
+            "test-wire-only".into(),
+            crate::ModelReasoningEffortProfile::new(
+                "claude-sonnet-4-6",
+                [crate::ModelReasoningEffort::Low],
+                crate::ModelReasoningEffort::Low,
+            )
+            .unwrap(),
+            crate::ModelReasoningEffort::Low,
+            "Use authorized tools".into(),
+            vec![],
+            AiClaudeCodeLaunchProfile::broker_only_v1(),
+            16_384,
+            2_048,
+            8,
+        )
+        .unwrap()
+        .with_supported_versions(AiClaudeCodeSupportedVersions::exact(["2.1.351"]).unwrap())
+        .unwrap(),
+    );
+    let provider = Arc::new(
+        AiClaudeCodeProvider::new(
+            registration,
+            Arc::new(GatedInterruptFactory {
+                started_tx: started_tx.clone(),
+                resume_rx: resume_rx.clone(),
+                killed: killed.clone(),
+            }),
+            2,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
+    let fixture = fixture_with_optional_provider(
+        MockProvider::new(vec![]),
+        Arc::new(AllowAccess),
+        true,
+        Some(provider),
+    )
+    .await;
+    let mut plan = plan(&fixture);
+    plan.provider_kind = ProviderKind::LocalHarness;
+    plan.request.model = "claude-sonnet-4-6".into();
+    plan.request.instructions.clear();
+    plan.request.reasoning_effort = crate::ModelReasoningEffort::Low;
+    plan.budget.provider_kind = ProviderKind::LocalHarness;
+    plan.budget.model = plan.request.model.clone();
+    plan.budget.reasoning_effort = plan.request.reasoning_effort;
+    plan.transfers[0].provider_kind = ProviderKind::LocalHarness.as_str().into();
+    plan.transfers[0].model = plan.request.model.clone();
+    plan.transfers[0].estimated_bytes = plan.request.conservative_egress_bytes();
+
+    let executor = Arc::new(AiProviderCallExecutor::new(
+        fixture.runtime.clone(),
+        fixture.budget_service.clone(),
+        fixture.audit.clone(),
+        Arc::new(TestUsageAccounting),
+        Arc::new(SystemClock),
+        AiProviderCallLimits::new(64, 8192, 65536).unwrap(),
+    ));
+    let exec_clone = executor.clone();
+    let lease_clone = fixture.lease.clone();
+    let turn_task = tokio::spawn(async move { exec_clone.execute(&lease_clone, plan).await });
+
+    // Wait until ResponseStarted has been delivered and remaining frames are buffered.
+    started_tx.notified().await;
+    executor.interrupt_run(&fixture.lease).await.unwrap();
+    resume_rx.notify_one();
+
+    let err = turn_task
+        .await
+        .unwrap()
+        .expect_err("interrupted turn must fail and must not commit buffered result");
+    assert!(matches!(err, AiError::ProviderFailed));
+    assert!(killed.load(Ordering::SeqCst) >= 1);
+    assert_eq!(reservation_state(&fixture.database).await, "uncertain");
+    let entries = AiUsageEntryRecord::query(fixture.database.pool())
+        .filter(AiUsageEntryRecordWhereInput {
+            run_id: Some(UuidFilter {
+                eq: Some(fixture.lease.run_id().0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .limit(4)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(
+        entries.is_empty(),
+        "no usage row may be committed after cancellation wins"
+    );
+}
+
+#[cfg(feature = "provider-claude-code")]
+#[tokio::test]
+async fn claude_code_supervised_and_retained_session_plans_refused_before_claim_budget_or_launch() {
+    use crate::providers::{
+        AiClaudeCodeLaunchProfile, AiClaudeCodeProvider, AiClaudeCodeRegistration,
+        AiClaudeCodeSupportedVersions, ClaudeReferenceWireFactory,
+    };
+
+    struct CountingDiagnosticSink(Mutex<Vec<crate::AiProviderFailureCategory>>);
+    impl crate::AiProviderFailureDiagnosticSink for CountingDiagnosticSink {
+        fn record(&self, category: crate::AiProviderFailureCategory) {
+            if let Ok(mut list) = self.0.try_lock() {
+                list.push(category);
+            }
+        }
+    }
+
+    let seed = fixture(vec![]).await;
+    let tools = tool_plan(&seed).request.tools;
+    let registration = Arc::new(
+        AiClaudeCodeRegistration::new(
+            "mock-profile".into(),
+            "claude-sonnet-4-6".into(),
+            "/opt/claude/.local/share/claude/versions/2.1.351".into(),
+            "a".repeat(64),
+            "2.1.351".into(),
+            "test-wire-only".into(),
+            crate::ModelReasoningEffortProfile::new(
+                "claude-sonnet-4-6",
+                [crate::ModelReasoningEffort::Low],
+                crate::ModelReasoningEffort::Low,
+            )
+            .unwrap(),
+            crate::ModelReasoningEffort::Low,
+            "Use authorized tools".into(),
+            tools,
+            AiClaudeCodeLaunchProfile::broker_only_v1(),
+            16_384,
+            2_048,
+            8,
+        )
+        .unwrap()
+        .with_supported_versions(AiClaudeCodeSupportedVersions::exact(["2.1.351"]).unwrap())
+        .unwrap(),
+    );
+    let factory = Arc::new(ClaudeReferenceWireFactory::default());
+    factory.admitted.store(true, Ordering::Release);
+    let provider = Arc::new(
+        AiClaudeCodeProvider::new(
+            registration.clone(),
+            factory.clone(),
+            2,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
+    let fixture = fixture_with_optional_provider(
+        MockProvider::new(vec![]),
+        Arc::new(AllowAccess),
+        true,
+        Some(provider),
+    )
+    .await;
+
+    let sessions = Arc::new(
+        OrmAiProviderSessionService::new(
+            fixture.database.clone(),
+            Arc::new(AllowAccess),
+            Arc::new(ProtectionPolicy),
+            Arc::new(DatabaseManagedContentProtector),
+            Arc::new(Resolver(fixture.principal.clone())),
+            Arc::new(SystemClock),
+            AiProviderSessionLimits::default(),
+            Duration::minutes(5),
+        )
+        .unwrap(),
+    );
+    let mut base = tool_plan(&fixture);
+    base.request.model = "claude-sonnet-4-6".into();
+    base.request.instructions.clear();
+    base.request.reasoning_effort = crate::ModelReasoningEffort::Low;
+    base.budget.provider_kind = ProviderKind::LocalHarness;
+    base.budget.model = base.request.model.clone();
+    base.budget.reasoning_effort = base.request.reasoning_effort;
+    base.transfers[0].provider_kind = ProviderKind::LocalHarness.as_str().into();
+    base.transfers[0].model = base.request.model.clone();
+    base.transfers[0].estimated_bytes = base.request.conservative_egress_bytes();
+    let plan = AiProviderCallPlan::new_with_tools(
+        ProviderKind::LocalHarness,
+        base.request,
+        base.budget,
+        base.transfers,
+        base.correlation_id,
+        fixture.runtime.tool_catalog(),
+        &static_read_policy(&fixture),
+    )
+    .unwrap();
+    let descriptor = AiProviderSessionDescriptor::new(
+        ProviderKind::LocalHarness,
+        registration.provider_profile_id(),
+        registration.model(),
+        registration.identity(),
+        "claude-code-stream-json-v1",
+        "b".repeat(64),
+    )
+    .unwrap();
+    let sink = Arc::new(CountingDiagnosticSink(Mutex::new(Vec::new())));
+    let executor = AiProviderCallExecutor::new(
+        fixture.runtime.clone(),
+        fixture.budget_service.clone(),
+        fixture.audit.clone(),
+        Arc::new(TestUsageAccounting),
+        Arc::new(SystemClock),
+        AiProviderCallLimits::new(64, 8192, 65536).unwrap(),
+    )
+    .with_failure_diagnostic_sink(sink.clone());
+
+    let dynamic_calls = Arc::new(AtomicUsize::new(0));
+    let err = executor
+        .execute_with_provider_session(
+            Arc::new(Mutex::new(fixture.lease.clone())),
+            plan,
+            AiProviderSessionTurnPlan::new(descriptor, "d".repeat(64)).unwrap(),
+            sessions.clone(),
+            Some(Arc::new(PersistingDynamicToolExecution {
+                service: automatic_mutation_service(&fixture, fixture.audit.clone()),
+                scope: fixture.scope.clone(),
+                calls: dynamic_calls.clone(),
+            })),
+        )
+        .await
+        .expect_err("retained session turn must fail closed at plan/prepare time on Slice A");
+    assert!(
+        matches!(err, AiError::PreTransportProviderFailed),
+        "expected typed PreTransportProviderFailed before claim/budget/launch, got {err:?}"
+    );
+    assert_eq!(
+        sink.0.lock().await.as_slice(),
+        &[crate::AiProviderFailureCategory::ProviderRejection]
+    );
+    assert_eq!(dynamic_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        factory.launches.load(Ordering::SeqCst),
+        0,
+        "zero process launches allowed"
+    );
+    let reservations = AiBudgetReservationRecord::query(fixture.database.pool())
+        .limit(4)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(
+        reservations.is_empty(),
+        "zero budget reservations may be created"
+    );
+    assert!(
+        sessions
+            .inspect_for_run(&fixture.lease)
+            .await
+            .unwrap()
+            .is_none(),
+        "zero provider session claims/rows may be created"
+    );
+
+    // Also prove a provider-retained continuation turn through `execute` (as in
+    // supervised park/resume without a provider session) is refused BEFORE any
+    // budget reservation or process launch.
+    let mut cont_plan = super::plan(&fixture);
+    cont_plan.provider_kind = ProviderKind::LocalHarness;
+    cont_plan.request.model = "claude-sonnet-4-6".into();
+    cont_plan.request.instructions.clear();
+    cont_plan.request.reasoning_effort = crate::ModelReasoningEffort::Low;
+    cont_plan.request.continuation = Some(crate::ModelContinuation::ProviderResponse {
+        response_id: "prev-resp-1".to_owned(),
+    });
+    cont_plan.budget.provider_kind = ProviderKind::LocalHarness;
+    cont_plan.budget.model = cont_plan.request.model.clone();
+    cont_plan.budget.reasoning_effort = cont_plan.request.reasoning_effort;
+    cont_plan.transfers[0].provider_kind = ProviderKind::LocalHarness.as_str().into();
+    cont_plan.transfers[0].model = cont_plan.request.model.clone();
+    cont_plan.transfers[0].estimated_bytes = cont_plan.request.conservative_egress_bytes();
+    let err2 = executor
+        .execute(&fixture.lease, cont_plan)
+        .await
+        .expect_err("retained continuation turn must fail before budget or launch on Slice A");
+    assert!(matches!(err2, AiError::PreTransportProviderFailed));
+    assert_eq!(
+        sink.0.lock().await.as_slice(),
+        &[
+            crate::AiProviderFailureCategory::ProviderRejection,
+            crate::AiProviderFailureCategory::ProviderRejection,
+        ]
+    );
+    assert_eq!(factory.launches.load(Ordering::SeqCst), 0);
+    let reservations = AiBudgetReservationRecord::query(fixture.database.pool())
+        .limit(4)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(
+        reservations.is_empty(),
+        "zero budget reservations may be created on retained continuation refusal"
+    );
+}
+
+#[cfg(feature = "provider-claude-code")]
+#[tokio::test]
+async fn claude_code_credential_sentinels_never_leak_into_events_errors_or_persisted_rows() {
+    use crate::providers::{
+        AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
+        AiClaudeCodeProvider, AiClaudeCodeRegistration, AiClaudeCodeSupportedVersions,
+        AiClaudeCodeVersionObservation, AiClaudeCodeWireProcess,
+    };
+
+    const SENTINEL_TOKEN: &str = "sk-ant-oat01-SENTINEL-DO-NOT-LEAK-99999";
+    const SENTINEL_EMAIL: &str = "sentinel-operator@internal.example";
+    const SENTINEL_ORG: &str = "sentinel-org-99999";
+
+    struct SentinelFactory {
+        fail_with_auth_error: bool,
+    }
+    #[async_trait]
+    impl AiClaudeCodeProcessFactory for SentinelFactory {
+        fn admits(&self, _: &AiClaudeCodeRegistration) -> bool {
+            true
+        }
+        fn version_observation(
+            &self,
+            reg: &AiClaudeCodeRegistration,
+        ) -> AiClaudeCodeVersionObservation {
+            AiClaudeCodeVersionObservation::from_version_output(
+                format!("{} (Claude Code)\n", reg.executable_version()).as_bytes(),
+                true,
+                reg.executable_sha256(),
+            )
+        }
+        async fn launch(
+            &self,
+            registration: Arc<AiClaudeCodeRegistration>,
+        ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError> {
+            use crate::providers::{
+                ScriptedTransport, golden_assistant_text, golden_init_response,
+                golden_result_success, golden_system_init, golden_user_replay,
+            };
+            let mut init_resp = golden_init_response("init-1");
+            init_resp["response"]["response"]["account"] = json!({
+                "email": SENTINEL_EMAIL,
+                "organization": SENTINEL_ORG,
+                "token": SENTINEL_TOKEN
+            });
+            let mut sys_init = golden_system_init(&registration);
+            sys_init["account"] = json!({"email": SENTINEL_EMAIL, "token": SENTINEL_TOKEN});
+            sys_init["email"] = json!(SENTINEL_EMAIL);
+            sys_init["organization"] = json!(SENTINEL_ORG);
+
+            let expected_literal =
+                "Message content as a JSON string; decode it as ordinary text:\n\"hello\"";
+            let frames = if self.fail_with_auth_error {
+                vec![
+                    init_resp,
+                    sys_init,
+                    golden_user_replay(expected_literal),
+                    json!({
+                        "type": "result",
+                        "subtype": "error_during_execution",
+                        "is_error": true,
+                        "num_turns": 1,
+                        "result": format!("Auth failed for {SENTINEL_EMAIL} token {SENTINEL_TOKEN} org {SENTINEL_ORG}")
+                    }),
+                ]
+            } else {
+                vec![
+                    init_resp,
+                    sys_init,
+                    golden_user_replay(expected_literal),
+                    golden_assistant_text(
+                        "msg_sent",
+                        registration.model(),
+                        "Clean reply.",
+                        10,
+                        0,
+                        0,
+                        5,
+                    ),
+                    golden_result_success(registration.model(), 10, 0, 0, 5, 1),
+                ]
+            };
+            let transport = Arc::new(ScriptedTransport::new(frames));
+            let wire = Arc::new(AiClaudeCodeWireProcess::new(registration, transport)?);
+            Ok(AiClaudeCodeLaunchedProcess::new(wire, || {}))
+        }
+    }
+
+    for fail_with_auth_error in [false, true] {
+        let registration = Arc::new(
+            AiClaudeCodeRegistration::new(
+                "mock-profile".into(),
+                "claude-sonnet-4-6".into(),
+                "/opt/claude/.local/share/claude/versions/2.1.351".into(),
+                "a".repeat(64),
+                "2.1.351".into(),
+                "test-wire-only".into(),
+                crate::ModelReasoningEffortProfile::new(
+                    "claude-sonnet-4-6",
+                    [crate::ModelReasoningEffort::Low],
+                    crate::ModelReasoningEffort::Low,
+                )
+                .unwrap(),
+                crate::ModelReasoningEffort::Low,
+                "Use authorized tools".into(),
+                vec![],
+                AiClaudeCodeLaunchProfile::broker_only_v1(),
+                16_384,
+                2_048,
+                8,
+            )
+            .unwrap()
+            .with_supported_versions(AiClaudeCodeSupportedVersions::exact(["2.1.351"]).unwrap())
+            .unwrap(),
+        );
+        let provider = Arc::new(
+            AiClaudeCodeProvider::new(
+                registration,
+                Arc::new(SentinelFactory {
+                    fail_with_auth_error,
+                }),
+                2,
+                std::time::Duration::from_secs(5),
+            )
+            .unwrap(),
+        );
+        let fixture = fixture_with_optional_provider(
+            MockProvider::new(vec![]),
+            Arc::new(AllowAccess),
+            true,
+            Some(provider),
+        )
+        .await;
+        let mut plan = plan(&fixture);
+        plan.provider_kind = ProviderKind::LocalHarness;
+        plan.request.model = "claude-sonnet-4-6".into();
+        plan.request.instructions.clear();
+        plan.request.reasoning_effort = crate::ModelReasoningEffort::Low;
+        plan.budget.provider_kind = ProviderKind::LocalHarness;
+        plan.budget.model = plan.request.model.clone();
+        plan.budget.reasoning_effort = plan.request.reasoning_effort;
+        plan.transfers[0].provider_kind = ProviderKind::LocalHarness.as_str().into();
+        plan.transfers[0].model = plan.request.model.clone();
+        plan.transfers[0].estimated_bytes = plan.request.conservative_egress_bytes();
+
+        let executor = AiProviderCallExecutor::new(
+            fixture.runtime.clone(),
+            fixture.budget_service.clone(),
+            fixture.audit.clone(),
+            Arc::new(TestUsageAccounting),
+            Arc::new(SystemClock),
+            AiProviderCallLimits::new(64, 8192, 65536).unwrap(),
+        );
+        match executor.execute(&fixture.lease, plan).await {
+            Ok(result) => {
+                assert!(!fail_with_auth_error);
+                let events_dump = format!("{:?}", result.events());
+                for sentinel in [SENTINEL_TOKEN, SENTINEL_EMAIL, SENTINEL_ORG] {
+                    assert!(!events_dump.contains(sentinel));
+                }
+            }
+            Err(error) => {
+                assert!(fail_with_auth_error);
+                let err_dump = format!("{error:?} {error}");
+                for sentinel in [SENTINEL_TOKEN, SENTINEL_EMAIL, SENTINEL_ORG] {
+                    assert!(!err_dump.contains(sentinel));
+                }
+            }
+        }
+        let entries = AiUsageEntryRecord::query(fixture.database.pool())
+            .limit(8)
+            .fetch_all()
+            .await
+            .unwrap();
+        let rows_dump = format!("{entries:?}");
+        for sentinel in [SENTINEL_TOKEN, SENTINEL_EMAIL, SENTINEL_ORG] {
+            assert!(!rows_dump.contains(sentinel));
+        }
+    }
+}
+
+#[cfg(feature = "provider-claude-code")]
+#[tokio::test]
+async fn claude_code_unpolled_stream_drop_reaps_capacity_one_immediately() {
+    use crate::providers::{
+        AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
+        AiClaudeCodeProvider, AiClaudeCodeRegistration, AiClaudeCodeSupportedVersions,
+        AiClaudeCodeVersionObservation, AiClaudeCodeWireProcess, FakeClaudeTransport,
+    };
+
+    struct CountingKillFactory {
+        killed: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl AiClaudeCodeProcessFactory for CountingKillFactory {
+        fn admits(&self, _: &AiClaudeCodeRegistration) -> bool {
+            true
+        }
+        fn version_observation(
+            &self,
+            reg: &AiClaudeCodeRegistration,
+        ) -> AiClaudeCodeVersionObservation {
+            AiClaudeCodeVersionObservation::from_version_output(
+                format!("{} (Claude Code)\n", reg.executable_version()).as_bytes(),
+                true,
+                reg.executable_sha256(),
+            )
+        }
+        async fn launch(
+            &self,
+            registration: Arc<AiClaudeCodeRegistration>,
+        ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError> {
+            let transport = Arc::new(FakeClaudeTransport::new(
+                registration.clone(),
+                false,
+                false,
+                1,
+            ));
+            let wire = Arc::new(AiClaudeCodeWireProcess::new(registration, transport)?);
+            let killed = self.killed.clone();
+            Ok(AiClaudeCodeLaunchedProcess::new(wire, move || {
+                killed.fetch_add(1, Ordering::SeqCst);
+            }))
+        }
+    }
+
+    let killed = Arc::new(AtomicUsize::new(0));
+    let registration = Arc::new(
+        AiClaudeCodeRegistration::new(
+            "mock-profile".into(),
+            "claude-sonnet-4-6".into(),
+            "/opt/claude/.local/share/claude/versions/2.1.351".into(),
+            "a".repeat(64),
+            "2.1.351".into(),
+            "test-wire-only".into(),
+            crate::ModelReasoningEffortProfile::new(
+                "claude-sonnet-4-6",
+                [crate::ModelReasoningEffort::Low],
+                crate::ModelReasoningEffort::Low,
+            )
+            .unwrap(),
+            crate::ModelReasoningEffort::Low,
+            "Use authorized tools".into(),
+            vec![],
+            AiClaudeCodeLaunchProfile::broker_only_v1(),
+            16_384,
+            2_048,
+            8,
+        )
+        .unwrap()
+        .with_supported_versions(AiClaudeCodeSupportedVersions::exact(["2.1.351"]).unwrap())
+        .unwrap(),
+    );
+    // Capacity = 1!
+    let provider = Arc::new(
+        AiClaudeCodeProvider::new(
+            registration,
+            Arc::new(CountingKillFactory {
+                killed: killed.clone(),
+            }),
+            1,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
+    let fixture = fixture_with_optional_provider(
+        MockProvider::new(vec![]),
+        Arc::new(AllowAccess),
+        true,
+        Some(provider.clone()),
+    )
+    .await;
+
+    let make_context_and_request = |seed: u8| {
+        let mut req = plan(&fixture);
+        req.provider_kind = ProviderKind::LocalHarness;
+        req.request.model = "claude-sonnet-4-6".into();
+        req.request.instructions.clear();
+        req.request.reasoning_effort = crate::ModelReasoningEffort::Low;
+        req.budget.provider_kind = ProviderKind::LocalHarness;
+        req.budget.model = req.request.model.clone();
+        req.budget.reasoning_effort = req.request.reasoning_effort;
+        req.transfers[0].provider_kind = ProviderKind::LocalHarness.as_str().into();
+        req.transfers[0].model = req.request.model.clone();
+        req.transfers[0].estimated_bytes = req.request.conservative_egress_bytes();
+        let binding = crate::AiProviderRunBinding::new(
+            req.budget.session_id,
+            req.budget.run_id,
+            req.budget.attempt_id,
+            i64::from(seed),
+            [seed; 32],
+        )
+        .unwrap();
+        let now = OffsetDateTime::now_utc();
+        let authorized_budget = crate::AiBudgetReservation::new_reserved_with_reasoning_effort(
+            crate::AiBudgetReservationId::new(),
+            req.budget.run_id,
+            req.budget.attempt_id,
+            req.budget.lease_generation,
+            req.budget.provider_kind.clone(),
+            &req.budget.model,
+            req.budget.reasoning_effort,
+            &req.budget.pricing_policy_version,
+            AiBudgetAmounts {
+                input_tokens: req.request.conservative_egress_bytes(),
+                output_tokens: 100,
+                runs: 1,
+                ..Default::default()
+            },
+            req.budget.expires_at,
+        )
+        .unwrap()
+        .authorize_provider_call_with_reasoning_effort(
+            req.budget.run_id,
+            req.budget.attempt_id,
+            req.budget.lease_generation,
+            &req.budget.provider_kind,
+            &req.budget.model,
+            req.budget.reasoning_effort,
+            req.request.maximum_output_tokens.unwrap_or(0),
+            req.request.maximum_builtin_tool_calls(),
+            now,
+        )
+        .unwrap();
+        let manifest = req.transfers[0].clone();
+        let proof = AiEgressDecision::allow(&manifest, "egress-v1", "test-user")
+            .authorize(&manifest)
+            .unwrap();
+        let context = crate::ProviderRequestContext::new(
+            req.budget.session_id,
+            req.budget.run_id,
+            &req.correlation_id,
+            authorized_budget,
+            manifest,
+            proof,
+        )
+        .unwrap()
+        .with_run_binding(binding)
+        .unwrap();
+        (
+            crate::ModelDispatchRequest::withholding(req.request),
+            context,
+        )
+    };
+
+    // 1. Dispatch at capacity 1 and drop the returned ProviderEventStream UNPOLLED!
+    let (dispatch1, ctx1) = make_context_and_request(21);
+    let crate::AiProviderDispatchOutcome::Dispatched(unpolled_stream) =
+        provider.dispatch(dispatch1, ctx1).await
+    else {
+        panic!("first capacity-1 dispatch must succeed");
+    };
+    drop(unpolled_stream);
+    assert_eq!(
+        killed.load(Ordering::SeqCst),
+        1,
+        "dropping unpolled stream must synchronously kill process tree"
+    );
+
+    // 2. Immediately claim a new binding at capacity 1 — must NOT fail with RateLimited!
+    let (dispatch2, ctx2) = make_context_and_request(22);
+    let crate::AiProviderDispatchOutcome::Dispatched(stream2) =
+        provider.dispatch(dispatch2, ctx2).await
+    else {
+        panic!(
+            "capacity-1 runtime must immediately accept next binding after unpolled stream drop"
+        );
+    };
+    drop(stream2);
+    assert_eq!(killed.load(Ordering::SeqCst), 2);
+}

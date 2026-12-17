@@ -1,10 +1,11 @@
 //! Wire state, bounded NDJSON framing, and reversible prompt-input envelope.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
 
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use super::transport::{AiClaudeCodeWireTransport, FencedTransport};
 use crate::providers::claude_code::{
@@ -22,6 +23,8 @@ pub(super) struct State {
     pub(super) bytes: usize,
     pub(super) frames: usize,
     pub(super) unknown_notifications: u16,
+    pub(super) session_id: Option<String>,
+    pub(super) expected_mcp_echoes: BTreeMap<String, Value>,
     pub(super) broker: Option<AiClaudeCodeSdkBroker>,
 }
 
@@ -39,6 +42,8 @@ pub struct AiClaudeCodeWireProcess {
     pub(super) state: Arc<Mutex<State>>,
     pub(super) dispatch_started: Arc<AtomicBool>,
     pub(super) accepted_by_provider: Arc<AtomicBool>,
+    pub(super) interrupted: Arc<AtomicBool>,
+    pub(super) interrupt_wake: Arc<Notify>,
     pub(super) last_usage: Arc<SyncMutex<Option<AiClaudeCodeUsage>>>,
 }
 
@@ -79,12 +84,48 @@ impl AiClaudeCodeWireProcess {
                 bytes: 0,
                 frames: 0,
                 unknown_notifications: 0,
+                session_id: None,
+                expected_mcp_echoes: BTreeMap::new(),
                 broker,
             })),
             dispatch_started: Arc::new(AtomicBool::new(false)),
             accepted_by_provider: Arc::new(AtomicBool::new(false)),
+            interrupted: Arc::new(AtomicBool::new(false)),
+            interrupt_wake: Arc::new(Notify::new()),
             last_usage: Arc::new(SyncMutex::new(None)),
         })
+    }
+
+    pub(super) fn record_expected_mcp_echo(
+        state: &mut State,
+        encoded_response: &[u8],
+    ) -> Result<(), ProviderError> {
+        let value: Value = serde_json::from_slice(encoded_response).map_err(|_| rejected())?;
+        let request_id = value["response"]["request_id"]
+            .as_str()
+            .ok_or_else(rejected)?
+            .to_owned();
+        if state.expected_mcp_echoes.len() >= MAX_SDK_CALLS.saturating_add(4)
+            || state
+                .expected_mcp_echoes
+                .insert(request_id, value)
+                .is_some()
+        {
+            return Err(rejected());
+        }
+        Ok(())
+    }
+
+    pub(super) fn consume_expected_mcp_echo(state: &mut State, value: &Value) -> bool {
+        let Some(request_id) = value["response"]["request_id"].as_str() else {
+            return false;
+        };
+        if state.expected_mcp_echoes.get(request_id) == Some(value) {
+            state.expected_mcp_echoes.remove(request_id);
+            true
+        } else {
+            false
+        }
     }
 
     /// Whether the provider echoed back the dispatched user message frame

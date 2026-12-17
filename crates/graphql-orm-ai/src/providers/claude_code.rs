@@ -15,7 +15,7 @@ pub(super) use protocol::{
 };
 pub use sdk_mcp::{AiClaudeCodeSdkBroker, AiClaudeCodeSdkInbound};
 pub use usage::AiClaudeCodeUsage;
-pub(super) use usage::{AssistantUsageTracker, MAX_USAGE_TOKENS};
+pub(super) use usage::{AssistantUsageTracker, MAX_USAGE_TOKENS, validate_stream_usage_object};
 
 #[cfg(test)]
 mod tests_sdk_mcp;

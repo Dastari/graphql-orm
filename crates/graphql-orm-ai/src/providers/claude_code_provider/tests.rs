@@ -136,10 +136,27 @@ fn forbidden_cli_flags_including_bare_and_forbidden_env_vars_are_refused() {
         "--cloud",
         "--teleport",
         "--from-pr",
+        "--resume",
+        "--resume=session-123",
+        "-r",
+        "-r=session-123",
+        "--session-id",
+        "--session-id=11111111-1111-1111-1111-111111111111",
     ] {
         assert!(
             AiClaudeCodeLaunchProfile::validate_cli_arguments(&[flag]).is_err(),
             "forbidden flag {flag} must be refused"
+        );
+    }
+    for split in [
+        ["--resume", "session-123"],
+        ["-r", "session-123"],
+        ["--session-id", "11111111-1111-1111-1111-111111111111"],
+    ] {
+        assert!(
+            AiClaudeCodeLaunchProfile::validate_cli_arguments(&split).is_err(),
+            "forbidden split flag {:?} must be refused",
+            split
         );
     }
 
@@ -291,6 +308,7 @@ fn custody_redaction_sentinel_credential_and_secrets_never_appear_in_debug_or_er
     let reg_debug = format!("{reg:?}");
     assert!(!reg_debug.contains(GOLDEN_EXE_PATH));
     assert!(!reg_debug.contains(&golden_digest()));
+    assert!(!reg_debug.contains(reg.identity()));
     assert!(!reg_debug.contains(sentinel_bootstrap));
     assert!(!reg_debug.contains(sentinel_token));
     assert!(!reg_debug.contains(sentinel_email));
@@ -298,6 +316,7 @@ fn custody_redaction_sentinel_credential_and_secrets_never_appear_in_debug_or_er
 
     let profile_debug = format!("{:?}", reg.launch_profile());
     assert!(!profile_debug.contains("autoCompactEnabled"));
+    assert!(!profile_debug.contains(reg.launch_profile().fingerprint()));
 
     let obs = AiClaudeCodeVersionObservation::from_version_output(
         format!("{GOLDEN_VERSION} (Claude Code)\n").as_bytes(),
@@ -473,7 +492,7 @@ async fn cancel_launch_race_never_installs_process_and_interrupt_kills_tree() {
         .err()
         .expect("launch must cancel");
     assert!(matches!(err, ProviderError::Cancelled));
-    assert!(provider.entries.lock().await.is_empty());
+    assert_eq!(provider.binding_count(), 0);
 
     // 2. Installed entry: interrupt sends interrupt control request, then
     //    always performs whole-tree kill and returns Requested (never settled).
@@ -507,4 +526,148 @@ async fn cancel_launch_race_never_installs_process_and_interrupt_kills_tree() {
     assert_eq!(killed.load(Ordering::SeqCst), 1);
     drop(guard);
     assert_eq!(killed.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn capacity_one_reaps_dropped_launch_initialize_and_unpolled_stream_futures() {
+    struct HangingInitProcess {
+        init_entered: Arc<Notify>,
+        hang_init: bool,
+    }
+    #[async_trait]
+    impl AiClaudeCodeRunProcess for HangingInitProcess {
+        async fn initialize(&self) -> Result<(), ProviderError> {
+            self.init_entered.notify_one();
+            if self.hang_init {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+        async fn prompt(
+            &self,
+            _: Vec<String>,
+            _: Option<Arc<dyn ProviderDynamicToolResponder>>,
+        ) -> Result<ProviderEventStream, ProviderError> {
+            Ok(Box::pin(futures::stream::pending()))
+        }
+        async fn interrupt(&self) -> Result<(), ProviderError> {
+            Ok(())
+        }
+    }
+
+    struct ModeFactory {
+        hang_launch: AtomicBool,
+        hang_init: AtomicBool,
+        launch_entered: Arc<Notify>,
+        init_entered: Arc<Notify>,
+        killed: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl AiClaudeCodeProcessFactory for ModeFactory {
+        fn admits(&self, _: &AiClaudeCodeRegistration) -> bool {
+            true
+        }
+        fn version_observation(
+            &self,
+            reg: &AiClaudeCodeRegistration,
+        ) -> AiClaudeCodeVersionObservation {
+            AiClaudeCodeVersionObservation::from_version_output(
+                format!("{} (Claude Code)\n", reg.executable_version()).as_bytes(),
+                true,
+                reg.executable_sha256(),
+            )
+        }
+        async fn launch(
+            &self,
+            _: Arc<AiClaudeCodeRegistration>,
+        ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError> {
+            self.launch_entered.notify_one();
+            if self.hang_launch.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            let killed = self.killed.clone();
+            Ok(AiClaudeCodeLaunchedProcess::new(
+                Arc::new(HangingInitProcess {
+                    init_entered: self.init_entered.clone(),
+                    hang_init: self.hang_init.load(Ordering::SeqCst),
+                }),
+                move || {
+                    killed.fetch_add(1, Ordering::SeqCst);
+                },
+            ))
+        }
+    }
+
+    let make_binding = |seed: u8| {
+        AiProviderRunBinding::new(
+            AiSessionId::new(),
+            AiRunId::new(),
+            uuid::Uuid::new_v4(),
+            i64::from(seed),
+            [seed; 32],
+        )
+        .unwrap()
+    };
+
+    let launch_entered = Arc::new(Notify::new());
+    let init_entered = Arc::new(Notify::new());
+    let killed = Arc::new(AtomicUsize::new(0));
+    let factory = Arc::new(ModeFactory {
+        hang_launch: AtomicBool::new(true),
+        hang_init: AtomicBool::new(false),
+        launch_entered: launch_entered.clone(),
+        init_entered: init_entered.clone(),
+        killed: killed.clone(),
+    });
+    let reg = Arc::new(golden_registration("claude-cap1", vec![], false));
+    // Capacity = 1!
+    let provider = Arc::new(
+        AiClaudeCodeProvider::new(reg, factory.clone(), 1, Duration::from_secs(5)).unwrap(),
+    );
+
+    // 1. Drop an in-flight `entry()` launch future -> capacity must be freed immediately.
+    let p1 = provider.clone();
+    let b1 = make_binding(11);
+    let task1 = tokio::spawn(async move { p1.entry(b1).await });
+    launch_entered.notified().await;
+    task1.abort();
+    let _ = task1.await;
+
+    // 2. Drop an in-flight `activate()` initialize future -> process must be killed & capacity freed!
+    factory.hang_launch.store(false, Ordering::SeqCst);
+    factory.hang_init.store(true, Ordering::SeqCst);
+    let p2 = provider.clone();
+    let b2 = make_binding(12);
+    let task2 = tokio::spawn(async move { p2.activate(b2).await });
+    init_entered.notified().await;
+    task2.abort();
+    let _ = task2.await;
+    assert_eq!(
+        killed.load(Ordering::SeqCst),
+        1,
+        "dropping initialize future must kill process"
+    );
+
+    // 3. Immediately claim a new binding at capacity 1, get a TurnGuard, drop it -> killed & freed!
+    factory.hang_init.store(false, Ordering::SeqCst);
+    let b3 = make_binding(13);
+    let guard3 = provider
+        .activate(b3)
+        .await
+        .expect("capacity 1 must be available immediately after dropped initialize future");
+    drop(guard3);
+    assert_eq!(
+        killed.load(Ordering::SeqCst),
+        2,
+        "dropping TurnGuard must kill process"
+    );
+
+    // 4. Immediately claim another binding after dropped guard -> must succeed at capacity 1!
+    let b4 = make_binding(14);
+    let guard4 = provider
+        .activate(b4)
+        .await
+        .expect("capacity 1 must be available immediately after dropped TurnGuard");
+    drop(guard4);
+    assert_eq!(killed.load(Ordering::SeqCst), 3);
 }

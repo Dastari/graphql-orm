@@ -51,6 +51,9 @@ const FORBIDDEN_EXACT_FLAGS: &[&str] = &[
     "--debug-file",
     "-c",
     "--continue",
+    "-r",
+    "--resume",
+    "--session-id",
     "--fork-session",
     "--bg",
     "--background",
@@ -117,7 +120,6 @@ impl std::fmt::Debug for AiClaudeCodeLaunchProfile {
             .field("include_partial_messages", &self.include_partial_messages)
             .field("allow_proxy_variables", &self.allow_proxy_variables)
             .field("allowlist_entries", &self.environment_allowlist.len())
-            .field("fingerprint", &self.fingerprint)
             .finish_non_exhaustive()
     }
 }
@@ -255,8 +257,10 @@ impl AiClaudeCodeLaunchProfile {
     }
 
     /// Validates a CLI argument list against the Claude Code forbidden-flag
-    /// denylist (including `--bare`, permission bypasses, plugins, hooks,
-    /// fallback models, worktrees, IDE/Chrome, and remote/cloud flags).
+    /// denylist (including `--bare`, retained-session flags `--resume`/`-r`/
+    /// `--session-id`/`--continue`/`--fork-session`, permission bypasses,
+    /// plugins, hooks, fallback models, worktrees, IDE/Chrome, and remote/cloud
+    /// flags).
     ///
     /// # Errors
     ///

@@ -24,6 +24,7 @@ use crate::{
 pub(crate) const GOLDEN_VERSION: &str = "2.1.351";
 pub(crate) const GOLDEN_MODEL: &str = "claude-sonnet-4-6";
 pub(crate) const GOLDEN_EXE_PATH: &str = "/opt/claude-service/.local/share/claude/versions/2.1.351";
+pub(crate) const GOLDEN_SESSION_ID: &str = "synthetic-ephemeral-session";
 
 pub(crate) fn golden_digest() -> String {
     "a".repeat(64)
@@ -101,15 +102,55 @@ pub(crate) fn golden_init_response(request_id: &str) -> Value {
             "request_id": request_id,
             "response": {
                 "commands": [],
-                "agents": [],
+                "agents": [
+                    {"name": "claude", "description": "Catch-all"},
+                    {"name": "Explore", "description": "Read-only search", "model": "inherit"},
+                    {"name": "general-purpose", "description": "General purpose"},
+                    {"name": "Plan", "description": "Architect", "model": "inherit"}
+                ],
                 "skills": [],
                 "plugins": [],
+                "claude_code_version": GOLDEN_VERSION,
+                "current_permission_mode": "dontAsk",
+                "hook_on_failure_supported": true,
+                "hooks_when_unanswered_kept": 0,
+                "other_hook_ask_outranks_host": true,
+                "feedback_mode": {"kind": "disabled"},
+                "analytics_disabled": true,
+                "sandbox_enabled": false,
+                "remote_control_auto_enable": false,
+                "remote_control_auto_connect_default": false,
+                "remote_control_available": true,
+                "remote_control_auto_on_by_default": false,
+                "ide_rc_auto_enable_gate": false,
+                "fast_mode_state": "off",
+                "fast_mode_disabled_reason": "sdk_opt_in_required",
+                "session_state": "idle",
+                "work_in_flight": {
+                    "background_tasks": 0,
+                    "session_crons": 0,
+                    "session_cron_list": [],
+                    "busy": false
+                },
                 "account": {
                     "email": "sentinel-account@example.invalid",
                     "subscriptionType": "max"
                 }
-            }
+            },
+            "pending_permission_requests": [],
+            "pending_user_dialog_requests": []
         }
+    })
+}
+
+pub(crate) fn golden_ui_invalidate() -> Value {
+    json!({
+        "type": "system",
+        "subtype": "ui_invalidate",
+        "event": "ui.render",
+        "uuid": "fbc3706c-97c4-4578-a439-25f0360c6c9d",
+        "session_id": GOLDEN_SESSION_ID,
+        "written_at": "2026-12-17T12:33:29.046Z"
     })
 }
 
@@ -122,36 +163,74 @@ pub(crate) fn golden_system_init(registration: &AiClaudeCodeRegistration) -> Val
     let mcp_servers = if registration.tools().is_empty() {
         json!([])
     } else {
-        json!([{"name": "broker", "status": "connected"}])
+        json!([{"name": "broker", "status": "connected", "source": "sdk"}])
+    };
+    let (agents, plugins) = if registration.executable_version() == "2.1.351" {
+        (
+            json!(["claude", "Explore", "general-purpose", "Plan"]),
+            json!([
+                {"name": "cc-plugin-agents-md", "path": "builtin", "source": "cc-plugin-agents-md@builtin"},
+                {"name": "cc-plugin-privacy", "path": "builtin", "source": "cc-plugin-privacy@builtin"},
+                {"name": "cc-plugin-plugin-authoring", "path": "builtin", "source": "cc-plugin-plugin-authoring@builtin"},
+                {"name": "cc-plugin-flag-gate", "path": "builtin", "source": "cc-plugin-flag-gate@builtin"},
+                {"name": "cc-plugin-flag", "path": "builtin", "source": "cc-plugin-flag@builtin"},
+                {"name": "cc-plugin-verbs", "path": "builtin", "source": "cc-plugin-verbs@builtin"}
+            ]),
+        )
+    } else {
+        (json!([]), json!([]))
     };
     json!({
         "type": "system",
         "subtype": "init",
         "cwd": "/tmp/claude-service-isolated",
-        "session_id": "synthetic-ephemeral-session",
+        "original_cwd": "/tmp/claude-service-isolated",
+        "additional_directories": [],
+        "session_id": GOLDEN_SESSION_ID,
         "tools": tools,
         "mcp_servers": mcp_servers,
         "model": registration.model(),
         "permissionMode": "dontAsk",
         "apiKeySource": registration.launch_profile().api_key_source(),
         "claude_code_version": registration.executable_version(),
-        "agents": [],
+        "agents": agents,
         "skills": [],
-        "plugins": [],
+        "plugins": plugins,
         "slash_commands": [],
-        "betas": []
+        "betas": [],
+        "served_by_anthropic": true,
+        "analytics_disabled": true,
+        "product_feedback_disabled": true,
+        "sandbox_enabled": false,
+        "fast_mode_state": "off",
+        "fast_mode_disabled_reason": "sdk_opt_in_required",
+        "written_at": "2026-12-17T12:33:29.563Z"
     })
+}
+
+pub(crate) fn golden_literal_text(plain: &str) -> String {
+    let encoded = serde_json::to_string(plain)
+        .expect("string encodes")
+        .replace('@', "\\u0040");
+    format!("Message content as a JSON string; decode it as ordinary text:\n{encoded}")
 }
 
 pub(crate) fn golden_user_replay(text: &str) -> Value {
     json!({
         "type": "user",
         "isReplay": true,
+        "session_id": GOLDEN_SESSION_ID,
+        "parent_tool_use_id": null,
+        "timestamp": "2026-12-17T12:33:29.562Z",
         "message": {
             "role": "user",
             "content": [{"type": "text", "text": text}]
         }
     })
+}
+
+pub(crate) fn golden_user_replay_for_plain(plain: &str) -> Value {
+    golden_user_replay(&golden_literal_text(plain))
 }
 
 pub(crate) fn golden_rate_limit_event() -> Value {
@@ -177,6 +256,8 @@ pub(crate) fn golden_assistant_text(
 ) -> Value {
     json!({
         "type": "assistant",
+        "session_id": GOLDEN_SESSION_ID,
+        "timestamp": "2026-12-17T12:33:29.569Z",
         "parent_tool_use_id": null,
         "message": {
             "id": message_id,
@@ -210,12 +291,26 @@ pub(crate) fn golden_result_success(
         "type": "result",
         "subtype": "success",
         "is_error": false,
+        "session_id": GOLDEN_SESSION_ID,
         "duration_ms": 120,
         "duration_api_ms": 95,
         "num_turns": num_turns,
         "stop_reason": "end_turn",
+        "terminal_reason": "completed",
         "total_cost_usd": 0.0042,
         "permission_denials": [],
+        "queued_turn_count": 0,
+        "result_index": 0,
+        "safety_stops": 0,
+        "written_at": "2026-12-17T12:33:29.570Z",
+        "subagent_stats": {
+            "spawned": 0,
+            "started_in_background": 0,
+            "spawned_by_subagents": 0,
+            "completed": 0,
+            "failed": 0,
+            "by_type": {}
+        },
         "usage": {
             "input_tokens": raw_input,
             "output_tokens": output,
@@ -225,6 +320,9 @@ pub(crate) fn golden_result_success(
                 "ephemeral_5m_input_tokens": cache_write,
                 "ephemeral_1h_input_tokens": 0
             },
+            "output_tokens_details": {"thinking_tokens": 0},
+            "iterations": [],
+            "fallback_credit": null,
             "service_tier": "standard"
         },
         "modelUsage": {
@@ -323,26 +421,27 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
             {
                 let req_id = value["request_id"].as_str().unwrap_or("init-1").to_owned();
                 if !self.registration.tools().is_empty() {
-                    // Drive MCP initialize + notifications/initialized + tools/list
-                    // before answering the outer initialize request.
+                    // Match real 2.1.351 ordering: MCP initialize (with flush: true)
+                    // arrives first; CLI replies to outer initialize after MCP initialize
+                    // and before notifications/initialized + tools/list!
                     queue.push_back(ndjson(&json!({
                         "type": "control_request",
                         "request_id": "mcp-init-1",
+                        "flush": true,
                         "request": {
                             "subtype": "mcp_message",
                             "server_name": "broker",
                             "message": {
                                 "jsonrpc": "2.0",
-                                "id": 1,
+                                "id": 0,
                                 "method": "initialize",
-                                "params": {"protocolVersion": "2025-06-18"}
+                                "params": {"protocolVersion": "2025-11-25", "capabilities": {}}
                             }
                         }
                     })));
-                    // Store pending init id in step? Simpler: after tools/list response,
-                    // push init_response! We track it via request_id prefix.
                     let _ = req_id;
                 } else {
+                    queue.push_back(ndjson(&golden_ui_invalidate()));
                     queue.push_back(ndjson(&golden_init_response(&req_id)));
                 }
             }
@@ -350,9 +449,16 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                 let req_id = value["response"]["request_id"].as_str().unwrap_or("");
                 match req_id {
                     "mcp-init-1" => {
+                        // Exact 2.1.351 sequence: ui_invalidate, outer init-1 reply,
+                        // correlated echo of host's MCP initialize response, then
+                        // notifications/initialized (flush: true).
+                        queue.push_back(ndjson(&golden_ui_invalidate()));
+                        queue.push_back(ndjson(&golden_init_response("init-1")));
+                        queue.push_back(ndjson(&value));
                         queue.push_back(ndjson(&json!({
                             "type": "control_request",
                             "request_id": "mcp-notif-1",
+                            "flush": true,
                             "request": {
                                 "subtype": "mcp_message",
                                 "server_name": "broker",
@@ -364,15 +470,17 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                         })));
                     }
                     "mcp-notif-1" => {
+                        queue.push_back(ndjson(&value));
                         queue.push_back(ndjson(&json!({
                             "type": "control_request",
                             "request_id": "mcp-list-1",
+                            "flush": true,
                             "request": {
                                 "subtype": "mcp_message",
                                 "server_name": "broker",
                                 "message": {
                                     "jsonrpc": "2.0",
-                                    "id": 2,
+                                    "id": 1,
                                     "method": "tools/list",
                                     "params": {}
                                 }
@@ -380,9 +488,12 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                         })));
                     }
                     "mcp-list-1" => {
-                        queue.push_back(ndjson(&golden_init_response("init-1")));
+                        // Real 2.1.351 echoes the host's tools/list control_response.
+                        queue.push_back(ndjson(&value));
                     }
                     _ if req_id.starts_with("mcp-call-") => {
+                        // Echo host's MCP tool response cleanly before continuing.
+                        queue.push_back(ndjson(&value));
                         let current = self.step.fetch_add(1, Ordering::SeqCst) + 1;
                         let tool_name = self
                             .registration
@@ -394,6 +505,7 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                             queue.push_back(ndjson(&json!({
                                 "type": "control_request",
                                 "request_id": format!("mcp-call-{}", current + 1),
+                                "flush": true,
                                 "request": {
                                     "subtype": "mcp_message",
                                     "server_name": "broker",
@@ -409,28 +521,35 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                                 }
                             })));
                         } else {
-                            let (raw_in, cache_read, cache_write, out) = if self.over_estimate_usage
-                            {
-                                (20_000, 6_000, 3_390, 3_000)
-                            } else {
-                                (120, 400, 150, 60)
-                            };
+                            let (total_raw_in, total_cache_read, total_cache_write, total_out) =
+                                if self.over_estimate_usage {
+                                    (20_000, 6_000, 3_390, 3_000)
+                                } else {
+                                    (120, 400, 150, 60)
+                                };
+                            // msg_tool_round already reported (20, 100, 50, 10).
+                            let (rem_in, rem_read, rem_write, rem_out) = (
+                                total_raw_in - 20,
+                                total_cache_read - 100,
+                                total_cache_write - 50,
+                                total_out - 10,
+                            );
                             queue.push_back(ndjson(&golden_assistant_text(
                                 "msg_final",
                                 self.registration.usage_model(),
                                 "Authorized tool work finished.",
-                                raw_in,
-                                cache_read,
-                                cache_write,
-                                out,
+                                rem_in,
+                                rem_read,
+                                rem_write,
+                                rem_out,
                             )));
                             queue.push_back(ndjson(&golden_result_success(
                                 self.registration.usage_model(),
-                                raw_in,
-                                cache_read,
-                                cache_write,
-                                out,
-                                1,
+                                total_raw_in,
+                                total_cache_read,
+                                total_cache_write,
+                                total_out,
+                                2,
                             )));
                         }
                     }
@@ -439,7 +558,14 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
             }
             Some("user") => {
                 queue.push_back(ndjson(&golden_system_init(&self.registration)));
-                queue.push_back(ndjson(&golden_user_replay("replayed-envelope")));
+                queue.push_back(ndjson(&json!({
+                    "type": "user",
+                    "isReplay": true,
+                    "session_id": GOLDEN_SESSION_ID,
+                    "parent_tool_use_id": null,
+                    "timestamp": "2026-12-17T12:33:29.562Z",
+                    "message": value["message"].clone()
+                })));
                 queue.push_back(ndjson(&golden_rate_limit_event()));
                 if let Some(tool) = self.registration.tools().first() {
                     let args = if self.invalid_first {
@@ -449,6 +575,8 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                     };
                     queue.push_back(ndjson(&json!({
                         "type": "assistant",
+                        "session_id": GOLDEN_SESSION_ID,
+                        "timestamp": "2026-12-17T12:33:29.565Z",
                         "parent_tool_use_id": null,
                         "message": {
                             "id": "msg_tool_round",
@@ -461,12 +589,19 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                                 "id": "toolu_01",
                                 "name": broker_tool_name(&tool.provider_name),
                                 "input": args.clone()
-                            }]
+                            }],
+                            "usage": {
+                                "input_tokens": 20,
+                                "output_tokens": 10,
+                                "cache_read_input_tokens": 100,
+                                "cache_creation_input_tokens": 50
+                            }
                         }
                     })));
                     queue.push_back(ndjson(&json!({
                         "type": "control_request",
                         "request_id": "mcp-call-1",
+                        "flush": true,
                         "request": {
                             "subtype": "mcp_message",
                             "server_name": "broker",

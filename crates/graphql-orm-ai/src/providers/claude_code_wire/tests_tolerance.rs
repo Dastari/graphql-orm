@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::tests_support::{
     GOLDEN_MODEL, ScriptedTransport, golden_assistant_text, golden_init_response,
-    golden_registration, golden_result_success, golden_system_init, golden_user_replay,
+    golden_registration, golden_result_success, golden_system_init, golden_user_replay_for_plain,
 };
 use crate::providers::claude_code_provider::AiClaudeCodeRunProcess;
 use crate::providers::claude_code_wire::AiClaudeCodeWireProcess;
@@ -19,7 +19,7 @@ async fn run_turn_with_extra_frames(extra: Vec<Value>) -> Result<Vec<ProviderEve
     let mut frames = vec![
         golden_init_response("init-1"),
         golden_system_init(&registration),
-        golden_user_replay("hi"),
+        golden_user_replay_for_plain("hi"),
     ];
     frames.extend(extra);
     frames.push(golden_assistant_text(
@@ -59,7 +59,7 @@ async fn drops_informational_unknown_field_and_up_to_256_unknown_notifications_f
     let transport = Arc::new(ScriptedTransport::new(vec![
         golden_init_response("init-1"),
         sys_init,
-        golden_user_replay("hi"),
+        golden_user_replay_for_plain("hi"),
         assistant,
         result,
     ]));
@@ -199,7 +199,7 @@ async fn refuses_unknown_result_subtype_unknown_token_counter_and_foreign_model_
     let transport = Arc::new(ScriptedTransport::new(vec![
         golden_init_response("init-1"),
         golden_system_init(&registration),
-        golden_user_replay("hi"),
+        golden_user_replay_for_plain("hi"),
         golden_assistant_text("msg_1", GOLDEN_MODEL, "x", 10, 0, 0, 5),
         bad_subtype,
     ]));
@@ -221,7 +221,7 @@ async fn refuses_unknown_result_subtype_unknown_token_counter_and_foreign_model_
     let transport = Arc::new(ScriptedTransport::new(vec![
         golden_init_response("init-1"),
         golden_system_init(&registration),
-        golden_user_replay("hi"),
+        golden_user_replay_for_plain("hi"),
         golden_assistant_text("msg_1", GOLDEN_MODEL, "x", 10, 0, 0, 5),
         bad_tokens,
     ]));
@@ -248,7 +248,7 @@ async fn refuses_unknown_result_subtype_unknown_token_counter_and_foreign_model_
     let transport = Arc::new(ScriptedTransport::new(vec![
         golden_init_response("init-1"),
         golden_system_init(&registration),
-        golden_user_replay("hi"),
+        golden_user_replay_for_plain("hi"),
         golden_assistant_text("msg_1", GOLDEN_MODEL, "x", 10, 0, 0, 5),
         foreign_model,
     ]));

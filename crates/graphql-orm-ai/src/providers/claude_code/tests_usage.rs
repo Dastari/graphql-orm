@@ -185,4 +185,17 @@ fn usage_refuses_foreign_model_unknown_token_counter_and_mismatch() {
     )
     .unwrap_err();
     assert_eq!(err.safe_category(), Failure::ExecutionLimit);
+
+    // Empty tracker must NOT skip cross-check (fails closed as UsageIncomplete).
+    let empty_tracker = AssistantUsageTracker::default();
+    let err = AiClaudeCodeUsage::decode_with_tracker(
+        &base,
+        "claude-sonnet-4-6",
+        Some(&empty_tracker),
+        MAX_USAGE_TOKENS,
+        MAX_USAGE_TOKENS,
+        8,
+    )
+    .unwrap_err();
+    assert_eq!(err.safe_category(), Failure::UsageIncomplete);
 }

@@ -144,6 +144,16 @@ impl AiProviderCallExecutor {
             self.record_provider_error(&ProviderError::UnknownAdapter);
             return Err(AiError::PreTransportProviderFailed);
         };
+        if (plan.has_only_classified_mutations() || plan.request.continuation.is_some())
+            && plan.uses_provider_retained_continuation()
+            && !self
+                .runtime
+                .provider_capabilities(&adapter)
+                .is_some_and(|capabilities| capabilities.provider_retained_continuation)
+        {
+            self.record_provider_error(&ProviderError::Unsupported);
+            return Err(AiError::PreTransportProviderFailed);
+        }
         self.require_run_selected_adapter(&lease, &adapter).await?;
 
         let reservation = match crate::orm_support::heap_future(|| {

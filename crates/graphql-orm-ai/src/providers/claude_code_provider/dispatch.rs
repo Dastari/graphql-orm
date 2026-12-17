@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -10,7 +11,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use super::prompt_input::AiClaudeCodePromptInput;
-use super::provider::{AiClaudeCodeProvider, rejected, timeout};
+use super::provider::{
+    AiClaudeCodeProvider, BindingSlot, Entry, rejected, remove_exact_entry, timeout,
+};
 use crate::{
     AiCapabilityDeliveryMode, AiHarnessDriverKind, AiProvider, AiProviderDispatchOutcome,
     AiProviderRunBinding, AiProviderRunCloseOutcome, AiProviderRunCloseReason,
@@ -21,6 +24,7 @@ use crate::{
 
 struct RejectionTrackingResponder {
     inner: Arc<dyn ProviderDynamicToolResponder>,
+    entry: Arc<Entry>,
     rejected: Mutex<BTreeMap<String, (String, [u8; 32])>>,
 }
 
@@ -38,6 +42,9 @@ impl ProviderDynamicToolResponder for RejectionTrackingResponder {
         &self,
         result: &crate::ProviderDynamicToolResult,
     ) -> Result<(), ProviderError> {
+        if self.entry.is_terminated() {
+            return Err(ProviderError::Cancelled);
+        }
         self.inner.authorize_delivery(result).await
     }
 
@@ -45,6 +52,9 @@ impl ProviderDynamicToolResponder for RejectionTrackingResponder {
         &self,
         call: crate::ProviderDynamicToolCall,
     ) -> Result<crate::ProviderDynamicToolResult, ProviderError> {
+        if self.entry.is_terminated() {
+            return Err(ProviderError::Cancelled);
+        }
         self.inner.respond(call).await
     }
 
@@ -52,6 +62,9 @@ impl ProviderDynamicToolResponder for RejectionTrackingResponder {
         &self,
         call: crate::ProviderInvalidDynamicToolCall,
     ) -> Result<crate::ProviderDynamicToolResult, ProviderError> {
+        if self.entry.is_terminated() {
+            return Err(ProviderError::Cancelled);
+        }
         let call_id = call.call_id().to_owned();
         let tool_id = call.tool_id().to_owned();
         let digest = argument_digest(call.rejected_arguments())?;
@@ -106,6 +119,7 @@ impl AiClaudeCodeProvider {
         let tracking_responder = responder.map(|inner| {
             Arc::new(RejectionTrackingResponder {
                 inner,
+                entry: entry.clone(),
                 rejected: Mutex::new(BTreeMap::new()),
             })
         });
@@ -113,26 +127,29 @@ impl AiClaudeCodeProvider {
             .as_ref()
             .map(|r| Arc::clone(r) as Arc<dyn ProviderDynamicToolResponder>);
 
-        let prompt_result = tokio::time::timeout_at(deadline, async {
-            if delivery.is_some() {
-                process.prompt_dispatch(input, dynamic_responder).await
-            } else {
-                process
-                    .prompt(input.into_unavailable_text(), dynamic_responder)
-                    .await
-            }
-        })
-        .await
-        .map_err(|_| timeout())
-        .and_then(|result| result);
+        let prompt_result = if entry.is_terminated() {
+            Err(ProviderError::Cancelled)
+        } else {
+            tokio::time::timeout_at(deadline, async {
+                if delivery.is_some() {
+                    process.prompt_dispatch(input, dynamic_responder).await
+                } else {
+                    process
+                        .prompt(input.into_unavailable_text(), dynamic_responder)
+                        .await
+                }
+            })
+            .await
+            .map_err(|_| timeout())
+            .and_then(|result| result)
+        };
 
         let mut stream = match prompt_result {
             Ok(stream) => stream,
             Err(error) => {
                 let dispatched = process.dispatch_started();
-                // Dropping `guard` kills the process tree immediately.
+                // Dropping `guard` kills the process tree and removes the exact entry immediately.
                 drop(guard);
-                self.entries.lock().await.remove(&binding);
                 return if dispatched {
                     AiProviderDispatchOutcome::FailedAfterPossibleDispatch(error)
                 } else {
@@ -154,21 +171,40 @@ impl AiClaudeCodeProvider {
             })
             .collect::<BTreeMap<_, _>>();
         let provider_instance_id = self.registration.provider_instance_id().cloned();
+        let maximum_model_calls = u64::from(self.registration.maximum_model_calls());
         let process_for_usage = process;
 
         let validated: ProviderEventStream = Box::pin(async_stream::try_stream! {
             let mut calls = BTreeMap::new();
             let mut guard = guard;
+            let entry = guard.entry.clone();
             let mut started = false;
             let mut usage_seen = false;
             let mut completed = false;
             let mut bytes = 0usize;
 
-            while let Some(event) = tokio::time::timeout_at(deadline, stream.next())
-                .await
-                .map_err(|_| timeout())?
-            {
+            loop {
+                if entry.is_terminated() {
+                    Err(ProviderError::Cancelled)?;
+                }
+                let notified = entry.interrupt_notified();
+                let next_event = tokio::select! {
+                    biased;
+                    () = notified => Err(ProviderError::Cancelled),
+                    item = tokio::time::timeout_at(deadline, stream.next()) => {
+                        item.map_err(|_| timeout())
+                    }
+                }?;
+                let Some(event) = next_event else {
+                    break;
+                };
+                if entry.is_terminated() {
+                    Err(ProviderError::Cancelled)?;
+                }
                 let event = event?;
+                if entry.is_terminated() {
+                    Err(ProviderError::Cancelled)?;
+                }
                 if completed {
                     Err(rejected())?;
                 }
@@ -235,29 +271,43 @@ impl AiClaudeCodeProvider {
                         {
                             Err(rejected())?;
                         }
-                        let cache_write = if let Some(wire_usage) =
-                            process_for_usage.take_turn_usage()
-                        {
-                            if wire_usage.input_tokens != *input_tokens
-                                || wire_usage.output_tokens != *output_tokens
-                                || wire_usage.cached_input_tokens != *cached_input_tokens
-                                || wire_usage.reasoning_output_tokens != 0
-                                || wire_usage
-                                    .cached_input_tokens
-                                    .checked_add(wire_usage.cache_write_input_tokens)
-                                    .is_none_or(|sum| sum > wire_usage.input_tokens)
-                            {
-                                Err(ProviderError::Classified(
-                                    crate::AiProviderFailureCategory::UsageInvalid,
-                                ))?;
-                            }
-                            wire_usage.cache_write_input_tokens
-                        } else {
-                            0
+                        // Authoritative turn usage details are mandatory: never fall
+                        // back to `0` cache-write tokens on a custom/forwarding wrapper.
+                        let Some(wire_usage) = process_for_usage.take_turn_usage() else {
+                            Err(ProviderError::Classified(
+                                crate::AiProviderFailureCategory::UsageIncomplete,
+                            ))?;
+                            unreachable!();
                         };
+                        if wire_usage.model_calls == 0 {
+                            Err(ProviderError::Classified(
+                                crate::AiProviderFailureCategory::UsageInvalid,
+                            ))?;
+                        }
+                        if wire_usage.model_calls > maximum_model_calls {
+                            Err(ProviderError::Classified(
+                                crate::AiProviderFailureCategory::ExecutionLimit,
+                            ))?;
+                        }
+                        if wire_usage.input_tokens != *input_tokens
+                            || wire_usage.output_tokens != *output_tokens
+                            || wire_usage.cached_input_tokens != *cached_input_tokens
+                            || wire_usage.reasoning_output_tokens != 0
+                            || wire_usage
+                                .cached_input_tokens
+                                .checked_add(wire_usage.cache_write_input_tokens)
+                                .is_none_or(|sum| sum > wire_usage.input_tokens)
+                        {
+                            Err(ProviderError::Classified(
+                                crate::AiProviderFailureCategory::UsageInvalid,
+                            ))?;
+                        }
+                        if entry.is_terminated() {
+                            Err(ProviderError::Cancelled)?;
+                        }
                         if let Some(channel) = &usage_channel {
                             let mut details = AiUsageRecordingDetails::new()
-                                .with_cache_write_input_tokens(cache_write)
+                                .with_cache_write_input_tokens(wire_usage.cache_write_input_tokens)
                                 .with_reasoning_output_tokens(0)
                                 .with_harness_kind(AiHarnessDriverKind::claude_code());
                             if let Some(instance_id) = &provider_instance_id {
@@ -270,7 +320,13 @@ impl AiClaudeCodeProvider {
                     ProviderEvent::ResponseCompleted { .. } if usage_seen => completed = true,
                     _ => Err(rejected())?,
                 }
+                if entry.is_terminated() {
+                    Err(ProviderError::Cancelled)?;
+                }
                 yield event;
+            }
+            if entry.is_terminated() {
+                Err(ProviderError::Cancelled)?;
             }
             if !completed {
                 Err(ProviderError::Classified(
@@ -379,20 +435,29 @@ impl AiProvider for AiClaudeCodeProvider {
         &self,
         binding: &AiProviderRunBinding,
     ) -> Result<AiProviderRunInterruptOutcome, ProviderError> {
-        let pending = self.cancel_pending(binding)?;
-        let entry = self.entries.lock().await.get(binding).cloned();
-        let Some(entry) = entry else {
-            return Ok(if pending {
-                AiProviderRunInterruptOutcome::Requested
-            } else {
-                AiProviderRunInterruptOutcome::NotActive
-            });
+        let entry = {
+            let map = self.table.lock().map_err(|_| rejected())?;
+            match map.get(binding) {
+                Some(BindingSlot::Launching(pending)) => {
+                    pending.cancelled.store(true, Ordering::Release);
+                    pending.wake.notify_waiters();
+                    return Ok(AiProviderRunInterruptOutcome::Requested);
+                }
+                Some(BindingSlot::Installed(entry)) => {
+                    // Mark interrupted & wake active stream immediately under the
+                    // same lock before awaiting bounded interrupt write.
+                    entry.mark_interrupted();
+                    entry.clone()
+                }
+                None => return Ok(AiProviderRunInterruptOutcome::NotActive),
+            }
         };
         let result =
             tokio::time::timeout(self.interrupt_timeout, entry.process.process().interrupt()).await;
         // Whole-tree kill ALWAYS executes after bounded interrupt wait;
         // interrupt is never settled proof.
         entry.process.terminate();
+        remove_exact_entry(&self.table, binding, &entry);
         result.map_err(|_| timeout())??;
         Ok(AiProviderRunInterruptOutcome::Requested)
     }
@@ -402,17 +467,24 @@ impl AiProvider for AiClaudeCodeProvider {
         binding: &AiProviderRunBinding,
         _reason: AiProviderRunCloseReason,
     ) -> Result<AiProviderRunCloseOutcome, ProviderError> {
-        let pending = self.cancel_pending(binding)?;
-        match self.entries.lock().await.remove(binding) {
-            Some(entry) => {
-                entry.process.terminate();
-                Ok(AiProviderRunCloseOutcome::Closed)
+        let entry = {
+            let mut map = self.table.lock().map_err(|_| rejected())?;
+            match map.get(binding) {
+                Some(BindingSlot::Launching(pending)) => {
+                    pending.cancelled.store(true, Ordering::Release);
+                    pending.wake.notify_waiters();
+                    return Ok(AiProviderRunCloseOutcome::Closed);
+                }
+                Some(BindingSlot::Installed(entry)) => {
+                    let entry = entry.clone();
+                    entry.mark_interrupted();
+                    map.remove(binding);
+                    entry
+                }
+                None => return Ok(AiProviderRunCloseOutcome::NotActive),
             }
-            None => Ok(if pending {
-                AiProviderRunCloseOutcome::Closed
-            } else {
-                AiProviderRunCloseOutcome::NotActive
-            }),
-        }
+        };
+        entry.process.terminate();
+        Ok(AiProviderRunCloseOutcome::Closed)
     }
 }

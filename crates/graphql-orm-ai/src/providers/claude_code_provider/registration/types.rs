@@ -50,7 +50,12 @@ impl std::fmt::Debug for AiClaudeCodeRegistration {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AiClaudeCodeRegistration")
-            .field("identity", &self.identity)
+            .field("tool_count", &self.tools.len())
+            .field("has_supported_versions", &self.supported_versions.is_some())
+            .field(
+                "has_provider_instance_id",
+                &self.provider_instance_id.is_some(),
+            )
             .finish_non_exhaustive()
     }
 }

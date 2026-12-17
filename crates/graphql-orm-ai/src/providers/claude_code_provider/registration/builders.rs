@@ -58,11 +58,20 @@ impl AiClaudeCodeRegistration {
     /// Claude Code process receives the unavailable marker for every reference.
     ///
     /// `maximum_age` bounds the time from the start of resolution to the
-    /// moment the one `user` frame write carrying resolved data may begin. If
-    /// expired before the write starts, the unavailable-marker frame is sent
-    /// instead. If expired during the write, the write is stopped, the
-    /// transport fence is permanently poisoned (refusing even `interrupt`),
-    /// the turn fails, and the process tree is killed.
+    /// moment the one `user` frame write carrying resolved data may begin and
+    /// finish flushing. If expired before the write starts, the
+    /// unavailable-marker frame is sent instead. If expired during the write
+    /// (including a single blocking poll that completes after expiry), the
+    /// write is treated as abandoned, the transport fence is permanently
+    /// poisoned (refusing even `interrupt`), the turn fails, and the process
+    /// tree is killed.
+    ///
+    /// Opting in is a disclosure decision the crate cannot check on its own,
+    /// and neither the opt-in nor `maximum_age` is part of the registration
+    /// [`Self::identity`] or any session fingerprint (matching
+    /// `AiGrokAcpRegistration::with_resolved_entity_reference_delivery`). Do
+    /// not treat [`Self::identity`] alone as admission proof for resolved
+    /// entity-reference data.
     ///
     /// # Errors
     ///

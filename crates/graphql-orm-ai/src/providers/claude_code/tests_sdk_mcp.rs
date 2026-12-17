@@ -315,3 +315,132 @@ fn sdk_broker_refuses_unoffered_tool_unknown_method_and_ceilings() {
     let oversized = vec![b' '; 600];
     assert!(broker.accept(&oversized).is_err());
 }
+
+#[test]
+fn sdk_broker_accepts_optional_flush_bool_and_rejects_arbitrary_outer_keys() {
+    let mut broker = AiClaudeCodeSdkBroker::new(
+        "broker".into(),
+        "claude-turn-1".into(),
+        vec![sample_tool()],
+        8,
+        16 * 1024,
+        64 * 1024,
+    )
+    .unwrap();
+
+    // Real 2.1.351 sends `"flush": true` as an optional fourth outer key.
+    let mut with_flush = serde_json::to_vec(&json!({
+        "type": "control_request",
+        "request_id": "outer-flush-init",
+        "flush": true,
+        "request": {
+            "subtype": "mcp_message",
+            "server_name": "broker",
+            "message": {
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25"}
+            }
+        }
+    }))
+    .unwrap();
+    with_flush.push(b'\n');
+    let AiClaudeCodeSdkInbound::Response(_) = broker
+        .accept(&with_flush)
+        .expect("optional flush: true boolean must be accepted")
+    else {
+        panic!("expected initialize response");
+    };
+
+    // Non-boolean `flush` must still be rejected.
+    let mut non_bool_flush = serde_json::to_vec(&json!({
+        "type": "control_request",
+        "request_id": "outer-bad-flush",
+        "flush": "yes",
+        "request": {
+            "subtype": "mcp_message",
+            "server_name": "broker",
+            "message": {
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            }
+        }
+    }))
+    .unwrap();
+    non_bool_flush.push(b'\n');
+    assert!(broker.accept(&non_bool_flush).is_err());
+
+    // Arbitrary fourth outer key must be rejected.
+    let mut broker2 = AiClaudeCodeSdkBroker::new(
+        "broker".into(),
+        "claude-turn-1".into(),
+        vec![sample_tool()],
+        8,
+        16 * 1024,
+        64 * 1024,
+    )
+    .unwrap();
+    let mut extra_key = serde_json::to_vec(&json!({
+        "type": "control_request",
+        "request_id": "outer-extra",
+        "unexpected_extra": true,
+        "request": {
+            "subtype": "mcp_message",
+            "server_name": "broker",
+            "message": {
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25"}
+            }
+        }
+    }))
+    .unwrap();
+    extra_key.push(b'\n');
+    assert!(broker2.accept(&extra_key).is_err());
+}
+
+#[test]
+fn sdk_broker_refuses_tools_call_before_tools_list_completes() {
+    let mut broker = AiClaudeCodeSdkBroker::new(
+        "broker".into(),
+        "claude-turn-1".into(),
+        vec![sample_tool()],
+        8,
+        16 * 1024,
+        64 * 1024,
+    )
+    .unwrap();
+
+    // Only MCP initialize (missing notifications/initialized and tools/list).
+    let init = control_mcp(
+        "outer-init",
+        "broker",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25"}
+        }),
+    );
+    assert!(broker.accept(&init).is_ok());
+
+    let premature_call = control_mcp(
+        "outer-premature-call",
+        "broker",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "read_record",
+                "arguments": {"recordId": "42"}
+            }
+        }),
+    );
+    assert!(
+        broker.accept(&premature_call).is_err(),
+        "tools/call must be refused before notifications/initialized and tools/list complete"
+    );
+}

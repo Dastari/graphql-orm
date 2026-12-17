@@ -177,3 +177,8 @@ pub use claude_code_wire::{AiClaudeCodeWireProcess, AiClaudeCodeWireTransport};
 
 #[cfg(all(test, feature = "provider-claude-code", feature = "sqlite"))]
 pub(crate) use claude_code_wire::tests::{ClaudeExecutorWireFactory, ClaudeReferenceWireFactory};
+#[cfg(all(test, feature = "provider-claude-code", feature = "sqlite"))]
+pub(crate) use claude_code_wire::tests_support::{
+    FakeClaudeTransport, ScriptedTransport, golden_assistant_text, golden_init_response,
+    golden_result_success, golden_system_init, golden_user_replay,
+};

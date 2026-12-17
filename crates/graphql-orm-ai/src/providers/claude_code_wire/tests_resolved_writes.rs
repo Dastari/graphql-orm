@@ -165,3 +165,78 @@ async fn stale_before_write_falls_back_to_unavailable_marker_without_poisoning()
     assert!(serialized.contains("unavailable"));
     assert!(!serialized.contains("must-not-be-sent"));
 }
+
+#[tokio::test]
+async fn late_blocking_single_poll_ready_ok_after_deadline_poisons_fence_and_refuses_interrupt() {
+    struct LateSinglePollTransport {
+        writes_after_user: AtomicUsize,
+        poll_sleep: Duration,
+    }
+
+    #[async_trait]
+    impl AiClaudeCodeWireTransport for LateSinglePollTransport {
+        async fn write_frame(&self, frame: Vec<u8>) -> Result<(), ProviderError> {
+            let value: Value =
+                serde_json::from_slice(&frame).map_err(|_| ProviderError::Rejected)?;
+            if value["type"] == "control_request" && value["request"]["subtype"] == "initialize" {
+                return Ok(());
+            }
+            if value["type"] == "user" {
+                // Simulate a single blocking poll that spans past the freshness deadline
+                // before returning Poll::Ready(Ok(())).
+                let sleep_for = self.poll_sleep;
+                std::future::poll_fn(move |_cx| {
+                    std::thread::sleep(sleep_for);
+                    std::task::Poll::Ready(Ok(()))
+                })
+                .await
+            } else {
+                self.writes_after_user.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        async fn read_frame(&self) -> Result<Vec<u8>, ProviderError> {
+            Ok(ndjson(&golden_init_response("init-1")))
+        }
+    }
+
+    let registration = Arc::new(
+        golden_registration("claude-late-poll-fence", vec![], false)
+            .with_resolved_entity_reference_delivery(Duration::from_secs(5))
+            .unwrap(),
+    );
+    let transport = Arc::new(LateSinglePollTransport {
+        writes_after_user: AtomicUsize::new(0),
+        poll_sleep: Duration::from_millis(40),
+    });
+    let process = AiClaudeCodeWireProcess::new(registration, transport.clone()).unwrap();
+    process.initialize().await.unwrap();
+
+    // 10 ms deadline vs 40 ms single blocking poll -> must be treated as abandoned & poisoned!
+    let input = AiClaudeCodePromptInput::for_test(
+        vec![(
+            r#"{"unavailable":true}"#.to_owned(),
+            Some(r#"{"secret":"late-poll-secret"}"#.to_owned()),
+        )],
+        Some(Instant::now() + Duration::from_millis(10)),
+    );
+    let err = process
+        .prompt_dispatch(input, None)
+        .await
+        .err()
+        .expect("late Ready(Ok) past deadline must fail as abandoned");
+    assert_eq!(err.safe_category(), Failure::Timeout);
+    assert!(process.dispatch_started());
+    assert!(
+        process.fence.is_poisoned(),
+        "late Ready(Ok) after deadline must poison the write fence"
+    );
+
+    let interrupt_err = process
+        .interrupt()
+        .await
+        .expect_err("poisoned fence after late Ready(Ok) must refuse interrupt");
+    assert_eq!(interrupt_err.safe_category(), Failure::ProtocolViolation);
+    assert_eq!(transport.writes_after_user.load(Ordering::SeqCst), 0);
+}

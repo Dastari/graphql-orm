@@ -60,7 +60,7 @@ allowing side-by-side coexistence with `AiCodexAppServerProvider` and
   IDE, fallback models, or `--bare`.
 - Making `graphql-orm-ai-harnesses` a dependency of `graphql-orm-ai`.
 
-## CLI flag verification (`claude --help`, `2.1.351 (Claude Code)`)
+## CLI flag and offline handshake verification (`claude 2.1.351`)
 
 Read-only verification of `claude --help` on `2.1.351 (Claude Code)` confirmed:
 `-p`, `--verbose`, `--input-format stream-json`, `--output-format stream-json`,
@@ -72,6 +72,26 @@ Read-only verification of `claude --help` on `2.1.351 (Claude Code)` confirmed:
 `--disable-slash-commands`, `--no-chrome`, `--prompt-suggestions false`, and
 `--no-session-persistence`. `--max-turns` is not listed in `--help` on 2.1.351,
 so turn/round bounds are enforced in the wire protocol state machine.
+
+An offline, zero-credential, network-isolated Bubblewrap probe
+(`bwrap --unshare-net --clearenv` with empty temporary `HOME`,
+`CLAUDE_CONFIG_DIR`, and `cwd` against the resolved `2.1.351` binary) verified
+both brokered and empty-MCP handshakes without host credentials, network, or
+paid inference:
+- `2.1.351` emits `system/ui_invalidate` (carrying `written_at`), sets
+  `"flush": true` on inbound MCP `control_request` envelopes, answers host
+  `initialize` before `notifications/initialized` and `tools/list` finish, and
+  echoes host MCP `control_response` frames back on stdout.
+- Even under `--tools "" --restricted --safe-mode --setting-sources ""`,
+  `2.1.351` reports four built-in agent descriptors (`claude`, `Explore`,
+  `general-purpose`, `Plan`) and six `builtin` plugin descriptors
+  (`cc-plugin-agents-md`, `cc-plugin-privacy`, `cc-plugin-plugin-authoring`,
+  `cc-plugin-flag-gate`, `cc-plugin-flag`, `cc-plugin-verbs`). These are
+  admitted strictly via a closed, version-pinned allowlist for `2.1.351` only;
+  any other agent, plugin, non-`builtin` path, or CLI version fails closed.
+- The brokered probe reported exact `tools: ["mcp__broker__read_record"]` and
+  `mcp_servers: [{"name":"broker","status":"connected","source":"sdk"}]` and
+  terminated offline with the expected `no_credential` API error.
 
 ## Acceptance gates
 

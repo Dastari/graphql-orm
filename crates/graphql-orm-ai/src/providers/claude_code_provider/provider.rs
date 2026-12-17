@@ -1,11 +1,12 @@
-//! Process-slot pool, launch admission, context validation, and turn guards.
+//! Process-slot pool, linearized launch admission/cancellation, context
+//! validation, and turn guards.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::Duration;
 
-use tokio::sync::Mutex;
+use tokio::sync::Notify;
 
 use super::process::{AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory};
 use super::registration::AiClaudeCodeRegistration;
@@ -26,9 +27,53 @@ pub(super) struct Entry {
     _slot: tokio::sync::OwnedSemaphorePermit,
     pub(super) process: Arc<AiClaudeCodeLaunchedProcess>,
     pub(super) active: AtomicBool,
+    interrupted: AtomicBool,
+    interrupt_wake: Notify,
+}
+
+impl Entry {
+    pub(super) fn mark_interrupted(&self) {
+        self.interrupted.store(true, Ordering::Release);
+        self.interrupt_wake.notify_waiters();
+    }
+
+    pub(super) fn is_terminated(&self) -> bool {
+        self.interrupted.load(Ordering::Acquire) || self.process.is_killed()
+    }
+
+    pub(super) fn interrupt_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.interrupt_wake.notified()
+    }
+}
+
+pub(super) struct PendingLaunch {
+    pub(super) cancelled: AtomicBool,
+    pub(super) wake: Notify,
+}
+
+pub(super) enum BindingSlot {
+    Launching(Arc<PendingLaunch>),
+    Installed(Arc<Entry>),
+}
+
+pub(super) type BindingTable = BTreeMap<AiProviderRunBinding, BindingSlot>;
+
+pub(super) fn remove_exact_entry(
+    table: &SyncMutex<BindingTable>,
+    binding: &AiProviderRunBinding,
+    entry: &Arc<Entry>,
+) {
+    if let Ok(mut map) = table.lock()
+        && let Some(BindingSlot::Installed(existing)) = map.get(binding)
+        && Arc::ptr_eq(existing, entry)
+    {
+        map.remove(binding);
+    }
 }
 
 pub(super) struct TurnGuard {
+    pub(super) table: Arc<SyncMutex<BindingTable>>,
+    pub(super) binding: AiProviderRunBinding,
     pub(super) entry: Arc<Entry>,
     pub(super) complete: bool,
 }
@@ -37,25 +82,34 @@ impl Drop for TurnGuard {
     fn drop(&mut self) {
         self.entry.active.store(false, Ordering::Release);
         if !self.complete {
+            self.entry.mark_interrupted();
             self.entry.process.terminate();
+            // Synchronously reap the exact killed entry so dropping an active
+            // guard, initialize future, or unpolled stream future immediately
+            // releases its semaphore permit and binding capacity.
+            remove_exact_entry(&self.table, &self.binding, &self.entry);
         }
     }
 }
 
-pub(super) struct PendingLaunch {
-    cancelled: AtomicBool,
-    wake: tokio::sync::Notify,
-}
-
-struct PendingGuard<'a> {
-    pending: &'a SyncMutex<BTreeMap<AiProviderRunBinding, Arc<PendingLaunch>>>,
+struct LaunchSlotGuard {
+    table: Arc<SyncMutex<BindingTable>>,
     binding: AiProviderRunBinding,
+    pending: Arc<PendingLaunch>,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
-impl Drop for PendingGuard<'_> {
+impl Drop for LaunchSlotGuard {
     fn drop(&mut self) {
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.remove(&self.binding);
+        // Only reap if still armed (not transitioned into `Installed`).
+        if self.slot.is_some() {
+            if let Ok(mut map) = self.table.lock()
+                && let Some(BindingSlot::Launching(existing)) = map.get(&self.binding)
+                && Arc::ptr_eq(existing, &self.pending)
+            {
+                map.remove(&self.binding);
+            }
+            drop(self.slot.take());
         }
     }
 }
@@ -71,9 +125,7 @@ impl Drop for PendingGuard<'_> {
 pub struct AiClaudeCodeProvider {
     pub(super) registration: Arc<AiClaudeCodeRegistration>,
     pub(super) factory: Arc<dyn AiClaudeCodeProcessFactory>,
-    pub(super) entries: Mutex<BTreeMap<AiProviderRunBinding, Arc<Entry>>>,
-    launches: Mutex<()>,
-    pub(super) pending: SyncMutex<BTreeMap<AiProviderRunBinding, Arc<PendingLaunch>>>,
+    pub(super) table: Arc<SyncMutex<BindingTable>>,
     maximum_processes: usize,
     pub(super) slots: Arc<tokio::sync::Semaphore>,
     pub(super) turn_timeout: Duration,
@@ -104,9 +156,7 @@ impl AiClaudeCodeProvider {
         Ok(Self {
             registration,
             factory,
-            entries: Mutex::new(BTreeMap::new()),
-            launches: Mutex::new(()),
-            pending: SyncMutex::new(BTreeMap::new()),
+            table: Arc::new(SyncMutex::new(BTreeMap::new())),
             maximum_processes,
             slots: Arc::new(tokio::sync::Semaphore::new(maximum_processes)),
             turn_timeout,
@@ -135,6 +185,11 @@ impl AiClaudeCodeProvider {
         &self.registration
     }
 
+    #[cfg(test)]
+    pub(super) fn binding_count(&self) -> usize {
+        self.table.lock().map(|map| map.len()).unwrap_or(0)
+    }
+
     pub(super) async fn entry(
         &self,
         binding: AiProviderRunBinding,
@@ -145,91 +200,90 @@ impl AiClaudeCodeProvider {
         if !self.factory.admits(&self.registration) {
             return Err(ProviderError::Unsupported);
         }
-        {
-            let entries = self.entries.lock().await;
-            if let Some(entry) = entries.get(&binding) {
-                if entry.process.is_killed() {
-                    return Err(rejected());
-                }
-                return Ok(entry.clone());
+
+        // Single linearized admission check + pending reservation under `table`.
+        let (pending, mut launch_guard) = {
+            let mut map = self.table.lock().map_err(|_| rejected())?;
+            if let Some(slot) = map.get(&binding) {
+                return match slot {
+                    BindingSlot::Installed(entry) => {
+                        if entry.is_terminated() {
+                            map.remove(&binding);
+                            Err(rejected())
+                        } else {
+                            Ok(entry.clone())
+                        }
+                    }
+                    BindingSlot::Launching(_) => Err(rejected()),
+                };
             }
-        }
-        let pending = Arc::new(PendingLaunch {
-            cancelled: AtomicBool::new(false),
-            wake: tokio::sync::Notify::new(),
-        });
-        {
-            let mut all = self.pending.lock().map_err(|_| rejected())?;
-            if all.contains_key(&binding) {
-                return Err(rejected());
+            if map.len() >= self.maximum_processes
+                || map
+                    .keys()
+                    .any(|b| b.owner_fingerprint() == binding.owner_fingerprint())
+            {
+                return Err(ProviderError::RateLimited);
             }
-            all.insert(binding, pending.clone());
-        }
-        let _pending_guard = PendingGuard {
-            pending: &self.pending,
-            binding,
+            let permit = self
+                .slots
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| ProviderError::RateLimited)?;
+            let pending = Arc::new(PendingLaunch {
+                cancelled: AtomicBool::new(false),
+                wake: Notify::new(),
+            });
+            map.insert(binding, BindingSlot::Launching(pending.clone()));
+            let guard = LaunchSlotGuard {
+                table: self.table.clone(),
+                binding,
+                pending: pending.clone(),
+                slot: Some(permit),
+            };
+            (pending, guard)
         };
-        let _launch = tokio::time::timeout(self.startup_timeout, self.launches.lock())
-            .await
-            .map_err(|_| timeout())?;
-        let entries = self.entries.lock().await;
-        if let Some(entry) = entries.get(&binding) {
-            if entry.process.is_killed() {
-                return Err(rejected());
-            }
-            return Ok(entry.clone());
-        }
-        if entries.len() >= self.maximum_processes
-            || entries
-                .keys()
-                .filter(|b| b.owner_fingerprint() == binding.owner_fingerprint())
-                .count()
-                >= 1
-        {
-            return Err(ProviderError::RateLimited);
-        }
-        drop(entries);
-        let slot = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ProviderError::RateLimited)?;
+
+        let notified = pending.wake.notified();
         if pending.cancelled.load(Ordering::Acquire) {
             return Err(ProviderError::Cancelled);
         }
         let process = tokio::select! {
-            () = pending.wake.notified() => return Err(ProviderError::Cancelled),
+            biased;
+            () = notified => return Err(ProviderError::Cancelled),
             result = tokio::time::timeout(
                 self.startup_timeout,
                 self.factory.launch(self.registration.clone()),
             ) => result.map_err(|_| timeout())??,
         };
-        let entry = Arc::new(Entry {
-            _slot: slot,
-            process: Arc::new(process),
-            active: AtomicBool::new(false),
-        });
-        let mut entries = self.entries.lock().await;
-        if pending.cancelled.load(Ordering::Acquire) {
-            entry.process.terminate();
+
+        // Atomically verify cancellation and transition `Launching` -> `Installed`
+        // under the same `table` lock used by `interrupt_run` / `close_run`.
+        let mut map = self.table.lock().map_err(|_| {
+            process.terminate();
+            rejected()
+        })?;
+        let still_ours = matches!(
+            map.get(&binding),
+            Some(BindingSlot::Launching(existing)) if Arc::ptr_eq(existing, &pending)
+        );
+        if pending.cancelled.load(Ordering::Acquire) || !still_ours {
+            drop(map);
+            process.terminate();
             return Err(ProviderError::Cancelled);
         }
-        entries.insert(binding, entry.clone());
+        let permit = launch_guard.slot.take().ok_or_else(|| {
+            process.terminate();
+            rejected()
+        })?;
+        let entry = Arc::new(Entry {
+            _slot: permit,
+            process: Arc::new(process),
+            active: AtomicBool::new(false),
+            interrupted: AtomicBool::new(false),
+            interrupt_wake: Notify::new(),
+        });
+        map.insert(binding, BindingSlot::Installed(entry.clone()));
         Ok(entry)
-    }
-
-    pub(super) fn cancel_pending(
-        &self,
-        binding: &AiProviderRunBinding,
-    ) -> Result<bool, ProviderError> {
-        let pending = self.pending.lock().map_err(|_| rejected())?;
-        if let Some(launch) = pending.get(binding) {
-            launch.cancelled.store(true, Ordering::Release);
-            launch.wake.notify_one();
-            Ok(true)
-        } else {
-            Ok(false)
-        }
     }
 
     pub(super) fn validate_context(
@@ -263,24 +317,35 @@ impl AiClaudeCodeProvider {
         binding: AiProviderRunBinding,
     ) -> Result<TurnGuard, ProviderError> {
         let entry = self.entry(binding).await?;
-        if entry.active.swap(true, Ordering::AcqRel) {
+        if entry.is_terminated() || entry.active.swap(true, Ordering::AcqRel) {
             return Err(rejected());
         }
         let guard = TurnGuard {
+            table: self.table.clone(),
+            binding,
             entry: entry.clone(),
             complete: false,
         };
-        let init = tokio::time::timeout(self.startup_timeout, entry.process.process().initialize())
-            .await
-            .map_err(|_| timeout())
-            .and_then(|result| result);
+        let notified = entry.interrupt_notified();
+        if entry.is_terminated() {
+            return Err(ProviderError::Cancelled);
+        }
+        let init = tokio::select! {
+            biased;
+            () = notified => Err(ProviderError::Cancelled),
+            result = tokio::time::timeout(
+                self.startup_timeout,
+                entry.process.process().initialize(),
+            ) => result.map_err(|_| timeout()).and_then(|r| r),
+        };
         if let Err(error) = init {
-            entry.process.terminate();
-            entry.active.store(false, Ordering::Release);
-            // Drop the dead entry so a cancelled/failed pre-dispatch init
-            // does not occupy the binding slot.
-            self.entries.lock().await.remove(&binding);
+            // Dropping `guard` kills the tree and removes the exact entry from `table`.
+            drop(guard);
             return Err(error);
+        }
+        if entry.is_terminated() {
+            drop(guard);
+            return Err(ProviderError::Cancelled);
         }
         Ok(guard)
     }
