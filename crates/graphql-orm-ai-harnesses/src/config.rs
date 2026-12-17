@@ -361,8 +361,96 @@ impl AiHarnessInstanceConfig {
                 ));
             }
         }
+        if self.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+            if self.profile_dir.is_some() {
+                return Err(AiError::InvalidConfiguration(
+                    "antigravity does not allow custom profile_dir or alternate home overrides"
+                        .to_owned(),
+                ));
+            }
+            if self.credential_owner != AiHarnessCredentialOwner::None {
+                return Err(AiError::InvalidConfiguration(
+                    "antigravity does not allow shared or host-inspected credential custody"
+                        .to_owned(),
+                ));
+            }
+            if self.updater_executable_path.is_some() {
+                return Err(AiError::InvalidConfiguration(
+                    "antigravity does not allow updater_executable_path".to_owned(),
+                ));
+            }
+            if self.transcript_root.is_some() || self.transcript_owner_subject.is_some() {
+                return Err(AiError::InvalidConfiguration(
+                    "antigravity does not allow local transcript scanning".to_owned(),
+                ));
+            }
+            if !self.environment_allowlist.is_empty() {
+                return Err(AiError::InvalidConfiguration(
+                    "antigravity does not allow custom environment forwarding".to_owned(),
+                ));
+            }
+            if self.allow_auto_update {
+                return Err(AiError::InvalidConfiguration(
+                    "antigravity does not allow automated updates".to_owned(),
+                ));
+            }
+            if self.initial_usage_access.is_allowed() {
+                return Err(AiError::InvalidConfiguration(
+                    "antigravity does not allow quota or usage-access probing".to_owned(),
+                ));
+            }
+        } else {
+            if self
+                .executable_path
+                .as_deref()
+                .is_some_and(is_reserved_antigravity_executable_path)
+            {
+                return Err(AiError::InvalidConfiguration(
+                    "non-antigravity harness cannot alias a reserved antigravity executable"
+                        .to_owned(),
+                ));
+            }
+            if self
+                .updater_executable_path
+                .as_deref()
+                .is_some_and(is_reserved_antigravity_executable_path)
+            {
+                return Err(AiError::InvalidConfiguration(
+                    "non-antigravity updater cannot alias a reserved antigravity executable"
+                        .to_owned(),
+                ));
+            }
+            if self
+                .environment_allowlist
+                .iter()
+                .any(|name| name.to_ascii_uppercase().starts_with("ANTIGRAVITY_"))
+            {
+                return Err(AiError::InvalidConfiguration(
+                    "non-antigravity harness cannot forward reserved ANTIGRAVITY_* environment variables"
+                        .to_owned(),
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+/// Returns `true` when `path`'s basename aliases a reserved Antigravity
+/// executable (`antigravity`, `antigravity-acp`, or `agy`, case-insensitively
+/// with common executable suffixes stripped).
+pub(crate) fn is_reserved_antigravity_executable_path(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = file_name.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .or_else(|| lower.strip_suffix(".bat"))
+        .or_else(|| lower.strip_suffix(".sh"))
+        .or_else(|| lower.strip_suffix(".com"))
+        .unwrap_or(&lower);
+    matches!(stem, "antigravity" | "antigravity-acp" | "agy")
 }
 
 /// Validates a bounded, single-line display string with no control/format or

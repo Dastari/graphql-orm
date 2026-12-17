@@ -1015,3 +1015,178 @@ async fn codex_grok_and_claude_register_side_by_side() {
         .expect_err("unknown local-harness profile must fail before transport");
     assert!(matches!(error, AiError::PreTransportProviderFailed));
 }
+
+#[cfg(all(
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code",
+    feature = "provider-antigravity-acp"
+))]
+#[tokio::test]
+async fn codex_grok_claude_and_antigravity_coexist_with_exact_routing_and_collision_refusal() {
+    struct NoCodex;
+    #[async_trait]
+    impl AiCodexAppServerRunProcessFactory for NoCodex {
+        async fn launch(
+            &self,
+            _: Arc<AiCodexAppServerRegistration>,
+        ) -> Result<AiCodexAppServerLaunchedProcess, ProviderError> {
+            Err(ProviderError::Unavailable)
+        }
+    }
+
+    let codex = AiCodexAppServerProvider::new(
+        Arc::new(
+            AiCodexAppServerRegistration::new(
+                "codex-profile",
+                "shared-model",
+                "a".repeat(64),
+                "1.0.0",
+                "sandbox-empty",
+                AI_CODEX_APP_SERVER_PROTOCOL_V2,
+            )
+            .expect("codex registration"),
+        ),
+        AiCodexAppServerRunPool::new(Arc::new(NoCodex), AiCodexAppServerRunLimits::default()),
+    );
+
+    let fixture = fixture(Vec::new()).await;
+    let tools = tool_plan(&fixture).request.tools;
+    let grok = AiGrokAcpProvider::new(
+        Arc::new(
+            AiGrokAcpRegistration::new(
+                "grok-profile".into(),
+                "grok-4.7".into(),
+                "a".repeat(64),
+                "1.0.40".into(),
+                "test-wire-only".into(),
+                ModelReasoningEffortProfile::new(
+                    "grok-4.7",
+                    [ModelReasoningEffort::Low],
+                    ModelReasoningEffort::Low,
+                )
+                .unwrap(),
+                ModelReasoningEffort::Low,
+                "Use authorized tools".into(),
+                tools.clone(),
+                16_384,
+                2_048,
+                8,
+            )
+            .unwrap(),
+        ),
+        Arc::new(crate::providers::ReferenceWireFactory::default()),
+        2,
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+
+    let claude_factory = Arc::new(crate::providers::ClaudeReferenceWireFactory::default());
+    claude_factory.admitted.store(true, Ordering::Release);
+    let claude = AiClaudeCodeProvider::new(
+        Arc::new(
+            AiClaudeCodeRegistration::new(
+                "claude-profile".into(),
+                "claude-sonnet-4-6".into(),
+                "/opt/claude/.local/share/claude/versions/2.1.351".into(),
+                "a".repeat(64),
+                "2.1.351".into(),
+                "test-wire-only".into(),
+                ModelReasoningEffortProfile::new(
+                    "claude-sonnet-4-6",
+                    [ModelReasoningEffort::Low],
+                    ModelReasoningEffort::Low,
+                )
+                .unwrap(),
+                ModelReasoningEffort::Low,
+                "Use authorized tools".into(),
+                tools,
+                AiClaudeCodeLaunchProfile::broker_only_v1(),
+                16_384,
+                2_048,
+                8,
+            )
+            .unwrap(),
+        ),
+        claude_factory,
+        2,
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+
+    let antigravity =
+        crate::providers::new_admitted_antigravity_provider_for_coexistence_test("agy_coexist");
+    assert_eq!(
+        antigravity.adapter_id(),
+        harness_id(crate::AI_ANTIGRAVITY_ACP_PROFILE_ID)
+    );
+
+    let identities = [
+        codex.adapter_id(),
+        grok.adapter_id(),
+        claude.adapter_id(),
+        antigravity.adapter_id(),
+    ];
+
+    let runtime = base_builder(&fixture)
+        .provider(Arc::new(codex))
+        .and_then(|builder| builder.provider(Arc::new(grok)))
+        .and_then(|builder| builder.provider(Arc::new(claude)))
+        .and_then(|builder| builder.provider(Arc::new(antigravity)))
+        .and_then(AiRuntimeBuilder::build)
+        .expect("all four local harnesses must coexist cleanly in one runtime");
+    assert_eq!(runtime.provider_adapters().count(), 4);
+    for identity in &identities {
+        let profile_id = identity.profile_id().expect("profile-bound");
+        assert_eq!(
+            runtime.provider_adapter(&ProviderKind::LocalHarness, profile_id),
+            Some(identity)
+        );
+    }
+
+    // Duplicate acp:antigravity profile registration is refused.
+    let dup1 =
+        crate::providers::new_admitted_antigravity_provider_for_coexistence_test("agy_coexist_a");
+    let dup2 =
+        crate::providers::new_admitted_antigravity_provider_for_coexistence_test("agy_coexist_b");
+    let duplicate_err = base_builder(&fixture)
+        .provider(Arc::new(dup1))
+        .and_then(|builder| builder.provider(Arc::new(dup2)));
+    assert!(matches!(duplicate_err, Err(AiError::AlreadyExists(_))));
+
+    // Kind-wide LocalHarness beside acp:antigravity is refused.
+    let kind_wide = Arc::new(
+        MockProvider::new(Vec::new())
+            .with_adapter_id(ProviderAdapterId::for_kind(ProviderKind::LocalHarness)),
+    );
+    let agy_alone =
+        crate::providers::new_admitted_antigravity_provider_for_coexistence_test("agy_coexist_c");
+    let collision_err = base_builder(&fixture)
+        .provider(Arc::new(agy_alone))
+        .and_then(|builder| builder.provider(kind_wide));
+    assert!(matches!(
+        collision_err,
+        Err(AiError::InvalidConfiguration(_))
+    ));
+
+    // Wrong-profile lookup fails pre-transport with zero fallback.
+    let executor = AiProviderCallExecutor::new(
+        Arc::new(runtime),
+        fixture.budget_service.clone(),
+        fixture.audit.clone(),
+        Arc::new(TestUsageAccounting),
+        Arc::new(SystemClock),
+        AiProviderCallLimits::new(64, 8192, 65536).unwrap(),
+    );
+    let mut bad_route = plan(&fixture);
+    bad_route.provider_kind = ProviderKind::LocalHarness;
+    bad_route.budget.provider_kind = ProviderKind::LocalHarness;
+    bad_route.transfers[0].provider_kind = ProviderKind::LocalHarness.as_str().into();
+    bad_route.transfers[0].provider_profile_id =
+        format!("{}:other", crate::AI_ANTIGRAVITY_ACP_PROFILE_ID);
+    let error = executor
+        .execute(&fixture.lease, bad_route)
+        .await
+        .expect_err("wrong profile must fail before transport");
+    assert!(matches!(error, AiError::PreTransportProviderFailed));
+}

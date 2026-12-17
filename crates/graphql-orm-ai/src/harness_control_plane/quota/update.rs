@@ -72,13 +72,21 @@ pub struct AiHarnessQuotaUpdate {
 ///
 /// # Errors
 ///
-/// Returns [`AiError::InvalidInput`] on mismatched instance/driver identity,
+/// Returns [`AiError::InvalidInput`] for `antigravity` harnesses (quota
+/// updates/merges are prohibited), on mismatched instance/driver identity,
 /// invalid timestamps/fingerprints/windows, duplicate window IDs in `update`,
 /// or if the merged window count exceeds [`MAX_AI_HARNESS_QUOTA_WINDOWS`].
 pub fn apply_quota_update(
     previous: Option<&AiHarnessQuotaSnapshot>,
     update: AiHarnessQuotaUpdate,
 ) -> Result<AiHarnessQuotaSnapshot, AiError> {
+    if update.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY
+        || previous.is_some_and(|prev| prev.driver_kind == AiHarnessDriverKind::ANTIGRAVITY)
+    {
+        return Err(AiError::InvalidInput(
+            "quota updates are prohibited for `antigravity` harnesses".to_owned(),
+        ));
+    }
     validate_timestamp(update.checked_at, "quota checked_at")?;
     if let Some(fingerprint) = &update.credential_fingerprint
         && !valid_sha256(fingerprint)
@@ -219,12 +227,20 @@ pub fn apply_quota_update(
 ///
 /// # Errors
 ///
-/// Returns [`AiError::InvalidInput`] if either snapshot fails validation or
-/// their `instance_id`/`driver_kind` do not match.
+/// Returns [`AiError::InvalidInput`] for `antigravity` harnesses (quota
+/// probing and cache retention are prohibited), if either snapshot fails
+/// validation, or if their `instance_id`/`driver_kind` do not match.
 pub fn resolve_quota_after_probe(
     previous: Option<&AiHarnessQuotaSnapshot>,
     probed: AiHarnessQuotaSnapshot,
 ) -> Result<AiHarnessQuotaSnapshot, AiError> {
+    if probed.driver_kind == AiHarnessDriverKind::ANTIGRAVITY
+        || previous.is_some_and(|prev| prev.driver_kind == AiHarnessDriverKind::ANTIGRAVITY)
+    {
+        return Err(AiError::InvalidInput(
+            "quota probing is prohibited for `antigravity` harnesses".to_owned(),
+        ));
+    }
     probed.validate()?;
     let Some(prev) = previous else {
         return Ok(probed);

@@ -24,6 +24,7 @@ providers=(
   provider-codex-app-server
   provider-grok-acp
   provider-claude-code
+  provider-antigravity-acp
 )
 
 # `--list` prints the provider lanes as a JSON array so a caller that fans the
@@ -260,6 +261,46 @@ for provider in "${providers[@]}"; do
   if [[ "${provider}" == "provider-claude-code" ]]; then
     coexist_started=${SECONDS}
     coexist_features="sqlite,provider-codex-app-server,provider-grok-acp,provider-claude-code"
+    echo "provider-lanes: ${mode} ${provider}+coexistence"
+    case "${mode}" in
+      test)
+        CARGO_BUILD_JOBS=1 cargo test -p graphql-orm-ai --no-default-features \
+          --features "${coexist_features}" --locked --lib --no-run
+        if [[ "${GRAPHQL_ORM_AI_PRUNE_TEST_EXECUTABLES:-0}" == 1 ]]; then
+          artifacts=$(mktemp)
+          trap 'rm -f "${artifacts}"' EXIT
+          if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
+            run_lib_filtered_tests "${coexist_features}" adapter_identity --cargo-message-format=json | tee "${artifacts}"
+          else
+            run_lib_filtered_tests "${coexist_features}" adapter_identity --message-format=json | tee "${artifacts}"
+          fi
+          prune_test_executables "${artifacts}"
+          rm -f "${artifacts}"
+          trap - EXIT
+        else
+          run_lib_filtered_tests "${coexist_features}" adapter_identity
+        fi
+        ;;
+      check)
+        cargo check -p graphql-orm-ai --all-targets --no-default-features \
+          --features "${coexist_features}" --locked
+        ;;
+      clippy)
+        cargo clippy -p graphql-orm-ai --all-targets --no-default-features \
+          --features "${coexist_features}" --locked -- -D warnings
+        ;;
+      doc)
+        RUSTDOCFLAGS="-D warnings -D missing_docs" \
+          cargo doc -p graphql-orm-ai --no-default-features \
+            --features "${coexist_features}" --no-deps --locked
+        ;;
+    esac
+    echo "provider-lanes: ${mode} ${provider}+coexistence passed in $((SECONDS - coexist_started))s"
+  fi
+
+  if [[ "${provider}" == "provider-antigravity-acp" ]]; then
+    coexist_started=${SECONDS}
+    coexist_features="sqlite,provider-codex-app-server,provider-grok-acp,provider-claude-code,provider-antigravity-acp"
     echo "provider-lanes: ${mode} ${provider}+coexistence"
     case "${mode}" in
       test)

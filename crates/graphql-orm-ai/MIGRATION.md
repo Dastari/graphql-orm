@@ -10,6 +10,38 @@ supersedes: []
 
 # Migration Guide
 
+## 0.425.0 to 0.426.0: Antigravity ACP provider Slice A and control-plane restrictions (#1240)
+
+**Action needed** only if your host calls `pool_harness_quotas`,
+`apply_quota_update`, `resolve_quota_after_probe`, or the GraphQL quota queries
+(`aiHarnessPooledQuota`, `aiHarnessQuotas`, `aiHarnessQuota`) for
+`AiHarnessDriverKind::ANTIGRAVITY`. **No data migration is needed**
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`), and there is no GraphQL SDL
+change or new third-party dependency.
+
+- **Always-on Antigravity quota and pooling blocks (even with feature OFF):**
+  - `pool_harness_quotas(AiHarnessDriverKind::antigravity(), ...)` now returns
+    `Err(AiError::InvalidInput)` for all inputs (including empty and
+    single-element slices).
+  - GraphQL `aiHarnessPooledQuota` and `aiHarnessQuotas(driverKind: "antigravity")`
+    fail closed immediately after authorization and before `AiHarnessQuotaService`
+    lookup; mixed `aiHarnessQuotas` lists exclude `antigravity` while keeping
+    Codex, Claude Code, and Grok ACP intact.
+  - `apply_quota_update` and `resolve_quota_after_probe` reject `antigravity`,
+    and `AiHarnessQuotaSnapshot::validate` rejects forged `antigravity` windows,
+    reset credits, spend caps, credential fingerprints, or `ProbeFailed` states.
+- **Opt-in `provider-antigravity-acp` feature (off by default):**
+  - Exposes `AiAntigravityAcpProvider` bound to `local_harness:acp:antigravity`
+    with a narrow constructor requiring validated `AiAntigravityAcpRegistration`
+    (exact 3 canonical Fixed Broker tools, `BrokerOnly`) and a trusted host
+    `AiAntigravityInteractiveAuthorizer`.
+  - Production official binary admission remains **closed** in Slice A (empty
+    reviewed allowlist -> `AiProviderLaunchRefusal::VersionUnsupported`) until
+    an audited official `antigravity-acp` release proves binary digest, fixed
+    argv, native isolation, personal OAuth, and authoritative usage.
+  - Rate limits, auth loss, crashes, and unknown outcomes stop for manual
+    review; never configure automatic retries, failover, or account rotation.
+
 ## 0.424.1 to 0.425.0: Claude Code local harness provider Slice A (#1239)
 
 **No action.** No data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains

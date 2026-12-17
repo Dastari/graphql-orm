@@ -650,3 +650,73 @@ admission proof for resolved entity data.
   claim, budget reservation, or process launch, returning a typed pre-transport
   refusal; retained sessions, deletion, and quota observation arrive in Slice B,
   and `SandboxedWorkspace` remains a separate follow-up.
+
+## Antigravity ACP adapter and strict ToS boundary
+
+The opt-in `provider-antigravity-acp` feature supplies
+`AiAntigravityAcpProvider`, `AiAntigravityAcpRegistration`,
+`AiAntigravityAcpExecutionMode` (`BrokerOnly` only),
+`AiAntigravityAcpPlatform`, `AiAntigravityAcpReleaseManifestEntry`,
+`AiAntigravityAcpUsage`, `AiAntigravityInteractiveAuthorizer`,
+`AiAntigravityInteractiveGrant`, `AiAntigravityInteractiveGrantRequest`,
+`AiAntigravityInteractiveGrantService`, and `AiAntigravityUiSessionHandle`
+bound to exact profile `local_harness:acp:antigravity`
+(`AI_ANTIGRAVITY_ACP_PROFILE_ID = "acp:antigravity"`).
+
+### Google Antigravity Terms of Service & restricted deployment rules (#1240)
+
+- **Closed official binary allowlist in Slice A:** `REVIEWED_OFFICIAL_RELEASES`
+  is intentionally **empty** in Slice A until an audited official
+  `antigravity-acp` distribution proves exact binary digest, fixed argv,
+  `BrokerOnly` isolation, personal OAuth semantics, and authoritative in-band
+  usage accounting. Production `AiAntigravityAcpProvider::new` therefore fails
+  closed with `ProviderError::LaunchRefused(AiProviderLaunchRefusal::VersionUnsupported)`
+  and exposes no public unrestricted process or transport injection seam. All
+  Slice A wire transcripts in tests are explicitly labeled **synthetic**.
+- **Official binary, cleared environment, and native `oauth-personal` only:**
+  Executable verification requires an absolute trusted path with exact basename
+  `antigravity-acp`, a non-symlink regular non-script executable, safe owner
+  and non-writable ancestry, bounded SHA-256 verification **before** any
+  `--version` probe, exact `--version` output match, and re-verification
+  immediately before launch. Every process uses `Command::env_clear()` plus a
+  strictly minimal reviewed environment (`NO_COLOR=1` and optional trusted
+  `LANG`/`LC_ALL`/`TZ`), rejecting API keys, ADC, auth/token/credential vars,
+  proxy vars, loader injection, `PATH`, `HOME`, and alternate homes. Host code
+  holds zero credential paths, secret resolvers, callback/token/URL relays,
+  credential fingerprints, or log readers. There is no guarantee against vendor
+  account suspension; review Google Terms §5 interaction disclosure and §6
+  restrictions before any real deployment.
+- **Interactive human-only & single-instance OS-user lease:** Admission permits
+  at most one foreground owner and one active process behind a nonblocking
+  exclusive lease keyed to the dedicated OS user across runtimes/processes.
+  Every dispatch (including direct `AiProvider` calls) atomically consumes a
+  short-lived, one-use host interactive authorization grant bound to the
+  authenticated principal, session/run binding, adapter identity, canonical
+  input digest, and active UI session handle; UI disconnect revokes authority
+  and terminates the process group immediately. Generic completion, autonomous
+  continuation, background workers/retries, raw inference proxies, and second
+  prompts are refused. Rate limits, auth loss, crashes, and unknown outcomes
+  stop for manual review with zero automatic failover or account rotation.
+- **BrokerOnly, strict ACP parsing, fencing, and authoritative usage:** Client
+  filesystem and terminal capabilities are disabled; `initialize` must attest
+  exclusion of built-in tools, ambient MCP, hooks, plugins, skills, subagents,
+  and background work before `session/new`. Only the exact three canonical
+  Fixed Broker definitions (`discover`, `describe`, `execute`) are exposed over
+  a per-run bound channel; `session/request_permission`, sampling, fs/terminal,
+  native tools, hidden tools, and Slice A approval-required tool results fail
+  closed. Every frame uses a strict duplicate-key rejecting JSON parser,
+  rejects `"id": null`, enforces 16 MiB/frame, 64 MiB cumulative wire, 65,536
+  frames, bounded stderr drain, and `harness_tolerance` (8 KiB and 256
+  informational notification caps), serializes writes via shared
+  `providers/acp::FencedTransport` + `PoisonUnlessComplete`, and emits checked
+  authoritative in-band usage exactly once into `AiUsageRollupService` (no
+  fabricated zeros, no quota inference).
+- **Always-on control-plane blocks (even when feature is OFF):** Both
+  `graphql-orm-ai` and `graphql-orm-ai-harnesses` unconditionally refuse
+  Antigravity quota pooling (even empty or 1-element inputs), quota reads,
+  in-band quota updates, forged snapshots, stale cache retention, usage-access
+  consent, local transcript scanning, multi-instance configurations, reserved
+  executable/env aliases (`antigravity`, `antigravity-acp`, `agy`,
+  `ANTIGRAVITY_*`), custom driver registry overrides, and unverified generic
+  `--version` probing. `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"` (no data
+  migration).

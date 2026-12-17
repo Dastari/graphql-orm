@@ -111,7 +111,7 @@ impl ProviderRequestContext {
         self
     }
 
-    #[cfg(feature = "provider-claude-code")]
+    #[cfg(any(feature = "provider-claude-code", feature = "provider-antigravity-acp"))]
     pub(crate) fn usage_details_channel(&self) -> Option<super::types::UsageDetailsChannel> {
         self.usage_details.clone()
     }

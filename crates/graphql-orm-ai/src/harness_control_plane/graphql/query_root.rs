@@ -279,6 +279,12 @@ impl AiHarnessQueryRoot {
             .quota_snapshot(&principal, scope, instance_id)
             .await
             .map_err(extend)?;
+        if snapshot.driver_kind == AiHarnessDriverKind::ANTIGRAVITY {
+            return Err(AiError::InvalidConfiguration(
+                "quota probing is prohibited for `antigravity` harnesses".to_owned(),
+            )
+            .extend());
+        }
         snapshot.validate().map_err(service_output_invalid)?;
         Ok(snapshot)
     }
@@ -311,10 +317,23 @@ impl AiHarnessQueryRoot {
         )
         .await
         .map_err(extend)?;
+        if driver_kind
+            .as_ref()
+            .is_some_and(|kind| kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY)
+        {
+            return Err(AiError::InvalidConfiguration(
+                "quota probing is prohibited for `antigravity` harnesses".to_owned(),
+            )
+            .extend());
+        }
         let snapshots = quota_service(context)?
             .quota_snapshots(&principal, scope.clone(), driver_kind.clone())
             .await
             .map_err(extend)?;
+        let snapshots: Vec<AiHarnessQuotaSnapshot> = snapshots
+            .into_iter()
+            .filter(|snapshot| snapshot.driver_kind != AiHarnessDriverKind::ANTIGRAVITY)
+            .collect();
         let permitted =
             filter_permitted_quota_snapshots(policy.as_ref(), &principal, &scope, snapshots)
                 .await?;
@@ -349,6 +368,12 @@ impl AiHarnessQueryRoot {
         )
         .await
         .map_err(extend)?;
+        if driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+            return Err(AiError::InvalidInput(
+                "quota pooling is prohibited for `antigravity` harnesses".to_owned(),
+            )
+            .extend());
+        }
         let snapshots = quota_service(context)?
             .quota_snapshots(&principal, scope.clone(), Some(driver_kind.clone()))
             .await

@@ -40,7 +40,7 @@ impl UsageDetailsChannel {
         }
     }
 
-    #[cfg(feature = "provider-claude-code")]
+    #[cfg(any(feature = "provider-claude-code", feature = "provider-antigravity-acp"))]
     pub(crate) fn record(
         &self,
         details: crate::AiUsageRecordingDetails,

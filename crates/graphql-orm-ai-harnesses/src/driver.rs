@@ -272,6 +272,7 @@ pub trait LocalHarnessDriver: Send + Sync {
 #[derive(Clone, Default)]
 pub struct LocalHarnessDriverRegistry {
     drivers: BTreeMap<AiHarnessDriverKind, Arc<dyn LocalHarnessDriver>>,
+    builtin_antigravity_registered: bool,
 }
 
 impl std::fmt::Debug for LocalHarnessDriverRegistry {
@@ -308,17 +309,26 @@ impl LocalHarnessDriverRegistry {
         for driver in builtins {
             registry.drivers.insert(driver.driver_kind(), driver);
         }
+        registry.builtin_antigravity_registered = true;
         registry
     }
 
-    /// Registers a driver in this registry, refusing duplicate driver kinds.
+    /// Registers a driver in this registry, refusing duplicate driver kinds
+    /// and any custom override for the reserved `antigravity` driver kind.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError::AlreadyExists`] if a driver for `driver.driver_kind()`
-    /// is already registered.
+    /// Returns [`AiError::InvalidConfiguration`] when attempting to register a
+    /// custom driver for [`AiHarnessDriverKind::ANTIGRAVITY`], or
+    /// [`AiError::AlreadyExists`] if a driver for `driver.driver_kind()` is
+    /// already registered.
     pub fn register(&mut self, driver: Arc<dyn LocalHarnessDriver>) -> Result<(), AiError> {
         let kind = driver.driver_kind();
+        if kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+            return Err(AiError::InvalidConfiguration(
+                "cannot override reserved `antigravity` harness driver".to_owned(),
+            ));
+        }
         if self.drivers.contains_key(&kind) {
             return Err(AiError::AlreadyExists(format!(
                 "AI harness driver `{kind}` is already registered"
@@ -326,6 +336,14 @@ impl LocalHarnessDriverRegistry {
         }
         self.drivers.insert(kind, driver);
         Ok(())
+    }
+
+    /// Returns whether this registry carries the built-in Antigravity driver.
+    pub(crate) fn has_builtin_antigravity(&self) -> bool {
+        self.builtin_antigravity_registered
+            && self
+                .drivers
+                .contains_key(&AiHarnessDriverKind::antigravity())
     }
 
     /// Looks up a registered driver by [`AiHarnessDriverKind`].

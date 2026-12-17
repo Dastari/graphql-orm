@@ -10,6 +10,52 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.426.0
+
+**Action needed** only for callers invoking harness quota pooling, quota
+updates, or GraphQL quota queries against `AiHarnessDriverKind::ANTIGRAVITY`
+(now hard-refused even when `provider-antigravity-acp` is disabled). Strictly
+additive persistence (`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`, no data
+migration) and zero new third-party dependencies. See the
+[migration guide](MIGRATION.md#04250-to-04260-antigravity-acp-provider-slice-a-and-control-plane-restrictions-1240).
+
+- **Added (#1240, Slice A): opt-in `provider-antigravity-acp` interactive ACP provider.**
+  Adds `AiAntigravityAcpProvider`, `AiAntigravityAcpRegistration`,
+  `AiAntigravityAcpExecutionMode` (`BrokerOnly`), `AiAntigravityAcpPlatform`,
+  `AiAntigravityAcpReleaseManifestEntry`, `AiAntigravityAcpUsage`,
+  `AiAntigravityInteractiveAuthorizer`, `AiAntigravityInteractiveGrant`,
+  `AiAntigravityInteractiveGrantRequest`, `AiAntigravityInteractiveGrantService`,
+  `AiAntigravityUiSessionHandle`, and `AI_ANTIGRAVITY_ACP_PROFILE_ID`
+  (`"acp:antigravity"`). Registers profile-bound at
+  `local_harness:acp:antigravity` alongside Codex, Grok ACP, and Claude Code.
+- **Refactored (#1240): shared internal `providers/acp` primitives.**
+  Extracts `FencedTransport`, `PoisonUnlessComplete`, bounded wire framing,
+  literal non-command prompt encoding, strict duplicate-key rejecting JSON
+  parsing, and sealed `AcpHarnessProfile` under private `providers/acp`
+  (compiled under `any(feature = "provider-grok-acp", feature = "provider-antigravity-acp")`)
+  while preserving `AiGrokAcpWireTransport` and all existing Grok ACP public
+  APIs, errors, and behaviors unchanged.
+- **Security (#1240): closed Slice A production allowlist, interactive-only
+  grants, exclusive OS-user leasing, `BrokerOnly` isolation, and always-on
+  Antigravity quota blocks.**
+  Keeps `REVIEWED_OFFICIAL_RELEASES` empty in Slice A (production launch fails
+  closed with `AiProviderLaunchRefusal::VersionUnsupported`), enforces
+  hash-before-probe official binary validation, `env_clear()` minimal
+  environment, `oauth-personal` only, exact 3-tool canonical Fixed Broker
+  surface, atomic one-use human interactive authorization grants with UI
+  disconnect revocation, nonblocking exclusive OS-user leasing, strict
+  duplicate-key JSON parsing, 3-tier tolerance, and checked once-only usage
+  attribution. Always-on control-plane code now hard-refuses `antigravity` in
+  `pool_harness_quotas` (including empty and 1-element inputs),
+  `apply_quota_update`, `resolve_quota_after_probe`,
+  `AiHarnessQuotaSnapshot::validate` (forged windows/fingerprints/ProbeFailed),
+  and GraphQL `aiHarnessPooledQuota` / `aiHarnessQuotas` / `aiHarnessQuota`
+  before service lookup while preserving other drivers.
+- **CI (#1240):** Extends `scripts/check-ai-provider-lanes.sh` and
+  `.github/workflows/ci.yml` with standalone `provider-antigravity-acp` and a
+  4-harness coexistence sub-lane
+  (`sqlite,provider-codex-app-server,provider-grok-acp,provider-claude-code,provider-antigravity-acp`).
+
 ## Unreleased - 0.425.0
 
 **No action.** Strictly additive opt-in provider feature (`provider-claude-code`);

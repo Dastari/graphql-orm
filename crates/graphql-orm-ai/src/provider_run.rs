@@ -107,7 +107,8 @@ impl AiProviderRunBinding {
     #[cfg(any(
         feature = "provider-codex-app-server",
         feature = "provider-grok-acp",
-        feature = "provider-claude-code"
+        feature = "provider-claude-code",
+        feature = "provider-antigravity-acp"
     ))]
     pub(crate) const fn owner_fingerprint(self) -> [u8; 32] {
         self.owner_fingerprint

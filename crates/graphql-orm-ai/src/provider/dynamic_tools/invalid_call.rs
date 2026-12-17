@@ -4,7 +4,8 @@ use crate::provider::ModelToolDefinition;
     all(test, feature = "sqlite"),
     feature = "provider-codex-app-server",
     feature = "provider-grok-acp",
-    feature = "provider-claude-code"
+    feature = "provider-claude-code",
+    feature = "provider-antigravity-acp"
 ))]
 use crate::provider::{ModelToolOffer, ProviderError, valid_provider_reference};
 
@@ -41,7 +42,8 @@ impl ProviderInvalidDynamicToolCall {
         all(test, feature = "sqlite"),
         feature = "provider-codex-app-server",
         feature = "provider-grok-acp",
-        feature = "provider-claude-code"
+        feature = "provider-claude-code",
+        feature = "provider-antigravity-acp"
     ))]
     pub(crate) fn from_offer(
         response_id: impl Into<String>,

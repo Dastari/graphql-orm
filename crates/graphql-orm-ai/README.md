@@ -10,6 +10,24 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.426.0 (**Action needed** only if calling `pool_harness_quotas`,
+`apply_quota_update`, `resolve_quota_after_probe`, or GraphQL quota queries for
+`antigravity`; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`) adds the opt-in
+`provider-antigravity-acp` feature (`AiAntigravityAcpProvider`,
+`AiAntigravityAcpRegistration`, `AiAntigravityAcpExecutionMode`,
+`AiAntigravityAcpPlatform`, `AiAntigravityAcpReleaseManifestEntry`,
+`AiAntigravityAcpUsage`, `AiAntigravityInteractiveAuthorizer`,
+`AiAntigravityInteractiveGrant`, `AiAntigravityInteractiveGrantRequest`,
+`AiAntigravityInteractiveGrantService`, `AiAntigravityUiSessionHandle`) bound
+to `local_harness:acp:antigravity` on top of shared internal `providers/acp`
+primitives, keeps the production official binary allowlist closed/empty in
+Slice A pending official release evidence, and unconditionally blocks
+Antigravity quota pooling, quota reads/updates, and forged quota snapshots even
+when the feature is disabled (#1240). See the
+[Antigravity ACP boundary](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
+and the
+[migration guide](MIGRATION.md#04250-to-04260-antigravity-acp-provider-slice-a-and-control-plane-restrictions-1240).
+
 AI 0.425.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`) adds
 the opt-in `provider-claude-code` feature (`AiClaudeCodeProvider`,
 `AiClaudeCodeRegistration`, `AiClaudeCodeLaunchProfile`,

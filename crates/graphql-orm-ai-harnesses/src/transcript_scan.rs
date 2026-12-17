@@ -207,6 +207,11 @@ pub(crate) fn scan_local_transcripts(
     excluded_session_ids: &BTreeSet<String>,
     limits: &TranscriptScanLimits,
 ) -> Result<TranscriptScanReport, AiError> {
+    if instance_config.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+        return Err(AiError::InvalidConfiguration(
+            "local transcript scanning is prohibited for `antigravity` harnesses".to_owned(),
+        ));
+    }
     if !usage_access.is_allowed() {
         return Err(AiError::Forbidden);
     }

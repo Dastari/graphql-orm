@@ -10,6 +10,33 @@ supersedes: []
 
 # Migration Guide
 
+## 0.11.0 to 0.12.0: strict Antigravity single-instance and fail-closed control-plane restrictions (#1240)
+
+**Action needed** if your host configures `AiHarnessDriverKind::antigravity()`
+instances or registers a custom `antigravity` driver. No database or data
+migration is needed. Update `graphql-orm-ai` to `0.426.0` alongside this
+release.
+
+- **Single instance only:** Configure at most one `antigravity` instance per
+  `LocalHarnessControlPlaneHost`. Multiple `antigravity` instances (even with
+  distinct IDs) now fail `LocalHarnessControlPlaneHostBuilder::build`.
+- **Restricted configuration:** Remove `profile_dir`, non-`None`
+  `credential_owner`, `updater_executable_path`, `transcript_root` /
+  `transcript_owner_subject`, `environment_allowlist`, `allow_auto_update = true`,
+  and `initial_usage_access = Allowed` from `antigravity` instance configs;
+  remove any `antigravity`/`antigravity-acp`/`agy` executable path or
+  `ANTIGRAVITY_*` env forwarding from non-`antigravity` configs.
+- **No custom `antigravity` driver override:** `LocalHarnessDriverRegistry::register`
+  now refuses registering custom drivers for `AiHarnessDriverKind::ANTIGRAVITY`.
+- **Disabled generic probing, quota, and scanning:** `AntigravityHarnessDriver`
+  no longer executes unverified `--version` probes (reports `installed = false`
+  with all capabilities disabled), and `set_usage_access(Allowed)`,
+  `apply_in_band_quota_update`, `quota_snapshot`, `quota_snapshots(Some(antigravity))`,
+  `apply_update`, and `scan_instance_transcripts` fail closed with
+  `AiError::InvalidConfiguration` and zero subprocess or filesystem calls.
+  Mixed `quota_snapshots(None)` omits `antigravity` while continuing to return
+  Codex, Claude Code, and Grok ACP snapshots.
+
 ## 0.9.2 to 0.11.0: follow `graphql-orm-ai` 0.423.0 (#1036)
 
 **No action** for this package: its API and behaviour are unchanged. It requires
