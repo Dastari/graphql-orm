@@ -19,6 +19,8 @@ for historical context.
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.341.0.
   SQLite callers can use `Database::try_state_machine_transaction` to
   detect pool or writer contention before the callback runs (#1651).
+  Lazy and idle-reaped pools can open a connection. Consecutive state
+  machine transactions can reuse a single pool slot.
   [Migration](MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651)
 
 ## 0.340.0 (Breaking)

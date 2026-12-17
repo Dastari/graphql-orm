@@ -3217,16 +3217,23 @@ pub(crate) fn classify_read_snapshot_error<B: TransactionBackend>(
 pub enum TryTransactionOutcome<T> {
     /// The callback ran once and the transaction committed.
     Committed(T),
-    /// No idle pool connection or immediate writer lock was available.
+    /// The attempt could not get a pool connection in time or take the writer lock.
     /// The callback never ran and this attempt made no writes.
     Contended,
 }
 
 #[cfg(feature = "sqlite")]
 impl Database<crate::graphql::orm::SqliteBackend> {
-    /// Try a SQLite `StateMachine` transaction without queueing for a connection
-    /// or waiting for the writer lock. Only an already idle pooled connection
-    /// qualifies, even when the pool could grow.
+    /// Try a SQLite `StateMachine` transaction without waiting for the writer lock.
+    /// A fully checked-out pool returns contention immediately. With spare
+    /// capacity, the pool can open a connection. That checkout has a 100 ms
+    /// limit (or a shorter pool timeout) in case another caller takes the
+    /// last slot. The limit includes connection setup and `after_connect`.
+    ///
+    /// Idle reuse follows SQLx 0.8.6 `Pool::try_acquire`, which skips the
+    /// `test_before_acquire` ping and `before_acquire` hook. SQLx checks
+    /// `max_lifetime` on return and during background maintenance. The
+    /// growth path uses `Pool::acquire` with its usual checks.
     ///
     /// On [contention](TryTransactionOutcome::Contended), refresh any stale
     /// decision outside the transaction before explicitly trying again. The
@@ -3259,7 +3266,7 @@ impl Database<crate::graphql::orm::SqliteBackend> {
             .scope(true, async move {
                 let mode = TransactionMode::StateMachine;
                 let clock = self.transaction_probe_clock(mode);
-                let mut lease = match SqliteWriteLease::try_acquire(self.pool()) {
+                let mut lease = match SqliteWriteLease::try_acquire(self.pool()).await {
                     Ok(Some(lease)) => lease,
                     Ok(None) => {
                         clock.failed(&sqlx::Error::PoolTimedOut);
@@ -3286,6 +3293,7 @@ impl Database<crate::graphql::orm::SqliteBackend> {
                         let restored = lease.restore_after_busy(timeout).await;
                         clock.failed(restored.as_ref().err().unwrap_or(&error));
                         restored.map_err(classify_transaction_error::<SqliteBackend>)?;
+                        lease.finish(true).await;
                         return Ok(TryTransactionOutcome::Contended);
                     }
                 };

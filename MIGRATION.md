@@ -26,8 +26,23 @@ ran and no write occurred. Refresh the decision before retrying explicitly.
 Handle `Err(TransactionError)` as usual, including a closed pool, setup
 failure or a busy error from the callback. The ORM never replays the callback.
 
-An attempt needs an idle connection. It does not grow the pool. A cancelled
-acquisition can discard a connection while its timeout is being changed.
+The runner reuses an idle connection or opens one when the pool has spare
+capacity, including on lazy pools and after idle eviction. It returns
+`Contended` immediately when all slots are checked out. Another checkout
+can take the last slot during pool growth, so that checkout has a 100 ms
+limit or the pool's acquisition timeout, whichever is shorter. A timeout
+also returns `Contended`. Connection setup and `after_connect` count toward
+this limit. Both state machine runners await the return of a clean checkout
+before post-commit actions, so consecutive writes can reuse a single slot.
+
+For external pools, SQLx 0.8.6 `Pool::try_acquire` reuses idle connections
+without the `test_before_acquire` ping or `before_acquire` hook. SQLx enforces
+`max_lifetime` on return and during background maintenance. Pool growth uses
+`Pool::acquire`, including `after_connect` for new connections and the usual
+idle checks if a connection became available. Use the blocking runner if
+your application relies on `before_acquire`.
+
+A cancelled acquisition can discard a connection during a timeout change.
 Use `Database::connect_sqlite` for in-memory databases that must survive
 connection replacement. For external pools, use SQLite's standard busy
 timeout. Setting it replaces any custom busy handler.

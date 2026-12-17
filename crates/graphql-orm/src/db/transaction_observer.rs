@@ -100,8 +100,9 @@ pub struct TransactionObservation {
 /// [`DatabaseBuilder::transaction_observer`](super::DatabaseBuilder::transaction_observer)
 /// or [`Database::with_transaction_observer`](super::Database::with_transaction_observer).
 /// It covers the transactions of generated GraphQL mutations, repository
-/// writes, [`Database::transaction`](super::Database::transaction) and
-/// [`Database::retention_transaction`](super::Database::retention_transaction).
+/// writes, [`Database::transaction`](super::Database::transaction),
+/// [`Database::retention_transaction`](super::Database::retention_transaction)
+/// and SQLite's `Database::try_state_machine_transaction`.
 /// Read snapshots, migrations, backup and restore are not observed.
 ///
 /// The ORM calls it inline when the transaction ends, after the commit or

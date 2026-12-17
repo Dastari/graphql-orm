@@ -4,7 +4,9 @@
 //! `Database::transaction` / `Database::retention_transaction` (in `StateMachine` mode, which
 //! also backs managed search reset and backfill), and every standalone generated or repository
 //! write ([`SqliteOwnedWrite`]), so every protected SQLite write path shares one
-//! cancellation-safe, in-memory-preserving lease implementation.
+//! lease implementation. During a no-wait timeout change, cancellation can
+//! discard the connection and lose a caller-built private in-memory database.
+//! Use `Database::connect_sqlite` to keep it alive across connection replacement.
 
 #[cfg(feature = "sqlite")]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -190,9 +192,26 @@ impl SqliteWriteLease {
         }
     }
 
-    pub(crate) fn try_acquire(pool: &sqlx::SqlitePool) -> crate::Result<Option<Self>> {
-        // try_acquire also returns None when the pool closed during the attempt.
-        let connection = pool.try_acquire();
+    pub(crate) async fn try_acquire(pool: &sqlx::SqlitePool) -> crate::Result<Option<Self>> {
+        // SQLx 0.8.6 only pops idle connections in try_acquire. A lazy or
+        // reaped pool needs acquire to open one, even on the first attempt.
+        let mut connection = pool.try_acquire();
+        if connection.is_none()
+            && !pool.is_closed()
+            && pool.size() < pool.options().get_max_connections()
+        {
+            // SQLx cannot atomically reserve the spare slot for us. Bound
+            // acquire in case another checkout wins it between size() and
+            // the first poll. An already full pool never enters this path.
+            const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(100);
+            let acquire = tokio::time::timeout(OPEN_BUDGET, pool.acquire());
+            connection = match pool.close_event().do_until(acquire).await? {
+                Ok(Ok(connection)) => Some(connection),
+                Ok(Err(sqlx::Error::PoolTimedOut)) | Err(_) => None,
+                Ok(Err(error)) => return Err(error),
+            };
+        }
+        // Closing may also have raced either successful checkout.
         if pool.is_closed() {
             return Err(sqlx::Error::PoolClosed);
         }
@@ -308,9 +327,16 @@ impl SqliteWriteLease {
     /// succeeded; otherwise the connection is settled first, as in [`Self::close_uncertain`].
     /// Suspended foreign keys are restored before this returns. Returns `false` when the
     /// connection could not be made safe and was closed instead.
-    pub(crate) async fn finish(self, clean: bool) -> bool {
+    pub(crate) async fn finish(mut self, clean: bool) -> bool {
         if clean && self.foreign_keys.is_none() {
-            self.mark_clean();
+            // SQLx 0.8.6 Drop spawns this ping and return. Join it so the next
+            // no-wait attempt can reuse our slot. Keep the return on its own
+            // task so cancelling the caller mid-ping cannot drop the database.
+            let mut connection = self
+                .connection
+                .take()
+                .expect("SQLite write lease owns its connection");
+            let _ = tokio::spawn(connection.return_to_pool()).await;
             return true;
         }
         // Boxed: every write embeds this future, and this path is rare.

@@ -1954,11 +1954,17 @@ match db.try_state_machine_transaction(move |tx| {
 }
 ```
 
-`Contended` means no idle pooled connection was available or SQLite refused
+The runner reuses an idle connection or opens one if the pool has room.
+A fully checked-out pool returns `Contended` immediately. If another caller
+takes the last slot during growth, a 100 ms checkout limit bounds the wait.
+The limit includes connection setup and can be shortened by the pool timeout.
+See the [migration guide](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651)
+for SQLx hook behavior.
+
+`Contended` means checkout was unavailable or timed out, or SQLite refused
 `BEGIN IMMEDIATE` with a busy or locked result. The callback never ran and
-nothing was written. The ORM never queues for a pool slot, opens another
-connection or retries the callback. A closed pool and failures after entry,
-including busy errors, return `Err(TransactionError)`.
+nothing was written. The ORM never retries the callback. A closed pool and
+failures after entry, including busy errors, return `Err(TransactionError)`.
 
 SQLite's original `busy_timeout` applies again before the callback runs.
 The usual mutation hooks, rollback, change journal and post-commit actions
