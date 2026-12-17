@@ -181,7 +181,9 @@ pub(super) fn emit_append_only_surface(
             }
         };
         let has_propagation = !propagation_blocks.is_empty();
-        let queue_changed_event_is_async = has_search_write_maintenance || has_propagation;
+        let has_companions = !entity_meta.changed_companions.is_empty();
+        let queue_changed_event_is_async =
+            has_search_write_maintenance || has_propagation || has_companions;
         let append_queue_changed_event_method =
             super::repository_extensions::emit_queue_changed_event_method(
                 backend_marker,
@@ -208,6 +210,12 @@ pub(super) fn emit_append_only_surface(
                 has_propagation,
                 is_repository_entity,
                 changed_replay,
+                &entity_meta.changed_companions,
+            );
+        let append_companion_source_impls =
+            super::repository_extensions::emit_changed_companion_source_impls(
+                struct_name,
+                &entity_meta.changed_companions,
             );
         let append_queue_change_future =
             super::repository_extensions::queue_changed_event_future_expr(
@@ -405,6 +413,7 @@ pub(super) fn emit_append_only_surface(
                 }
             }
 
+            #append_companion_source_impls
             #keyset_trait_impl
         }
     } else {
@@ -458,6 +467,7 @@ pub(super) struct CompositeMutationSurfaceInput<'a> {
     pub(super) has_propagation: bool,
     pub(super) is_repository_entity: bool,
     pub(super) changed_replay: bool,
+    pub(super) changed_companions: &'a [(syn::Path, proc_macro2::Span)],
     pub(super) upsert_helper_methods: &'a proc_macro2::TokenStream,
     pub(super) upsert_repository_method: &'a proc_macro2::TokenStream,
     pub(super) upsert_insert_columns: &'a [String],
@@ -503,6 +513,7 @@ pub(super) fn emit_composite_mutation_surface(
         has_propagation,
         is_repository_entity,
         changed_replay,
+        changed_companions,
         upsert_helper_methods,
         upsert_repository_method,
         upsert_insert_columns,
@@ -574,7 +585,9 @@ pub(super) fn emit_composite_mutation_surface(
                 )
             }
         };
-        let queue_changed_event_is_async = has_search_write_maintenance || has_propagation;
+        let has_companions = !changed_companions.is_empty();
+        let queue_changed_event_is_async =
+            has_search_write_maintenance || has_propagation || has_companions;
         let composite_queue_changed_event_method =
             super::repository_extensions::emit_queue_changed_event_method(
                 backend_marker,
@@ -601,10 +614,17 @@ pub(super) fn emit_composite_mutation_surface(
                 has_propagation,
                 is_repository_entity,
                 changed_replay,
+                changed_companions,
+            );
+        let composite_companion_source_impls =
+            super::repository_extensions::emit_changed_companion_source_impls(
+                struct_name,
+                changed_companions,
             );
         let composite_queue_change_with_before =
             super::repository_extensions::queue_change_with_before_override(
                 has_propagation,
+                has_companions,
                 backend_marker,
                 quote! { __gom_queue_change_with_before },
                 Some(quote! { __gom_composite_note_relation_write }),
@@ -902,6 +922,8 @@ pub(super) fn emit_composite_mutation_surface(
 
                 #composite_queue_change_with_before
             }
+
+            #composite_companion_source_impls
 
             impl ::graphql_orm::graphql::orm::MutationContextInsert<#backend_marker> for #struct_name {
                 type CreateInput = #create_input;

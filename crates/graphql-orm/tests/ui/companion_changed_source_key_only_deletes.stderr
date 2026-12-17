@@ -1,0 +1,11 @@
+error: changed_source = "companion" cannot be combined with `key_only_deletes`: companion projections suppress direct delete events to avoid existence oracles
+  --> tests/ui/companion_changed_source_key_only_deletes.rs:10:22
+   |
+10 |     changed_source = "companion"
+   |                      ^^^^^^^^^^^
+
+error: remove `key_only_deletes` from companion projections
+ --> tests/ui/companion_changed_source_key_only_deletes.rs:9:5
+  |
+9 |     key_only_deletes,
+  |     ^^^^^^^^^^^^^^^^

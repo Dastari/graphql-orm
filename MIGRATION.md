@@ -10,6 +10,38 @@ supersedes: []
 
 # Migration Guide
 
+## 0.342.0
+
+### Same-table companion `Changed` witnesses (#184)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.342.0.
+Existing entities, `EntityMetadata`, migration fingerprints, and read-only
+`compose_schema_roots!` guards are unchanged unless you opt in.
+
+To deliver generated `Changed` subscriptions for a read-only projection over a
+writable entity's table:
+
+1. Declare `schema_policy = "external_read_only"`, `subscriptions = true`, and
+   `changed_source = "companion"` on the read-only projection (without
+   `key_only_deletes`).
+2. Declare `changed_companions = ["ProjectionType", ...]` on the writable
+   source entity over the same table and primary key, and implement
+   `ChangedCompanion<Source, Backend>` for the projection using an allowlist
+   field copy.
+3. Call `database.enable_changed_companion::<ProjectionType>()` during startup
+   on any handle sharing the database's event bus (applies across clones and
+   `with_schema_policy` / `with_source_label` derivations).
+4. In `compose_schema_roots!`, a read-only root set may set
+   `generated_subscriptions: "all"` when every entity in the set declares
+   `changed_source = "companion"`. External read-only sets without companion
+   markers remain refused (#208).
+
+Companion delivery re-reads every event through the projection type and its
+entity, row, and field policies, suppresses direct `Deleted` witnesses to avoid
+existence oracles while still propagating delete-target hops upward, drops
+queued witnesses on transaction rollback, and skips `Updated` writes whose
+changed columns do not overlap the projection's mapped columns.
+
 ## 0.341.0
 
 ### SQLite no-wait state machine transactions (#1651)

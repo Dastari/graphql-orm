@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.342.0 adds the codegen-only entity attributes
+`changed_companions = ["ProjectionType", ...]` (source side, with compile-time
+same-table and primary-key assertions) and `changed_source = "companion"`
+(projection side, requiring `schema_policy = "external_read_only"`, enabled
+subscriptions, and no `key_only_deletes`), and permits
+`compose_schema_roots!` read-only root sets to set
+`generated_subscriptions: "all"` when every entity in the set declares
+`changed_source = "companion"` (#184, **No action**).
+See [Macros and attributes](../../docs/reference/graphql-orm/macros-and-attributes.md)
+and [Migration](../../MIGRATION.md#same-table-companion-changed-witnesses-184).
+
 Version 0.341.0 stays aligned with `graphql-orm` for
 [SQLite no-wait transactions](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651)
 (#1651, **No action**). Macro syntax and generated code are unchanged.

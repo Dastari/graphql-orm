@@ -31,6 +31,10 @@ pub use transaction_observer::{
 struct EventSenders {
     senders: RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>>,
     changed_replay: std::sync::Mutex<HashMap<TypeId, Box<dyn Any + Send + Sync>>>,
+    /// Companion projection types whose same-table Changed witnesses are enabled.
+    enabled_changed_companions: RwLock<std::collections::HashSet<TypeId>>,
+    /// Lock-free fast-path flag indicating whether any companion projection is enabled.
+    has_enabled_changed_companions: std::sync::atomic::AtomicBool,
     /// Capacity of channels created from now on; zero means the default.
     capacity: std::sync::atomic::AtomicUsize,
 }
@@ -1410,6 +1414,48 @@ impl<B: OrmBackend> Database<B> {
         let stream = ChangedReplay::new(&sender);
         streams.insert(TypeId::of::<T>(), Box::new(stream.clone()));
         (stream, sender)
+    }
+
+    /// Enable same-table companion `Changed` witnesses for projection `P`.
+    ///
+    /// Companion witnesses are disabled by default so hosts without companion
+    /// subscriptions pay no projection or upward-propagation cost on write
+    /// paths. Enablement is stored on the shared event bus and therefore
+    /// applies across every clone and derived handle (such as
+    /// [`Self::with_schema_policy`] and [`Self::with_source_label`]) created
+    /// from the same [`Database`].
+    ///
+    /// Call this during application startup before serving subscriptions.
+    pub fn enable_changed_companion<P>(&self)
+    where
+        P: crate::graphql::orm::Entity + 'static,
+    {
+        let mut companions = match self.inner.event_senders.enabled_changed_companions.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        companions.insert(TypeId::of::<P>());
+        self.inner
+            .event_senders
+            .has_enabled_changed_companions
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    pub(crate) fn is_changed_companion_enabled<P: 'static>(&self) -> bool {
+        if !self
+            .inner
+            .event_senders
+            .has_enabled_changed_companions
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return false;
+        }
+        let companions = match self.inner.event_senders.enabled_changed_companions.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        companions.contains(&TypeId::of::<P>())
     }
 
     /// Broadcast an event, creating the channel for its type if needed.

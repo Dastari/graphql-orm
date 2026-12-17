@@ -1,0 +1,5 @@
+error: changed_source = "companion" requires `schema_policy = "external_read_only"`
+ --> tests/ui/companion_changed_source_writable.rs:9:22
+  |
+9 |     changed_source = "companion"
+  |                      ^^^^^^^^^^^

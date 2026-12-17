@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 mod changed;
 mod changed_where;
+mod companion;
 #[doc(hidden)]
 pub use changed::{
     ChangedEventView, ChangedSubscriptionAdapter, PropagationCondition, PropagationConditionValue,
@@ -25,6 +26,12 @@ pub use changed::{PropagationHooks, propagate_relation_hop, propagate_relation_t
 pub use changed_where::{
     ChangedWhereField, ChangedWhereInput, ChangedWhereOperands, changed_where_directive,
 };
+#[doc(hidden)]
+pub use companion::__ChangedCompanionSource;
+pub use companion::ChangedCompanion;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+#[doc(hidden)]
+pub use companion::{__ChangedCompanionTarget, CompanionReplayPublisher};
 
 pub(crate) mod replay;
 pub use replay::SUBSCRIPTION_REPLAY_RESET;

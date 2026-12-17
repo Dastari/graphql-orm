@@ -1320,6 +1320,7 @@ fn generate_graphql_operations_unfiltered(
 
     let is_repository_entity = crate::entity::has_repository_entity_attribute(&input.attrs);
     let has_propagation = !propagation_blocks.is_empty();
+    let has_companions = !entity_meta.changed_companions.is_empty();
     let (search_rebuild_methods, has_search_write_maintenance) = emit_search_maintenance(
         backend,
         &backend_marker,
@@ -1328,7 +1329,8 @@ fn generate_graphql_operations_unfiltered(
         schema_policy_read_only,
         has_composite_primary_key,
     );
-    let queue_changed_event_is_async = has_search_write_maintenance || has_propagation;
+    let queue_changed_event_is_async =
+        has_search_write_maintenance || has_propagation || has_companions;
     let UpsertHelpersEmission {
         upsert_result_definition,
         upsert_key_column_literals,
@@ -1475,6 +1477,7 @@ fn generate_graphql_operations_unfiltered(
             repository_upsert_entity_id: &repository_upsert_entity_id,
             queue_changed_event_is_async,
             has_propagation,
+            has_companions,
         });
     let (cas_helper_methods, cas_trait_impl) = emit_cas_surface(
         backend,
@@ -1825,6 +1828,7 @@ fn generate_graphql_operations_unfiltered(
             has_propagation,
             is_repository_entity,
             changed_replay,
+            changed_companions: &entity_meta.changed_companions,
             upsert_helper_methods: &upsert_helper_methods,
             upsert_repository_method: &upsert_repository_method,
             upsert_insert_columns: &upsert_insert_columns,
@@ -2002,6 +2006,11 @@ fn generate_graphql_operations_unfiltered(
         generated_subscription_surface: &generated_subscription_surface,
         subscription_key_method: &subscription_key_method,
         propagated_subscription_emitter: &propagated_subscription_emitter,
+        propagation_entity_key: &propagation_entity_key,
+        propagated_event_id: &propagated_event_id,
+        subscription_key_initializer: &subscription_key_initializer,
+        pk_id_for_entity: &pk_id_for_entity,
+        changed_replay,
     });
     let full_write_surface = generates_standard_write_surface;
     let query_root = if queries_disabled {
@@ -2454,6 +2463,7 @@ fn generate_graphql_operations_unfiltered(
         has_propagation,
         is_repository_entity,
         changed_replay,
+        changed_companions: &entity_meta.changed_companions,
         pk_id_for_entity: &pk_id_for_entity,
         entity_name_lit: &entity_name_lit,
         pk_type_ty: &pk_type_ty,

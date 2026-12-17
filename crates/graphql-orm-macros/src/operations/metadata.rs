@@ -1019,6 +1019,14 @@ pub(super) fn emit_operation_metadata_and_federation(
         resolver_federation_keys
             .push(quote! { &[::graphql_orm::graphql::federation::NODE_ID_FIELD] });
     }
+    let backend_marker = crate::backend::backend_marker_tokens(backend);
+    let trusted_changed_source = if entity_meta.changed_source_companion.is_some() {
+        quote! {
+            <Self as ::graphql_orm::graphql::subscriptions::__ChangedCompanionTarget<#backend_marker>>::TRUSTED_CHANGED_SOURCE
+        }
+    } else {
+        quote! { false }
+    };
     let operation_metadata_impl = quote! {
         #[doc(hidden)]
         impl #struct_name {
@@ -1038,6 +1046,7 @@ pub(super) fn emit_operation_metadata_and_federation(
             pub const __GOM_QUERIES_OPTED_OUT: bool = #queries_opted_out;
             pub const __GOM_MUTATIONS_OPTED_OUT: bool = #mutations_opted_out;
             pub const __GOM_SUBSCRIPTIONS_OPTED_OUT: bool = #subscriptions_opted_out;
+            pub const __GOM_TRUSTED_CHANGED_SOURCE: bool = #trusted_changed_source;
         }
 
         #generated_write_config

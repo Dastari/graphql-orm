@@ -2239,6 +2239,7 @@ pub(crate) mod graphql_upsert {
                 action,
                 current_entity.as_ref(),
                 &row,
+                (action == ChangeAction::Updated).then_some(T::Row::__GOM_UPSERT_CHANGE_FIELDS),
             )
             .await
             .map_err(graphql_error_from_sqlx)?;
@@ -2762,9 +2763,15 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        T::__gom_queue_change_with_before(&mut tx, ChangeAction::Updated, Some(&current), &row)
-            .await
-            .map_err(graphql_error_from_sqlx)?;
+        T::__gom_queue_change_with_before(
+            &mut tx,
+            ChangeAction::Updated,
+            Some(&current),
+            &row,
+            Some(changed_fields.as_slice()),
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?;
         Ok(WriteEnd::Commit(GeneratedUpdateOutcome::Updated {
             row,
             db,
@@ -3072,9 +3079,15 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        T::__gom_queue_change_with_before(&mut tx, ChangeAction::Updated, Some(&current), &row)
-            .await
-            .map_err(graphql_error_from_sqlx)?;
+        T::__gom_queue_change_with_before(
+            &mut tx,
+            ChangeAction::Updated,
+            Some(&current),
+            &row,
+            Some(changed_fields.as_slice()),
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?;
         Ok(WriteEnd::Commit(GeneratedUpdateOutcome::Updated {
             row,
             db,
@@ -3756,6 +3769,7 @@ pub(crate) mod dependent_delete {
         scope_arguments: Vec<(&'static str, String)>,
         expected_version: Option<i64>,
         before_state: super::super::EntityState,
+        changed_fields: Vec<&'static str>,
         changes: Vec<super::super::MutationFieldValue>,
         set_clauses: Vec<String>,
         values: Vec<SqlValue>,
@@ -3858,6 +3872,7 @@ pub(crate) mod dependent_delete {
                 scope_arguments,
                 expected_version,
                 before_state,
+                changed_fields,
                 changes,
                 set_clauses,
                 values,
@@ -3887,6 +3902,7 @@ pub(crate) mod dependent_delete {
                     scope_arguments,
                     expected_version,
                     before_state,
+                    changed_fields,
                     changes,
                     set_clauses,
                     mut values,
@@ -4001,9 +4017,15 @@ pub(crate) mod dependent_delete {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
-                T::__gom_queue_change_with_before(tx, ChangeAction::Updated, Some(&current), &row)
-                    .await
-                    .map_err(graphql_error_from_sqlx)?;
+                T::__gom_queue_change_with_before(
+                    tx,
+                    ChangeAction::Updated,
+                    Some(&current),
+                    &row,
+                    Some(changed_fields.as_slice()),
+                )
+                .await
+                .map_err(graphql_error_from_sqlx)?;
                 let notification = T::__GOM_HAS_NOTIFY.then(|| {
                     Box::new(CommittedDependentNotification::<T, B> {
                         entity: row,

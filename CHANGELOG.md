@@ -14,6 +14,30 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.342.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.342.0.
+  Adds opt-in same-table companion `Changed` witnesses for read-only
+  projections (#184):
+  - `ChangedCompanion<S, B>` trait and `Database::enable_changed_companion::<P>()`
+    on the shared `EventSenders` bus (disabled by default so hosts without
+    companion subscriptions pay zero projection or propagation cost).
+  - Source-side `changed_companions = ["ProjectionType", ...]` (codegen-only;
+    does not alter `EntityMetadata` or migration fingerprints, enforces same
+    table and primary-key columns at compile time, and filters out `Updated`
+    writes that touch no mapped projection column).
+  - Projection-side `changed_source = "companion"` (valid only with
+    `schema_policy = "external_read_only"`, enabled subscriptions, and without
+    `key_only_deletes`). Companion writes emit key-only post-commit `Direct`
+    witnesses on `Created`/`Updated` (never raw observer snapshots), suppress
+    direct `Deleted` events, and drive upward propagation with projection-typed
+    provenance (yielding delete-target hops on child hard-deletes).
+  - `compose_schema_roots!` permits `generated_subscriptions: "all"` on a
+    read-only root set when every entity in that set declares
+    `changed_source = "companion"` (external non-companion read-only sets stay
+    refused under #208).
+  [Migration](MIGRATION.md#same-table-companion-changed-witnesses-184)
+
 ## 0.341.0
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.341.0.

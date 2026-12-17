@@ -107,6 +107,17 @@ pub(crate) struct EntityMetadata {
     /// hook may acknowledge a request without writing, naming an existing
     /// row's key, and `<Entity>Result` gains `replayed` (#1618).
     pub(crate) create_acknowledge: Option<proc_macro2::Span>,
+    /// `changed_companions = ["ProjectionType", ...]`: same-table read-only
+    /// companion projections that receive trusted `Changed` witnesses from
+    /// this writable entity's generated writes. Codegen-only; never enters
+    /// runtime `EntityMetadata` or schema fingerprints.
+    pub(crate) changed_companions: Vec<(syn::Path, proc_macro2::Span)>,
+    pub(crate) changed_companions_span: Option<proc_macro2::Span>,
+    /// `changed_source = "companion"`: marks a read-only projection whose
+    /// `Changed` witnesses come from trusted same-process writes of a source
+    /// entity over the same table. Codegen-only; never enters runtime
+    /// `EntityMetadata` or schema fingerprints.
+    pub(crate) changed_source_companion: Option<proc_macro2::Span>,
 }
 
 pub(crate) struct UpsertTargetMetadata {

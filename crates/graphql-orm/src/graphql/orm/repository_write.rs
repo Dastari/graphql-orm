@@ -240,16 +240,19 @@ where
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
 
     /// [`Self::__gom_queue_change`] for a write that knows the row's
-    /// before-image. An update that moves a propagated relation also queues
-    /// the commit-witnessed invalidation of its former target. The default
-    /// ignores `before`.
+    /// before-image and, for updates, the changed SQL columns. An update that
+    /// moves a propagated relation also queues the commit-witnessed
+    /// invalidation of its former target, and same-table companions use
+    /// `changed_columns` to skip unmapped updates. The default ignores
+    /// `before` and `changed_columns`.
     fn __gom_queue_change_with_before<'a>(
         hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
         action: ChangeAction,
         before: Option<&'a Self>,
         entity: &'a Self,
+        changed_columns: Option<&'a [&'static str]>,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a {
-        let _ = before;
+        let _ = (before, changed_columns);
         Self::__gom_queue_change(hook_ctx, action, entity)
     }
 }
@@ -668,6 +671,7 @@ where
         ChangeAction::Updated,
         Some(&current_entity),
         &entity,
+        Some(changed_fields.as_slice()),
     )
     .await?;
     Ok(Some(entity))
@@ -747,9 +751,14 @@ where
         .await
 }
 
-fn build_bulk_update_plan<T, B>(
-    input: &T::UpdateInput,
-) -> crate::Result<(String, Vec<SqlValue>, Vec<MutationFieldValue>)>
+struct BulkUpdateRowPlan {
+    sql: String,
+    values: Vec<SqlValue>,
+    changed_fields: Vec<&'static str>,
+    changes: Vec<MutationFieldValue>,
+}
+
+fn build_bulk_update_plan<T, B>(input: &T::UpdateInput) -> crate::Result<BulkUpdateRowPlan>
 where
     B: WriteBackend,
     T: GeneratedSingleKeyRepository<RepoBackend = B>,
@@ -766,7 +775,12 @@ where
         T::__GOM_UPDATE_WHERE_SQL,
     );
     let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1).into_owned();
-    Ok((sql, values, changes))
+    Ok(BulkUpdateRowPlan {
+        sql,
+        values,
+        changed_fields,
+        changes,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -777,7 +791,7 @@ async fn execute_bulk_update_rows<T, B>(
     access_surface: EntityAccessSurface,
     outcome: Option<&MutationOutcomeTracker>,
     matched_entities: Vec<T>,
-    row_plans: Vec<(String, Vec<SqlValue>, Vec<MutationFieldValue>)>,
+    row_plans: Vec<BulkUpdateRowPlan>,
     collect_committed_rows: bool,
 ) -> crate::Result<(i64, Vec<T>)>
 where
@@ -788,7 +802,7 @@ where
     for entity in &matched_entities {
         entity.__gom_require_version_headroom()?;
     }
-    for (entity, (_, _, changes)) in matched_entities.iter().zip(&row_plans) {
+    for (entity, plan) in matched_entities.iter().zip(&row_plans) {
         hook_ctx
             .__run_generated_write_hook(
                 write_entity,
@@ -796,7 +810,7 @@ where
                 MutationPhase::Before,
                 ChangeAction::Updated,
                 T::__gom_id_string(entity.__gom_pk_ref()),
-                changes.clone(),
+                plan.changes.clone(),
                 Some(entity.__gom_capture_state()?),
                 None,
             )
@@ -808,10 +822,10 @@ where
         outcome.write_attempted();
     }
     let mut affected = 0_i64;
-    for (entity, (sql, values, _)) in matched_entities.iter().zip(&row_plans) {
-        let mut row_values = values.clone();
+    for (entity, plan) in matched_entities.iter().zip(&row_plans) {
+        let mut row_values = plan.values.clone();
         row_values.push(T::__gom_bind_id(entity.__gom_pk_ref()));
-        let result = hook_ctx.execute(sql, &row_values).await?;
+        let result = hook_ctx.execute(&plan.sql, &row_values).await?;
         if B::rows_affected(&result) != 1 {
             return Err(runtime_error(
                 "authorized bulk update did not affect an exact locked row",
@@ -833,7 +847,7 @@ where
         )?;
     }
     let mut committed_rows = Vec::new();
-    for (previous, (_, _, changes)) in matched_entities.into_iter().zip(row_plans) {
+    for (previous, plan) in matched_entities.into_iter().zip(row_plans) {
         let entity = fetch_by_bound_id::<T, B>(
             hook_ctx,
             T::__gom_bind_id(previous.__gom_pk_ref()),
@@ -864,7 +878,7 @@ where
                 MutationPhase::After,
                 ChangeAction::Updated,
                 T::__gom_id_string(entity.__gom_pk_ref()),
-                changes,
+                plan.changes,
                 Some(previous.__gom_capture_state()?),
                 Some(entity.__gom_capture_state()?),
             )
@@ -875,6 +889,7 @@ where
             ChangeAction::Updated,
             Some(&previous),
             &entity,
+            Some(plan.changed_fields.as_slice()),
         )
         .await?;
         if collect_committed_rows {
@@ -1967,15 +1982,16 @@ where
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
 
     /// [`Self::__gom_upsert_queue_change`] with the existing row's
-    /// before-image, when the upsert updated one. The default ignores
-    /// `before`.
+    /// before-image and, for updates, the changed SQL columns. The default
+    /// ignores `before` and `changed_columns`.
     fn __gom_upsert_queue_change_with_before<'a>(
         hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
         action: ChangeAction,
         before: Option<&'a Self>,
         entity: &'a Self,
+        changed_columns: Option<&'a [&'static str]>,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a {
-        let _ = before;
+        let _ = (before, changed_columns);
         Self::__gom_upsert_queue_change(hook_ctx, action, entity)
     }
 
@@ -2215,6 +2231,7 @@ where
             action,
             current_entity.as_ref(),
             &entity,
+            (action == ChangeAction::Updated).then_some(T::__GOM_UPSERT_CHANGE_FIELDS),
         )
         .await?;
         Ok(UpsertOutcome { action, entity })
@@ -2642,7 +2659,9 @@ where
                 ChangeAction::Updated,
                 current_entity.as_ref(),
                 &entity,
-            ).await?;
+                Some(changed_fields.as_slice()),
+            )
+            .await?;
             cas_release_savepoint(hook_ctx).await?;
             Ok(ConditionalUpdateOutcome::Updated(entity))
         }
@@ -2978,16 +2997,19 @@ where
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
 
     /// [`Self::__gom_queue_change`] for a write that knows the row's
-    /// before-image. An update that moves a propagated relation also queues
-    /// the commit-witnessed invalidation of its former target. The default
-    /// ignores `before`.
+    /// before-image and, for updates, the changed SQL columns. An update that
+    /// moves a propagated relation also queues the commit-witnessed
+    /// invalidation of its former target, and same-table companions use
+    /// `changed_columns` to skip unmapped updates. The default ignores
+    /// `before` and `changed_columns`.
     fn __gom_queue_change_with_before<'a>(
         hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
         action: ChangeAction,
         before: Option<&'a Self>,
         entity: &'a Self,
+        changed_columns: Option<&'a [&'static str]>,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a {
-        let _ = before;
+        let _ = (before, changed_columns);
         Self::__gom_queue_change(hook_ctx, action, entity)
     }
 
@@ -3489,6 +3511,7 @@ where
             ChangeAction::Updated,
             Some(&current_entity),
             &entity,
+            Some(changed_fields.as_slice()),
         )
         .await?;
         Ok(Some(entity))
@@ -3918,6 +3941,7 @@ where
             ChangeAction::Updated,
             Some(&current_entity),
             &entity,
+            Some(changed_fields.as_slice()),
         )
         .await?;
         Ok(PredicateUpdateOutcome::Updated(entity))
@@ -4268,6 +4292,90 @@ pub fn __queue_direct_changed_event<B, E>(
             None => hook_ctx.queue_event(witness),
         }
     }
+}
+
+/// Queue a same-table companion projection's `Changed` witness and upward
+/// propagation for a trusted generated write on source entity `S`.
+///
+/// No-op unless `P` is enabled on the database's shared event bus via
+/// [`Database::enable_changed_companion`]. For `Updated` writes with a known
+/// changed-column slice, writes that touch no column mapped by `P` emit no
+/// witness and execute no propagation queries.
+#[doc(hidden)]
+pub async fn __queue_companion_changed<S, P, B>(
+    token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    action: ChangeAction,
+    source: &S,
+    changed_columns: Option<&[&str]>,
+) -> crate::Result<()>
+where
+    B: WriteBackend,
+    S: Entity + crate::graphql::subscriptions::__ChangedCompanionSource + Send + Sync + 'static,
+    P: crate::graphql::subscriptions::ChangedCompanion<S, B>
+        + crate::graphql::subscriptions::__ChangedCompanionTarget<B>,
+{
+    if !hook_ctx.database()?.is_changed_companion_enabled::<P>() {
+        return Ok(());
+    }
+    if action == ChangeAction::Updated
+        && let Some(cols) = changed_columns
+        && !cols
+            .iter()
+            .any(|changed| P::columns().iter().any(|column| column.name == *changed))
+    {
+        return Ok(());
+    }
+    queue_companion_changed_boxed::<S, P, B>(token, hook_ctx, action, source).await
+}
+
+fn queue_companion_changed_boxed<'a, S, P, B>(
+    token: GeneratedCallToken,
+    hook_ctx: &'a mut MutationContext<'_, B>,
+    action: ChangeAction,
+    source: &'a S,
+) -> futures::future::BoxFuture<'a, crate::Result<()>>
+where
+    B: WriteBackend,
+    S: Entity + crate::graphql::subscriptions::__ChangedCompanionSource + Send + Sync + 'static,
+    P: crate::graphql::subscriptions::ChangedCompanion<S, B>
+        + crate::graphql::subscriptions::__ChangedCompanionTarget<B>,
+{
+    Box::pin(async move {
+        let projected = P::project(source);
+        let keys = projected.__gom_companion_key_values();
+        debug_assert_eq!(
+            source.__gom_companion_source_key_values(),
+            keys,
+            "ChangedCompanion<{}>::project for {} must preserve primary-key values",
+            S::entity_name(),
+            P::entity_name(),
+        );
+        if action != ChangeAction::Deleted {
+            let event = projected.__gom_companion_direct_event(action);
+            if let Some(witness) =
+                SubscriptionEvent::<P::ChangedEvent, B>::new(event, keys.clone(), false, Vec::new())
+            {
+                match P::__gom_companion_publish_replay() {
+                    Some(publish) => hook_ctx.queue_changed_replay(witness, publish),
+                    None => hook_ctx.queue_event(witness),
+                }
+            }
+        }
+        let source_id = projected.__gom_companion_source_id();
+        let mut visited = __origin_propagation_visited(token, P::entity_name(), &keys, &source_id)?;
+        P::__gom_propagate_changed_event(
+            hook_ctx,
+            action,
+            &projected,
+            P::entity_name(),
+            &source_id,
+            Vec::new(),
+            &mut visited,
+            &[],
+        )
+        .await
+    })
 }
 
 /// Seed the visited dedupe set before propagating a direct changed event.

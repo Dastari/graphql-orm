@@ -552,6 +552,19 @@ pub(super) fn emit_subscription_propagation_helpers(
     // These are generated host-to-host hooks, like SubscriptionEvent::new.
     // Public entity expansions may cross Rust crates. Keep repository-only
     // entity hooks private; visibility grants no subscriber release authority.
+    let is_companion_projection = entity_meta.changed_source_companion.is_some();
+    let propagated_observer_emission = if is_companion_projection {
+        quote! {}
+    } else {
+        quote! {
+            hook_ctx.queue_event(event.clone());
+        }
+    };
+    let propagated_event_entity = if is_companion_projection {
+        quote! { ::std::option::Option::None }
+    } else {
+        quote! { parent_entity.cloned() }
+    };
     let propagated_subscription_emitter = quote! {
         #[doc(hidden)]
         #subscription_key_visibility fn __gom_propagation_key(entity: &Self) -> #key_type {
@@ -579,9 +592,9 @@ pub(super) fn emit_subscription_propagation_helpers(
                 source_entity: (source_action != ::graphql_orm::graphql::orm::ChangeAction::Deleted).then(|| source_entity.to_string()),
                 source_id: (source_action != ::graphql_orm::graphql::orm::ChangeAction::Deleted).then(|| source_id.to_string()),
                 path,
-                entity: parent_entity.cloned(),
+                entity: #propagated_event_entity,
             };
-            hook_ctx.queue_event(event.clone());
+            #propagated_observer_emission
             #propagated_witness_emission
         }
     };
@@ -1475,6 +1488,11 @@ pub(super) struct PropagationAndReadonlyChangedInput<'a> {
     pub(super) generated_subscription_surface: &'a proc_macro2::TokenStream,
     pub(super) subscription_key_method: &'a proc_macro2::TokenStream,
     pub(super) propagated_subscription_emitter: &'a proc_macro2::TokenStream,
+    pub(super) propagation_entity_key: &'a proc_macro2::TokenStream,
+    pub(super) propagated_event_id: &'a proc_macro2::TokenStream,
+    pub(super) subscription_key_initializer: &'a proc_macro2::TokenStream,
+    pub(super) pk_id_for_entity: &'a proc_macro2::TokenStream,
+    pub(super) changed_replay: bool,
 }
 
 pub(super) fn emit_propagation_and_readonly_changed(
@@ -1508,6 +1526,11 @@ pub(super) fn emit_propagation_and_readonly_changed(
         generated_subscription_surface,
         subscription_key_method,
         propagated_subscription_emitter,
+        propagation_entity_key,
+        propagated_event_id,
+        subscription_key_initializer,
+        pk_id_for_entity,
+        changed_replay,
     } = args;
     let propagation_body = if propagation_blocks.is_empty() {
         quote! {
@@ -1565,6 +1588,133 @@ pub(super) fn emit_propagation_and_readonly_changed(
                 pub entity: ::std::option::Option<#struct_name>,
             }
         });
+        let companion_target_impl = if entity_meta.changed_source_companion.is_some() {
+            let companion_source_id_expr = if has_composite_primary_key {
+                quote! {
+                    ::graphql_orm::graphql::orm::composite_key_id(
+                        &Self::__gom_subscription_key_values(self)
+                    )
+                }
+            } else {
+                quote! {
+                    let entity = self;
+                    #pk_id_for_entity
+                }
+            };
+            let companion_publish_replay = if changed_replay {
+                quote! {
+                    fn __gom_companion_publish_replay(
+                    ) -> ::std::option::Option<
+                        ::graphql_orm::graphql::subscriptions::CompanionReplayPublisher<
+                            Self::ChangedEvent,
+                            #backend_marker,
+                        >,
+                    > {
+                        ::std::option::Option::Some(Self::__gom_publish_changed_replay)
+                    }
+                }
+            } else {
+                quote! {}
+            };
+            quote! {
+                impl ::graphql_orm::graphql::subscriptions::__ChangedCompanionTarget<#backend_marker>
+                    for #struct_name
+                {
+                    type ChangedEvent = #changed_event;
+                    type PropagationKey = #key_type;
+
+                    fn __gom_companion_key_values(
+                        &self,
+                    ) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
+                        Self::__gom_subscription_key_values(self)
+                    }
+
+                    fn __gom_companion_direct_event(
+                        &self,
+                        action: ::graphql_orm::graphql::orm::ChangeAction,
+                    ) -> Self::ChangedEvent {
+                        let entity = self;
+                        let id = #propagation_entity_key;
+                        #changed_event {
+                            action,
+                            change_kind: ::graphql_orm::graphql::orm::ChangeKind::Direct,
+                            id: #propagated_event_id,
+                            #subscription_key_initializer
+                            source_entity: ::std::option::Option::None,
+                            source_id: ::std::option::Option::None,
+                            path: ::std::vec::Vec::new(),
+                            entity: ::std::option::Option::None,
+                        }
+                    }
+
+                    fn __gom_companion_source_id(&self) -> ::std::string::String {
+                        #companion_source_id_expr
+                    }
+
+                    fn __gom_queue_propagated_changed_event(
+                        hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<
+                            '_,
+                            #backend_marker,
+                        >,
+                        action: ::graphql_orm::graphql::orm::ChangeAction,
+                        source_action: ::graphql_orm::graphql::orm::ChangeAction,
+                        id: Self::PropagationKey,
+                        parent_entity: ::std::option::Option<&Self>,
+                        source_entity: &str,
+                        source_id: &str,
+                        path: ::std::vec::Vec<::std::string::String>,
+                        provenance: ::std::vec::Vec<
+                            ::graphql_orm::graphql::subscriptions::SubscriptionEventSource<
+                                #backend_marker,
+                            >,
+                        >,
+                    ) {
+                        Self::__gom_queue_propagated_changed_event(
+                            hook_ctx,
+                            action,
+                            source_action,
+                            id,
+                            parent_entity,
+                            source_entity,
+                            source_id,
+                            path,
+                            provenance,
+                        );
+                    }
+
+                    fn __gom_propagate_changed_event<'a>(
+                        hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<
+                            '_,
+                            #backend_marker,
+                        >,
+                        action: ::graphql_orm::graphql::orm::ChangeAction,
+                        entity: &'a Self,
+                        source_entity: &'a str,
+                        source_id: &'a str,
+                        path: ::std::vec::Vec<::std::string::String>,
+                        visited: &'a mut ::std::collections::HashSet<::std::string::String>,
+                        provenance: &'a [::graphql_orm::graphql::subscriptions::SubscriptionEventSource<
+                            #backend_marker,
+                        >],
+                    ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
+                        Self::__gom_propagate_changed_event(
+                            hook_ctx,
+                            action,
+                            entity,
+                            source_entity,
+                            source_id,
+                            path,
+                            visited,
+                            provenance,
+                        )
+                    }
+
+                    #companion_publish_replay
+                }
+            }
+        } else {
+            quote! {}
+        };
         quote! {
             #changed_event_object
             #changed_frame_object
@@ -1574,6 +1724,7 @@ pub(super) fn emit_propagation_and_readonly_changed(
                 #propagated_subscription_emitter
                 #generated_propagation_driver
             }
+            #companion_target_impl
         }
     } else {
         quote! {}
