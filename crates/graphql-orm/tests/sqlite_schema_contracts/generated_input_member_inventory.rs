@@ -140,6 +140,12 @@ pub struct InputInventoryChild {
     pub id: String,
     #[filterable(type = "string")]
     pub record_id: String,
+    // The readable field owns SpatialFilter's operators. The record's skipped
+    // location exercises the hidden WhereInput member contract.
+    #[cfg(feature = "spatial")]
+    #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
+    #[filterable(type = "spatial")]
+    pub location: Option<serde_json::Value>,
 }
 impl BatchLoadEntity for InputInventoryChild {
     fn batch_column() -> &'static str {
