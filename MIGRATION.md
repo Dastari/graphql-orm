@@ -10,6 +10,14 @@ supersedes: []
 
 # Migration Guide
 
+## 0.340.1
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.340.1 (#1647).
+Keep any explicit `name` you added to a handwritten `#[graphql_object_fields]`
+method as a workaround. Omitting it now works and applies the entity's
+naming rule, which may change the published field name. The 0.340.0
+restrictions on entity structs and their fields still apply.
+
 ## 0.340.0 (Breaking)
 
 ### Scalar output skips (GHSA-6cxv-w26w-mh9p)
