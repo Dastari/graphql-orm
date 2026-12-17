@@ -576,6 +576,14 @@ pub use providers::{
     AiCodexAppServerVersionObservation, AiCodexAppServerVersionReadiness,
     AiCodexAppServerWebSearchTurnConfig, AiCodexAppServerWriter,
 };
+#[cfg(feature = "provider-claude-code")]
+pub use providers::{
+    AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
+    AiClaudeCodePromptInput, AiClaudeCodeProvider, AiClaudeCodeRegistration,
+    AiClaudeCodeRunProcess, AiClaudeCodeSdkBroker, AiClaudeCodeSdkInbound,
+    AiClaudeCodeSupportedVersions, AiClaudeCodeUsage, AiClaudeCodeVersionObservation,
+    AiClaudeCodeVersionReadiness, AiClaudeCodeWireProcess, AiClaudeCodeWireTransport,
+};
 #[cfg(feature = "provider-grok-acp")]
 pub use providers::{
     AiGrokAcpDeletionService, AiGrokAcpLaunchedProcess, AiGrokAcpProcessFactory,

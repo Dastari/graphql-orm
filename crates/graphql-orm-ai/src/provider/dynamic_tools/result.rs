@@ -2,7 +2,11 @@ use crate::provider::{ProviderError, valid_provider_reference};
 
 #[cfg(all(
     test,
-    any(feature = "provider-codex-app-server", feature = "provider-grok-acp")
+    any(
+        feature = "provider-codex-app-server",
+        feature = "provider-grok-acp",
+        feature = "provider-claude-code"
+    )
 ))]
 use super::ProviderDynamicToolCall;
 
@@ -44,7 +48,11 @@ impl ProviderDynamicToolResult {
 
     #[cfg(all(
         test,
-        any(feature = "provider-codex-app-server", feature = "provider-grok-acp")
+        any(
+            feature = "provider-codex-app-server",
+            feature = "provider-grok-acp",
+            feature = "provider-claude-code"
+        )
     ))]
     pub(crate) fn new(
         call: &ProviderDynamicToolCall,

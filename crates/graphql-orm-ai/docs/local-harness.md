@@ -3,8 +3,8 @@ title: "Installed Local Harness Boundary"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
-review_by: 2027-06-04
+last_reviewed: 2026-12-17
+review_by: 2027-06-17
 supersedes: []
 ---
 
@@ -216,6 +216,7 @@ any number of local harnesses when each is bound to its own profile:
 | --- | --- |
 | `AiCodexAppServerProvider` | `LocalHarness` and the `provider_profile_id` of its registration |
 | `AiGrokAcpProvider` | `LocalHarness` and the `provider_profile_id` of its registration |
+| `AiClaudeCodeProvider` | `LocalHarness` and the `provider_profile_id` of its registration |
 | `AiLocalHarnessProvider::new(..)` | `LocalHarness` for every profile; the only harness of its runtime |
 | `AiLocalHarnessProvider::new(..).with_provider_profile(id)?` | `LocalHarness` and `id` |
 | The HTTP adapters | their kind for every profile |
@@ -277,8 +278,8 @@ refuse them.
 ## Unknown protocol content
 
 Harnesses gain fields and notifications between releases. The Codex app-server
-adapter, the Grok ACP adapter and the JSON Lines adapter share one rule for what
-they do not know:
+adapter, the Grok ACP adapter, the Claude Code adapter, and the JSON Lines
+adapter share one rule for what they do not know:
 
 1. **A message that expects an answer is refused** when the adapter does not know
    it, whatever it is called. An unknown field in a known tool request is refused
@@ -486,3 +487,88 @@ application execution. A compliant model can summarize its existing evidence.
 Further callbacks beyond the ceiling fail closed. Native model-limit exits and
 incomplete/invalid authoritative usage have distinct content-free diagnostics;
 none permits replay or synthesizes zero usage.
+
+## Claude Code adapter and admission boundary
+
+The opt-in `provider-claude-code` feature supplies `AiClaudeCodeProvider`,
+immutable `AiClaudeCodeRegistration`, `AiClaudeCodeLaunchProfile`,
+`AiClaudeCodeSupportedVersions`, `AiClaudeCodeWireProcess`,
+`AiClaudeCodeSdkBroker`, and `AiClaudeCodeUsage` (Slice A: run-scoped
+`BrokerOnly` using `--no-session-persistence`). The host supplies a bounded
+`AiClaudeCodeWireTransport`, an isolated `AiClaudeCodeProcessFactory`, and a
+synchronous whole-tree kill closure. The crate owns zero subprocess spawning
+(`tokio/process` is not enabled), zero Node/Python sidecars, and zero
+credential reading.
+
+### Credential custody and launch hardening
+
+Each Claude Code instance uses a dedicated service-account `CLAUDE_CONFIG_DIR`
+signed in via `claude auth login`; `graphql-orm-ai` never opens, reads, copies,
+or proxies `.credentials.json`, keychains, or `~/.claude.json`. Registration
+`Debug` redacts executable paths, argv, environment allowlists, SHA-256
+digests, and static bootstrap text.
+
+`AiClaudeCodeLaunchProfile` owns the canonical CLI argument vector (verified
+against `claude --help` on `2.1.351 (Claude Code)`):
+`-p --verbose --input-format stream-json --output-format stream-json --replay-user-messages`,
+optional `--include-partial-messages`, `--model`, `--effort`
+(`low`/`medium`/`high`/`xhigh`/`max`), `--system-prompt`,
+`--system-prompt-snapshot on`, `--tools ""`, `--restricted`, `--safe-mode`,
+`--setting-sources ""`, `--settings <frozen JSON>`, `--strict-mcp-config`,
+`--mcp-config <inline broker-only or empty>`, optional `--allowedTools
+mcp__broker__<tool>...`, `--permission-mode dontAsk`,
+`--permission-prompts none`, `--disable-slash-commands`, `--no-chrome`,
+`--prompt-suggestions false`, and `--no-session-persistence`.
+
+Forbidden CLI flags — including `--bare` (which disables OAuth and forces
+`ANTHROPIC_API_KEY`), permission bypasses, plugins, hooks, fallback models,
+worktrees, IDE/Chrome, and remote/cloud flags — and forbidden billing/endpoint
+environment variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_{BEDROCK,VERTEX,FOUNDRY}`,
+`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_SIMPLE`, and `*_PROXY` unless
+explicitly opted in by egress policy) are refused at registration. Factories
+must start with `Command::env_clear()`, apply
+`AiClaudeCodeLaunchProfile::hardening_environment()`, execute the exact
+resolved regular file digest, and attest that no managed-policy settings or
+managed hooks are installed.
+
+### Wire protocol, tolerance, fencing, and usage attribution
+
+- **Pre-dispatch vs post-dispatch:** Unknown adapter/profile, unadmitted
+  factory (`admits()` defaults to `false`), allow-list version refusal
+  (`AiClaudeCodeSupportedVersions`), launch failure, and `initialize`/MCP
+  handshake mismatches return `RejectedBeforeDispatch` so budget reservations
+  are released unused. Once the `user` frame write begins, any failure,
+  cancellation, timeout, missing/invalid `result`, or post-dispatch
+  `system/init` mismatch fails closed as `FailedAfterPossibleExecution` with
+  uncertain usage (never zero). `--replay-user-messages` echoes the user frame
+  as `AcceptedByProvider` evidence before `ResponseStarted`.
+- **Init attestation & 3-tier tolerance:** `system/init` must match exact
+  `mcp__broker__*` tools, `[broker: connected]` (or `[]` when tool-free),
+  frozen `model`, `permissionMode == "dontAsk"`, registered `apiKeySource`
+  (`"none"` for OAuth), and empty `agents`, `skills`, `plugins`,
+  `slash_commands`, and `betas`. Account/email/subscription fields are dropped
+  and never stored or logged. Informational unknown fields and up to 256 small
+  informational unknown notifications are dropped (the 257th fails closed);
+  unknown `control_request`, `can_use_tool`, `hook_callback`, `hook_*`,
+  non-broker `tool_use`, `compact_boundary`, unknown `result.subtype` /
+  `stop_reason` / content block types, unknown token counters, and any foreign
+  model key in `result.modelUsage` fail closed. Raw thinking blocks are dropped
+  and never mapped to `ReasoningSummaryDelta`.
+- **Write-fence poisoning:** `FencedTransport` permanently poisons the writer
+  if a resolved entity-reference write is dropped or expires in flight,
+  refusing every later write — including `interrupt` — so the process can only
+  be killed.
+- **Usage attribution (D3(a)):** `AiClaudeCodeUsage` computes
+  `input_tokens = raw_input + cache_read + cache_write`, cross-checked against
+  `result.modelUsage` (single frozen model key only) and deduplicated
+  `assistant.message.usage` by `message.id`, with `reasoning_output_tokens = 0`.
+  A crate-private per-dispatch usage-details channel records
+  `cache_write_input_tokens`, `harness_kind = "claude_code"`, and optional
+  `provider_instance_id` atomically via
+  `AiBudgetService::reconcile_with_usage_details` without changing
+  `ProviderEvent::Usage` or `AI_SCHEMA_MODULE_VERSION` (`"0.95.0"`).
+- **Slice A scope:** `capabilities().provider_retained_continuation` is `false`
+  so supervised approval park/resume fails cleanly at plan time; retained
+  sessions, deletion, and quota observation arrive in Slice B, and
+  `SandboxedWorkspace` remains a separate follow-up.

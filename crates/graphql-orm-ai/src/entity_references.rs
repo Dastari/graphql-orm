@@ -31,6 +31,7 @@ pub use delivery::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE;
     any(
         feature = "local-harness",
         feature = "provider-grok-acp",
+        feature = "provider-claude-code",
         feature = "provider-codex-app-server",
         feature = "provider-openai-core",
         feature = "provider-anthropic-core",
@@ -44,6 +45,7 @@ pub(crate) use delivery::DELAY_BEFORE_RESOLVED_WRITE;
 #[cfg(any(
     feature = "local-harness",
     feature = "provider-grok-acp",
+    feature = "provider-claude-code",
     feature = "provider-codex-app-server"
 ))]
 pub(crate) use delivery::{ResolvedWrite, write_resolved_before};

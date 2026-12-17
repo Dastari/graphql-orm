@@ -3,12 +3,37 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-16
-review_by: 2027-06-10
+last_reviewed: 2026-12-17
+review_by: 2027-06-17
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.424.1 to 0.425.0: Claude Code local harness provider Slice A (#1239)
+
+**No action.** No data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+`"0.95.0"`), and there is no breaking Rust API, GraphQL SDL, feature/default,
+or persistence change.
+
+- The new `provider-claude-code` Cargo feature is opt-in and disabled by
+  default. Enabling it adds zero new third-party crate dependencies and does
+  not enable `tokio/process` or depend on `graphql-orm-ai-harnesses`.
+- Hosts adopting `AiClaudeCodeProvider` in Slice A supply a trusted
+  `AiClaudeCodeProcessFactory` and bounded `AiClaudeCodeWireTransport` running
+  the attested resolved regular `claude` executable with
+  `registration.launch_arguments()` verbatim, `Command::env_clear()`,
+  `AiClaudeCodeLaunchProfile::hardening_environment()`, an isolated
+  service-account `CLAUDE_CONFIG_DIR` signed in via `claude auth login` (never
+  `--bare`), no managed-policy settings or managed hooks, and whole-tree kill.
+- Slice A runs in run-scoped `BrokerOnly` mode (`--no-session-persistence`) and
+  declares `provider_retained_continuation = false`, so supervised approval
+  park/resume is refused cleanly at plan time until Slice B adds retained
+  sessions and deletion.
+- `AiClaudeCodeProvider` records `cache_write_input_tokens`,
+  `harness_kind = "claude_code"`, and optional `provider_instance_id` through
+  the existing `AiBudgetService::reconcile_with_usage_details` hook while
+  keeping `ProviderEvent::Usage` unchanged.
 
 ## 0.424.0 to 0.424.1: principal outage handling and forwarded row-policy hooks (#1640, #248, #255)
 

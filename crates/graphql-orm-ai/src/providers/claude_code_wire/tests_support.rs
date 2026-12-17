@@ -1,0 +1,622 @@
+//! Synthetic in-memory Claude Code stream-json transport, golden NDJSON
+//! fixtures (for `2.1.351`), and test process factories. Zero subprocesses,
+//! zero network, zero API keys, zero credentials.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use crate::providers::claude_code::broker_tool_name;
+use crate::providers::claude_code_provider::{
+    AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
+    AiClaudeCodeRegistration, AiClaudeCodeSupportedVersions, AiClaudeCodeVersionObservation,
+};
+use crate::providers::claude_code_wire::{AiClaudeCodeWireProcess, AiClaudeCodeWireTransport};
+use crate::{
+    AiHarnessInstanceId, ModelReasoningEffort, ModelReasoningEffortProfile, ModelToolDefinition,
+    ProviderError,
+};
+
+pub(crate) const GOLDEN_VERSION: &str = "2.1.351";
+pub(crate) const GOLDEN_MODEL: &str = "claude-sonnet-4-6";
+pub(crate) const GOLDEN_EXE_PATH: &str = "/opt/claude-service/.local/share/claude/versions/2.1.351";
+
+pub(crate) fn golden_digest() -> String {
+    "a".repeat(64)
+}
+
+pub(crate) fn golden_tool() -> ModelToolDefinition {
+    ModelToolDefinition {
+        tool_id: "read.record.v1".to_owned(),
+        provider_name: "read_record".to_owned(),
+        description: "Read one authorized record".to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "recordId": { "type": "string" }
+            },
+            "required": ["recordId"],
+            "additionalProperties": false
+        }),
+        fingerprint: "1".repeat(64),
+        strict: true,
+        defer_loading: false,
+    }
+}
+
+pub(crate) fn golden_registration(
+    profile_id: &str,
+    tools: Vec<ModelToolDefinition>,
+    include_partial_messages: bool,
+) -> AiClaudeCodeRegistration {
+    let profile = AiClaudeCodeLaunchProfile::broker_only_v1()
+        .with_include_partial_messages(include_partial_messages);
+    AiClaudeCodeRegistration::new(
+        profile_id.to_owned(),
+        GOLDEN_MODEL.to_owned(),
+        GOLDEN_EXE_PATH.to_owned(),
+        golden_digest(),
+        GOLDEN_VERSION.to_owned(),
+        "test-wire-sandbox".to_owned(),
+        ModelReasoningEffortProfile::new(
+            GOLDEN_MODEL,
+            [ModelReasoningEffort::Low, ModelReasoningEffort::Medium],
+            ModelReasoningEffort::Low,
+        )
+        .expect("effort profile should validate"),
+        ModelReasoningEffort::Low,
+        "Use only authorized tools.".to_owned(),
+        tools,
+        profile,
+        16_384,
+        2_048,
+        8,
+    )
+    .expect("registration should validate")
+    .with_supported_versions(
+        AiClaudeCodeSupportedVersions::exact([GOLDEN_VERSION])
+            .expect("supported versions should validate"),
+    )
+    .expect("supported versions should match registration")
+    .with_provider_instance_id(
+        AiHarnessInstanceId::new("claude-svc-01").expect("instance id should validate"),
+    )
+}
+
+pub(crate) fn ndjson(value: &Value) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec(value).expect("json encodes");
+    bytes.push(b'\n');
+    bytes
+}
+
+pub(crate) fn golden_init_response(request_id: &str) -> Value {
+    json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": request_id,
+            "response": {
+                "commands": [],
+                "agents": [],
+                "skills": [],
+                "plugins": [],
+                "account": {
+                    "email": "sentinel-account@example.invalid",
+                    "subscriptionType": "max"
+                }
+            }
+        }
+    })
+}
+
+pub(crate) fn golden_system_init(registration: &AiClaudeCodeRegistration) -> Value {
+    let tools: Vec<String> = registration
+        .tools()
+        .iter()
+        .map(|tool| broker_tool_name(&tool.provider_name))
+        .collect();
+    let mcp_servers = if registration.tools().is_empty() {
+        json!([])
+    } else {
+        json!([{"name": "broker", "status": "connected"}])
+    };
+    json!({
+        "type": "system",
+        "subtype": "init",
+        "cwd": "/tmp/claude-service-isolated",
+        "session_id": "synthetic-ephemeral-session",
+        "tools": tools,
+        "mcp_servers": mcp_servers,
+        "model": registration.model(),
+        "permissionMode": "dontAsk",
+        "apiKeySource": registration.launch_profile().api_key_source(),
+        "claude_code_version": registration.executable_version(),
+        "agents": [],
+        "skills": [],
+        "plugins": [],
+        "slash_commands": [],
+        "betas": []
+    })
+}
+
+pub(crate) fn golden_user_replay(text: &str) -> Value {
+    json!({
+        "type": "user",
+        "isReplay": true,
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": text}]
+        }
+    })
+}
+
+pub(crate) fn golden_rate_limit_event() -> Value {
+    json!({
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "status": "allowed",
+            "resetsAt": 1_800_000_000_u64,
+            "rateLimitType": "five_hour",
+            "utilization": 0.15
+        }
+    })
+}
+
+pub(crate) fn golden_assistant_text(
+    message_id: &str,
+    model: &str,
+    text: &str,
+    raw_input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    output: u64,
+) -> Value {
+    json!({
+        "type": "assistant",
+        "parent_tool_use_id": null,
+        "message": {
+            "id": message_id,
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "stop_reason": "end_turn",
+            "content": [
+                {"type": "thinking", "thinking": "hidden-internal-thought"},
+                {"type": "text", "text": text}
+            ],
+            "usage": {
+                "input_tokens": raw_input,
+                "output_tokens": output,
+                "cache_read_input_tokens": cache_read,
+                "cache_creation_input_tokens": cache_write
+            }
+        }
+    })
+}
+
+pub(crate) fn golden_result_success(
+    model: &str,
+    raw_input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    output: u64,
+    num_turns: u64,
+) -> Value {
+    json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "duration_ms": 120,
+        "duration_api_ms": 95,
+        "num_turns": num_turns,
+        "stop_reason": "end_turn",
+        "total_cost_usd": 0.0042,
+        "permission_denials": [],
+        "usage": {
+            "input_tokens": raw_input,
+            "output_tokens": output,
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_write,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": cache_write,
+                "ephemeral_1h_input_tokens": 0
+            },
+            "service_tier": "standard"
+        },
+        "modelUsage": {
+            model: {
+                "inputTokens": raw_input,
+                "outputTokens": output,
+                "cacheReadInputTokens": cache_read,
+                "cacheCreationInputTokens": cache_write,
+                "costUSD": 0.0042,
+                "contextWindow": 200000,
+                "maxOutputTokens": 64000
+            }
+        }
+    })
+}
+
+/// Scripted in-memory NDJSON transport for deterministic unit tests.
+pub(crate) struct ScriptedTransport {
+    pub(crate) written: Mutex<Vec<Value>>,
+    inbound: Mutex<VecDeque<Result<Vec<u8>, ProviderError>>>,
+}
+
+impl ScriptedTransport {
+    pub(crate) fn new(frames: Vec<Value>) -> Self {
+        Self {
+            written: Mutex::new(Vec::new()),
+            inbound: Mutex::new(frames.into_iter().map(|v| Ok(ndjson(&v))).collect()),
+        }
+    }
+}
+
+#[async_trait]
+impl AiClaudeCodeWireTransport for ScriptedTransport {
+    async fn write_frame(&self, frame: Vec<u8>) -> Result<(), ProviderError> {
+        let value: Value = serde_json::from_slice(&frame).map_err(|_| ProviderError::Rejected)?;
+        self.written.lock().await.push(value);
+        Ok(())
+    }
+
+    async fn read_frame(&self) -> Result<Vec<u8>, ProviderError> {
+        self.inbound
+            .lock()
+            .await
+            .pop_front()
+            .unwrap_or(Err(ProviderError::Classified(
+                crate::AiProviderFailureCategory::ProcessExit,
+            )))
+    }
+}
+
+/// Reactive in-memory fake Claude Code transport simulating the full
+/// `initialize` -> `user` -> `system/init` -> `user(isReplay)` ->
+/// SDK-MCP tool calls -> `assistant` -> `result` protocol.
+pub(crate) struct FakeClaudeTransport {
+    registration: Arc<AiClaudeCodeRegistration>,
+    written: Mutex<Vec<Value>>,
+    outbound: Mutex<VecDeque<Vec<u8>>>,
+    step: AtomicUsize,
+    invalid_first: bool,
+    over_estimate_usage: bool,
+    multi_call_count: usize,
+}
+
+impl FakeClaudeTransport {
+    pub(crate) fn new(
+        registration: Arc<AiClaudeCodeRegistration>,
+        invalid_first: bool,
+        over_estimate_usage: bool,
+        multi_call_count: usize,
+    ) -> Self {
+        Self {
+            registration,
+            written: Mutex::new(Vec::new()),
+            outbound: Mutex::new(VecDeque::new()),
+            step: AtomicUsize::new(0),
+            invalid_first,
+            over_estimate_usage,
+            multi_call_count,
+        }
+    }
+
+    pub(crate) async fn written_frames(&self) -> Vec<Value> {
+        self.written.lock().await.clone()
+    }
+}
+
+#[async_trait]
+impl AiClaudeCodeWireTransport for FakeClaudeTransport {
+    async fn write_frame(&self, frame: Vec<u8>) -> Result<(), ProviderError> {
+        let value: Value = serde_json::from_slice(&frame).map_err(|_| ProviderError::Rejected)?;
+        self.written.lock().await.push(value.clone());
+        let mut queue = self.outbound.lock().await;
+        match value["type"].as_str() {
+            Some("control_request")
+                if value["request"]["subtype"].as_str() == Some("initialize") =>
+            {
+                let req_id = value["request_id"].as_str().unwrap_or("init-1").to_owned();
+                if !self.registration.tools().is_empty() {
+                    // Drive MCP initialize + notifications/initialized + tools/list
+                    // before answering the outer initialize request.
+                    queue.push_back(ndjson(&json!({
+                        "type": "control_request",
+                        "request_id": "mcp-init-1",
+                        "request": {
+                            "subtype": "mcp_message",
+                            "server_name": "broker",
+                            "message": {
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "method": "initialize",
+                                "params": {"protocolVersion": "2025-06-18"}
+                            }
+                        }
+                    })));
+                    // Store pending init id in step? Simpler: after tools/list response,
+                    // push init_response! We track it via request_id prefix.
+                    let _ = req_id;
+                } else {
+                    queue.push_back(ndjson(&golden_init_response(&req_id)));
+                }
+            }
+            Some("control_response") => {
+                let req_id = value["response"]["request_id"].as_str().unwrap_or("");
+                match req_id {
+                    "mcp-init-1" => {
+                        queue.push_back(ndjson(&json!({
+                            "type": "control_request",
+                            "request_id": "mcp-notif-1",
+                            "request": {
+                                "subtype": "mcp_message",
+                                "server_name": "broker",
+                                "message": {
+                                    "jsonrpc": "2.0",
+                                    "method": "notifications/initialized"
+                                }
+                            }
+                        })));
+                    }
+                    "mcp-notif-1" => {
+                        queue.push_back(ndjson(&json!({
+                            "type": "control_request",
+                            "request_id": "mcp-list-1",
+                            "request": {
+                                "subtype": "mcp_message",
+                                "server_name": "broker",
+                                "message": {
+                                    "jsonrpc": "2.0",
+                                    "id": 2,
+                                    "method": "tools/list",
+                                    "params": {}
+                                }
+                            }
+                        })));
+                    }
+                    "mcp-list-1" => {
+                        queue.push_back(ndjson(&golden_init_response("init-1")));
+                    }
+                    _ if req_id.starts_with("mcp-call-") => {
+                        let current = self.step.fetch_add(1, Ordering::SeqCst) + 1;
+                        let tool_name = self
+                            .registration
+                            .tools()
+                            .first()
+                            .map(|t| t.provider_name.clone())
+                            .unwrap_or_default();
+                        if current < self.multi_call_count {
+                            queue.push_back(ndjson(&json!({
+                                "type": "control_request",
+                                "request_id": format!("mcp-call-{}", current + 1),
+                                "request": {
+                                    "subtype": "mcp_message",
+                                    "server_name": "broker",
+                                    "message": {
+                                        "jsonrpc": "2.0",
+                                        "id": 100 + current,
+                                        "method": "tools/call",
+                                        "params": {
+                                            "name": tool_name,
+                                            "arguments": {"recordId": format!("{}", current + 1)}
+                                        }
+                                    }
+                                }
+                            })));
+                        } else {
+                            let (raw_in, cache_read, cache_write, out) = if self.over_estimate_usage
+                            {
+                                (20_000, 6_000, 3_390, 3_000)
+                            } else {
+                                (120, 400, 150, 60)
+                            };
+                            queue.push_back(ndjson(&golden_assistant_text(
+                                "msg_final",
+                                self.registration.usage_model(),
+                                "Authorized tool work finished.",
+                                raw_in,
+                                cache_read,
+                                cache_write,
+                                out,
+                            )));
+                            queue.push_back(ndjson(&golden_result_success(
+                                self.registration.usage_model(),
+                                raw_in,
+                                cache_read,
+                                cache_write,
+                                out,
+                                1,
+                            )));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some("user") => {
+                queue.push_back(ndjson(&golden_system_init(&self.registration)));
+                queue.push_back(ndjson(&golden_user_replay("replayed-envelope")));
+                queue.push_back(ndjson(&golden_rate_limit_event()));
+                if let Some(tool) = self.registration.tools().first() {
+                    let args = if self.invalid_first {
+                        json!({"unexpected": 123})
+                    } else {
+                        json!({"recordId": "54"})
+                    };
+                    queue.push_back(ndjson(&json!({
+                        "type": "assistant",
+                        "parent_tool_use_id": null,
+                        "message": {
+                            "id": "msg_tool_round",
+                            "type": "message",
+                            "role": "assistant",
+                            "model": self.registration.usage_model(),
+                            "stop_reason": "tool_use",
+                            "content": [{
+                                "type": "tool_use",
+                                "id": "toolu_01",
+                                "name": broker_tool_name(&tool.provider_name),
+                                "input": args.clone()
+                            }]
+                        }
+                    })));
+                    queue.push_back(ndjson(&json!({
+                        "type": "control_request",
+                        "request_id": "mcp-call-1",
+                        "request": {
+                            "subtype": "mcp_message",
+                            "server_name": "broker",
+                            "message": {
+                                "jsonrpc": "2.0",
+                                "id": 100,
+                                "method": "tools/call",
+                                "params": {
+                                    "name": tool.provider_name,
+                                    "arguments": args
+                                }
+                            }
+                        }
+                    })));
+                } else {
+                    let (raw_in, cache_read, cache_write, out) = if self.over_estimate_usage {
+                        (20_000, 6_000, 3_390, 3_000)
+                    } else {
+                        (100, 250, 75, 40)
+                    };
+                    queue.push_back(ndjson(&golden_assistant_text(
+                        "msg_text_only",
+                        self.registration.usage_model(),
+                        "Hello from Claude Code harness.",
+                        raw_in,
+                        cache_read,
+                        cache_write,
+                        out,
+                    )));
+                    queue.push_back(ndjson(&golden_result_success(
+                        self.registration.usage_model(),
+                        raw_in,
+                        cache_read,
+                        cache_write,
+                        out,
+                        1,
+                    )));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn read_frame(&self) -> Result<Vec<u8>, ProviderError> {
+        self.outbound
+            .lock()
+            .await
+            .pop_front()
+            .ok_or(ProviderError::Classified(
+                crate::AiProviderFailureCategory::ProcessExit,
+            ))
+    }
+}
+
+/// Factory for `dynamic_tool_wire_tests` exercising the full executor path.
+#[cfg(feature = "sqlite")]
+pub(crate) struct ClaudeExecutorWireFactory {
+    pub(crate) invalid_first: bool,
+    pub(crate) over_estimate_usage: bool,
+    pub(crate) multi_call_count: usize,
+    pub(crate) killed: Arc<AtomicUsize>,
+}
+
+#[cfg(feature = "sqlite")]
+impl Default for ClaudeExecutorWireFactory {
+    fn default() -> Self {
+        Self {
+            invalid_first: false,
+            over_estimate_usage: false,
+            multi_call_count: 1,
+            killed: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[async_trait]
+impl AiClaudeCodeProcessFactory for ClaudeExecutorWireFactory {
+    fn admits(&self, _registration: &AiClaudeCodeRegistration) -> bool {
+        true
+    }
+
+    fn version_observation(
+        &self,
+        registration: &AiClaudeCodeRegistration,
+    ) -> AiClaudeCodeVersionObservation {
+        AiClaudeCodeVersionObservation::from_version_output(
+            format!("{} (Claude Code)\n", registration.executable_version()).as_bytes(),
+            true,
+            registration.executable_sha256(),
+        )
+    }
+
+    async fn launch(
+        &self,
+        registration: Arc<AiClaudeCodeRegistration>,
+    ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError> {
+        let transport = Arc::new(FakeClaudeTransport::new(
+            registration.clone(),
+            self.invalid_first,
+            self.over_estimate_usage,
+            self.multi_call_count.max(1),
+        ));
+        let process = Arc::new(AiClaudeCodeWireProcess::new(registration, transport)?);
+        let killed = self.killed.clone();
+        Ok(AiClaudeCodeLaunchedProcess::new(process, move || {
+            killed.fetch_add(1, Ordering::SeqCst);
+        }))
+    }
+}
+
+/// Reference factory for adapter coexistence and entity-reference tests.
+#[cfg(feature = "sqlite")]
+#[derive(Default)]
+pub(crate) struct ClaudeReferenceWireFactory {
+    pub(crate) admitted: AtomicBool,
+    pub(crate) launches: AtomicUsize,
+}
+
+#[cfg(feature = "sqlite")]
+#[async_trait]
+impl AiClaudeCodeProcessFactory for ClaudeReferenceWireFactory {
+    fn admits(&self, _registration: &AiClaudeCodeRegistration) -> bool {
+        self.admitted.load(Ordering::Acquire)
+    }
+
+    fn version_observation(
+        &self,
+        registration: &AiClaudeCodeRegistration,
+    ) -> AiClaudeCodeVersionObservation {
+        AiClaudeCodeVersionObservation::from_version_output(
+            format!("{} (Claude Code)\n", registration.executable_version()).as_bytes(),
+            true,
+            registration.executable_sha256(),
+        )
+    }
+
+    async fn launch(
+        &self,
+        registration: Arc<AiClaudeCodeRegistration>,
+    ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        let transport = Arc::new(FakeClaudeTransport::new(
+            registration.clone(),
+            false,
+            false,
+            1,
+        ));
+        let process = Arc::new(AiClaudeCodeWireProcess::new(registration, transport)?);
+        Ok(AiClaudeCodeLaunchedProcess::new(process, || {}))
+    }
+}
