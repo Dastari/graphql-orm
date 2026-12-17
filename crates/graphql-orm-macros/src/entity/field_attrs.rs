@@ -148,7 +148,7 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             meta.graphql_name = Some(lit.value());
                         } else if nested.path.is_ident("skip") {
                             // Any `skip` keeps the legacy ORM input exclusion, even
-                            // `skip = false`; `has_graphql_object_skip` decides the
+                            // `skip = false`; `graphql_object_skip` decides the
                             // object getter. Consume the value so later options parse.
                             let skip_enabled = if nested.input.peek(syn::Token![=]) {
                                 nested.value()?.parse::<syn::LitBool>()?.value

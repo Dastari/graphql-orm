@@ -13,4 +13,5 @@ fn removed_preloads_and_unsafe_key_only_deletes_do_not_compile() {
     cases.compile_fail("tests/ui/key_only_deletes_key_policy.rs");
     cases.compile_fail("tests/ui/key_only_deletes_key_unsubscribed.rs");
     cases.compile_fail("tests/ui/key_only_deletes_key_skipped.rs");
+    cases.compile_fail("tests/ui/key_only_deletes_skip_false.rs");
 }

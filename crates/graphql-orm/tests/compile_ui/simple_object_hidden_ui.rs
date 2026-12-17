@@ -24,3 +24,11 @@ fn field_read_policies_require_the_policy_object() {
     cases.compile_fail("tests/ui/simple_object_field_read_policy_marker_only.rs");
     crate::compile_fail_with_rust_199_snapshot(&cases, "tests/ui/policy_object_in_macro_rules.rs");
 }
+
+#[test]
+fn graphql_output_options_require_a_host_owned_object() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/owned_output_options.rs");
+    cases.pass("tests/ui/delegated_output_options.rs");
+    cases.compile_fail("tests/ui/policy_object_skip_false.rs");
+}

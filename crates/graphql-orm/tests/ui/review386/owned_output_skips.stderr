@@ -1,0 +1,37 @@
+error: unreadable fields cannot be full-text searchable
+ --> tests/ui/review386/owned_output_skips.rs:9:5
+  |
+9 |     #[graphql(skip)]
+  |     ^
+
+error: unreadable fields cannot use full-text search_json paths
+  --> tests/ui/review386/owned_output_skips.rs:20:5
+   |
+20 |     #[graphql(skip_output)]
+   |     ^
+
+error: generated Changed events disclose primary keys. Remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and set read = true on every key. Use #[graphql_orm(skip_input)] for input exclusion only, or omit GraphQLOperations/use RepositoryEntity for private persistence
+  --> tests/ui/review386/owned_output_skips.rs:30:5
+   |
+30 |     id: String,
+   |     ^^
+
+error: #[subscription_filterable] requires a persisted, subscribable scalar with an enabled string, uuid, boolean, integer, or decimal filter
+  --> tests/ui/review386/owned_output_skips.rs:41:5
+   |
+41 | /     #[graphql(skip_output)]
+42 | |     #[graphql_orm(filter = "public")]
+43 | |     #[filterable(type = "string")]
+44 | |     #[subscription_filterable]
+45 | |     content: String,
+   | |___________________^
+
+error: #[subscription_filterable] requires a persisted, subscribable scalar with an enabled string, uuid, boolean, integer, or decimal filter
+  --> tests/ui/review386/owned_output_skips.rs:54:5
+   |
+54 | /     #[graphql(skip)]
+55 | |     #[graphql_orm(filter = "public")]
+56 | |     #[filterable(type = "string")]
+57 | |     #[subscription_filterable]
+58 | |     content: String,
+   | |___________________^

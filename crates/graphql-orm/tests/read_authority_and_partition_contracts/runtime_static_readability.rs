@@ -168,9 +168,20 @@ struct OwnedScalar {
     #[filterable(type = "string")]
     #[sortable]
     public_value: String,
-    // The ORM owns this getter and emits it; SimpleObject skip is input-only here.
+    #[graphql_orm(skip_input)]
+    value: String,
+}
+
+#[derive(GraphQLEntity, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(backend = "sqlite", table = "owned_secrets", plural = "OwnedSecrets")]
+struct OwnedSecret {
+    #[primary_key]
+    #[sortable]
+    id: i64,
     #[graphql(skip)]
     value: String,
+    #[graphql(skip_output)]
+    writable: String,
 }
 
 #[derive(GraphQLSchemaEntity, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -205,6 +216,7 @@ struct RepositoryScalar {
 fn scalar_metadata_respects_the_object_owner() {
     assert!(OwnedScalar::metadata().fields.iter().all(|f| f.is_readable));
     assert!(RuntimeSchema::from_static_entities(&[OwnedScalar::metadata()]).is_ok());
+    assert_refused(OwnedSecret::metadata(), &["value", "writable"]);
     assert_refused(MetadataScalar::metadata(), &["value"]);
     // Metadata-only repository declarations retain ordinary readable columns,
     // while explicit output restrictions still fail closed.

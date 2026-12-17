@@ -309,7 +309,7 @@ pub(super) fn collect_propagated_relations(
                 return Err(syn::Error::new_spanned(
                     field,
                     format!(
-                        "propagate_change source_condition field `{}` must be statically GraphQL-readable and subscribable; remove private/input_only/graphql(skip) and keep read = true and subscribe = true",
+                        "propagate_change source_condition field `{}` must be statically GraphQL-readable and subscribable; remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and keep read = true and subscribe = true. Use #[graphql_orm(skip_input)] for input exclusion only",
                         condition.member
                     ),
                 ));

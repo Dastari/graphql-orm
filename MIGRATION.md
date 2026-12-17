@@ -10,6 +10,78 @@ supersedes: []
 
 # Migration Guide
 
+## 0.340.0 (Breaking)
+
+### Scalar output skips (GHSA-6cxv-w26w-mh9p)
+
+**Action needed — Breaking** security hardening in `graphql-orm` and
+`graphql-orm-macros` 0.340.0. Earlier ORM-owned objects could return persisted
+scalars marked `#[graphql(skip)]`, `#[graphql(skip = true)]` or
+`#[graphql(skip_output)]` to readers of the row, including on mutation
+readback. Delegated objects could advertise absent fields in catalogues.
+
+1. Audit those attributes, including `skip_output = true`. Keep them to hide
+   the scalar on every generated object, including `object_fields` and the
+   entity inside `Changed`. An enabled skip wins even with `read = true`.
+   `skip` still excludes write inputs unless `#[input_only]` overrides it.
+   `skip_output` leaves write eligibility unchanged. For internal columns
+   consider `#[graphql_orm(private)]`. Review explicit public predicates,
+   `allow_search_document` and handwritten resolvers separately.
+2. If only create/update input exclusion was intended, **replace**
+   `#[graphql(skip)]` with `#[graphql_orm(skip_input)]`. This can reopen
+   filtering, ordering, keyset cursors and subscriptions. Reapply the
+   restrictions you need, for example
+   `#[graphql_orm(skip_input, filter = "repository", order = "repository", subscribe = false)]`
+   on a filterable, sortable field. Check fixed cursor terms separately.
+   Leave relation backing-field skips in place. Disabled skips keep fields
+   readable, and `skip = false` still excludes write inputs. If a delegated
+   field with `skip = false` has a `read_policy`, install `graphql_policy_object`
+   to enforce the policy or enable the skip to remove the getter.
+3. Generated operations require readable primary keys because events expose
+   their identity. Use `RepositoryEntity` for private persistence. Review
+   relation keys, remove incompatible search and subscription filter
+   declarations, and replace any fixed keyset order using a hidden column.
+   Skipping a managed version also hides `RecordVersion`.
+4. Regenerate SDL, clients, operation fingerprints and catalogues. Remove
+   selections of skipped fields and their aggregate variants. Review
+   static-to-runtime schema conversion, which rejects unreadable fields.
+
+### ORM-owned output options (GHSA-4pxr-w5rj-5m3f)
+
+**Action needed — Breaking** in `graphql-orm` and `graphql-orm-macros` 0.340.0.
+Earlier ORM-owned objects could expose fields despite a guard, omit a
+federation directive from the SDL or ignore a private cache policy. Plain
+`GraphQLEntity` and `#[graphql_orm(object_fields)]` now enforce a strict
+`#[graphql(...)]` allowlist.
+
+- On the struct, only `rename_fields` is supported.
+- On fields, only `name`, `skip` and `skip_output` are supported. Use
+  `#[graphql_orm(skip_input)]` for input exclusion.
+
+Every other option fails compilation, even on skipped or relation fields
+and even with explicit defaults such as `visible = true`. This includes
+`guard`, `visible`, `directive` (including `federation_authenticated::apply()`
+and `federation_requires_scopes::apply(...)`), `requires_scopes`,
+`cache_control`, `inaccessible`, `tag`, `flatten`, `complexity`, `deprecation`,
+`shareable`, `external`, `requires`, `provides`, `override_from`, `derived`,
+`owned` and unknown options.
+
+1. Audit affected reads and mutation results before removing any annotation.
+   For conditional access use `EntityPolicy`, `RowPolicy` or `FieldPolicy`
+   with the corresponding ORM policy declarations. To omit a field use
+   `#[graphql_orm(read = false)]` or `#[graphql_orm(private)]`.
+2. To keep async-graphql behavior, derive `SimpleObject` with
+   `#[graphql(complex)]` and provide a `ComplexObject` implementation. Move
+   handwritten `object_fields` resolvers to the delegated object. Use
+   `flatten` and `complexity` only on fields. Verify directives and tags in
+   the federation SDL, check response cache headers and test direct
+   selections with a denied principal. Handwritten methods in
+   `#[graphql_object_fields]` impls keep their async-graphql options.
+3. On delegated objects using `graphql_policy_object`, remove
+   `#[graphql(skip = false)]` from unreadable fields so the macro can install
+   the required skip. Metadata-only `GraphQLSchemaEntity` leaves the object
+   contract to its host.
+
 ## 0.339.0
 
 ### SQL Server IDENTITY primary keys on generated creates (#1644)
