@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.340.0 fixes GHSA-6cxv-w26w-mh9p (**Action needed — Breaking**).
+Enabled `#[graphql(skip)]` and `#[graphql(skip_output)]` hide persisted scalars
+on ORM-owned and delegated GraphQL objects, including mutation results.
+For readable fields excluded only from create and update inputs, use
+`#[graphql_orm(skip_input)]` and review predicate, order and subscription
+access. Relation storage skips still permit generated resolvers.
+See the [migration guide](../../MIGRATION.md#scalar-output-skips-ghsa-6cxv-w26w-mh9p).
+
 Version 0.339.0 adds `#[graphql_orm(auto_generated = "mssql_identity")]` for
 single-column non-nullable `i16`/`i32`/`i64` SQL Server `IDENTITY` primary keys
 under `backend = "mssql"` and `schema_policy = "external_writable"` (#1644;

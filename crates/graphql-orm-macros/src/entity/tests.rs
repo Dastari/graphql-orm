@@ -11,7 +11,7 @@ use super::field_attrs::{
 };
 use super::helpers::{primary_key_default_sort, render_default_sort};
 use super::sql_types::rust_type_to_sql_type;
-use super::visibility::{has_graphql_complex, has_graphql_object_skip, scalar_output_is_readable};
+use super::visibility::{has_graphql_complex, scalar_output_is_readable};
 use crate::backend::{BackendKind, backend_quote_identifier_path};
 #[cfg(feature = "sqlite")]
 use quote::quote;
@@ -572,32 +572,34 @@ mod object_visibility_tests {
 
     #[test]
     fn scalar_output_metadata_follows_ownership_and_effective_flags() {
-        for (attribute, delegated_readable) in [
-            ("", true),
-            ("#[graphql(skip)]", false),
-            ("#[graphql(skip = true)]", false),
-            ("#[graphql(skip = false)]", true),
-            ("#[graphql(skip_output)]", false),
-            ("#[graphql(skip_output = true)]", false),
-            ("#[graphql(skip_output = false)]", true),
-            ("#[graphql(flatten)]", false),
-            ("#[graphql(flatten = false)]", true),
-            ("#[graphql(visible = false)]", false),
-            ("#[graphql(visible = true)]", true),
-            ("#[graphql(visible = \"visible_to_reader\")]", false),
-            ("#[graphql(guard = \"Guard\")]", false),
-            ("#[graphql(inaccessible)]", false),
-            ("#[graphql(inaccessible = false)]", true),
+        for (attribute, delegated_readable, owned_readable) in [
+            ("", true, true),
+            ("#[graphql(skip)]", false, false),
+            ("#[graphql(skip = true)]", false, false),
+            ("#[graphql(skip = false)]", true, true),
+            ("#[graphql(skip_output)]", false, false),
+            ("#[graphql(skip_output = true)]", false, false),
+            ("#[graphql(skip_output = false)]", true, true),
+            ("#[graphql(flatten)]", false, true),
+            ("#[graphql(flatten = false)]", true, true),
+            ("#[graphql(visible = false)]", false, true),
+            ("#[graphql(visible = true)]", true, true),
+            ("#[graphql(visible = \"visible_to_reader\")]", false, true),
+            ("#[graphql(guard = \"Guard\")]", false, true),
+            ("#[graphql(inaccessible)]", false, true),
+            ("#[graphql(inaccessible = false)]", true, true),
             (
                 "#[graphql(derived(name = \"alias\", into = \"String\"))]",
+                true,
                 true,
             ),
             (
                 "#[graphql(skip, derived(name = \"alias\", into = \"String\"))]",
                 false,
+                false,
             ),
-            ("#[serde(skip_serializing)]", true),
-            ("#[graphql(skip_input, secret)]", true),
+            ("#[serde(skip_serializing)]", true, true),
+            ("#[graphql(skip_input, secret)]", true, true),
         ] {
             let field = syn::Field::parse_named
                 .parse_str(&format!("{attribute} value: String"))
@@ -608,12 +610,12 @@ mod object_visibility_tests {
                 delegated_readable,
                 "{attribute}"
             );
-            assert!(
+            assert_eq!(
                 scalar_output_is_readable(&field, &metadata, true, &[]),
+                owned_readable,
                 "{attribute}"
             );
-            // This shared predicate also describes relation implementation fields.
-            assert!(metadata.graphql_readable(), "{attribute}");
+            assert_eq!(metadata.graphql_readable(), owned_readable, "{attribute}");
         }
         let field: syn::Field = syn::parse_quote!(value: String);
         let metadata = parse_field_metadata(&field).unwrap();
@@ -654,12 +656,18 @@ mod object_visibility_tests {
             ("#[graphql(skip = true)]", true),
             ("#[graphql(skip = false)]", false),
             ("#[graphql(visible = false, skip)]", true),
+            ("#[graphql(skip_output)]", true),
+            ("#[graphql(skip_output = true)]", true),
+            ("#[graphql(skip_output = false)]", false),
             ("#[graphql(visible = false)]", false),
         ] {
             let field: syn::Field = syn::Field::parse_named
                 .parse_str(&format!("{attribute} hidden: String"))
                 .unwrap();
-            assert_eq!(has_graphql_object_skip(&field), skipped);
+            assert_eq!(
+                parse_field_metadata(&field).unwrap().graphql_object_skip,
+                skipped
+            );
         }
     }
 
@@ -1045,7 +1053,7 @@ mod attribute_composition_tests {
         let meta = parse_field_metadata(&field).unwrap();
         // `skip = false` keeps the legacy input exclusion (skip_false_compat_ui).
         assert!(meta.graphql_skip && meta.skip_input);
-        assert!(!has_graphql_object_skip(&field));
+        assert!(!meta.graphql_object_skip);
         assert_eq!(meta.serde_name, None);
     }
 

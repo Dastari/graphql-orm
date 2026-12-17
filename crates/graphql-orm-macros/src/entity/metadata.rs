@@ -459,6 +459,7 @@ pub(crate) struct FieldMetadata {
     /// If true, include in Create/Update inputs even if #[graphql(skip)] is set.
     /// Useful for fields that should be writable but never exposed in queries.
     pub(crate) input_only: bool,
+    /// Presence of `skip`, including false, for legacy input, cursor and event rules.
     pub(crate) graphql_skip: bool,
     /// True when `#[graphql(skip)]` / `#[graphql(skip = true)]` / `#[graphql(skip_output)]`
     /// hides the field from GraphQL output (unlike `#[graphql(skip = false)]`).
@@ -716,10 +717,17 @@ pub(crate) struct TimestampBehavior {
 }
 
 impl FieldMetadata {
+    /// ORM restrictions independent of the object getter. Output suppression
+    /// alone must not certify a column for internal relation joins.
+    pub(crate) fn orm_readable(&self) -> bool {
+        self.read && !self.is_private && !self.input_only
+    }
+
     /// Eligibility for automatic GraphQL reads, independent of explicit scalar
     /// filter/sort capabilities and additional surface-specific restrictions.
     pub(crate) fn graphql_readable(&self) -> bool {
-        self.read && !self.is_private && !self.input_only
+        // A relation skips its storage slot so its separate resolver can serve it.
+        self.orm_readable() && (self.is_relation || !self.graphql_object_skip)
     }
 
     /// Resolved filter exposure for a persisted scalar field.
@@ -738,7 +746,7 @@ impl FieldMetadata {
             Some(PredicateExposureOption::Repository) => PredicateExposure::RepositoryOnly,
             Some(PredicateExposureOption::Public) => PredicateExposure::Public,
             Some(PredicateExposureOption::Enabled) | None => {
-                if self.graphql_readable() && !self.graphql_object_skip {
+                if self.graphql_readable() {
                     PredicateExposure::Public
                 } else {
                     PredicateExposure::RepositoryOnly
@@ -763,7 +771,7 @@ impl FieldMetadata {
             Some(PredicateExposureOption::Repository) => PredicateExposure::RepositoryOnly,
             Some(PredicateExposureOption::Public) => PredicateExposure::Public,
             Some(PredicateExposureOption::Enabled) | None => {
-                if self.graphql_readable() && !self.graphql_object_skip {
+                if self.graphql_readable() {
                     PredicateExposure::Public
                 } else {
                     PredicateExposure::RepositoryOnly
@@ -790,7 +798,7 @@ impl FieldMetadata {
         !self.is_relation
             && !self.skip_db
             && !self.is_primary_key
-            && !self.graphql_readable()
+            && !self.orm_readable()
             && !self.input_only
             && self.skip_input
             && !(self.filter && self.filterable.is_some())

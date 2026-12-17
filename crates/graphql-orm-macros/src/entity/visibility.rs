@@ -13,31 +13,6 @@ pub(crate) fn has_policy_object_marker(attrs: &[syn::Attribute]) -> bool {
         .any(|attr| attr.path().is_ident("graphql_orm_policy_object"))
 }
 
-/// Check the effective SimpleObject skip independently of the legacy ORM
-/// input/filter exclusion metadata.
-pub(crate) fn has_graphql_object_skip(field: &Field) -> bool {
-    field.attrs.iter().any(|attr| {
-        attr.path().is_ident("graphql")
-            && attr
-                .parse_args_with(
-                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-                )
-                .is_ok_and(|options| {
-                    options.iter().any(|option| match option {
-                        syn::Meta::Path(path) => path.is_ident("skip"),
-                        syn::Meta::NameValue(value) if value.path.is_ident("skip") => {
-                            if let syn::Expr::Lit(literal) = &value.value {
-                                matches!(&literal.lit, syn::Lit::Bool(value) if value.value)
-                            } else {
-                                false
-                            }
-                        }
-                        _ => false,
-                    })
-                })
-    })
-}
-
 fn is_pure_orm_policy_object_guard(option: &syn::Meta) -> bool {
     let syn::Meta::NameValue(value) = option else {
         return false;
@@ -138,9 +113,9 @@ fn graphql_attrs_have_output_restriction(
 
 /// Whether a field's GraphQL output is statically readable without checking
 /// `FieldMetadata::read_policy` (which runtime per-hit checks enforce).
-/// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
-/// objects must preserve them. Custom visibility/guards cannot be copied to the IR
-/// or exposed through search documents.
+/// All scalar getters honor output skips. Delegated and metadata-only objects
+/// also preserve other SimpleObject restrictions. Custom visibility and guards
+/// cannot be copied to the IR or exposed through search documents.
 pub(super) fn graphql_output_is_statically_readable(
     field: &Field,
     metadata: &FieldMetadata,
@@ -182,9 +157,7 @@ pub(crate) fn relation_generated_output_is_statically_readable(
         && !graphql_attrs_have_output_restriction(object_attrs, false, false, has_policy_marker)
 }
 
-/// Persisted scalar conversion must follow the owner of the output getter.
-/// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
-/// objects must preserve them. Custom visibility/guards cannot be copied to the IR.
+/// Scalar conversion also excludes fields that need a runtime read policy.
 pub(super) fn scalar_output_is_readable(
     field: &Field,
     metadata: &FieldMetadata,
@@ -590,7 +563,7 @@ pub(crate) fn relation_certified_columns(
             .all(|parsed| {
                 parsed.meta.is_private
                     && parsed.meta.graphql_server_only()
-                    && (!require_object_skip || has_graphql_object_skip(&parsed.field))
+                    && (!require_object_skip || parsed.meta.graphql_object_skip)
             });
         if is_server_only {
             server_only.push(column.clone());
@@ -598,13 +571,13 @@ pub(crate) fn relation_certified_columns(
         let is_internal_unreadable = persisted()
             .filter(|parsed| same(&physical(parsed), &column))
             .all(|parsed| {
-                !parsed.meta.graphql_readable()
+                !parsed.meta.orm_readable()
                     && !parsed.meta.is_primary_key
                     && !parsed.meta.is_version
                     && parsed.meta.search.is_none()
                     && !parsed.meta.allow_search_document
                     && parsed.meta.search_json.is_empty()
-                    && (!require_object_skip || has_graphql_object_skip(&parsed.field))
+                    && (!require_object_skip || parsed.meta.graphql_object_skip)
             });
         if is_internal_unreadable {
             internal_unreadable.push(column);

@@ -10,6 +10,42 @@ supersedes: []
 
 # Migration Guide
 
+## 0.340.0 (Breaking)
+
+### Scalar output skips (GHSA-6cxv-w26w-mh9p)
+
+**Action needed — Breaking** security hardening in `graphql-orm` and
+`graphql-orm-macros` 0.340.0. Earlier ORM-owned objects could return persisted
+scalars marked `#[graphql(skip)]`, `#[graphql(skip = true)]` or
+`#[graphql(skip_output)]` to readers of the row, including on mutation
+readback. Delegated objects could advertise absent fields in catalogues.
+
+1. Audit those attributes, including `skip_output = true`. Keep them to hide
+   the scalar on every generated object, including `object_fields` and the
+   entity inside `Changed`. An enabled skip wins even with `read = true`.
+   `skip` still excludes write inputs unless `#[input_only]` overrides it.
+   `skip_output` leaves write eligibility unchanged. For internal columns
+   consider `#[graphql_orm(private)]`. Review explicit public predicates,
+   `allow_search_document` and handwritten resolvers separately.
+2. If only create/update input exclusion was intended, **replace**
+   `#[graphql(skip)]` with `#[graphql_orm(skip_input)]`. This can reopen
+   filtering, ordering, keyset cursors and subscriptions. Reapply the
+   restrictions you need, for example
+   `#[graphql_orm(skip_input, filter = "repository", order = "repository", subscribe = false)]`
+   on a filterable, sortable field. Check fixed cursor terms separately.
+   Leave relation backing-field skips in place. Disabled skips keep fields
+   readable, and `skip = false` still excludes write inputs. If a delegated
+   field with `skip = false` has a `read_policy`, install `graphql_policy_object`
+   to enforce the policy or enable the skip to remove the getter.
+3. Generated operations require readable primary keys because events expose
+   their identity. Use `RepositoryEntity` for private persistence. Review
+   relation keys, remove incompatible search and subscription filter
+   declarations, and replace any fixed keyset order using a hidden column.
+   Skipping a managed version also hides `RecordVersion`.
+4. Regenerate SDL, clients, operation fingerprints and catalogues. Remove
+   selections of skipped fields and their aggregate variants. Review
+   static-to-runtime schema conversion, which rejects unreadable fields.
+
 ## 0.339.0
 
 ### SQL Server IDENTITY primary keys on generated creates (#1644)

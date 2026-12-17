@@ -13,6 +13,9 @@ struct PolicyField {
     #[graphql(skip)]
     #[graphql_orm(read_policy = "secret.read")]
     secret: String,
+    #[graphql(skip_output)]
+    #[graphql_orm(read_policy = "secret.read")]
+    writable_secret: String,
 }
 #[graphql_orm::async_graphql::ComplexObject]
 impl PolicyField {}

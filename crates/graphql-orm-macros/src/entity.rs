@@ -54,7 +54,7 @@ pub(crate) use sql_types::{
 };
 pub(crate) use visibility::{
     RelationKeyDisclosure, graphql_relation_target_checks, has_graphql_complex,
-    has_graphql_object_skip, relation_certified_columns, relation_column_identity,
+    relation_certified_columns, relation_column_identity,
     relation_generated_output_is_statically_readable, relation_key_disclosure_mask,
     relation_key_visibility_tokens, skip_foreign_option, validate_graphql_relation_keys,
 };

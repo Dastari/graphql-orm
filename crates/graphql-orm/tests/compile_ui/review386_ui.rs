@@ -7,6 +7,7 @@ fn unreadable_generated_keys_and_search_are_rejected() {
     cases.pass("tests/ui/review386/schema_entity_object.rs");
     cases.pass("tests/ui/review386/repository_private_keys.rs");
     cases.pass("tests/ui/review386/graphql_skip_readable_search.rs");
+    cases.compile_fail("tests/ui/review386/owned_output_skips.rs");
     cases.compile_fail("tests/ui/review386/private_relation_key.rs");
     cases.compile_fail("tests/ui/review386/read_false_relation_key.rs");
     cases.compile_fail("tests/ui/review386/input_only_relation_key.rs");

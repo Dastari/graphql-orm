@@ -50,7 +50,7 @@ pub struct Session {
     #[sortable]
     pub id: String,
     pub endpoint_id: String,
-    #[graphql(skip)]
+    #[graphql_orm(skip_input)]
     pub tenant_id: String,
     #[graphql(skip)]
     #[relation(target = "Endpoint", from = ["endpoint_id", "tenant_id"], to = ["id", "tenant_id"], emit_fk = false)]
@@ -236,7 +236,7 @@ pub struct Activity {
     #[sortable]
     pub id: String,
     pub endpoint_id: Option<String>,
-    #[graphql(skip)]
+    #[graphql_orm(skip_input)]
     pub tenant_id: Option<String>,
     pub endpoint_name: Option<String>,
     #[graphql(skip)]
@@ -271,7 +271,7 @@ pub struct Group {
     #[filterable(type = "string")]
     #[sortable]
     pub id: String,
-    #[graphql(skip)]
+    #[graphql_orm(skip_input)]
     pub tenant_id: String,
     #[graphql(skip)]
     #[relation(target = "Endpoint", from = ["tenant_id"], to = ["tenant_id"], multiple, emit_fk = false)]

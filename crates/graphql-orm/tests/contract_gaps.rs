@@ -26,8 +26,7 @@ use std::sync::{Arc, Mutex};
 )]
 struct ExternalRecord {
     #[primary_key]
-    #[graphql(skip)]
-    #[graphql_orm(auto_generated = false)]
+    #[graphql_orm(skip_input, auto_generated = false)]
     #[filterable(type = "string")]
     pub id: String,
 

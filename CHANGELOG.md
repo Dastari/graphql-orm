@@ -14,6 +14,16 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.340.0 (Breaking)
+
+- **Action needed — Breaking** security hardening for GHSA-6cxv-w26w-mh9p.
+  `graphql-orm` and `graphql-orm-macros` 0.340.0 honor enabled
+  `#[graphql(skip)]` and `#[graphql(skip_output)]` on persisted scalar output,
+  including mutation readback. Static readability, operation signatures,
+  aggregates, search, cursors and semantic catalogues now follow the same
+  rule across ORM-owned and delegated objects. Use `#[graphql_orm(skip_input)]`
+  for write-input exclusion alone. [Migration](MIGRATION.md#scalar-output-skips-ghsa-6cxv-w26w-mh9p)
+
 ## 0.339.0
 
 - **No action (#1644):** Adds typed SQL Server `IDENTITY` primary-key support

@@ -23,8 +23,8 @@ use super::sql_types::{
     type_path_last_ident,
 };
 use super::visibility::{
-    RelationCertifiedColumns, has_graphql_complex, has_graphql_object_skip,
-    has_policy_object_marker, relation_certified_columns, relation_column_identity,
+    RelationCertifiedColumns, has_graphql_complex, has_policy_object_marker,
+    relation_certified_columns, relation_column_identity,
 };
 use crate::backend::{
     BackendKind, backend_helper_import_tokens, backend_marker_tokens,
@@ -606,18 +606,14 @@ fn generate_entity_tokens(
     if !schema_only_override && externally_owned_object {
         for field in fields {
             let meta = parse_field_metadata(field)?;
-            if !meta.graphql_readable() && !has_graphql_object_skip(field) {
+            if !meta.orm_readable() && !meta.graphql_object_skip {
                 return Err(syn::Error::new_spanned(
                     field,
                     "unreadable SimpleObject field: private, read = false, and input_only require #[graphql(skip)]; add #[graphql(skip)] to this field or place #[graphql_orm::graphql_policy_object] before the derives with #[graphql(complex)]",
                 ));
             }
             // SimpleObject getters apply no ORM column policy by themselves.
-            if meta.read_policy.is_some()
-                && !meta.is_relation
-                && !meta.graphql_skip
-                && !has_graphql_object_skip(field)
-            {
+            if meta.read_policy.is_some() && !meta.is_relation && !meta.graphql_object_skip {
                 if !has_policy_object_marker(&input.attrs) {
                     return Err(syn::Error::new_spanned(
                         field,

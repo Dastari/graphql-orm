@@ -72,6 +72,8 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.339.0**; **`graphql-orm-macros` 0.339.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.424.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **Action needed — Breaking** (ORM/macros 0.340.0, GHSA-6cxv-w26w-mh9p). Enabled scalar output skips hide GraphQL fields. For write-input exclusion alone use `#[graphql_orm(skip_input)]` and review predicates, ordering and subscriptions. [Migration](../../MIGRATION.md#scalar-output-skips-ghsa-6cxv-w26w-mh9p)
+
 - **No action** (ORM/macros 0.339.0, #1644). Adds opt-in
   `#[graphql_orm(auto_generated = "mssql_identity")]` for single-column
   non-nullable signed integer (`i16`/`i32`/`i64`) SQL Server `IDENTITY` primary

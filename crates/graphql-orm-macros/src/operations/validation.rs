@@ -149,6 +149,12 @@ pub(super) fn validate_entity_write_modes(
 ) -> syn::Result<bool> {
     if !crate::entity::has_repository_entity_attribute(&input.attrs) {
         for key in primary_key_fields {
+            if key.meta.graphql_object_skip && key.meta.orm_readable() {
+                return Err(syn::Error::new_spanned(
+                    &key.field_name,
+                    "generated Changed events disclose primary keys; remove #[graphql(skip)] or #[graphql(skip_output)] from this key, use #[graphql_orm(skip_input)] for input exclusion only, or use RepositoryEntity for private persistence",
+                ));
+            }
             if !key.meta.graphql_readable() {
                 return Err(syn::Error::new_spanned(
                     &key.field_name,

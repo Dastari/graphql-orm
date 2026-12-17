@@ -130,12 +130,14 @@ still subject to entity policy and backend/schema-policy restrictions.
 | `#[graphql_orm(sort_normalizer = Path, sort_column = "…")]` | pairs with `#[sortable]` on `String` / `Option<String>` to store a canonical binary sort key in a hidden indexed shadow column (`<db_column>__sort` by default; `sort_column` required on external policies). See [canonical sort keys](canonical-sort-keys.md) |
 | `#[db_column = "…"]` or `#[graphql_orm(db_column = "…")]` | chooses one physical column name |
 | `#[graphql(name = "…")]` | chooses GraphQL field name; `#[serde(rename = "…")]` records the serialization name |
-| `#[graphql(skip)]`, `#[graphql_orm(skip_input)]` | omits the field from generated GraphQL inputs (Rust repository inputs keep it); `graphql(skip)` also supports relation implementation fields. See [read-only and zero-input entities](#read-only-and-zero-input-entities) |
+| `#[graphql(skip)]` | hides persisted scalar output and excludes generated create/update inputs unless `#[input_only]` is set. On relation storage the generated resolver remains eligible |
+| `#[graphql(skip_output)]` | hides persisted scalar output while leaving write eligibility unchanged |
+| `#[graphql_orm(skip_input)]` | excludes generated GraphQL create/update inputs while preserving reads and Rust repository inputs. See [read-only and zero-input entities](#read-only-and-zero-input-entities) |
 | `#[skip_db]` | excludes a field from persisted row decoding |
 | `#[input_only]` | keeps a writable field in inputs even where it is skipped from GraphQL reads |
 | `#[graphql_orm(allow_search_document)]` | opts a persisted target field into generated relation search documents, including when its ordinary read exposure is disabled or restricted. Requires a persisted field and disqualifies the column from `server_only_key` and `internal_key`. Use only when search callers may discover matches on that text |
 | `#[subscription_filterable]` | exposes a readable, subscribable scalar with an enabled `#[filterable]` declaration to [Changed subscription predicates](entities-and-relations.md#filtering-changed-subscriptions) |
-| `#[graphql_orm(private)]` | removes generated read/filter/order/subscription exposure and inputs. On a `GraphQLEntity` + `SimpleObject` entity this requires `#[graphql(skip)]` or `graphql_policy_object`; otherwise compilation fails. Metadata-only `GraphQLSchemaEntity` is exempt |
+| `#[graphql_orm(private)]` | removes generated read/filter/order/subscription exposure and inputs. On a `GraphQLEntity` + `SimpleObject` entity this requires `#[graphql(skip)]`, `#[graphql(skip_output)]` or `graphql_policy_object`; otherwise compilation fails. Metadata-only `GraphQLSchemaEntity` is exempt |
 | `#[graphql_orm(sensitive)]` | emits `Secret` plus structural `NeverExport`; it does not by itself remove the field from ordinary GraphQL |
 | `#[graphql_orm(classification = "…")]` | overrides the inherited public/internal/confidential/restricted/secret classification |
 | `#[graphql_orm(non_exportable)]` | structurally excludes the field from external-provider result projections while retaining ordinary GraphQL visibility |
@@ -161,7 +163,7 @@ an ordinary column and put any schema qualifier in the entity's `table`
 attribute.
 
 On a `GraphQLEntity` + `SimpleObject` entity, `private`, `read = false`, and `input_only` must
-also remove the object getter: add `#[graphql(skip)]`, or place
+also remove the object getter. Add `#[graphql(skip)]` or `#[graphql(skip_output)]`, or place
 `#[graphql_orm::graphql_policy_object]` before the derives and use
 `#[graphql(complex)]`. `GraphQLEntity` rejects a missing skip rather than changing
 SDL silently. `graphql_policy_object` installs these skips automatically.
@@ -173,7 +175,7 @@ A `SimpleObject` getter applies no ORM column policy, so on a `GraphQLEntity` +
 `SimpleObject` entity (with `#[graphql(complex)]` or `schema_only = true`) a
 field `read_policy` without `graphql_policy_object` is a compile error. Place
 `#[graphql_orm::graphql_policy_object]` before the derives, or add
-`#[graphql(skip)]` to the field. `graphql_policy_object` leaves an inert
+`#[graphql(skip)]` or `#[graphql(skip_output)]` to the field. `graphql_policy_object` leaves an inert
 `#[graphql_orm_policy_object]` marker and a hidden witness trait impl that the
 derives assert, so a hand-written marker does not satisfy the check. It cannot be
 applied when `SimpleObject` reaches the derive list through a `macro_rules!`
@@ -181,7 +183,7 @@ argument; name `SimpleObject` in the macro body or declare such entities
 directly.
 `skip_input`, `write = false`, `filter = false`, `order = false`, and
 `subscribe = false` restrict their named surfaces and do not hide object getters.
-`#[graphql(skip)]` already removes a SimpleObject getter. `sensitive`, `classification`,
+`sensitive`, `classification`,
 `non_exportable`, and backup redaction govern metadata/export/backup rather than
 static object read visibility.
 
@@ -192,14 +194,23 @@ imports. The separate metadata-only `GraphQLSchemaEntity` derive retains its
 existing contract: it does not own or validate `SimpleObject` getters. Hosts using
 `GraphQLSchemaEntity` must explicitly skip any fields their object must hide.
 
-Automatic read surfaces share one eligibility rule: `read = true`, no
-`private`, and no `input_only`. This covers object and relation getters,
+Automatic reads require `read = true`, no `private` and no `input_only`.
+On persisted scalars an enabled `skip` or `skip_output` (bare or `= true`)
+also prevents reads, even with explicit `read = true`. This applies to
+ORM-owned objects including `object_fields`, delegated objects and mutation
+readback. Skipped columns retain their names for handwritten field collision
+checks. Both `= false` forms preserve output. For compatibility `skip = false`
+still excludes write inputs and keyset cursor fields, and neither false
+form enables subscription selection. A disabled skip cannot replace the
+policy guard for a delegated getter. Relation storage skips leave generated
+resolvers eligible.
+
+The read rule covers object and relation getters,
 aggregate metrics and group-by/distinct fields, semantic scalar/relation
 catalogues, search declarations, public keyset cursors, relation aggregate
 ordering, relation filters, and subscription fields. Scalar `filterable` and
-`sortable` columns follow the same boundary by default (and also treat
-`#[graphql(skip)]` without `read = false` as non-public): on `read = false`,
-`input_only`, or `#[graphql(skip)]` fields, the generated `<Entity>WhereInput`
+`sortable` columns follow the same boundary by default. For `read = false`,
+`input_only`, `skip` or `skip_output` fields, the generated `<Entity>WhereInput`
 and `<Entity>OrderByInput` mark the field `#[graphql(skip)]` so it stays absent
 from public GraphQL SDL, input parsing, and operation catalogues while
 remaining usable for trusted Rust repository queries (`EntityQuery`,
@@ -788,7 +799,7 @@ column read policy. A column `read_policy` without
 `#[graphql_orm::graphql_policy_object]` is a compile error. When the database has
 a field policy but no column declares a key, place the attribute before the
 derives too, so every scalar field is checked. Skipping the managed version column with
-`#[graphql(skip)]` instead also removes `RecordVersion`.
+`#[graphql(skip)]` or `#[graphql(skip_output)]` also removes `RecordVersion`.
 
 ```rust,ignore
 #[graphql_orm::graphql_policy_object]
