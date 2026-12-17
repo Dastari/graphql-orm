@@ -3,12 +3,28 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-16
-review_by: 2027-06-10
+last_reviewed: 2026-12-17
+review_by: 2027-06-17
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.425.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`) adds
+the opt-in `provider-claude-code` feature (`AiClaudeCodeProvider`,
+`AiClaudeCodeRegistration`, `AiClaudeCodeLaunchProfile`,
+`AiClaudeCodeSupportedVersions`, `AiClaudeCodeWireProcess`,
+`AiClaudeCodeSdkBroker`, `AiClaudeCodeUsage`) for driving the official
+unmodified `claude` CLI over its `stream-json` stdio protocol in run-scoped
+`BrokerOnly` mode (`--no-session-persistence`) with external `CLAUDE_CONFIG_DIR`
+credential custody, `--bare` and billing/endpoint env-var refusals, exact
+version allow-listing, `FencedTransport` write-fence poisoning, 3-tier
+protocol tolerance, side-model drift refusal, and additive per-dispatch
+`cache_write_input_tokens` / `harness_kind = "claude_code"` /
+`provider_instance_id` budget attribution (#1239). See the
+[local harness boundary](docs/local-harness.md#claude-code-adapter-and-admission-boundary)
+and the
+[migration guide](MIGRATION.md#04241-to-04250-claude-code-local-harness-provider-slice-a-1239).
 
 AI 0.424.1 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`)
 preserves explicit transient current-principal dependency outages
@@ -1444,6 +1460,17 @@ match persisted results and settle successful turns. Factory admission defaults
 to false until exact host isolation is verified; usage follows the existing
 estimate/actual budget contract. See the
 [local harness boundary](docs/local-harness.md).
+
+The opt-in `provider-claude-code` feature provides a run-scoped `BrokerOnly`
+(`--no-session-persistence`) stream-json local harness adapter
+(`AiClaudeCodeProvider`) that registers profile-bound beside Codex app-server
+and Grok ACP in one `AiRuntime`, keeps `CLAUDE_CONFIG_DIR` credentials and
+process execution strictly outside the crate, refuses `--bare` and
+billing/endpoint env overrides, enforces init attestation, 3-tier protocol
+tolerance, `FencedTransport` poisoning, and records `cache_write_input_tokens`,
+`harness_kind = "claude_code"`, and `provider_instance_id` via
+`AiBudgetService::reconcile_with_usage_details`. See the
+[local harness boundary](docs/local-harness.md#claude-code-adapter-and-admission-boundary).
 
 The frozen ACP profile explicitly excludes hosted `web_search` and `x_search`,
 which Grok offers separately from its client tool configuration. The adapter

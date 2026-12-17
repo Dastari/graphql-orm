@@ -28,8 +28,8 @@ pub use capabilities::{
     ModelReasoningEffort, ModelReasoningEffortProfile, ModelReasoningSummaryRequest,
     ProviderCapabilities, ProviderKind,
 };
-pub(crate) use context::CONTEXT_COMPACTION_PURPOSE;
 pub use context::{AI_EGRESS_RETENTION_PROVIDER_RESPONSE, ProviderRequestContext};
+pub(crate) use context::{CONTEXT_COMPACTION_PURPOSE, UsageDetailsChannel};
 pub use dynamic_tools::{
     AI_APPLICATION_TOOL_FAILURE_VERSION, AiApplicationToolFailureCode,
     AiApplicationToolFailureEnvelope, ProviderDynamicToolCall, ProviderDynamicToolResponder,

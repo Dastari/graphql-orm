@@ -3,12 +3,57 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-16
-review_by: 2027-06-10
+last_reviewed: 2026-12-17
+review_by: 2027-06-17
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.425.0
+
+**No action.** Strictly additive opt-in provider feature (`provider-claude-code`);
+no breaking Rust API, GraphQL SDL, or persistence change
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`), and no new third-party
+dependencies. See the
+[migration guide](MIGRATION.md#04241-to-04250-claude-code-local-harness-provider-slice-a-1239).
+
+- **Added (#1239, Slice A): opt-in `provider-claude-code` local harness adapter.**
+  Adds `AiClaudeCodeProvider`, `AiClaudeCodeRegistration`,
+  `AiClaudeCodeLaunchProfile`, `AiClaudeCodeSupportedVersions`,
+  `AiClaudeCodeVersionReadiness`, `AiClaudeCodeVersionObservation`,
+  `AiClaudeCodeProcessFactory`, `AiClaudeCodeRunProcess`,
+  `AiClaudeCodeLaunchedProcess`, `AiClaudeCodePromptInput`,
+  `AiClaudeCodeWireProcess`, `AiClaudeCodeWireTransport`,
+  `AiClaudeCodeSdkBroker`, `AiClaudeCodeSdkInbound`, and `AiClaudeCodeUsage`.
+  Registers profile-bound under `ProviderKind::LocalHarness` so it coexists
+  side-by-side with `AiCodexAppServerProvider` and `AiGrokAcpProvider` in one
+  `AiRuntime`.
+- **Security (#1239): external credential custody, hardened argv/env denylists,
+  init attestation, 3-tier tolerance, and write-fence poisoning.**
+  `AiClaudeCodeLaunchProfile` owns the canonical `BrokerOnly` run-scoped argv
+  (`--no-session-persistence`, verified against `claude --help` on
+  `2.1.351 (Claude Code)`) and refuses `--bare`, permission bypasses, plugins,
+  hooks, fallback models, worktrees, IDE/Chrome, remote/cloud flags, and
+  billing/endpoint environment variables (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
+  `CLAUDE_CODE_USE_{BEDROCK,VERTEX,FOUNDRY}`, `CLAUDE_CODE_OAUTH_TOKEN`,
+  `CLAUDE_CODE_SIMPLE`, and `*_PROXY` unless explicitly opted in). The crate
+  never reads or copies credentials in `CLAUDE_CONFIG_DIR`, redacts sensitive
+  registration/launch/version fields in `Debug`, attests `system/init` and
+  `initialize`, enforces 3-tier tolerance and hard refusals (`can_use_tool`,
+  `hook_callback`, non-broker `tool_use`, `compact_boundary`, unknown
+  subtypes/counters, and foreign `result.modelUsage` models), drops raw
+  thinking, and poisons `FencedTransport` (refusing even `interrupt`) after a
+  dropped or expired resolved entity-reference write.
+- **Added (#1239, D3(a)): additive per-dispatch usage-details channel.**
+  Records `cache_write_input_tokens`, `harness_kind = "claude_code"`, and
+  optional `provider_instance_id` atomically via
+  `AiBudgetService::reconcile_with_usage_details` without changing
+  `ProviderEvent::Usage` or `AI_SCHEMA_MODULE_VERSION`.
+- **CI (#1239):** Adds `provider-claude-code` and the multi-harness coexistence
+  sub-lane (`sqlite,provider-codex-app-server,provider-grok-acp,provider-claude-code`,
+  filtered to `adapter_identity`) to `scripts/check-ai-provider-lanes.sh`.
 
 ## Unreleased - 0.424.1
 

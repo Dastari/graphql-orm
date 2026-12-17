@@ -3,7 +3,8 @@ use crate::provider::ModelToolDefinition;
 #[cfg(any(
     all(test, feature = "sqlite"),
     feature = "provider-codex-app-server",
-    feature = "provider-grok-acp"
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code"
 ))]
 use crate::provider::{ModelToolOffer, ProviderError, valid_provider_reference};
 
@@ -39,7 +40,8 @@ impl ProviderInvalidDynamicToolCall {
     #[cfg(any(
         all(test, feature = "sqlite"),
         feature = "provider-codex-app-server",
-        feature = "provider-grok-acp"
+        feature = "provider-grok-acp",
+        feature = "provider-claude-code"
     ))]
     pub(crate) fn from_offer(
         response_id: impl Into<String>,

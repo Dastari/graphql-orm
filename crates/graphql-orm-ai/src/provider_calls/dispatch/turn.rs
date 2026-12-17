@@ -144,6 +144,16 @@ impl AiProviderCallExecutor {
             self.record_provider_error(&ProviderError::UnknownAdapter);
             return Err(AiError::PreTransportProviderFailed);
         };
+        if (plan.has_only_classified_mutations() || plan.request.continuation.is_some())
+            && plan.uses_provider_retained_continuation()
+            && !self
+                .runtime
+                .provider_capabilities(&adapter)
+                .is_some_and(|capabilities| capabilities.provider_retained_continuation)
+        {
+            self.record_provider_error(&ProviderError::Unsupported);
+            return Err(AiError::PreTransportProviderFailed);
+        }
         self.require_run_selected_adapter(&lease, &adapter).await?;
 
         let reservation = match crate::orm_support::heap_future(|| {
@@ -536,6 +546,8 @@ impl AiProviderCallExecutor {
             .runtime
             .provider_capabilities(&adapter)
             .is_some_and(|capabilities| capabilities.provider_retained_continuation);
+        let usage_details = crate::provider::UsageDetailsChannel::new();
+        context = context.with_usage_details_channel(usage_details.clone());
         let dispatch = if let Some(responder) = &dynamic_responder {
             let responder: Arc<dyn ProviderDynamicToolResponder> = responder.clone();
             heap_future(|| {
@@ -1012,20 +1024,33 @@ impl AiProviderCallExecutor {
                 .resolve_current_principal(lease.principal_reference())
         })
         .await?;
-        crate::orm_support::heap_future(|| {
-            self.budget_service.reconcile(
-                &current,
-                AiBudgetReconciliation {
-                    reservation_id: reservation.id(),
-                    attempt_id: lease.attempt_id(),
-                    lease_generation: lease.lease_generation(),
-                    actual: Some(actual),
-                    cached_input_tokens: Some(cached_input_tokens),
-                    outcome: AiBudgetReconciliationOutcome::Commit,
-                },
-            )
-        })
-        .await?;
+        let reconciliation = AiBudgetReconciliation {
+            reservation_id: reservation.id(),
+            attempt_id: lease.attempt_id(),
+            lease_generation: lease.lease_generation(),
+            actual: Some(actual),
+            cached_input_tokens: Some(cached_input_tokens),
+            outcome: AiBudgetReconciliationOutcome::Commit,
+        };
+        if let Some(details) = usage_details.take() {
+            if cached_input_tokens
+                .checked_add(details.cache_write_input_tokens)
+                .is_none_or(|total| total > input_tokens)
+                || details.reasoning_output_tokens > output_tokens
+            {
+                return Err(AiError::ProviderUsageInvalid);
+            }
+            crate::orm_support::heap_future(|| {
+                self.budget_service
+                    .reconcile_with_usage_details(&current, reconciliation, details)
+            })
+            .await?;
+        } else {
+            crate::orm_support::heap_future(|| {
+                self.budget_service.reconcile(&current, reconciliation)
+            })
+            .await?;
+        }
 
         if stateless_native_item_rejected {
             return Err(AiError::StatelessNativeItemRejected);

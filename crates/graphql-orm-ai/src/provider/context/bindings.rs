@@ -103,6 +103,19 @@ impl ProviderRequestContext {
         Ok(self)
     }
 
+    pub(crate) fn with_usage_details_channel(
+        mut self,
+        channel: super::types::UsageDetailsChannel,
+    ) -> Self {
+        self.usage_details = Some(channel);
+        self
+    }
+
+    #[cfg(feature = "provider-claude-code")]
+    pub(crate) fn usage_details_channel(&self) -> Option<super::types::UsageDetailsChannel> {
+        self.usage_details.clone()
+    }
+
     pub(crate) fn with_static_offering_reset_receipt(
         mut self,
         receipt: Arc<crate::provider_session::AiStaticOfferingResetReceipt>,

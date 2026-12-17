@@ -58,6 +58,7 @@ mod chat_completions;
 #[cfg(any(
     feature = "provider-codex-app-server",
     feature = "provider-grok-acp",
+    feature = "provider-claude-code",
     feature = "local-harness"
 ))]
 #[cfg_attr(
@@ -153,3 +154,31 @@ pub use grok_acp_wire::{AiGrokAcpWireProcess, AiGrokAcpWireTransport};
 
 #[cfg(all(test, feature = "provider-grok-acp", feature = "sqlite"))]
 pub(crate) use grok_acp_wire::tests::{ExecutorWireFactory, ReferenceWireFactory};
+
+#[cfg(feature = "provider-claude-code")]
+mod claude_code;
+#[cfg(feature = "provider-claude-code")]
+pub use claude_code::{AiClaudeCodeSdkBroker, AiClaudeCodeSdkInbound, AiClaudeCodeUsage};
+
+#[cfg(feature = "provider-claude-code")]
+mod claude_code_provider;
+#[cfg(feature = "provider-claude-code")]
+pub use claude_code_provider::{
+    AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
+    AiClaudeCodePromptInput, AiClaudeCodeProvider, AiClaudeCodeRegistration,
+    AiClaudeCodeRunProcess, AiClaudeCodeSupportedVersions, AiClaudeCodeVersionObservation,
+    AiClaudeCodeVersionReadiness,
+};
+
+#[cfg(feature = "provider-claude-code")]
+mod claude_code_wire;
+#[cfg(feature = "provider-claude-code")]
+pub use claude_code_wire::{AiClaudeCodeWireProcess, AiClaudeCodeWireTransport};
+
+#[cfg(all(test, feature = "provider-claude-code", feature = "sqlite"))]
+pub(crate) use claude_code_wire::tests::{ClaudeExecutorWireFactory, ClaudeReferenceWireFactory};
+#[cfg(all(test, feature = "provider-claude-code", feature = "sqlite"))]
+pub(crate) use claude_code_wire::tests_support::{
+    FakeClaudeTransport, ScriptedTransport, golden_assistant_text, golden_init_response,
+    golden_result_success, golden_system_init, golden_user_replay,
+};
