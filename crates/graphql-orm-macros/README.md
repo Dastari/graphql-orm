@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.341.0 stays aligned with `graphql-orm` for
+[SQLite no-wait transactions](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651)
+(#1651, **No action**). Macro syntax and generated code are unchanged.
+
 Version 0.340.0 fixes GHSA-6cxv-w26w-mh9p and GHSA-4pxr-w5rj-5m3f
 (**Action needed — Breaking**). Plain and `object_fields` versions of
 `GraphQLEntity` enforce a strict `#[graphql(...)]` allowlist. Only

@@ -3010,6 +3010,35 @@ where
                 .await
                 .map_err(crate::graphql::orm::ReadSnapshotError::into_transaction_error);
         }
+        Self::check_write_scope()?;
+        ORM_TRANSACTION_ACTIVE
+            .scope(true, async move {
+                let clock = self.transaction_probe_clock(mode);
+                let mut lease = match B::acquire_write_lease(self.pool(), mode).await {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        clock.failed(&error);
+                        return Err(classify_transaction_error::<B>(error));
+                    }
+                };
+                let (result, post_commit, clean) = {
+                    let begun = B::begin_on_write_lease(self.pool(), &mut lease, mode).await;
+                    let (tx, probe) = clock
+                        .observe(begun)
+                        .map_err(classify_transaction_error::<B>)?;
+                    self.run_open_transaction(tx, probe, mode, auth, callback)
+                        .await
+                };
+                lease.finish(clean).await;
+                if let Some(post) = post_commit {
+                    crate::graphql::orm::MutationContext::<B>::run_post_commit(self, post).await;
+                }
+                result
+            })
+            .await
+    }
+
+    fn check_write_scope() -> Result<(), crate::graphql::orm::TransactionError> {
         crate::graphql::orm::ensure_write_allowed()
             .map_err(crate::graphql::orm::TransactionError::Rejected)?;
         if ORM_TRANSACTION_ACTIVE
@@ -3024,99 +3053,97 @@ where
             ));
         }
 
-        ORM_TRANSACTION_ACTIVE
-            .scope(true, async move {
-                let clock = self.transaction_probe_clock(mode);
-                let mut lease = match B::acquire_write_lease(self.pool(), mode).await {
-                    Ok(lease) => lease,
-                    Err(error) => {
-                        clock.failed(&error);
-                        return Err(classify_transaction_error::<B>(error));
-                    }
-                };
-                let (result, post_commit, clean) = {
-                    let begun = B::begin_on_write_lease(self.pool(), &mut lease, mode).await;
-                    let (mut tx, probe) = clock
-                        .observe(begun)
-                        .map_err(classify_transaction_error::<B>)?;
-                    let setup = async {
-                        B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
-                        crate::graphql::orm::begin_change_journal_transaction(self, &mut tx).await
-                    }
-                    .await;
-                    if let Err(error) = setup {
-                        let rollback = B::rollback_write_transaction(tx).await;
-                        if let Some(probe) = probe {
-                            probe.finish_with(
-                                &rollback,
-                                TransactionOutcome::RolledBack,
-                                TransactionOutcome::RollbackFailed,
-                            );
-                        }
-                        let clean = rollback.is_ok();
-                        log_failed_rollback(rollback);
-                        (Err(classify_transaction_error::<B>(error)), None, clean)
+        Ok(())
+    }
+
+    // Both acquisition policies enter here. Release the lease before running
+    // the returned actions, which may themselves need a pooled connection.
+    async fn run_open_transaction<'tx, T, F>(
+        &'tx self,
+        mut tx: B::Transaction<'tx>,
+        probe: Option<TransactionProbe>,
+        mode: crate::graphql::orm::TransactionMode,
+        auth: Option<&crate::graphql::orm::DbAuthContext>,
+        callback: F,
+    ) -> (
+        Result<T, crate::graphql::orm::TransactionError>,
+        Option<crate::graphql::orm::PostCommit<B>>,
+        bool,
+    )
+    where
+        F: for<'a> FnOnce(
+            &'a mut crate::graphql::orm::MutationContext<'_, B>,
+        ) -> futures::future::BoxFuture<'a, Result<T, OrmPublicError>>,
+    {
+        let setup = async {
+            B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
+            crate::graphql::orm::begin_change_journal_transaction(self, &mut tx).await
+        }
+        .await;
+        if let Err(error) = setup {
+            let rollback = B::rollback_write_transaction(tx).await;
+            if let Some(probe) = probe {
+                probe.finish_with(
+                    &rollback,
+                    TransactionOutcome::RolledBack,
+                    TransactionOutcome::RollbackFailed,
+                );
+            }
+            let clean = rollback.is_ok();
+            log_failed_rollback(rollback);
+            (Err(classify_transaction_error::<B>(error)), None, clean)
+        } else {
+            let mut context = crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode)
+                .with_probe(probe);
+            match callback(&mut context).await {
+                Err(error) => {
+                    let classified = if error.is_retryable() {
+                        crate::graphql::orm::TransactionError::Retryable(error)
                     } else {
-                        let mut context =
-                            crate::graphql::orm::MutationContext::new_with_mode(self, tx, mode)
-                                .with_probe(probe);
-                        match callback(&mut context).await {
-                            Err(error) => {
-                                let classified = if error.is_retryable() {
-                                    crate::graphql::orm::TransactionError::Retryable(error)
-                                } else {
-                                    crate::graphql::orm::TransactionError::Rejected(error)
-                                };
-                                // The callback's error is the result. A rollback
-                                // that fails must not replace it: the transaction is
-                                // dropped uncommitted either way.
-                                let rollback = context.rollback().await;
-                                let clean = rollback.is_ok();
-                                log_failed_rollback(rollback);
-                                (Err(classified), None, clean)
-                            }
-                            // A refused written row rolls back as the refusal it is.
-                            Ok(_) if context.write_refused() => {
-                                let rollback = context.rollback().await;
-                                let clean = rollback.is_ok();
-                                log_failed_rollback(rollback);
-                                (
-                                    Err(crate::graphql::orm::TransactionError::Rejected(
-                                        OrmPublicError::forbidden(),
-                                    )),
-                                    None,
-                                    clean,
-                                )
-                            }
-                            Ok(_) if context.runtime_cannot_commit() => {
-                                let rollback = context.rollback().await;
-                                let clean = rollback.is_ok();
-                                log_failed_rollback(rollback);
-                                (
-                                    Err(crate::graphql::orm::TransactionError::Rejected(
-                                        OrmPublicError::with_message(
-                                            OrmErrorCode::Conflict,
-                                            "unfinished or failed runtime work requires rollback",
-                                        ),
-                                    )),
-                                    None,
-                                    clean,
-                                )
-                            }
-                            Ok(value) => match context.commit_only().await {
-                                Ok(post) => (Ok(value), Some(post), true),
-                                Err(error) => (Err(error.classify::<B>()), None, false),
-                            },
-                        }
-                    }
-                };
-                lease.finish(clean).await;
-                if let Some(post) = post_commit {
-                    crate::graphql::orm::MutationContext::<B>::run_post_commit(self, post).await;
+                        crate::graphql::orm::TransactionError::Rejected(error)
+                    };
+                    // The callback's error is the result. A rollback
+                    // that fails must not replace it: the transaction is
+                    // dropped uncommitted either way.
+                    let rollback = context.rollback().await;
+                    let clean = rollback.is_ok();
+                    log_failed_rollback(rollback);
+                    (Err(classified), None, clean)
                 }
-                result
-            })
-            .await
+                // A refused written row rolls back as the refusal it is.
+                Ok(_) if context.write_refused() => {
+                    let rollback = context.rollback().await;
+                    let clean = rollback.is_ok();
+                    log_failed_rollback(rollback);
+                    (
+                        Err(crate::graphql::orm::TransactionError::Rejected(
+                            OrmPublicError::forbidden(),
+                        )),
+                        None,
+                        clean,
+                    )
+                }
+                Ok(_) if context.runtime_cannot_commit() => {
+                    let rollback = context.rollback().await;
+                    let clean = rollback.is_ok();
+                    log_failed_rollback(rollback);
+                    (
+                        Err(crate::graphql::orm::TransactionError::Rejected(
+                            OrmPublicError::with_message(
+                                OrmErrorCode::Conflict,
+                                "unfinished or failed runtime work requires rollback",
+                            ),
+                        )),
+                        None,
+                        clean,
+                    )
+                }
+                Ok(value) => match context.commit_only().await {
+                    Ok(post) => (Ok(value), Some(post), true),
+                    Err(error) => (Err(error.classify::<B>()), None, false),
+                },
+            }
+        }
     }
 }
 
@@ -3183,8 +3210,94 @@ pub(crate) fn classify_read_snapshot_error<B: TransactionBackend>(
     crate::graphql::orm::ReadSnapshotError::Transaction(classify_transaction_error::<B>(error))
 }
 
+/// Result of a SQLite [no-wait transaction](Database::try_state_machine_transaction).
+#[cfg(feature = "sqlite")]
+#[must_use = "a contended transaction did not run"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryTransactionOutcome<T> {
+    /// The callback ran once and the transaction committed.
+    Committed(T),
+    /// No idle pool connection or immediate writer lock was available.
+    /// The callback never ran and this attempt made no writes.
+    Contended,
+}
+
 #[cfg(feature = "sqlite")]
 impl Database<crate::graphql::orm::SqliteBackend> {
+    /// Try a SQLite `StateMachine` transaction without queueing for a connection
+    /// or waiting for the writer lock. Only an already idle pooled connection
+    /// qualifies, even when the pool could grow.
+    ///
+    /// On [contention](TryTransactionOutcome::Contended), refresh any stale
+    /// decision outside the transaction before explicitly trying again. The
+    /// callback is never replayed. The connection's original `busy_timeout`
+    /// applies again before setup and the callback. As with [`Self::transaction`],
+    /// setup, statements, commit and post-commit work may take time.
+    ///
+    /// A transaction observer sees contention as [`TransactionOutcome::BeginFailed`]
+    /// with a pool or lock timeout cause and no hold duration.
+    ///
+    /// # Errors
+    ///
+    /// A closed pool, other acquisition or setup failures and all errors after
+    /// callback entry return the usual [transaction error](crate::graphql::orm::TransactionError).
+    /// Even a retryable error does not guarantee the callback never ran.
+    pub async fn try_state_machine_transaction<T, F>(
+        &self,
+        callback: F,
+    ) -> Result<TryTransactionOutcome<T>, crate::graphql::orm::TransactionError>
+    where
+        F: for<'tx> FnOnce(
+            &'tx mut crate::graphql::orm::MutationContext<'_, crate::graphql::orm::SqliteBackend>,
+        ) -> futures::future::BoxFuture<'tx, Result<T, OrmPublicError>>,
+    {
+        use crate::graphql::orm::sqlite_write_lease::{NowaitBegin, SqliteWriteLease};
+        use crate::graphql::orm::{MutationContext, SqliteBackend, TransactionMode};
+
+        Self::check_write_scope()?;
+        ORM_TRANSACTION_ACTIVE
+            .scope(true, async move {
+                let mode = TransactionMode::StateMachine;
+                let clock = self.transaction_probe_clock(mode);
+                let mut lease = match SqliteWriteLease::try_acquire(self.pool()) {
+                    Ok(Some(lease)) => lease,
+                    Ok(None) => {
+                        clock.failed(&sqlx::Error::PoolTimedOut);
+                        return Ok(TryTransactionOutcome::Contended);
+                    }
+                    Err(error) => {
+                        clock.failed(&error);
+                        return Err(classify_transaction_error::<SqliteBackend>(error));
+                    }
+                };
+                let attempt = match lease.begin_nowait().await {
+                    Ok(NowaitBegin::Opened(tx)) => Ok(self
+                        .run_open_transaction(tx, clock.opened(), mode, None, callback)
+                        .await),
+                    Ok(NowaitBegin::Busy { timeout, error }) => Err((clock, timeout, error)),
+                    Err(error) => {
+                        clock.failed(&error);
+                        return Err(classify_transaction_error::<SqliteBackend>(error));
+                    }
+                };
+                let (result, post_commit, clean) = match attempt {
+                    Ok(completed) => completed,
+                    Err((clock, timeout, error)) => {
+                        let restored = lease.restore_after_busy(timeout).await;
+                        clock.failed(restored.as_ref().err().unwrap_or(&error));
+                        restored.map_err(classify_transaction_error::<SqliteBackend>)?;
+                        return Ok(TryTransactionOutcome::Contended);
+                    }
+                };
+                lease.finish(clean).await;
+                if let Some(post) = post_commit {
+                    MutationContext::<SqliteBackend>::run_post_commit(self, post).await;
+                }
+                result.map(TryTransactionOutcome::Committed)
+            })
+            .await
+    }
+
     /// Wrap an existing SQLite pool with the managed schema policy.
     pub fn new(pool: <crate::graphql::orm::SqliteBackend as OrmBackend>::Pool) -> Self {
         Self::base(pool, Self::default_schema_policy())

@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.341.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.341.0.
+  SQLite callers can use `Database::try_state_machine_transaction` to
+  detect pool or writer contention before the callback runs (#1651).
+  [Migration](MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651)
+
 ## 0.340.0 (Breaking)
 
 - **Action needed — Breaking** security hardening for GHSA-6cxv-w26w-mh9p.

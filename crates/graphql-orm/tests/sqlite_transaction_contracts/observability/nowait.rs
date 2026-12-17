@@ -1,0 +1,400 @@
+//! No-wait writer admission, connection hygiene and transaction parity (#1651).
+
+use super::*;
+use TryTransactionOutcome::{Committed, Contended};
+use sqlx::Connection as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::time::timeout;
+
+const BUSY: Duration = Duration::from_secs(5);
+const PROMPT: Duration = Duration::from_secs(1);
+
+// SQLx returns a dropped checkout to the idle queue asynchronously. Wait for
+// that in the fixture only, so the test actually reaches BEGIN IMMEDIATE.
+async fn idle(db: &Database) {
+    timeout(PROMPT, async {
+        while db.pool().num_idle() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("connection returned");
+}
+
+async fn busy_timeout(connection: &mut sqlx::SqliteConnection) -> i64 {
+    sqlx::query_scalar("PRAGMA busy_timeout")
+        .persistent(false)
+        .fetch_one(connection)
+        .await
+        .unwrap()
+}
+
+fn never<'a>(_: &'a mut MutationContext<'_>) -> BoxFuture<'a, Result<(), OrmPublicError>> {
+    panic!("unexpected callback entry")
+}
+
+fn assert_failed(observed: &Observed, cause: InternalErrorCause) {
+    let event = observed.only();
+    assert_eq!(event.mode, TransactionMode::StateMachine);
+    assert_eq!(event.outcome, TransactionOutcome::BeginFailed);
+    assert_eq!(event.cause, Some(cause));
+    assert_eq!(event.hold_duration, None);
+}
+
+#[tokio::test]
+async fn exhausted_pool_is_contended_but_closed_pool_fails() {
+    let observed = Observed::default();
+    let db = Database::connect_sqlite("sqlite::memory:")
+        .await
+        .unwrap()
+        .with_transaction_observer(observed.observer());
+    let held = db.pool().acquire().await.unwrap();
+    assert_eq!(
+        timeout(PROMPT, db.try_state_machine_transaction(never))
+            .await
+            .unwrap()
+            .unwrap(),
+        Contended
+    );
+    assert_failed(&observed, InternalErrorCause::PoolTimeout);
+    drop(held);
+    db.pool().close().await;
+    let error = db.try_state_machine_transaction(never).await.unwrap_err();
+    assert_eq!(
+        error.public_error().cause(),
+        Some(InternalErrorCause::PoolClosed)
+    );
+    assert_failed(&observed, InternalErrorCause::PoolClosed);
+}
+
+#[tokio::test]
+async fn non_lock_begin_failure_is_an_error_and_discards_the_connection() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = Database::new(file.pool(BUSY, 1).await).with_transaction_observer(observed.observer());
+    sqlx::query("PRAGMA query_only = ON")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    idle(&db).await;
+    let error = db.try_state_machine_transaction(never).await.unwrap_err();
+    assert_eq!(
+        error.public_error().cause(),
+        Some(InternalErrorCause::Driver)
+    );
+    assert_failed(&observed, InternalErrorCause::Driver);
+    assert_eq!(db.pool().size(), 0);
+    assert_eq!(
+        busy_timeout(&mut db.pool().acquire().await.unwrap()).await,
+        5000
+    );
+}
+
+fn note(id: &str) -> CreateObservedNoteInput {
+    CreateObservedNoteInput {
+        id: id.into(),
+        label: SECRET_LABEL.into(),
+    }
+}
+
+#[tokio::test]
+async fn wal_writer_contends_without_wait_then_explicit_retry_commits_once() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = Database::new(file.pool(BUSY, 1).await).with_transaction_observer(observed.observer());
+    let writer = Database::new(file.pool(BUSY, 1).await);
+    let calls = AtomicUsize::new(0);
+    // A connection-local marker distinguishes reuse from replacement.
+    sqlx::query("CREATE TEMP TABLE marker (v INTEGER)")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    for (write, millis) in [(false, 5000), (true, 4321)] {
+        if write {
+            sqlx::query("PRAGMA busy_timeout = 4321")
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        let (ready, held) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let holder = writer.clone();
+        let task = tokio::spawn(async move {
+            holder
+                .transaction(TransactionMode::StateMachine, |tx| {
+                    Box::pin(async move {
+                        if write {
+                            tx.insert::<ObservedNote>(note("holder")).await?;
+                        }
+                        ready.send(()).unwrap();
+                        released.await.unwrap();
+                        Ok(())
+                    })
+                })
+                .await
+                .unwrap();
+        });
+        held.await.unwrap();
+        idle(&db).await;
+        let start = std::time::Instant::now();
+        let attempt = timeout(
+            PROMPT,
+            db.try_state_machine_transaction(|_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }),
+        )
+        .await
+        .expect("must skip busy timeout")
+        .unwrap();
+        assert_eq!(attempt, Contended);
+        assert!(start.elapsed() < PROMPT);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_failed(&observed, InternalErrorCause::LockTimeout);
+        {
+            let mut conn = db.pool().acquire().await.unwrap();
+            assert_eq!(busy_timeout(&mut conn).await, millis);
+            assert!(!conn.is_in_transaction());
+            sqlx::query("SELECT * FROM marker")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        if write {
+            // Ordinary StateMachine still waits on this very same connection.
+            let blocking = db.transaction(TransactionMode::StateMachine, |_| {
+                Box::pin(async { Ok(()) })
+            });
+            tokio::pin!(blocking);
+            assert!(
+                timeout(Duration::from_millis(120), &mut blocking)
+                    .await
+                    .is_err()
+            );
+            release.send(()).unwrap();
+            blocking.await.unwrap();
+            assert_eq!(observed.only().outcome, TransactionOutcome::Committed);
+        } else {
+            release.send(()).unwrap();
+        }
+        task.await.unwrap();
+    }
+
+    idle(&db).await;
+    let result = db
+        .try_state_machine_transaction(|tx| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                assert_eq!(tx.transaction_mode(), TransactionMode::StateMachine);
+                assert_eq!(busy_timeout(tx.executor()?).await, 4321);
+                sqlx::query("SELECT * FROM marker")
+                    .execute(tx.executor()?)
+                    .await?;
+                tx.insert::<ObservedNote>(note("retry")).await?;
+                Ok(42)
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(result, Committed(42));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(notes(&db).await, 1);
+    let event = observed.only();
+    assert_eq!(event.outcome, TransactionOutcome::Committed);
+    assert!(event.hold_duration.is_some());
+    assert_eq!(
+        busy_timeout(&mut db.pool().acquire().await.unwrap()).await,
+        4321
+    );
+}
+
+#[tokio::test]
+async fn cancel_during_acquisition_and_callback_never_recycles_dirty_state() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = Database::new(file.pool(BUSY, 1).await).with_transaction_observer(observed.observer());
+    let mut detached = false;
+    let mut cancelled_write = false;
+    // Cancel at successive worker wakeups through the PRAGMAs, BEGIN and a
+    // callback suspended after a write. Never poll as far as COMMIT.
+    for polls in 1..100 {
+        idle(&db).await;
+        let wrote = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let entered = wrote.clone();
+        let attempt = db.try_state_machine_transaction::<(), _>(|tx| {
+            Box::pin(async move {
+                assert_eq!(busy_timeout(tx.executor()?).await, 5000);
+                tx.insert::<ObservedNote>(note("cancel")).await?;
+                entered.store(true, Ordering::SeqCst);
+                loop {
+                    tokio::task::yield_now().await;
+                }
+            })
+        });
+        let result = super::super::write_lock_start::cancel_after(polls, attempt).await;
+        assert!(result.is_none(), "{result:?}");
+        let event = observed.only();
+        assert_eq!(event.outcome, TransactionOutcome::Dropped);
+        if db.pool().size() == 0 {
+            assert!(event.hold_duration.is_none());
+            detached = true;
+        }
+        let mut conn = db.pool().acquire().await.unwrap();
+        assert!(!conn.is_in_transaction());
+        assert_eq!(busy_timeout(&mut conn).await, 5000);
+        conn.begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap()
+            .rollback()
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM observed_notes")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap(),
+            0
+        );
+        if wrote.load(Ordering::SeqCst) {
+            assert!(event.hold_duration.is_some());
+            cancelled_write = true;
+            break;
+        }
+    }
+    assert!(detached && cancelled_write);
+}
+
+struct Hook(Arc<Mutex<Vec<MutationPhase>>>);
+
+impl MutationHook for Hook {
+    fn on_mutation<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        _: &'a mut MutationContext<'_>,
+        event: &'a MutationEvent,
+    ) -> BoxFuture<'a, async_graphql::Result<()>> {
+        self.0.lock().unwrap().push(event.phase.clone());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn callback_busy_is_an_error_and_only_committed_work_is_published() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = Database::new(file.pool(BUSY, 1).await).with_transaction_observer(observed.observer());
+    #[cfg(feature = "change-journal")]
+    let db = db.with_change_journal();
+    #[cfg(feature = "change-journal")]
+    db.ensure_change_journal_recorder(&graphql_orm_entity_metadata())
+        .await
+        .unwrap();
+
+    let mut db = db;
+    let phases = Arc::new(Mutex::new(Vec::new()));
+    db.set_mutation_hook(Hook(phases.clone()));
+    let mut changes = db
+        .ensure_event_sender::<ObservedNoteChangedEvent>()
+        .subscribe();
+    let deferred = Arc::new(AtomicUsize::new(0));
+    let other = file.pool(Duration::ZERO, 1).await;
+    for fail in [true, false] {
+        idle(&db).await;
+        let other = other.clone();
+        let actions = deferred.clone();
+        let sender = db.ensure_event_sender::<ObservedNoteChangedEvent>();
+        let result = db
+            .try_state_machine_transaction(|tx| {
+                Box::pin(async move {
+                    tx.insert::<ObservedNote>(note(if fail { "abort" } else { "keep" }))
+                        .await?;
+                    assert!(sender.is_empty());
+                    tx.defer(move |_| async move {
+                        actions.fetch_add(1, Ordering::SeqCst);
+                        Ok::<_, std::convert::Infallible>(())
+                    });
+                    if fail {
+                        // The callback already holds the writer. Generate a real
+                        // SQLITE_BUSY on another connection and propagate it unchanged.
+                        other
+                            .begin_with("BEGIN IMMEDIATE")
+                            .await?
+                            .rollback()
+                            .await?;
+                        panic!("second writer acquired the lock")
+                    }
+                    Ok(())
+                })
+            })
+            .await;
+        assert_eq!(
+            std::mem::take(&mut *phases.lock().unwrap()),
+            [MutationPhase::Before, MutationPhase::After]
+        );
+        if fail {
+            let error = result.unwrap_err();
+            assert!(error.is_retryable());
+            assert_eq!(
+                error.public_error().cause(),
+                Some(InternalErrorCause::LockTimeout)
+            );
+            assert_eq!(observed.only().outcome, TransactionOutcome::RolledBack);
+            assert_eq!(notes(&db).await, 0);
+            assert_eq!(deferred.load(Ordering::SeqCst), 0);
+        } else {
+            assert_eq!(result.unwrap(), Committed(()));
+            assert_eq!(observed.only().outcome, TransactionOutcome::Committed);
+            assert_eq!(notes(&db).await, 1);
+            assert_eq!(deferred.load(Ordering::SeqCst), 1);
+            changes.try_recv().expect("published after commit");
+        }
+        assert!(changes.try_recv().is_err());
+    }
+    #[cfg(feature = "change-journal")]
+    {
+        let journal = db
+            .export_changes(ChangeWindow {
+                after_sequence: None,
+                until: i64::MAX,
+            })
+            .await
+            .unwrap();
+        assert_eq!(journal.len(), 1);
+        assert_eq!(journal[0].primary_key, "keep");
+    }
+}
+
+#[tokio::test]
+async fn nested_attempt_is_rejected_and_panic_rolls_back() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = Database::new(file.pool(BUSY, 1).await).with_transaction_observer(observed.observer());
+    idle(&db).await;
+    let outer = db.clone();
+    let nested = db.clone();
+    let task = tokio::spawn(async move {
+        outer
+            .try_state_machine_transaction::<(), _>(|tx| {
+                Box::pin(async move {
+                    // Nested scope rejection takes priority over the exhausted pool.
+                    let error = nested
+                        .try_state_machine_transaction(never)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.public_error().code, OrmErrorCode::Conflict);
+                    tx.insert::<ObservedNote>(note("panic")).await?;
+                    panic!("abort after insert");
+                })
+            })
+            .await
+    });
+    let panic = task.await.unwrap_err().into_panic();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"abort after insert"));
+    assert_eq!(observed.only().outcome, TransactionOutcome::Dropped);
+    assert_eq!(notes(&db).await, 0);
+    assert_eq!(
+        busy_timeout(&mut db.pool().acquire().await.unwrap()).await,
+        5000
+    );
+}

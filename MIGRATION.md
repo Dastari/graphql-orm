@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.341.0
+
+### SQLite no-wait state machine transactions (#1651)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.341.0.
+Existing `Database::transaction(TransactionMode::StateMachine, ...)` calls
+still wait for a connection and the SQLite writer.
+
+Use `Database<SqliteBackend>::try_state_machine_transaction(callback)` when
+a decision prepared outside a transaction would become stale while queued.
+Only `Ok(TryTransactionOutcome::Contended)` guarantees the callback never
+ran and no write occurred. Refresh the decision before retrying explicitly.
+`Ok(TryTransactionOutcome::Committed(value))` returns the callback value.
+Handle `Err(TransactionError)` as usual, including a closed pool, setup
+failure or a busy error from the callback. The ORM never replays the callback.
+
+An attempt needs an idle connection. It does not grow the pool. A cancelled
+acquisition can discard a connection while its timeout is being changed.
+Use `Database::connect_sqlite` for in-memory databases that must survive
+connection replacement. For external pools, use SQLite's standard busy
+timeout. Setting it replaces any custom busy handler.
+
 ## 0.340.0 (Breaking)
 
 ### Scalar output skips (GHSA-6cxv-w26w-mh9p)

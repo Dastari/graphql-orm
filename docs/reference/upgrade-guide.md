@@ -72,6 +72,8 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.340.0**; **`graphql-orm-macros` 0.340.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.424.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **No action** (`graphql-orm` and `graphql-orm-macros` 0.341.0, #1651). [SQLite no-wait state machine transactions](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651) report contention before callback entry.
+
 - **No action** (AI 0.425.0, #1239). Adds the opt-in `provider-claude-code`
   local harness adapter (`AiClaudeCodeProvider`, `AiClaudeCodeRegistration`,
   `AiClaudeCodeLaunchProfile`, `AiClaudeCodeSupportedVersions`,
