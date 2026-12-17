@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Breaking release (unreleased on `next/breaking`) - 0.338.0
+## 0.338.0 (Breaking)
 
 - **Action needed — Breaking (#215).** Separates public GraphQL filter/order
   exposure from trusted Rust repository predicates. Filterable/sortable columns

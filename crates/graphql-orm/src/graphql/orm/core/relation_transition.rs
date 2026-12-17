@@ -209,9 +209,10 @@ impl RelationTransition {
     }
 
     /// The relation's mapped source values the transaction committed, or
-    /// `None` when the source now references no target (a mapped value is
-    /// null). Intermediate values written earlier in the same transaction never
-    /// appear here.
+    /// `None` when the source no longer references a target (a mapped value is
+    /// null, or a conditional relation's `source_condition` no longer matches).
+    /// Intermediate values written earlier in the same transaction never appear
+    /// here.
     pub fn new_tuple(&self) -> Option<&[SqlValue]> {
         self.new_tuple.as_deref()
     }
@@ -222,9 +223,10 @@ impl RelationTransition {
     }
 
     /// The new target's complete primary key, or `None` when the new tuple
-    /// does not identify exactly one existing target: the source references
-    /// no target, no row holds the new tuple, or (for a relation whose target
-    /// fields are not unique) more than one row does.
+    /// does not identify exactly one existing matching target: the source
+    /// references no target, no row matching the relation's `target_condition`
+    /// holds the new tuple, or (for a relation whose target fields are not
+    /// unique) more than one matching row does.
     pub fn new_target_keys(&self) -> Option<&[SqlValue]> {
         self.new_target_keys.as_deref()
     }

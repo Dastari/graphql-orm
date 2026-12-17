@@ -10,12 +10,12 @@ supersedes: []
 
 # Migration Guide
 
-## Breaking release (ORM 0.338.0, unreleased on `next/breaking`)
+## 0.338.0 (Breaking)
 
 ### Separate private repository predicates from public GraphQL filters (#215)
 
-**Action needed — Breaking** in `graphql-orm` and `graphql-orm-macros` `0.338.0`
-(unreleased on `next/breaking`). This reverses the earlier default that kept
+**Action needed — Breaking** in `graphql-orm` and `graphql-orm-macros` `0.338.0`.
+This reverses the earlier default that kept
 explicit `#[filterable]` and `#[sortable]` terms public on unreadable columns:
 
 - **Public SDL and input-field removal:** Columns marked `read = false`,
@@ -170,7 +170,8 @@ the opt-in host-matched export rewrites it.
 
 ### Conditional relation discriminators in Changed propagation witnesses (#211)
 
-**Action needed — Breaking** (`next/breaking`, unreleased) if any entity
+**Action needed — Breaking** in `graphql-orm` and `graphql-orm-macros` `0.338.0`
+if any entity
 declares either of two previously accepted shapes on an upward-propagated
 relation (`propagate_change = "up"`):
 
@@ -198,11 +199,12 @@ existing unconditional `Changed` propagation.
   ownership from colliding keys.
 - At subscriber release time, `authorize_provenance` re-proves `source_condition`
   and `target_condition` against the current committed source and target rows
-  and checks `RowPolicy` and `FieldPolicy` (including condition columns and
-  delete-origin `target_condition` and `source_condition` field authority).
-  Mutating a discriminator, changing the target column, deleting the source row,
-  rolling back the transaction, or revoking authorization between queueing and
-  release suppresses delivery.
+  for current-parent events (and re-proves `target_condition` plus
+  `source_condition`/`target_condition` `FieldPolicy` authority for
+  delete-origin and former-parent relation-transition events). Mutating a
+  discriminator (for current-parent events), changing the target column,
+  deleting the source row, rolling back the transaction, or revoking
+  authorization between queueing and release suppresses delivery.
 - Compile-time checks reject unknown, type-mismatched, private, unreadable, or
   unsubscribable condition columns on upward-propagated relations, and preserve
   existing `server_only_key` and `internal_key` propagation refusals.
