@@ -1,0 +1,119 @@
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(guard)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+ --> tests/ui/owned_output_options.rs:5:40
+  |
+5 | #[graphql(rename_fields = "camelCase", guard = "Guard", visible = true)]
+  |                                        ^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(visible)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+ --> tests/ui/owned_output_options.rs:5:57
+  |
+5 | #[graphql(rename_fields = "camelCase", guard = "Guard", visible = true)]
+  |                                                         ^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(inaccessible)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+ --> tests/ui/owned_output_options.rs:6:11
+  |
+6 | #[graphql(inaccessible, flatten, requires_scopes = "records.read")]
+  |           ^^^^^^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(flatten)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+ --> tests/ui/owned_output_options.rs:6:25
+  |
+6 | #[graphql(inaccessible, flatten, requires_scopes = "records.read")]
+  |                         ^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(requires_scopes)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+ --> tests/ui/owned_output_options.rs:6:34
+  |
+6 | #[graphql(inaccessible, flatten, requires_scopes = "records.read")]
+  |                                  ^^^^^^^^^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(visible)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:10:31
+   |
+10 |     #[graphql(name = "value", visible = false, guard = "Guard")]
+   |                               ^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(guard)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:10:48
+   |
+10 |     #[graphql(name = "value", visible = false, guard = "Guard")]
+   |                                                ^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(flatten)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:11:15
+   |
+11 |     #[graphql(flatten, inaccessible, requires_scopes = "records.read")]
+   |               ^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(inaccessible)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:11:24
+   |
+11 |     #[graphql(flatten, inaccessible, requires_scopes = "records.read")]
+   |                        ^^^^^^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(requires_scopes)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:11:38
+   |
+11 |     #[graphql(flatten, inaccessible, requires_scopes = "records.read")]
+   |                                      ^^^^^^^^^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(guard)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:18:11
+   |
+18 | #[graphql(guard = "Guard", visible = "is_visible", inaccessible, flatten)]
+   |           ^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(visible)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:18:28
+   |
+18 | #[graphql(guard = "Guard", visible = "is_visible", inaccessible, flatten)]
+   |                            ^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(inaccessible)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:18:52
+   |
+18 | #[graphql(guard = "Guard", visible = "is_visible", inaccessible, flatten)]
+   |                                                    ^^^^^^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(flatten)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:18:66
+   |
+18 | #[graphql(guard = "Guard", visible = "is_visible", inaccessible, flatten)]
+   |                                                                  ^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(requires_scopes)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:19:11
+   |
+19 | #[graphql(requires_scopes = "items.read")]
+   |           ^^^^^^^^^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(guard)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:23:15
+   |
+23 |     #[graphql(guard = "Guard", visible = true, inaccessible = false, flatten = false)]
+   |               ^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(visible)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:23:32
+   |
+23 |     #[graphql(guard = "Guard", visible = true, inaccessible = false, flatten = false)]
+   |                                ^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(inaccessible)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:23:48
+   |
+23 |     #[graphql(guard = "Guard", visible = true, inaccessible = false, flatten = false)]
+   |                                                ^^^^^^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(flatten)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:23:70
+   |
+23 |     #[graphql(guard = "Guard", visible = true, inaccessible = false, flatten = false)]
+   |                                                                      ^^^^^^^
+
+error: ORM-owned GraphQLEntity cannot enforce #[graphql(requires_scopes)]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]
+  --> tests/ui/owned_output_options.rs:24:15
+   |
+24 |     #[graphql(requires_scopes = "items.read")]
+   |               ^^^^^^^^^^^^^^^

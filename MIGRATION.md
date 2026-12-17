@@ -46,6 +46,29 @@ readback. Delegated objects could advertise absent fields in catalogues.
    selections of skipped fields and their aggregate variants. Review
    static-to-runtime schema conversion, which rejects unreadable fields.
 
+### ORM-owned output options (GHSA-4pxr-w5rj-5m3f)
+
+**Action needed — Breaking** in `graphql-orm` and `graphql-orm-macros` 0.340.0.
+Earlier ORM-owned getters could return data despite an async-graphql guard
+or visibility declaration. Plain `GraphQLEntity` and
+`#[graphql_orm(object_fields)]` now reject `guard`, `visible`, `inaccessible`,
+`flatten` and `requires_scopes` in `#[graphql(...)]` on the struct or any field,
+including explicit defaults such as `visible = true`.
+
+1. Audit affected reads and mutation results before removing any annotation.
+   For conditional access use `EntityPolicy`, `RowPolicy` or `FieldPolicy`
+   with the corresponding ORM policy declarations. To omit a field use
+   `#[graphql_orm(read = false)]` or `#[graphql_orm(private)]`.
+2. To keep async-graphql behavior, derive `SimpleObject` with
+   `#[graphql(complex)]` and provide a `ComplexObject` implementation. Move
+   handwritten `object_fields` resolvers to the delegated object. Use
+   `flatten` only on fields. Visibility and federation metadata do not
+   authorize reads. Test direct selections with a denied principal.
+3. On delegated objects using `graphql_policy_object`, remove
+   `#[graphql(skip = false)]` from unreadable fields so the macro can install
+   the required skip. Metadata-only `GraphQLSchemaEntity` leaves the object
+   contract to its host.
+
 ## 0.339.0
 
 ### SQL Server IDENTITY primary keys on generated creates (#1644)

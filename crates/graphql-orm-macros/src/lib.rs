@@ -416,6 +416,11 @@ pub fn backend_selected_graphql_entity(args: TokenStream, input: TokenStream) ->
 /// output readable while excluding write inputs. Relation storage skips leave
 /// generated relation resolvers intact.
 ///
+/// ORM-owned objects (including `object_fields`) reject `guard`, `visible`,
+/// `inaccessible`, `flatten` and `requires_scopes` in struct and field
+/// `#[graphql(...)]` attributes. Use ORM policies or delegate supported
+/// options to `SimpleObject` with `#[graphql(complex)]`.
+///
 /// With `SimpleObject`, fields marked `private`, `read = false`, or `input_only`
 /// require `#[graphql(skip)]` or `#[graphql(skip_output)]`. Alternatively, place
 /// `#[graphql_orm::graphql_policy_object]` before the derives with

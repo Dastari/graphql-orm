@@ -24,7 +24,7 @@ use super::sql_types::{
 };
 use super::visibility::{
     RelationCertifiedColumns, has_graphql_complex, has_policy_object_marker,
-    relation_certified_columns, relation_column_identity,
+    relation_certified_columns, relation_column_identity, validate_owned_graphql_options,
 };
 use crate::backend::{
     BackendKind, backend_helper_import_tokens, backend_marker_tokens,
@@ -599,6 +599,16 @@ fn generate_entity_tokens(
             ));
         }
     }
+    let owns_graphql_output =
+        !schema_only && !legacy_graphql_complex && !has_repository_entity_attribute(&input.attrs);
+    if owns_graphql_output {
+        validate_owned_graphql_options(
+            input
+                .attrs
+                .iter()
+                .chain(fields.iter().flat_map(|field| &field.attrs)),
+        )?;
+    }
     let hosts_object_fields = entity_meta.object_fields.is_some();
     // A `graphql_policy_object` marker must come with the guard that attribute
     // installs; the attribute also implements this witness trait.
@@ -836,10 +846,7 @@ fn generate_entity_tokens(
     // Only ordinary objects owned by this derive use the shared static dispatch
     // table (including spatial, managed RecordVersion, NodeId, federation_key,
     // and derived_scalar fields).
-    let plain_object = !schema_only
-        && !legacy_graphql_complex
-        && !hosts_object_fields
-        && !has_repository_entity_attribute(&input.attrs);
+    let plain_object = owns_graphql_output && !hosts_object_fields;
     // GraphQL name of the managed record version field, also served as
     // `RecordVersion`; none for CAS-only versions and unversioned entities.
     let hidden_input_member_defs = generated_hidden_input_members(
@@ -940,8 +947,6 @@ fn generate_entity_tokens(
     let aggregate_field_name = quote::format_ident!("{}AggregateField", struct_name);
 
     let mssql_key_fields = mssql_indexed_fields(&parsed_fields, &entity_meta);
-    let owns_graphql_output =
-        !schema_only && !legacy_graphql_complex && !has_repository_entity_attribute(&input.attrs);
 
     let entity_classification = entity_classification.to_owned();
     let raw_table_name = raw_table_name.to_owned();

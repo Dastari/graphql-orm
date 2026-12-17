@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: readable relation `Source.target` uses unreadable or unresolved target key `Target.secret`; make the relation unreadable too with #[graphql_orm(read = false)], or make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column
+error[E0080]: evaluation panicked: readable relation `Source.target` uses unreadable or unresolved target key `Target.secret`; make the relation unreadable too with #[graphql_orm(read = false)], or declare the physical target column and remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and set read = true. Use #[graphql_orm(skip_input)] for input exclusion only
   --> tests/ui/recheck386/schema_only_target_key.rs:12:10
    |
 12 | #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]

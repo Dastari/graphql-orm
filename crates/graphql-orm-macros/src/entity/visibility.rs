@@ -3,7 +3,10 @@ use super::metadata::{FieldMetadata, ParsedField};
 use crate::backend::{BackendKind, backend_render_identifier_path};
 use quote::quote;
 use syn::Field;
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
+
+const READABLE_COLUMN_HELP: &str = "remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and set read = true. Use #[graphql_orm(skip_input)] for input exclusion only";
 
 /// Whether `graphql_policy_object` was applied to this struct. It runs before
 /// the derives and leaves the inert `graphql_orm_policy_object` helper marker.
@@ -53,6 +56,35 @@ fn is_pure_orm_policy_object_guard(option: &syn::Meta) -> bool {
                 "EntityFieldPolicyGuard",
                 "new",
             ]
+}
+
+/// Owned getters cannot enforce SimpleObject access or output-shape options.
+/// Report every occurrence, including explicit defaults and skipped fields.
+pub(super) fn validate_owned_graphql_options<'a>(
+    attrs: impl Iterator<Item = &'a syn::Attribute>,
+) -> syn::Result<()> {
+    let mut errors: Option<syn::Error> = None;
+    for attr in attrs.filter(|attr| attr.path().is_ident("graphql")) {
+        attr.parse_nested_meta(|option| {
+            if let Some(name) = option.path.get_ident().map(IdentExt::unraw)
+                && matches!(
+                    name.to_string().as_str(),
+                    "guard" | "visible" | "inaccessible" | "flatten" | "requires_scopes"
+                )
+            {
+                let error = syn::Error::new(name.span(), format!(
+                    "ORM-owned GraphQLEntity cannot enforce #[graphql({name})]. Use EntityPolicy, RowPolicy or FieldPolicy, hide fields with #[graphql_orm(read = false)] or #[graphql_orm(private)], or delegate supported options to #[derive(SimpleObject)] with #[graphql(complex)]"
+                ));
+                if let Some(errors) = &mut errors {
+                    errors.combine(error);
+                } else {
+                    errors = Some(error);
+                }
+            }
+            skip_foreign_option(&option)
+        })?;
+    }
+    errors.map_or(Ok(()), Err)
 }
 
 fn graphql_attrs_have_output_restriction(
@@ -658,11 +690,11 @@ pub(crate) fn validate_graphql_relation_keys(
                 if !key.meta.graphql_readable() {
                     let message = if metadata.graphql_readable() {
                         format!(
-                            "readable relation uses unreadable {side} `{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or remove private/input_only and set read = true on the key"
+                            "readable relation uses unreadable {side} `{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or {READABLE_COLUMN_HELP}"
                         )
                     } else {
                         format!(
-                            "propagate_change relation uses unreadable {side} `{column}`; remove private/input_only and set read = true on the key"
+                            "propagate_change relation uses unreadable {side} `{column}`; {READABLE_COLUMN_HELP}"
                         )
                     };
                     return Err(syn::Error::new_spanned(field, message));
@@ -934,11 +966,11 @@ pub(crate) fn graphql_relation_target_checks(
         let identity = relation_column_identity(backend, column, true);
         let message = if metadata.graphql_readable() {
             format!(
-                "readable relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column"
+                "readable relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; make the relation unreadable too with #[graphql_orm(read = false)], or declare the physical target column and {READABLE_COLUMN_HELP}"
             )
         } else {
             format!(
-                "propagate_change relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; make the target column GraphQL-readable (remove private/input_only and set read = true); target metadata must declare the physical column"
+                "propagate_change relation `{entity}.{relation}` uses unreadable or unresolved target {role} `{target_name}.{column}`; declare the physical target column and {READABLE_COLUMN_HELP}"
             )
         };
         quote! {

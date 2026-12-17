@@ -291,6 +291,8 @@ mod object_visibility_tests {
             for attribute in [
                 "#[graphql_orm(private)]",
                 "#[graphql_orm(read = false)]",
+                "#[graphql(skip)]",
+                "#[graphql(skip_output)]",
                 "#[input_only]",
             ] {
                 let input: DeriveInput = syn::parse_str(&format!(r#"
@@ -552,9 +554,14 @@ mod object_visibility_tests {
                             related: Option<Box<Record>>,
                         }}
                     "#, backend = backend.name())).unwrap();
-                    let tokens = generate_entity_impl(&input, metadata_only, false)
-                        .unwrap()
-                        .to_string();
+                    let result = generate_entity_impl(&input, metadata_only, false);
+                    if !metadata_only
+                        && (attribute.contains("visible") || attribute.contains("guard"))
+                    {
+                        assert!(result.unwrap_err().to_string().contains("ORM-owned"));
+                        continue;
+                    }
+                    let tokens = result.unwrap().to_string();
                     let relation = tokens.split("RelationMetadata {").nth(1).unwrap();
                     let expected = metadata_only && delegated;
                     assert!(
@@ -571,6 +578,55 @@ mod object_visibility_tests {
     }
 
     #[test]
+    fn only_delegated_objects_support_graphql_output_restrictions() {
+        for (attribute, delegated_readable) in [
+            ("#[graphql(flatten)]", false),
+            ("#[graphql(flatten = false)]", true),
+            ("#[graphql(visible = false)]", false),
+            ("#[graphql(visible = true)]", true),
+            ("#[graphql(visible = \"visible_to_reader\")]", false),
+            ("#[graphql(guard = \"Guard\")]", false),
+            ("#[graphql(inaccessible)]", false),
+            ("#[graphql(inaccessible = false)]", true),
+        ] {
+            let field = syn::Field::parse_named
+                .parse_str(&format!("{attribute} value: String"))
+                .unwrap();
+            let metadata = parse_field_metadata(&field).unwrap();
+            assert_eq!(
+                scalar_output_is_readable(&field, &metadata, false, &[]),
+                delegated_readable,
+                "{attribute}"
+            );
+            for backend in crate::backend::enabled_backends() {
+                let mut input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    #[graphql_entity(backend = "{}", table = "records", plural = "Records")]
+                    struct Record {{
+                        #[primary_key] id: i64,
+                        {attribute} value: String,
+                    }}
+                    "#,
+                    backend.name()
+                ))
+                .unwrap();
+                let err = generate_graphql_entity(&input).expect_err(attribute);
+                assert!(err.to_string().contains("ORM-owned"), "{err}");
+                input.attrs.push(syn::parse_quote!(#[graphql(complex)]));
+                generate_graphql_entity(&input).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn raw_guard_identifier_is_also_rejected_on_owned_objects() {
+        let attrs: [syn::Attribute; 1] = [syn::parse_quote!(#[graphql(r#guard = "Guard")])];
+        let error =
+            super::super::visibility::validate_owned_graphql_options(attrs.iter()).unwrap_err();
+        assert!(error.to_string().contains("#[graphql(guard)]"));
+    }
+
+    #[test]
     fn scalar_output_metadata_follows_ownership_and_effective_flags() {
         for (attribute, delegated_readable, owned_readable) in [
             ("", true, true),
@@ -580,14 +636,6 @@ mod object_visibility_tests {
             ("#[graphql(skip_output)]", false, false),
             ("#[graphql(skip_output = true)]", false, false),
             ("#[graphql(skip_output = false)]", true, true),
-            ("#[graphql(flatten)]", false, true),
-            ("#[graphql(flatten = false)]", true, true),
-            ("#[graphql(visible = false)]", false, true),
-            ("#[graphql(visible = true)]", true, true),
-            ("#[graphql(visible = \"visible_to_reader\")]", false, true),
-            ("#[graphql(guard = \"Guard\")]", false, true),
-            ("#[graphql(inaccessible)]", false, true),
-            ("#[graphql(inaccessible = false)]", true, true),
             (
                 "#[graphql(derived(name = \"alias\", into = \"String\"))]",
                 true,
@@ -1940,7 +1988,13 @@ mod scalar_object_tests {
             let err = generate_graphql_entity(&input)
                 .expect_err("plain GraphQLEntity search_relation must fail closed");
             assert!(
-                err.to_string().contains("search_relation"),
+                err.to_string().contains(
+                    if field_attr.contains("visible") || field_attr.contains("guard") {
+                        "ORM-owned"
+                    } else {
+                        "search_relation"
+                    }
+                ),
                 "unexpected error for plain GraphQLEntity `{field_attr}`: {err}"
             );
         }

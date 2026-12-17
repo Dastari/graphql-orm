@@ -125,6 +125,12 @@ pub(crate) fn expand(mut input: ItemStruct) -> syn::Result<proc_macro2::TokenStr
             continue;
         }
         if !metadata.orm_readable() {
+            if metadata.graphql_skip {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "graphql_policy_object cannot hide an unreadable field with #[graphql(skip = false)]. Remove that option or replace it with #[graphql(skip)]",
+                ));
+            }
             field.attrs.push(syn::parse_quote!(#[graphql(skip)]));
             continue;
         }

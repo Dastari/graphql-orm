@@ -1,4 +1,4 @@
-error: generated Changed events disclose primary keys; remove #[graphql(skip)] or #[graphql(skip_output)] from this key, use #[graphql_orm(skip_input)] for input exclusion only, or use RepositoryEntity for private persistence
+error: generated Changed events disclose primary keys. Remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and set read = true on every key. Use #[graphql_orm(skip_input)] for input exclusion only, or omit GraphQLOperations/use RepositoryEntity for private persistence
   --> tests/ui/key_only_deletes_key_skipped.rs:12:5
    |
 12 |     id: String,

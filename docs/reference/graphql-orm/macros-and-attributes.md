@@ -162,6 +162,17 @@ delimiter that is part of the physical name. Use the unqualified name for
 an ordinary column and put any schema qualifier in the entity's `table`
 attribute.
 
+Since 0.340.0, plain `GraphQLEntity` and `#[graphql_orm(object_fields)]`
+reject `guard`, `visible`, `inaccessible`, `flatten` and `requires_scopes`
+on structs and fields in `#[graphql(...)]`, even with explicit default values.
+ORM-owned getters do not implement these async-graphql options. Use
+`EntityPolicy`, `RowPolicy` or `FieldPolicy` for access checks, or
+`#[graphql_orm(read = false)]` or `#[graphql_orm(private)]` to hide a field.
+Delegated `SimpleObject` types retain async-graphql's supported options
+(`flatten` is field-only). See the migration notes for
+[GHSA-4pxr-w5rj-5m3f](../../../MIGRATION.md#orm-owned-output-options-ghsa-4pxr-w5rj-5m3f)
+and [GHSA-6cxv-w26w-mh9p](../../../MIGRATION.md#scalar-output-skips-ghsa-6cxv-w26w-mh9p).
+
 On a `GraphQLEntity` + `SimpleObject` entity, `private`, `read = false`, and `input_only` must
 also remove the object getter. Add `#[graphql(skip)]` or `#[graphql(skip_output)]`, or place
 `#[graphql_orm::graphql_policy_object]` before the derives and use

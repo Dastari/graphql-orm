@@ -28,7 +28,7 @@ macro_rules! record {
             #[graphql(skip = true)]
             skip_true: String,
             #[graphql(skip_output)]
-            #[graphql_orm(order = "public")]
+            #[graphql_orm(read = true, order = "public")]
             #[sortable]
             output_only: String,
             #[graphql(skip_output = true)]
