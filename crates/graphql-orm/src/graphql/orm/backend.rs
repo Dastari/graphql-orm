@@ -316,9 +316,8 @@ pub trait WriteBackend: OrmBackend {
     }
 
     /// Acquire an optional backend connection lease for a borrowed write transaction.
-    /// On SQLite, when `mode == TransactionMode::StateMachine`, acquires a
-    /// [`super::sqlite_write_lease::SqliteWriteLease`]. All other backends and modes return
-    /// an empty lease.
+    /// SQLite leases the connection for both deferred and immediate transactions.
+    /// Other backends return an empty lease.
     #[doc(hidden)]
     fn acquire_write_lease<'a>(
         _pool: &'a Self::Pool,
@@ -327,8 +326,7 @@ pub trait WriteBackend: OrmBackend {
         Box::pin(async { Ok(super::sqlite_write_lease::BackendWriteLease::none()) })
     }
 
-    /// Begin a write transaction on `lease` (taking `BEGIN IMMEDIATE` on SQLite when the
-    /// lease owns a `SqliteWriteLease`) or fall back to [`Self::begin_write_transaction`].
+    /// Begin a write transaction on `lease` or fall back to [`Self::begin_write_transaction`].
     #[doc(hidden)]
     fn begin_on_write_lease<'a>(
         pool: &'a Self::Pool,
@@ -433,6 +431,15 @@ pub trait TransactionBackend: WriteBackend {
         _pool: &Self::Pool,
     ) -> BoxFuture<'_, Result<Self::Transaction<'_>, super::ReadSnapshotError>> {
         Box::pin(async { Err(super::ReadSnapshotError::UnsupportedBackend) })
+    }
+
+    /// Keep a checkout outside the snapshot when the backend needs to await its return.
+    #[doc(hidden)]
+    fn begin_read_snapshot_on_lease<'a>(
+        pool: &'a Self::Pool,
+        _lease: &'a mut super::sqlite_write_lease::BackendWriteLease,
+    ) -> BoxFuture<'a, Result<Self::Transaction<'a>, super::ReadSnapshotError>> {
+        Self::begin_read_snapshot(pool)
     }
 
     /// Establish the narrowly scoped append-only retention bypass for one
@@ -712,7 +719,10 @@ impl OrmBackend for SqliteBackend {
             for value in values {
                 query = bind_sqlite_value(query, value);
             }
-            query.fetch_all(pool).await
+            super::sqlite_write_lease::with_connection(pool, async move |connection| {
+                query.fetch_all(connection).await
+            })
+            .await
         })
     }
 
@@ -794,7 +804,10 @@ impl SqlxBackend for SqliteBackend {
             for value in values {
                 query = bind_sqlite_value(query, value);
             }
-            query.execute(pool).await
+            super::sqlite_write_lease::with_connection(pool, async move |connection| {
+                query.execute(connection).await
+            })
+            .await
         })
     }
 
@@ -875,12 +888,8 @@ impl WriteBackend for SqliteBackend {
         Box::pin(async move {
             mode.require_write()?;
             super::ensure_sql_write_allowed()?;
-            if mode == super::core::TransactionMode::StateMachine {
-                let lease = super::sqlite_write_lease::SqliteWriteLease::acquire(pool).await?;
-                Ok(super::sqlite_write_lease::BackendWriteLease::sqlite(lease))
-            } else {
-                Ok(super::sqlite_write_lease::BackendWriteLease::none())
-            }
+            let lease = super::sqlite_write_lease::SqliteWriteLease::acquire(pool).await?;
+            Ok(super::sqlite_write_lease::BackendWriteLease::sqlite(lease))
         })
     }
 
@@ -893,9 +902,13 @@ impl WriteBackend for SqliteBackend {
             mode.require_write()?;
             super::ensure_sql_write_allowed()?;
             if let Some(sqlite_lease) = lease.sqlite_mut() {
-                sqlite_lease.begin().await
+                if mode == super::core::TransactionMode::StateMachine {
+                    sqlite_lease.begin().await
+                } else {
+                    sqlite_lease.begin_deferred().await
+                }
             } else {
-                pool.begin().await
+                Self::begin_write_transaction(pool, mode).await
             }
         })
     }
@@ -987,18 +1000,27 @@ impl TransactionBackend for SqliteBackend {
     ) -> BoxFuture<'_, Result<Self::Transaction<'_>, super::ReadSnapshotError>> {
         Box::pin(async move {
             let classify = crate::db::classify_read_snapshot_error::<Self>;
-            let mut tx = pool.begin().await.map_err(classify)?;
-            require_sqlite_snapshot_schema(tx.as_mut(), "main").await?;
-            let databases: Vec<(i32, String, String)> = sqlx::query_as("PRAGMA database_list")
-                .fetch_all(tx.as_mut())
+            let tx = pool.begin().await.map_err(classify)?;
+            validate_sqlite_snapshot(tx).await
+        })
+    }
+
+    fn begin_read_snapshot_on_lease<'a>(
+        pool: &'a Self::Pool,
+        lease: &'a mut super::sqlite_write_lease::BackendWriteLease,
+    ) -> BoxFuture<'a, Result<Self::Transaction<'a>, super::ReadSnapshotError>> {
+        Box::pin(async move {
+            use super::sqlite_write_lease::{BackendWriteLease, SqliteWriteLease};
+            let classify = crate::db::classify_read_snapshot_error::<Self>;
+            *lease =
+                BackendWriteLease::sqlite(SqliteWriteLease::acquire(pool).await.map_err(classify)?);
+            let tx = lease
+                .sqlite_mut()
+                .expect("installed SQLite lease")
+                .begin_deferred()
                 .await
                 .map_err(classify)?;
-            for (_, schema, file) in databases {
-                if schema != "main" && schema != "temp" && !file.is_empty() {
-                    require_sqlite_snapshot_schema(tx.as_mut(), &schema).await?;
-                }
-            }
-            Ok(tx)
+            validate_sqlite_snapshot(tx).await
         })
     }
 
@@ -1032,6 +1054,23 @@ impl TransactionBackend for SqliteBackend {
         })
     }
 }
+#[cfg(feature = "sqlite")]
+async fn validate_sqlite_snapshot(
+    mut tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<sqlx::Transaction<'_, sqlx::Sqlite>, super::ReadSnapshotError> {
+    require_sqlite_snapshot_schema(tx.as_mut(), "main").await?;
+    let databases: Vec<(i32, String, String)> = sqlx::query_as("PRAGMA database_list")
+        .fetch_all(tx.as_mut())
+        .await
+        .map_err(crate::db::classify_read_snapshot_error::<SqliteBackend>)?;
+    for (_, schema, file) in databases {
+        if schema != "main" && schema != "temp" && !file.is_empty() {
+            require_sqlite_snapshot_schema(tx.as_mut(), &schema).await?;
+        }
+    }
+    Ok(tx)
+}
+
 #[cfg(feature = "sqlite")]
 #[allow(
     clippy::result_large_err,

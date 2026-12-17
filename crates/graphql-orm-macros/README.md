@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.341.0 stays aligned with `graphql-orm` for
+[SQLite no-wait transactions](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651)
+(#1651, **No action**). Macro syntax and generated code are unchanged.
+
 Version 0.340.1 fixes handwritten methods in `#[graphql_object_fields]`
 impls (#1647, **No action**). You can use `#[graphql(guard = "Check")]` or
 other supported method options without specifying `name`. The field follows

@@ -1306,12 +1306,13 @@ impl RuntimeMigrationBackend for super::SqliteBackend {
     async fn introspect_dependencies(
         pool: &Self::Pool,
     ) -> Result<OwnedSchemaModel, RuntimeMigrationError> {
-        let mut connection = pool.acquire().await?;
         Ok(
-            super::migrations::introspect_owned_sqlite_connection_with_internal(
-                &mut connection,
-                true,
-            )
+            super::sqlite_write_lease::with_connection(pool, async |connection| {
+                super::migrations::introspect_owned_sqlite_connection_with_internal(
+                    connection, true,
+                )
+                .await
+            })
             .await?,
         )
     }
@@ -1319,15 +1320,19 @@ impl RuntimeMigrationBackend for super::SqliteBackend {
         pool: &Self::Pool,
         ownership: &ManagedTableSet,
     ) -> Result<(), RuntimeMigrationError> {
-        let mut connection = pool.acquire().await?;
-        super::owned_foreign_keys::validate_sqlite(&mut connection, ownership).await
+        super::sqlite_write_lease::with_connection(pool, async |connection| {
+            super::owned_foreign_keys::validate_sqlite(connection, ownership).await
+        })
+        .await
     }
     async fn validate_owned_plan(
         pool: &Self::Pool,
         plan: &OwnedPlannedMigration,
     ) -> Result<(), RuntimeMigrationError> {
-        let mut connection = pool.acquire().await?;
-        super::execution::validate_owned_sqlite_plan(&mut connection, plan).await
+        super::sqlite_write_lease::with_connection(pool, async |connection| {
+            super::execution::validate_owned_sqlite_plan(connection, plan).await
+        })
+        .await
     }
     async fn apply_owned(
         pool: &Self::Pool,

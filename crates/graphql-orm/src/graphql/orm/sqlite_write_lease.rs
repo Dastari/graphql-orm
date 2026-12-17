@@ -1,24 +1,52 @@
-//! Shared SQLite `BEGIN IMMEDIATE` connection lease and explicit-rollback transaction finisher.
+//! Shared SQLite connection lease and explicit-rollback transaction finisher.
 //!
 //! Used by backup restore/import, SQLite change-journal upgrade, migrations, sort-key rebuilds,
-//! `Database::transaction` / `Database::retention_transaction` (in `StateMachine` mode, which
-//! also backs managed search reset and backfill), and every standalone generated or repository
-//! write ([`SqliteOwnedWrite`]), so every protected SQLite write path shares one
-//! cancellation-safe, in-memory-preserving lease implementation.
+//! read snapshots, `Database::transaction`, `Database::retention_transaction`, and standalone
+//! generated or repository writes ([`SqliteOwnedWrite`]). During a no-wait timeout change, cancellation can
+//! discard the connection and lose a caller-built private in-memory database.
+//! Use `Database::connect_sqlite` to keep it alive across connection replacement.
+
+/// SQLx 0.8.6 normally spawns the ping and return on drop. Join that work so
+/// the next no-wait attempt can reuse our slot. If the caller is cancelled
+/// mid-ping, the detached task still owns the connection and its in-memory DB.
+#[cfg(feature = "sqlite")]
+#[inline(never)]
+fn spawn_return_connection(
+    mut connection: sqlx::pool::PoolConnection<sqlx::Sqlite>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(connection.return_to_pool())
+}
+
+#[cfg(feature = "sqlite")]
+async fn return_connection(connection: sqlx::pool::PoolConnection<sqlx::Sqlite>) {
+    let _ = spawn_return_connection(connection).await;
+}
+
+/// Run a standalone operation and finish returning its checkout even on query errors.
+#[cfg(feature = "sqlite")]
+pub(crate) async fn with_connection<T, E: From<sqlx::Error>>(
+    pool: &sqlx::SqlitePool,
+    operation: impl AsyncFnOnce(&mut sqlx::SqliteConnection) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut connection = pool.acquire().await?;
+    let result = operation(&mut connection).await;
+    return_connection(connection).await;
+    result
+}
 
 #[cfg(feature = "sqlite")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SqliteWriteLeaseState {
-    /// Connection is clean and idle (before `BEGIN IMMEDIATE`, finished cleanly, or
+    /// Connection is clean and idle (before `BEGIN`, finished cleanly, or
     /// `BEGIN IMMEDIATE` failed with `SQLITE_BUSY` before starting a transaction).
     /// Returns to the pool normally.
     Clean,
-    /// `BEGIN IMMEDIATE` is in flight before SQLx constructs its `Transaction` guard.
+    /// `BEGIN` is in flight before SQLx constructs its `Transaction` guard.
     /// On drop, queues `SqliteTransactionManager::start_rollback` and spawns a short probe
     /// task so any started transaction is rolled back and verified before the connection
     /// returns to the pool.
     InFlightBegin,
-    /// `BEGIN IMMEDIATE` succeeded and SQLx's `Transaction` guard owns rollback-on-drop
+    /// `BEGIN` succeeded and SQLx's `Transaction` guard owns rollback-on-drop
     /// (also retained while `close_uncertain` probes after a failed commit or rollback).
     /// On drop, spawns a short probe task so a stuck SQLx transaction depth—for example
     /// after `RAISE(ROLLBACK)` or `SQLITE_FULL`—never returns to the pool, while ordinary
@@ -29,6 +57,9 @@ enum SqliteWriteLeaseState {
     /// owns the connection ([`SqliteOwnedWrite`]). On drop, queues the rollback that guard
     /// would queue, then probes like `Begun`.
     Owned,
+    /// A no-wait begin may have changed the timeout or opened a transaction.
+    /// Never recycle the connection until both states have been verified.
+    ChangingTimeout,
     /// Connection state is unsafe to return (a non-busy begin error occurred).
     /// Discards the connection on drop.
     CloseOnDrop,
@@ -88,15 +119,44 @@ async fn restore_foreign_keys(
             .is_ok_and(|current| current == setting)
 }
 
-/// Leased SQLite connection for an immediate write transaction.
+#[cfg(feature = "sqlite")]
+pub(crate) enum NowaitBegin<'a> {
+    Opened(sqlx::Transaction<'a, sqlx::Sqlite>),
+    // Restore through the lease once the borrow for begin_with has ended.
+    Busy { timeout: i64, error: sqlx::Error },
+}
+
+#[cfg(feature = "sqlite")]
+async fn set_busy_timeout(
+    connection: &mut sqlx::SqliteConnection,
+    timeout: i64,
+) -> crate::Result<()> {
+    // SQLite applies and reads this PRAGMA at prepare time. Never reuse a cached statement.
+    // SQLite returns the effective value from the assignment itself, including
+    // inside a transaction. The value comes from this connection or is zero.
+    let effective: i64 = sqlx::query_scalar(&format!("PRAGMA busy_timeout = {timeout}"))
+        .persistent(false)
+        .fetch_one(connection)
+        .await?;
+    if effective != timeout {
+        return Err(sqlx::Error::Protocol(
+            "SQLite busy_timeout did not take effect".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Leased SQLite connection for a deferred or immediate transaction.
 ///
-/// Starts with `BEGIN IMMEDIATE` so SQLite acquires the write lock before any read and waits
+/// Immediate transactions use `BEGIN IMMEDIATE` so SQLite acquires the write lock before any read and waits
 /// for `busy_timeout` instead of failing immediately on a read-to-write lock upgrade. Tracks
-/// its state (`Clean`, `InFlightBegin`, `Begun`, `Owned`, `CloseOnDrop`) so:
-/// - Cancelling while `BEGIN IMMEDIATE` is in flight (`InFlightBegin`) queues
+/// its state so:
+/// - Cancelling a no-wait begin while the timeout may be changed (`ChangingTimeout`)
+///   detaches and drops the connection.
+/// - Cancelling while `BEGIN` is in flight (`InFlightBegin`) queues
 ///   `SqliteTransactionManager::start_rollback` and probes the connection via a Tokio task
 ///   (retaining the pool permit until verification or close completes).
-/// - Cancelling after `BEGIN IMMEDIATE` or mid-`close_uncertain` (`Begun`) hands the
+/// - Cancelling after `BEGIN` or mid-`close_uncertain` (`Begun`) hands the
 ///   connection to the same probe task so `ping()` flushes any queued `ROLLBACK`, returns the
 ///   connection normally when healthy and out of a transaction (preserving caller-built
 ///   single-connection `sqlite::memory:` pools), and calls `conn.close().await` if SQLx's
@@ -117,6 +177,11 @@ impl Drop for SqliteWriteLease {
     fn drop(&mut self) {
         match self.state {
             SqliteWriteLeaseState::Clean if self.foreign_keys.is_none() => {}
+            SqliteWriteLeaseState::ChangingTimeout => {
+                if let Some(connection) = self.connection.take() {
+                    drop(connection.detach());
+                }
+            }
             SqliteWriteLeaseState::CloseOnDrop => {
                 if let Some(connection) = self.connection.as_mut() {
                     connection.close_on_drop();
@@ -140,13 +205,109 @@ impl Drop for SqliteWriteLease {
 
 #[cfg(feature = "sqlite")]
 impl SqliteWriteLease {
-    /// Acquire a pooled connection ready for an upcoming `BEGIN IMMEDIATE`.
+    /// Acquire a pooled connection ready for a transaction.
     pub(crate) async fn acquire(pool: &sqlx::SqlitePool) -> crate::Result<Self> {
-        Ok(Self {
-            connection: Some(pool.acquire().await?),
+        Ok(Self::new(pool.acquire().await?))
+    }
+
+    fn new(connection: sqlx::pool::PoolConnection<sqlx::Sqlite>) -> Self {
+        Self {
+            connection: Some(connection),
             state: SqliteWriteLeaseState::Clean,
             foreign_keys: None,
+        }
+    }
+
+    #[inline(never)]
+    fn open_spare_slot(
+        pool: &sqlx::SqlitePool,
+    ) -> futures::future::BoxFuture<
+        '_,
+        crate::Result<Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>>,
+    > {
+        Box::pin(async move {
+            // SQLx cannot atomically reserve the spare slot for us. Bound
+            // acquire in case another checkout wins it between size() and
+            // the first poll. An already full pool never enters this path.
+            const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(100);
+            let acquire = tokio::time::timeout(OPEN_BUDGET, pool.acquire());
+            match pool.close_event().do_until(acquire).await? {
+                Ok(Ok(connection)) => Ok(Some(connection)),
+                Ok(Err(sqlx::Error::PoolTimedOut)) | Err(_) => Ok(None),
+                Ok(Err(error)) => Err(error),
+            }
         })
+    }
+
+    pub(crate) async fn try_acquire(pool: &sqlx::SqlitePool) -> crate::Result<Option<Self>> {
+        // SQLx 0.8.6 only pops idle connections in try_acquire. A lazy or
+        // reaped pool needs acquire to open one, even on the first attempt.
+        let mut connection = pool.try_acquire();
+        if connection.is_none()
+            && !pool.is_closed()
+            && pool.size() < pool.options().get_max_connections()
+        {
+            connection = Self::open_spare_slot(pool).await?;
+        }
+        // Closing may also have raced either successful checkout.
+        if pool.is_closed() {
+            return Err(sqlx::Error::PoolClosed);
+        }
+        Ok(connection.map(Self::new))
+    }
+
+    #[inline(never)]
+    pub(crate) fn begin_nowait_boxed(
+        &mut self,
+    ) -> futures::future::BoxFuture<'_, crate::Result<NowaitBegin<'_>>> {
+        Box::pin(self.begin_nowait())
+    }
+
+    pub(crate) async fn begin_nowait(&mut self) -> crate::Result<NowaitBegin<'_>> {
+        use sqlx::Connection as _;
+
+        let timeout = sqlx::query_scalar("PRAGMA busy_timeout")
+            .persistent(false)
+            .fetch_one(self.connection_mut())
+            .await?;
+        // Arm before submitting anything to the worker. Cancellation can race
+        // either PRAGMA or the acknowledgement of a successful BEGIN.
+        self.state = SqliteWriteLeaseState::ChangingTimeout;
+        let connection = self
+            .connection
+            .as_mut()
+            .expect("SQLite write lease owns its connection");
+        set_busy_timeout(connection, 0).await?;
+        match connection.begin_with("BEGIN IMMEDIATE").await {
+            Ok(mut tx) => {
+                set_busy_timeout(&mut tx, timeout).await?;
+                self.state = SqliteWriteLeaseState::Begun;
+                Ok(NowaitBegin::Opened(tx))
+            }
+            Err(error) if is_sqlite_busy(&error) => Ok(NowaitBegin::Busy { timeout, error }),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[inline(never)]
+    pub(crate) fn restore_after_busy_boxed(
+        &mut self,
+        timeout: i64,
+    ) -> futures::future::BoxFuture<'_, crate::Result<()>> {
+        Box::pin(self.restore_after_busy(timeout))
+    }
+
+    pub(crate) async fn restore_after_busy(&mut self, timeout: i64) -> crate::Result<()> {
+        use sqlx::Connection as _;
+
+        set_busy_timeout(self.connection_mut(), timeout).await?;
+        if self.connection_mut().is_in_transaction() {
+            return Err(sqlx::Error::Protocol(
+                "SQLite transaction still open after busy BEGIN".into(),
+            ));
+        }
+        self.state = SqliteWriteLeaseState::Clean;
+        Ok(())
     }
 
     /// The leased connection, for statements outside the write transaction.
@@ -185,6 +346,22 @@ impl SqliteWriteLease {
         opened
     }
 
+    /// Preserve the deferred BEGIN used by default transactions and read snapshots.
+    pub(crate) async fn begin_deferred(
+        &mut self,
+    ) -> crate::Result<sqlx::Transaction<'_, sqlx::Sqlite>> {
+        use sqlx::Connection as _;
+
+        self.state = SqliteWriteLeaseState::InFlightBegin;
+        let connection = self
+            .connection
+            .as_mut()
+            .expect("SQLite lease owns its connection");
+        let tx = connection.begin().await?;
+        self.state = SqliteWriteLeaseState::Begun;
+        Ok(tx)
+    }
+
     /// Begin a `BEGIN IMMEDIATE` transaction. If dropped while `BEGIN IMMEDIATE` is in
     /// flight, queues `start_rollback` and probes the connection before returning it to the
     /// pool.
@@ -210,22 +387,36 @@ impl SqliteWriteLease {
         }
     }
 
-    /// Mark the connection clean so dropping this lease returns it to the pool.
-    pub(crate) fn mark_clean(mut self) {
-        self.state = SqliteWriteLeaseState::Clean;
+    #[inline(never)]
+    pub(crate) fn finish_boxed(self, clean: bool) -> futures::future::BoxFuture<'static, bool> {
+        Box::pin(self.finish(clean))
+    }
+
+    #[inline(never)]
+    fn settle_and_restore_boxed(self, clean: bool) -> futures::future::BoxFuture<'static, bool> {
+        Box::pin(self.settle_and_restore(clean))
     }
 
     /// End the lease after its transaction ended. `clean` says the commit or rollback
     /// succeeded; otherwise the connection is settled first, as in [`Self::close_uncertain`].
     /// Suspended foreign keys are restored before this returns. Returns `false` when the
     /// connection could not be made safe and was closed instead.
-    pub(crate) async fn finish(self, clean: bool) -> bool {
+    pub(crate) async fn finish(mut self, clean: bool) -> bool {
         if clean && self.foreign_keys.is_none() {
-            self.mark_clean();
+            self.release().await;
             return true;
         }
-        // Boxed: every write embeds this future, and this path is rare.
-        Box::pin(self.settle_and_restore(clean)).await
+        // Boxed behind a non-inlined constructor: every write embeds finish(),
+        // and this path is rare.
+        self.settle_and_restore_boxed(clean).await
+    }
+
+    async fn release(&mut self) {
+        let connection = self
+            .connection
+            .take()
+            .expect("SQLite lease owns its connection");
+        return_connection(connection).await;
     }
 
     async fn settle_and_restore(mut self, clean: bool) -> bool {
@@ -237,6 +428,7 @@ impl SqliteWriteLease {
         {
             self.foreign_keys = None;
             self.state = SqliteWriteLeaseState::Clean;
+            self.release().await;
             return true;
         }
         if let Some(connection) = self.connection.take() {
@@ -395,6 +587,16 @@ impl SqliteOwnedWrite {
         Ok(self.lease.connection_mut())
     }
 
+    #[inline(never)]
+    pub(crate) fn commit_boxed(self) -> futures::future::BoxFuture<'static, crate::Result<()>> {
+        Box::pin(self.commit())
+    }
+
+    #[inline(never)]
+    pub(crate) fn rollback_boxed(self) -> futures::future::BoxFuture<'static, crate::Result<()>> {
+        Box::pin(self.rollback())
+    }
+
     /// Commit, and return the connection to the pool before this completes.
     pub(crate) async fn commit(mut self) -> crate::Result<()> {
         use sqlx::TransactionManager as _;
@@ -406,10 +608,7 @@ impl SqliteOwnedWrite {
         }
         let committed =
             sqlx::sqlite::SqliteTransactionManager::commit(self.lease.connection_mut()).await;
-        match committed {
-            Ok(()) => self.lease.mark_clean(),
-            Err(_) => self.lease.close_uncertain().await,
-        }
+        self.lease.finish(committed.is_ok()).await;
         committed
     }
 
@@ -424,15 +623,11 @@ impl SqliteOwnedWrite {
         }
         let rolled_back =
             sqlx::sqlite::SqliteTransactionManager::rollback(self.lease.connection_mut()).await;
-        match rolled_back {
-            Ok(()) => self.lease.mark_clean(),
-            Err(error) => {
-                if !self.lease.finish(false).await {
-                    return Err(error);
-                }
-            }
+        if self.lease.finish(rolled_back.is_ok()).await {
+            Ok(())
+        } else {
+            rolled_back
         }
-        Ok(())
     }
 }
 
@@ -465,14 +660,14 @@ impl BackendOwnedWrite {
 
     pub(crate) async fn commit(self) -> crate::Result<()> {
         #[cfg(feature = "sqlite")]
-        return Box::pin(self.sqlite.commit()).await;
+        return self.sqlite.commit_boxed().await;
         #[cfg(not(feature = "sqlite"))]
         Err(leased_write_unsupported())
     }
 
     pub(crate) async fn rollback(self) -> crate::Result<()> {
         #[cfg(feature = "sqlite")]
-        return Box::pin(self.sqlite.rollback()).await;
+        return self.sqlite.rollback_boxed().await;
         #[cfg(not(feature = "sqlite"))]
         Err(leased_write_unsupported())
     }
@@ -484,7 +679,7 @@ pub(crate) fn leased_write_unsupported() -> sqlx::Error {
 }
 
 /// Backend-neutral handle that optionally owns a [`SqliteWriteLease`] across a borrowed
-/// `WriteBackend::Transaction`. Non-SQLite backends and deferred SQLite transactions hold `None`.
+/// `WriteBackend::Transaction`. Non-SQLite backends hold `None`.
 #[doc(hidden)]
 pub struct BackendWriteLease {
     #[cfg(feature = "sqlite")]
@@ -518,7 +713,7 @@ impl BackendWriteLease {
     pub(crate) async fn finish(self, clean: bool) {
         #[cfg(feature = "sqlite")]
         if let Some(lease) = self.sqlite {
-            lease.finish(clean).await;
+            lease.finish_boxed(clean).await;
         }
         #[cfg(not(feature = "sqlite"))]
         let _ = clean;
