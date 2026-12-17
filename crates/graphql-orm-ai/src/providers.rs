@@ -204,5 +204,5 @@ pub use antigravity_acp::{
     AiAntigravityAcpProvider, AiAntigravityAcpRegistration, AiAntigravityAcpReleaseManifestEntry,
     AiAntigravityAcpUsage, AiAntigravityInteractiveAuthorizer, AiAntigravityInteractiveGrant,
     AiAntigravityInteractiveGrantRequest, AiAntigravityInteractiveGrantService,
-    AiAntigravityUiSessionHandle,
+    AiAntigravityUiSessionHandle, AiAntigravityUiSessionObserver,
 };

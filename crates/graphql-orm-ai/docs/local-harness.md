@@ -659,9 +659,9 @@ The opt-in `provider-antigravity-acp` feature supplies
 `AiAntigravityAcpPlatform`, `AiAntigravityAcpReleaseManifestEntry`,
 `AiAntigravityAcpUsage`, `AiAntigravityInteractiveAuthorizer`,
 `AiAntigravityInteractiveGrant`, `AiAntigravityInteractiveGrantRequest`,
-`AiAntigravityInteractiveGrantService`, and `AiAntigravityUiSessionHandle`
-bound to exact profile `local_harness:acp:antigravity`
-(`AI_ANTIGRAVITY_ACP_PROFILE_ID = "acp:antigravity"`).
+`AiAntigravityInteractiveGrantService`, `AiAntigravityUiSessionHandle`, and
+`AiAntigravityUiSessionObserver` bound to exact profile
+`local_harness:acp:antigravity` (`AI_ANTIGRAVITY_ACP_PROFILE_ID = "acp:antigravity"`).
 
 ### Google Antigravity Terms of Service & restricted deployment rules (#1240)
 
@@ -691,22 +691,28 @@ bound to exact profile `local_harness:acp:antigravity`
   nonblocking exclusive OS-level `flock` lease derived deterministically from
   the dedicated OS user under a trusted non-world-writable `os_lock_dir`
   (opened atomically with `O_NOFOLLOW` and included in the registration
-  fingerprint). Every dispatch (including direct `AiProvider` calls) enforces
-  a closed `ModelRequest` contract (`ModelRequest::validate`,
-  `conservative_egress_bytes()`, rejecting untrusted `instructions`,
-  `output_schema`, `StatelessReplay`, `reasoning_summary`, and missing/zero
-  `maximum_output_tokens`) and atomically consumes a short-lived, one-use host
-  interactive authorization grant pre-issued via
+  fingerprint). **Deployment prerequisite:** cross-process exclusion requires
+  all host processes for an isolated OS user to share the same canonical
+  `os_lock_dir` and inode namespace. Every dispatch (including direct
+  `AiProvider` calls) enforces a closed `ModelRequest` contract
+  (`ModelRequest::validate`, `conservative_egress_bytes()`, rejecting untrusted
+  `instructions`, `output_schema`, `StatelessReplay`, `reasoning_summary`, and
+  missing/zero `maximum_output_tokens`) and atomically consumes a short-lived,
+  non-`Clone` one-shot host interactive authorization grant pre-issued via
   `AiAntigravityInteractiveGrant::new` / `for_run_lease` and bound to the
   authenticated `UserSession` principal, `AiScope`, session/run/attempt/lease
-  generation, adapter identity, canonical input digest, and active UI session
-  handle. UI disconnect revokes authority and synchronously terminates the
-  process group without waiting for `turn_timeout`; process termination always
-  completes synchronously before the OS-user lease is released. Generic
-  completion, autonomous continuation, background workers/retries, raw
-  inference proxies, and second prompts are refused. Rate limits, auth loss,
-  crashes, and unknown outcomes stop for manual review with zero automatic
-  failover or account rotation.
+  generation, adapter identity, canonical input digest, and borrowed live host
+  `&AiAntigravityUiSessionHandle`. Calling `disconnect()` or dropping the host
+  `AiAntigravityUiSessionHandle` revokes authority and synchronously terminates
+  the process group without waiting for `turn_timeout` (grants and active turns
+  hold only read-only `AiAntigravityUiSessionObserver` handles so internal
+  drops never cancel legitimate turns); process termination always completes
+  synchronously before the OS-user lease is released. Generic completion,
+  autonomous continuation, background workers/retries, raw inference proxies,
+  and second prompts on the same run (including after stream EOF/drop via
+  bounded completed-run tracking) are refused. Rate limits, auth loss, crashes,
+  and unknown outcomes stop for manual review with zero automatic failover or
+  account rotation.
 - **BrokerOnly, strict ACP parsing, fencing, and authoritative usage:** Client
   filesystem and terminal capabilities are disabled; `initialize` must attest
   exclusion of built-in tools, ambient MCP, hooks, plugins, skills, subagents,

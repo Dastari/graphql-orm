@@ -571,7 +571,7 @@ pub use providers::{
     AiAntigravityAcpProvider, AiAntigravityAcpRegistration, AiAntigravityAcpReleaseManifestEntry,
     AiAntigravityAcpUsage, AiAntigravityInteractiveAuthorizer, AiAntigravityInteractiveGrant,
     AiAntigravityInteractiveGrantRequest, AiAntigravityInteractiveGrantService,
-    AiAntigravityUiSessionHandle,
+    AiAntigravityUiSessionHandle, AiAntigravityUiSessionObserver,
 };
 #[cfg(feature = "provider-codex-app-server")]
 pub use providers::{

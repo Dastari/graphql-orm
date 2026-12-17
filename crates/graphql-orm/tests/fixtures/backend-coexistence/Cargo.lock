@@ -1267,6 +1267,7 @@ dependencies = [
  "jsonschema",
  "libc",
  "rust_decimal",
+ "rustix",
  "secrecy",
  "serde",
  "serde_json",

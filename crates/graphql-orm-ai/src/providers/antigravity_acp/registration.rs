@@ -200,6 +200,8 @@ impl AiAntigravityAcpRegistration {
     /// host user and must not be a world-writable root (for example `/tmp` or
     /// `/var/tmp`). The cross-process exclusive OS-user lock file path is
     /// derived deterministically from `os_lock_dir` and `isolated_os_user`.
+    /// Cross-process exclusion requires all host processes for an isolated OS
+    /// user to share the same canonical `os_lock_dir` and inode namespace.
     ///
     /// # Errors
     ///

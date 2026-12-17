@@ -464,36 +464,21 @@ fn verify_ancestor_chain(
 }
 
 #[cfg(unix)]
-fn verify_safe_unix_owner(file_uid: u32) -> Result<(), ProviderError> {
-    if file_uid == 0 {
+pub(crate) fn verify_safe_unix_owner(file_uid: u32) -> Result<(), ProviderError> {
+    if file_uid == 0 || file_uid == current_unix_uid() {
         return Ok(());
     }
-    let current = current_unix_uid().ok_or(ProviderError::LaunchRefused(
-        AiProviderLaunchRefusal::ProbeFailed,
-    ))?;
-    if file_uid != current {
-        return Err(ProviderError::LaunchRefused(
-            AiProviderLaunchRefusal::IdentityMismatch,
-        ));
-    }
-    Ok(())
+    Err(ProviderError::LaunchRefused(
+        AiProviderLaunchRefusal::IdentityMismatch,
+    ))
 }
 
+/// Returns the effective host user ID (`geteuid`) across all supported Unix
+/// platforms (Linux and macOS) without falling back to executable file
+/// ownership.
 #[cfg(unix)]
-fn current_unix_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(meta) = fs::metadata("/proc/self") {
-            return Some(meta.uid());
-        }
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Ok(meta) = fs::metadata(exe)
-    {
-        return Some(meta.uid());
-    }
-    None
+pub(crate) fn current_unix_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
 }
 
 /// Process-wide nonblocking exclusive lease registry keyed by dedicated OS user.
@@ -506,6 +491,9 @@ fn user_leases() -> &'static Mutex<BTreeSet<String>> {
 /// Nonblocking exclusive lease bound to one dedicated OS user across runtimes
 /// and host processes via a mandatory OS-level file lock (`flock`) opened with
 /// `O_NOFOLLOW` under a trusted non-world-writable parent directory.
+///
+/// Cross-process exclusion requires all host processes for an isolated OS user
+/// to share the same canonical `os_lock_dir` and inode namespace.
 pub(crate) struct AntigravityUserLeaseGuard {
     isolated_os_user: String,
     _file_lock: File,

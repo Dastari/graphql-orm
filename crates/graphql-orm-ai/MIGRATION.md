@@ -35,9 +35,20 @@ change.
     with a narrow constructor requiring validated `AiAntigravityAcpRegistration`
     (exact 3 canonical Fixed Broker tools, `BrokerOnly`, mandatory trusted
     non-world-writable `os_lock_dir` for cross-process `O_NOFOLLOW` `flock`
-    leasing) and a trusted host `AiAntigravityInteractiveAuthorizer` (with
-    public pre-issuance via `AiAntigravityInteractiveGrant::new` /
-    `for_run_lease` bound to a `UserSession` principal and `AiScope`).
+    leasing — **deployment prerequisite:** all host processes for an isolated
+    OS user must share the same canonical `os_lock_dir` and inode namespace
+    for cross-process exclusion) and a trusted host
+    `AiAntigravityInteractiveAuthorizer` (with public pre-issuance via
+    non-`Clone` one-shot `AiAntigravityInteractiveGrant::new` /
+    `for_run_lease` bound to a `UserSession` principal, `AiScope`, and
+    borrowed host `&AiAntigravityUiSessionHandle`).
+  - Hosts retain ownership of the non-`Clone` `AiAntigravityUiSessionHandle`
+    for the foreground human UI connection; calling `disconnect()` or dropping
+    the host handle immediately revokes pending grants and synchronously
+    terminates any bound active process, while grants and active turns hold
+    only read-only `AiAntigravityUiSessionObserver` handles. Completed runs
+    remain tracked in a bounded set so a second prompt on the same run is
+    refused even after stream EOF/drop.
   - Production official binary admission remains **closed** in Slice A (empty
     reviewed allowlist -> `AiProviderLaunchRefusal::VersionUnsupported`) until
     an audited official `antigravity-acp` release proves binary digest, fixed

@@ -3324,6 +3324,7 @@ dependencies = [
  "rcgen",
  "reqwest 0.13.4",
  "rust_decimal",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "secrecy",

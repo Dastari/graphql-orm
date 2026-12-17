@@ -21,7 +21,7 @@ pub use launch::AiAntigravityAcpPlatform;
 pub use provider::{
     AiAntigravityAcpProvider, AiAntigravityInteractiveAuthorizer, AiAntigravityInteractiveGrant,
     AiAntigravityInteractiveGrantRequest, AiAntigravityInteractiveGrantService,
-    AiAntigravityUiSessionHandle,
+    AiAntigravityUiSessionHandle, AiAntigravityUiSessionObserver,
 };
 pub use registration::{
     AI_ANTIGRAVITY_ACP_PROFILE_ID, AiAntigravityAcpExecutionMode, AiAntigravityAcpRegistration,

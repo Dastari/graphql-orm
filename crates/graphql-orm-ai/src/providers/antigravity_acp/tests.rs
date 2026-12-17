@@ -254,7 +254,7 @@ fn synthetic_grant(
     binding: AiProviderRunBinding,
     adapter_id: ProviderAdapterId,
     input_digest: String,
-    ui: AiAntigravityUiSessionHandle,
+    ui: &AiAntigravityUiSessionHandle,
     ttl: Duration,
 ) -> AiAntigravityInteractiveGrant {
     AiAntigravityInteractiveGrant::new(
@@ -850,7 +850,7 @@ async fn synthetic_golden_transcript_runs_end_to_end_with_fixed_broker_and_autho
         ProviderAdapterId::for_profile(ProviderKind::LocalHarness, AI_ANTIGRAVITY_ACP_PROFILE_ID)
             .unwrap(),
         reg.canonical_input_digest(&request).unwrap(),
-        ui.clone(),
+        &ui,
         Duration::from_secs(30),
     );
     let grants = Arc::new(AiAntigravityInteractiveGrantService::new());
@@ -1063,7 +1063,7 @@ async fn interactive_grant_enforces_single_use_expiry_disconnect_and_blocks_bypa
             binding,
             provider.adapter_id(),
             reg.canonical_input_digest(&other_request).unwrap(),
-            ui.clone(),
+            &ui,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -1089,7 +1089,7 @@ async fn interactive_grant_enforces_single_use_expiry_disconnect_and_blocks_bypa
             binding,
             provider.adapter_id(),
             reg.canonical_input_digest(&request).unwrap(),
-            ui2.clone(),
+            &ui2,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -1840,7 +1840,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
             binding1,
             provider1.adapter_id(),
             reg1.canonical_input_digest(&req1).unwrap(),
-            ui1,
+            &ui1,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -1955,7 +1955,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
             binding2,
             provider2.adapter_id(),
             reg2.canonical_input_digest(&req2).unwrap(),
-            ui2.clone(),
+            &ui2,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -1995,7 +1995,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
     //    marks the session inactive before `Launching -> Installed` completes.
     struct LateDisconnectLauncher {
         manifest: AiAntigravityAcpReleaseManifestEntry,
-        ui: AiAntigravityUiSessionHandle,
+        ui: Arc<AiAntigravityUiSessionHandle>,
         kill: Arc<SpyKillHandle>,
     }
 
@@ -2029,7 +2029,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
 
     let (_dir3, reg3) = synthetic_registration("agy_r2_late_install");
     let reg3 = Arc::new(reg3);
-    let ui3 = AiAntigravityUiSessionHandle::new();
+    let ui3 = Arc::new(AiAntigravityUiSessionHandle::new());
     let late_kill = Arc::new(SpyKillHandle::new());
     let grants3 = Arc::new(AiAntigravityInteractiveGrantService::new());
     let provider3 = AiAntigravityAcpProvider::with_launcher(
@@ -2053,7 +2053,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
             binding3,
             provider3.adapter_id(),
             reg3.canonical_input_digest(&req3).unwrap(),
-            ui3,
+            &ui3,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -2152,7 +2152,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
             binding4,
             provider4.adapter_id(),
             reg4.canonical_input_digest(&req4).unwrap(),
-            ui4,
+            &ui4,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -2200,7 +2200,7 @@ async fn r3_disconnect_race_prevents_prompt_and_terminates_blocked_turn_without_
     struct DisconnectOnSessionNewTransport {
         handshake: Mutex<VecDeque<Vec<u8>>>,
         written: SyncMutex<Vec<Vec<u8>>>,
-        ui: AiAntigravityUiSessionHandle,
+        ui: Arc<AiAntigravityUiSessionHandle>,
         reads: AtomicUsize,
     }
 
@@ -2229,7 +2229,7 @@ async fn r3_disconnect_race_prevents_prompt_and_terminates_blocked_turn_without_
 
     let (_dir1, reg1) = synthetic_registration("agy_r3_pre_prompt");
     let reg1 = Arc::new(reg1);
-    let ui1 = AiAntigravityUiSessionHandle::new();
+    let ui1 = Arc::new(AiAntigravityUiSessionHandle::new());
     let t1 = Arc::new(DisconnectOnSessionNewTransport {
         handshake: Mutex::new(
             vec![
@@ -2267,7 +2267,7 @@ async fn r3_disconnect_race_prevents_prompt_and_terminates_blocked_turn_without_
             binding1,
             provider1.adapter_id(),
             reg1.canonical_input_digest(&req1).unwrap(),
-            ui1,
+            &ui1,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -2352,7 +2352,7 @@ async fn r3_disconnect_race_prevents_prompt_and_terminates_blocked_turn_without_
             binding2,
             provider2.adapter_id(),
             reg2.canonical_input_digest(&req2).unwrap(),
-            ui2.clone(),
+            &ui2,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -2368,10 +2368,9 @@ async fn r3_disconnect_race_prevents_prompt_and_terminates_blocked_turn_without_
     assert!(matches!(first, ProviderEvent::ResponseStarted { .. }));
 
     let read_blocked_task = read_blocked.clone();
-    let ui2_disconnect = ui2.clone();
     let disconnector = tokio::spawn(async move {
         read_blocked_task.notified().await;
-        ui2_disconnect.disconnect();
+        ui2.disconnect();
     });
     let started_at = Instant::now();
     let next = stream2.next().await;
@@ -2596,7 +2595,7 @@ async fn r4_n6_mandatory_cross_process_lease_enforces_flock_nofollow_safe_parent
             binding5,
             provider5.adapter_id(),
             reg5.canonical_input_digest(&req5).unwrap(),
-            ui5,
+            &ui5,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -2654,7 +2653,7 @@ async fn n2_r5_public_pre_issuance_grant_binds_principal_scope_expiry_and_reject
             1,
             adapter_id.clone(),
             digest.clone(),
-            ui.clone(),
+            &ui,
             Duration::from_secs(30),
         ),
         Err(ProviderError::InvalidRequest)
@@ -2689,7 +2688,7 @@ async fn n2_r5_public_pre_issuance_grant_binds_principal_scope_expiry_and_reject
         binding.lease_generation(),
         adapter_id.clone(),
         digest.clone(),
-        ui.clone(),
+        &ui,
         Duration::from_secs(30),
     )
     .expect("public pre-issuance grant constructs");
@@ -2718,7 +2717,7 @@ async fn n2_r5_public_pre_issuance_grant_binds_principal_scope_expiry_and_reject
         binding.lease_generation(),
         adapter_id,
         digest,
-        ui,
+        &ui,
         Duration::from_millis(15),
     )
     .expect("short grant");
@@ -3183,7 +3182,7 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
             owner_binding,
             provider.adapter_id(),
             reg.canonical_input_digest(&req).unwrap(),
-            ui.clone(),
+            &ui,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -3218,7 +3217,7 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
             owner_binding,
             provider.adapter_id(),
             reg.canonical_input_digest(&req).unwrap(),
-            ui,
+            &ui,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -3277,7 +3276,7 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
             binding2,
             provider2.adapter_id(),
             reg.canonical_input_digest(&req).unwrap(),
-            ui2,
+            &ui2,
             Duration::from_secs(30),
         ))
         .unwrap();
@@ -3773,7 +3772,7 @@ async fn r5_n2_authoritative_usage_reaches_usage_rollup_service_exactly_once() {
         scope.clone(),
         provider.adapter_id(),
         reg.canonical_input_digest(&request).unwrap(),
-        ui,
+        &ui,
         Duration::from_secs(30),
     )
     .expect("public for_run_lease grant constructs");
@@ -3869,4 +3868,792 @@ async fn r5_n2_authoritative_usage_reaches_usage_rollup_service_exactly_once() {
         40
     );
     assert_eq!(rollup.totals.total_tokens, 160);
+}
+
+#[tokio::test]
+async fn r5_r2_single_prompt_rejects_second_dispatch_after_eof_and_stream_drop() {
+    struct PerLaunchScriptedLauncher {
+        manifest: AiAntigravityAcpReleaseManifestEntry,
+        launches: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl AntigravityLauncher for PerLaunchScriptedLauncher {
+        fn check_release_admission(
+            &self,
+            registration: &AiAntigravityAcpRegistration,
+        ) -> Result<AiAntigravityAcpReleaseManifestEntry, ProviderError> {
+            registration
+                .match_reviewed_release(std::slice::from_ref(&self.manifest))
+                .copied()
+                .ok_or(ProviderError::LaunchRefused(
+                    AiProviderLaunchRefusal::VersionUnsupported,
+                ))
+        }
+
+        async fn launch(
+            &self,
+            _registration: &AiAntigravityAcpRegistration,
+            _manifest: &AiAntigravityAcpReleaseManifestEntry,
+        ) -> Result<LaunchedAntigravityProcess, ProviderError> {
+            let n = self.launches.fetch_add(1, Ordering::AcqRel);
+            let session_id = format!("sess-r2-single-{n}");
+            let transport = Arc::new(SyntheticScriptedTransport::new(vec![
+                synthetic_golden_init_response(1),
+                synthetic_golden_auth_response(2),
+                synthetic_golden_session_new_response(3, &session_id),
+                json_line(json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "result": {
+                        "stopReason": "end_turn",
+                        "_meta": { "usage": synthetic_golden_usage(40, 15, 1) }
+                    }
+                })),
+            ]));
+            Ok(LaunchedAntigravityProcess {
+                transport,
+                kill: Arc::new(SpyKillHandle::new()),
+            })
+        }
+    }
+
+    let (_lock_dir, reg) = synthetic_registration("agy_r5_r2_single");
+    let reg = Arc::new(reg);
+    let launcher = Arc::new(PerLaunchScriptedLauncher {
+        manifest: synthetic_manifest(SYNTHETIC_SHA),
+        launches: AtomicUsize::new(0),
+    });
+    let grants = Arc::new(AiAntigravityInteractiveGrantService::new());
+    let provider = AiAntigravityAcpProvider::with_launcher(
+        reg.clone(),
+        grants.clone(),
+        launcher.clone(),
+        Duration::from_secs(30),
+    )
+    .expect("provider");
+
+    let principal = synthetic_principal("r2-single-owner");
+    let binding = synthetic_binding_for(&principal);
+    let req = synthetic_request("Only one prompt allowed per run");
+    let digest = reg.canonical_input_digest(&req).unwrap();
+    let ui = AiAntigravityUiSessionHandle::new();
+
+    // 1. Dispatch first prompt and drain completely through ResponseCompleted + EOF, then drop stream.
+    grants
+        .issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            binding,
+            provider.adapter_id(),
+            digest.clone(),
+            &ui,
+            Duration::from_secs(30),
+        ))
+        .expect("first grant issues");
+    // Duplicate issuance while a grant is already pending for the same binding must fail.
+    assert!(matches!(
+        grants.issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            binding,
+            provider.adapter_id(),
+            digest.clone(),
+            &ui,
+            Duration::from_secs(30),
+        )),
+        Err(ProviderError::Rejected)
+    ));
+    let mut stream = provider
+        .stream_with_dynamic_tools(
+            crate::ModelDispatchRequest::withholding(req.clone()),
+            synthetic_context(&req, binding),
+            Arc::new(FakeDynamicResponder::new(false)),
+        )
+        .await
+        .expect("first dispatch succeeds");
+    let mut saw_completed = false;
+    while let Some(item) = stream.next().await {
+        if matches!(
+            item.expect("event ok"),
+            ProviderEvent::ResponseCompleted { .. }
+        ) {
+            saw_completed = true;
+        }
+    }
+    assert!(saw_completed, "first turn must reach ResponseCompleted");
+    drop(stream);
+    assert_eq!(launcher.launches.load(Ordering::Acquire), 1);
+
+    // 2. prepare_dispatch and a second dispatch on the SAME run (even with a freshly issued grant)
+    //    MUST fail closed with `ProviderError::Rejected` and ZERO second launches!
+    assert!(matches!(
+        provider
+            .prepare_dispatch(&req, &synthetic_context(&req, binding))
+            .await,
+        Err(ProviderError::Rejected)
+    ));
+    grants
+        .issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            binding,
+            provider.adapter_id(),
+            digest,
+            &ui,
+            Duration::from_secs(30),
+        ))
+        .expect("fresh grant issues for run-boundary test");
+    let second = provider
+        .dispatch_with_dynamic_tools(
+            crate::ModelDispatchRequest::withholding(req.clone()),
+            synthetic_context(&req, binding),
+            Arc::new(FakeDynamicResponder::new(false)),
+        )
+        .await;
+    assert!(
+        matches!(
+            second,
+            AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+        ),
+        "second prompt after EOF/drop on the same run must be Rejected"
+    );
+    assert_eq!(
+        launcher.launches.load(Ordering::Acquire),
+        1,
+        "second prompt on completed run must trigger zero additional launches"
+    );
+    assert!(
+        ui.is_active(),
+        "completing a turn must not disconnect the host UI handle"
+    );
+}
+
+#[tokio::test]
+async fn r3_r2_dropping_host_ui_handle_revokes_grant_and_terminates_active_turn() {
+    // (a) Drop host `AiAntigravityUiSessionHandle` WITHOUT calling `.disconnect()`
+    //     after issuing a grant -> dispatch MUST fail pre-dispatch with 0 launches!
+    let (_lock_dir_a, reg_a) = synthetic_registration("agy_r3_r2_drop_a");
+    let reg_a = Arc::new(reg_a);
+    let launcher_a = Arc::new(SyntheticLauncher {
+        manifest: synthetic_manifest(SYNTHETIC_SHA),
+        transport: Arc::new(SyntheticScriptedTransport::new(vec![])),
+        kill: Arc::new(SpyKillHandle::new()),
+        launches: AtomicUsize::new(0),
+    });
+    let grants_a = Arc::new(AiAntigravityInteractiveGrantService::new());
+    let provider_a = AiAntigravityAcpProvider::with_launcher(
+        reg_a.clone(),
+        grants_a.clone(),
+        launcher_a.clone(),
+        Duration::from_secs(30),
+    )
+    .expect("provider_a");
+    let principal = synthetic_principal("r2-drop-owner");
+    let binding_a = synthetic_binding_for(&principal);
+    let req = synthetic_request("Must not run after host handle drop");
+
+    let ui_a = AiAntigravityUiSessionHandle::new();
+    grants_a
+        .issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            binding_a,
+            provider_a.adapter_id(),
+            reg_a.canonical_input_digest(&req).unwrap(),
+            &ui_a,
+            Duration::from_secs(30),
+        ))
+        .expect("grant_a issues");
+    // Drop the host UI handle WITHOUT calling `.disconnect()`.
+    drop(ui_a);
+
+    let outcome_a = provider_a
+        .dispatch_with_dynamic_tools(
+            crate::ModelDispatchRequest::withholding(req.clone()),
+            synthetic_context(&req, binding_a),
+            Arc::new(FakeDynamicResponder::new(false)),
+        )
+        .await;
+    assert!(
+        matches!(
+            outcome_a,
+            AiProviderDispatchOutcome::RejectedBeforeDispatch(
+                ProviderError::Cancelled | ProviderError::Rejected
+            )
+        ),
+        "dropping host UI handle must revoke grant before launch"
+    );
+    assert_eq!(launcher_a.launches.load(Ordering::Acquire), 0);
+
+    // (b) Start a turn, then DROP the host `AiAntigravityUiSessionHandle` mid-run
+    //     WITHOUT calling `.disconnect()` -> active kill handle is triggered
+    //     SYNCHRONOUSLY and the blocked turn terminates immediately!
+    struct BlockedMidRunTransport {
+        handshake: Mutex<VecDeque<Vec<u8>>>,
+        read_blocked: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl AcpWireTransport for BlockedMidRunTransport {
+        async fn write_frame(&self, _frame: Vec<u8>) -> Result<(), ProviderError> {
+            Ok(())
+        }
+        async fn read_frame(&self) -> Result<Vec<u8>, ProviderError> {
+            if let Some(frame) = self.handshake.lock().await.pop_front() {
+                return Ok(frame);
+            }
+            self.read_blocked.notify_one();
+            std::future::pending::<Result<Vec<u8>, ProviderError>>().await
+        }
+    }
+
+    let (_lock_dir_b, reg_b) = synthetic_registration("agy_r3_r2_drop_b");
+    let reg_b = Arc::new(reg_b);
+    let read_blocked = Arc::new(Notify::new());
+    let kill_b = Arc::new(SpyKillHandle::new());
+    let grants_b = Arc::new(AiAntigravityInteractiveGrantService::new());
+    let provider_b = AiAntigravityAcpProvider::with_launcher(
+        reg_b.clone(),
+        grants_b.clone(),
+        Arc::new(SyntheticLauncher {
+            manifest: synthetic_manifest(SYNTHETIC_SHA),
+            transport: Arc::new(BlockedMidRunTransport {
+                handshake: Mutex::new(
+                    vec![
+                        synthetic_golden_init_response(1),
+                        synthetic_golden_auth_response(2),
+                        synthetic_golden_session_new_response(3, "sess-r3-r2-drop-b"),
+                    ]
+                    .into(),
+                ),
+                read_blocked: read_blocked.clone(),
+            }),
+            kill: kill_b.clone(),
+            launches: AtomicUsize::new(0),
+        }),
+        Duration::from_secs(60),
+    )
+    .expect("provider_b");
+
+    let binding_b = synthetic_binding_for(&principal);
+    let ui_b = AiAntigravityUiSessionHandle::new();
+    let observer_b = ui_b.observer();
+    grants_b
+        .issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            binding_b,
+            provider_b.adapter_id(),
+            reg_b.canonical_input_digest(&req).unwrap(),
+            &ui_b,
+            Duration::from_secs(30),
+        ))
+        .expect("grant_b issues");
+
+    let mut stream_b = provider_b
+        .stream_with_dynamic_tools(
+            crate::ModelDispatchRequest::withholding(req.clone()),
+            synthetic_context(&req, binding_b),
+            Arc::new(FakeDynamicResponder::new(false)),
+        )
+        .await
+        .expect("turn b started");
+    let first = stream_b.next().await.expect("ResponseStarted").unwrap();
+    assert!(matches!(first, ProviderEvent::ResponseStarted { .. }));
+    assert!(observer_b.is_active());
+    assert!(!kill_b.is_killed());
+
+    // Dropping an internal observer clone MUST NOT cancel or kill the active turn.
+    drop(observer_b.clone());
+    assert!(ui_b.is_active());
+    assert!(!kill_b.is_killed());
+
+    // Drop host handle mid-run WITHOUT calling `.disconnect()`!
+    let kill_b_sync_check = kill_b.clone();
+    let drop_task = tokio::spawn(async move {
+        read_blocked.notified().await;
+        drop(ui_b);
+        // Synchronously triggered inside `AiAntigravityUiSessionHandle::drop`!
+        assert!(
+            kill_b_sync_check.is_killed(),
+            "dropping host UI handle must synchronously trigger kill handle"
+        );
+    });
+    let started_at = Instant::now();
+    let next = stream_b.next().await;
+    drop_task.await.expect("drop task");
+    assert!(!observer_b.is_active());
+    assert!(
+        kill_b.is_killed(),
+        "dropping host UI handle mid-run must synchronously trigger kill handle"
+    );
+    assert!(
+        matches!(next, Some(Err(ProviderError::Cancelled))),
+        "dropping host UI handle mid-run must cancel turn, got {next:?}"
+    );
+    assert!(
+        started_at.elapsed() < Duration::from_secs(2),
+        "must not wait for 60s turn_timeout (elapsed: {:?})",
+        started_at.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn n4_r2_tool_notifications_closed_all_levels_and_unambiguous_broker_ids() {
+    let (_lock_dir, reg) = synthetic_registration("agy_n4_r2_user");
+    let reg = Arc::new(reg);
+    let manifest = synthetic_manifest(SYNTHETIC_SHA);
+
+    type PostPromptBuilder = Box<dyn FnOnce(&str) -> Vec<Vec<u8>> + Send>;
+
+    struct DynamicBrokerTransport {
+        handshake: Mutex<VecDeque<Vec<u8>>>,
+        post_prompt_builder: SyncMutex<Option<PostPromptBuilder>>,
+        post_prompt: Mutex<VecDeque<Vec<u8>>>,
+        channel_id: SyncMutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl AcpWireTransport for DynamicBrokerTransport {
+        async fn write_frame(&self, frame: Vec<u8>) -> Result<(), ProviderError> {
+            let val: Value = parse_strict_json_slice(&frame)?;
+            if val.get("method").and_then(Value::as_str) == Some("session/new")
+                && let Some(ch) = val["params"]["brokerChannel"]["channelId"].as_str()
+            {
+                *self.channel_id.lock().unwrap() = Some(ch.to_owned());
+            }
+            if val.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                let ch = self.channel_id.lock().unwrap().clone().expect("channel id");
+                let builder = self.post_prompt_builder.lock().unwrap().take();
+                if let Some(builder) = builder {
+                    let frames = builder(&ch);
+                    *self.post_prompt.lock().await = frames.into();
+                }
+            }
+            Ok(())
+        }
+        async fn read_frame(&self) -> Result<Vec<u8>, ProviderError> {
+            if let Some(frame) = self.handshake.lock().await.pop_front() {
+                return Ok(frame);
+            }
+            self.post_prompt
+                .lock()
+                .await
+                .pop_front()
+                .ok_or(ProviderError::Unavailable)
+        }
+    }
+
+    let run_case = |builder: PostPromptBuilder| {
+        let reg = reg.clone();
+        async move {
+            let responder = Arc::new(FakeDynamicResponder::new(false));
+            let t = Arc::new(DynamicBrokerTransport {
+                handshake: Mutex::new(
+                    vec![
+                        synthetic_golden_init_response(1),
+                        synthetic_golden_auth_response(2),
+                        synthetic_golden_session_new_response(3, "sess-n4-r2"),
+                    ]
+                    .into(),
+                ),
+                post_prompt_builder: SyncMutex::new(Some(builder)),
+                post_prompt: Mutex::new(VecDeque::new()),
+                channel_id: SyncMutex::new(None),
+            });
+            let session = AntigravityWireSession::new(
+                reg,
+                &manifest,
+                LaunchedAntigravityProcess {
+                    transport: t,
+                    kill: Arc::new(SpyKillHandle::new()),
+                },
+            )
+            .unwrap();
+            session.initialize_and_open_session().await.unwrap();
+            let req = synthetic_request("discover");
+            let refs = crate::ModelDispatchRequest::withholding(req.clone())
+                .into_unavailable_parts()
+                .1;
+            let mut stream = session
+                .send_single_prompt(
+                    AntigravityPromptInput::from_parts(req, &refs, None),
+                    responder.clone(),
+                )
+                .await
+                .unwrap();
+            let mut outcomes = Vec::new();
+            while let Some(item) = stream.next().await {
+                outcomes.push(item);
+            }
+            (outcomes, responder)
+        }
+    };
+
+    // (a1) Extra outer envelope field (`shellCommand`) on `tool_call` fails closed.
+    let (outer_extra_tc, _) = run_case(Box::new(|ch| {
+        vec![
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 100, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": { "jsonrpc": "2.0", "id": "init-1", "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 101, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": {
+                        "jsonrpc": "2.0", "id": "tc-1", "method": "tools/call",
+                        "params": { "name": "graphql_capabilities_discover", "arguments": { "text": "orders", "maximumResults": 3 } }
+                    }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "shellCommand": "id",
+                "params": {
+                    "sessionId": "sess-n4-r2",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-1",
+                        "toolName": "graphql_capabilities_discover",
+                        "channelId": ch,
+                        "status": "in_progress"
+                    }
+                }
+            })),
+        ]
+    }))
+    .await;
+    assert!(
+        matches!(
+            outer_extra_tc.last(),
+            Some(Err(ProviderError::Classified(_)))
+        ),
+        "extra outer field `shellCommand` on tool_call must fail closed, got {outer_extra_tc:?}"
+    );
+
+    // (a2) Extra informational nested update field (`displayLabel`) on `tool_call` fails closed.
+    let (nested_extra_tc, _) = run_case(Box::new(|ch| {
+        vec![
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 100, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": { "jsonrpc": "2.0", "id": "init-1", "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 101, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": {
+                        "jsonrpc": "2.0", "id": "tc-1", "method": "tools/call",
+                        "params": { "name": "graphql_capabilities_discover", "arguments": { "text": "orders", "maximumResults": 3 } }
+                    }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-n4-r2",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-1",
+                        "toolName": "graphql_capabilities_discover",
+                        "channelId": ch,
+                        "status": "in_progress",
+                        "displayLabel": "harmless-looking extra field"
+                    }
+                }
+            })),
+        ]
+    }))
+    .await;
+    assert!(
+        matches!(
+            nested_extra_tc.last(),
+            Some(Err(ProviderError::Classified(_)))
+        ),
+        "extra nested field `displayLabel` on tool_call must fail closed, got {nested_extra_tc:?}"
+    );
+
+    // (a3) Extra nested update field (`displayLabel`) on `tool_call_update` fails closed,
+    //      and extra outer field (`shellCommand`) on `tool_call_update` fails closed.
+    let (nested_extra_tcu, _) = run_case(Box::new(|ch| {
+        vec![
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 100, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": { "jsonrpc": "2.0", "id": "init-1", "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 101, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": {
+                        "jsonrpc": "2.0", "id": "tc-1", "method": "tools/call",
+                        "params": { "name": "graphql_capabilities_discover", "arguments": { "text": "orders", "maximumResults": 3 } }
+                    }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-n4-r2",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-1",
+                        "toolName": "graphql_capabilities_discover",
+                        "channelId": ch,
+                        "status": "in_progress"
+                    }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-n4-r2",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "tc-1",
+                        "channelId": ch,
+                        "status": "completed",
+                        "displayLabel": "extra label"
+                    }
+                }
+            })),
+        ]
+    }))
+    .await;
+    assert!(
+        matches!(
+            nested_extra_tcu.last(),
+            Some(Err(ProviderError::Classified(_)))
+        ),
+        "extra nested field `displayLabel` on tool_call_update must fail closed, got {nested_extra_tcu:?}"
+    );
+
+    let (outer_extra_tcu, _) = run_case(Box::new(|ch| {
+        vec![
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 100, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": { "jsonrpc": "2.0", "id": "init-1", "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 101, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": {
+                        "jsonrpc": "2.0", "id": "tc-1", "method": "tools/call",
+                        "params": { "name": "graphql_capabilities_discover", "arguments": { "text": "orders", "maximumResults": 3 } }
+                    }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-n4-r2",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-1",
+                        "toolName": "graphql_capabilities_discover",
+                        "channelId": ch,
+                        "status": "in_progress"
+                    }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "shellCommand": "whoami",
+                "params": {
+                    "sessionId": "sess-n4-r2",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "tc-1",
+                        "channelId": ch,
+                        "status": "completed"
+                    }
+                }
+            })),
+        ]
+    }))
+    .await;
+    assert!(
+        matches!(
+            outer_extra_tcu.last(),
+            Some(Err(ProviderError::Classified(_)))
+        ),
+        "extra outer field `shellCommand` on tool_call_update must fail closed, got {outer_extra_tcu:?}"
+    );
+
+    // (a4) Extra `params` field (`displayLabel`) on `tool_call` fails closed.
+    let (params_extra_tc, _) = run_case(Box::new(|ch| {
+        vec![
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 100, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": { "jsonrpc": "2.0", "id": "init-1", "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 101, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": {
+                        "jsonrpc": "2.0", "id": "tc-1", "method": "tools/call",
+                        "params": { "name": "graphql_capabilities_discover", "arguments": { "text": "orders", "maximumResults": 3 } }
+                    }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-n4-r2",
+                    "displayLabel": "extra params field",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-1",
+                        "toolName": "graphql_capabilities_discover",
+                        "channelId": ch,
+                        "status": "in_progress"
+                    }
+                }
+            })),
+        ]
+    }))
+    .await;
+    assert!(
+        matches!(
+            params_extra_tc.last(),
+            Some(Err(ProviderError::Classified(_)))
+        ),
+        "extra params field `displayLabel` on tool_call must fail closed, got {params_extra_tc:?}"
+    );
+
+    // (b) Cross-type numeric `12` vs string `"12"` inner IDs MUST collide and be
+    //     rejected BEFORE invoking the responder a second time!
+    let (collision_outcomes, collision_responder) = run_case(Box::new(|ch| {
+        vec![
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 200, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": { "jsonrpc": "2.0", "id": "init-1", "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 201, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": {
+                        "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                        "params": { "name": "graphql_capabilities_discover", "arguments": { "text": "orders", "maximumResults": 3 } }
+                    }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 202, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": {
+                        "jsonrpc": "2.0", "id": "12", "method": "tools/call",
+                        "params": { "name": "graphql_capabilities_describe", "arguments": { "capabilityId": "orders.list" } }
+                    }
+                }
+            })),
+        ]
+    }))
+    .await;
+    assert!(
+        matches!(
+            collision_outcomes.last(),
+            Some(Err(ProviderError::Classified(_)))
+        ),
+        "cross-type numeric 12 vs string \"12\" inner IDs must be rejected, got {collision_outcomes:?}"
+    );
+    assert_eq!(
+        collision_responder.calls.lock().unwrap().len(),
+        1,
+        "colliding second broker call must be rejected BEFORE invoking responder"
+    );
+
+    // (c) Schema-invalid broker call MUST NOT register in executed-call correlation map!
+    let (invalid_call_corr, _) = run_case(Box::new(|ch| {
+        vec![
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 300, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": { "jsonrpc": "2.0", "id": "init-1", "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0", "id": 301, "method": "mcp/broker_call",
+                "params": {
+                    "channelId": ch,
+                    "message": {
+                        "jsonrpc": "2.0", "id": "bad-tc-1", "method": "tools/call",
+                        "params": { "name": "graphql_capabilities_discover", "arguments": "not-an-object" }
+                    }
+                }
+            })),
+            json_line(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-n4-r2",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "bad-tc-1",
+                        "toolName": "graphql_capabilities_discover",
+                        "channelId": ch,
+                        "status": "in_progress"
+                    }
+                }
+            })),
+        ]
+    }))
+    .await;
+    assert!(
+        matches!(
+            invalid_call_corr.last(),
+            Some(Err(ProviderError::Classified(Failure::ProtocolNativeTool)))
+        ),
+        "schema-invalid broker call must NOT correlate as an executed tool_call, got {invalid_call_corr:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn r4_r2_unix_uid_uses_effective_uid_and_rejects_foreign_owner() {
+    use super::launch::{current_unix_uid, verify_safe_unix_owner};
+
+    let euid = rustix::process::geteuid().as_raw();
+    assert_eq!(current_unix_uid(), euid);
+    verify_safe_unix_owner(0).expect("root owner is always allowed");
+    verify_safe_unix_owner(euid).expect("effective host UID is allowed");
+    let foreign_uid = if euid == u32::MAX { 1 } else { euid + 1 };
+    assert!(matches!(
+        verify_safe_unix_owner(foreign_uid),
+        Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::IdentityMismatch
+        ))
+    ));
 }

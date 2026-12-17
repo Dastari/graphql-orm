@@ -36,10 +36,41 @@ pub(crate) enum AntigravityBrokerInbound {
     InvalidToolCall(ProviderInvalidDynamicToolCall),
 }
 
+/// Unambiguous typed JSON-RPC ID representation for Fixed Broker messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BrokerRpcId {
+    Number(u64),
+    String(String),
+}
+
+impl BrokerRpcId {
+    fn from_value(value: &Value) -> Option<Self> {
+        if let Some(s) = value.as_str().filter(|id| is_valid_acp_id(id)) {
+            Some(Self::String(s.to_owned()))
+        } else {
+            value.as_u64().map(Self::Number)
+        }
+    }
+
+    /// Canonical string correlation key shared across duplicate detection and
+    /// `tool_call` / `tool_call_update` notification correlation so cross-type
+    /// collisions (for example numeric `12` vs string `"12"`) are rejected
+    /// before invoking any responder.
+    fn canonical_correlation_key(&self) -> String {
+        match self {
+            Self::Number(n) => n.to_string(),
+            Self::String(s) => s.clone(),
+        }
+    }
+}
+
 struct PendingCall {
     outer_id: Value,
     inner_id: Value,
+    inner_correlation_key: String,
     tool_id: String,
+    provider_name: String,
+    valid_call: bool,
 }
 
 /// Frozen per-run Fixed Broker codec bound to one `channel_id` and `response_id`.
@@ -215,9 +246,15 @@ impl AntigravityFixedBroker {
         }
         let outer_id = outer_obj["id"].clone();
         let inner_id = inner["id"].clone();
+        let outer_key = BrokerRpcId::from_value(&outer_id)
+            .ok_or_else(rejected)?
+            .canonical_correlation_key();
+        let inner_key = BrokerRpcId::from_value(&inner_id)
+            .ok_or_else(rejected)?
+            .canonical_correlation_key();
         if self.seen_outer.len() >= self.maximum_calls + 4
-            || !self.seen_outer.insert(outer_id.to_string())
-            || !self.seen_inner.insert(inner_id.to_string())
+            || !self.seen_outer.insert(outer_key)
+            || !self.seen_inner.insert(inner_key.clone())
         {
             return Err(rejected());
         }
@@ -306,7 +343,8 @@ impl AntigravityFixedBroker {
                 let call_id = format!("agy-broker-{}", hex::encode(identity.finalize()));
                 let arguments = call_params.get("arguments").cloned().ok_or_else(rejected)?;
                 let validator = offer.validator().map_err(|_| rejected())?;
-                let inbound = if !arguments.is_object() || !validator.is_valid(&arguments) {
+                let valid_call = arguments.is_object() && validator.is_valid(&arguments);
+                let inbound = if !valid_call {
                     AntigravityBrokerInbound::InvalidToolCall(
                         ProviderInvalidDynamicToolCall::from_offer(
                             &self.response_id,
@@ -323,19 +361,15 @@ impl AntigravityFixedBroker {
                         arguments,
                     )?)
                 };
-                let rpc_id_key = inner_id
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| inner_id.as_u64().map(|n| n.to_string()))
-                    .ok_or_else(rejected)?;
-                self.executed_tool_calls
-                    .insert(rpc_id_key, tool.provider_name.clone());
                 self.pending.insert(
                     call_id,
                     PendingCall {
                         outer_id,
                         inner_id,
+                        inner_correlation_key: inner_key,
                         tool_id: tool.tool_id.clone(),
+                        provider_name: tool.provider_name.clone(),
+                        valid_call,
                     },
                 );
                 self.calls += 1;
@@ -360,14 +394,25 @@ impl AntigravityFixedBroker {
             if pending.tool_id != result.tool_id() {
                 return Err(rejected());
             }
-            self.encode_response(
+            let frame = self.encode_response(
                 &pending.outer_id,
                 &pending.inner_id,
                 json!({
                     "content": [{ "type": "text", "text": result.output().to_string() }],
                     "isError": false
                 }),
-            )
+            )?;
+            // Record executed-call correlation ONLY for schema-valid calls that
+            // actually executed through the responder and authorized delivery.
+            if pending.valid_call
+                && self
+                    .executed_tool_calls
+                    .insert(pending.inner_correlation_key, pending.provider_name)
+                    .is_some()
+            {
+                return Err(rejected());
+            }
+            Ok(frame)
         })();
         if encoded.is_err() {
             self.poisoned = true;

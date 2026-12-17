@@ -917,7 +917,10 @@ impl AntigravityWireSession {
             let kind = update.get("sessionUpdate").and_then(Value::as_str);
             match kind {
                 Some("agent_message_chunk") => {
-                    if !tolerates_unknown_fields(update, &["sessionUpdate", "content"]) {
+                    if !tolerates_unknown_fields(obj, &["jsonrpc", "method", "params"])
+                        || !tolerates_unknown_fields(params, &["sessionId", "update"])
+                        || !tolerates_unknown_fields(update, &["sessionUpdate", "content"])
+                    {
                         return Err(rejected());
                     }
                     let content = update
@@ -936,13 +939,19 @@ impl AntigravityWireSession {
                     return Ok(Some(text.to_owned()));
                 }
                 Some("agent_thought_chunk") => {
-                    if !tolerates_unknown_fields(update, &["sessionUpdate", "content"]) {
+                    if !tolerates_unknown_fields(obj, &["jsonrpc", "method", "params"])
+                        || !tolerates_unknown_fields(params, &["sessionId", "update"])
+                        || !tolerates_unknown_fields(update, &["sessionUpdate", "content"])
+                    {
                         return Err(rejected());
                     }
                     return Ok(None);
                 }
                 Some("usage_update") => {
-                    if !tolerates_unknown_fields(update, &["sessionUpdate", "usage"]) {
+                    if !tolerates_unknown_fields(obj, &["jsonrpc", "method", "params"])
+                        || !tolerates_unknown_fields(params, &["sessionId", "update"])
+                        || !tolerates_unknown_fields(update, &["sessionUpdate", "usage"])
+                    {
                         return Err(classified(Failure::UsageInvalid));
                     }
                     let usage_val = update
@@ -953,11 +962,16 @@ impl AntigravityWireSession {
                 }
                 Some("tool_call") => {
                     // Only Fixed Broker tool calls bound to this run's channel AND
-                    // correlated with an actual `mcp/broker_call` execution are
-                    // permitted; any hidden/native tool execution or unknown field
-                    // is refused immediately.
-                    if !tolerates_unknown_fields(params, &["sessionId", "update"])
-                        || !tolerates_unknown_fields(
+                    // correlated with an actual valid executed `mcp/broker_call` are
+                    // permitted; enforce exact closed key allowlists at ALL THREE
+                    // levels (outer notification envelope, `params`, and nested
+                    // `update`) so neither effect-bearing nor informational extra
+                    // fields are accepted.
+                    if !has_only_exact_keys(obj, &["jsonrpc", "method", "params"]) {
+                        return Err(rejected());
+                    }
+                    if !has_only_exact_keys(params, &["sessionId", "update"])
+                        || !has_only_exact_keys(
                             update,
                             &[
                                 "sessionUpdate",
@@ -1006,8 +1020,11 @@ impl AntigravityWireSession {
                     return Ok(None);
                 }
                 Some("tool_call_update") => {
-                    if !tolerates_unknown_fields(params, &["sessionId", "update"])
-                        || !tolerates_unknown_fields(
+                    if !has_only_exact_keys(obj, &["jsonrpc", "method", "params"]) {
+                        return Err(rejected());
+                    }
+                    if !has_only_exact_keys(params, &["sessionId", "update"])
+                        || !has_only_exact_keys(
                             update,
                             &["sessionUpdate", "toolCallId", "channelId", "status"],
                         )
@@ -1114,4 +1131,8 @@ impl AntigravityWireSession {
         );
         Ok(())
     }
+}
+
+fn has_only_exact_keys(obj: &Map<String, Value>, allowed: &[&str]) -> bool {
+    obj.keys().all(|k| allowed.contains(&k.as_str()))
 }

@@ -1,7 +1,7 @@
 //! Interactive human-only authorization grants, single-instance OS-user
 //! admission, and `AiProvider` implementation for Antigravity ACP.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, Weak};
 use std::time::{Duration, Instant};
@@ -35,48 +35,34 @@ const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bounded timeout for `session/cancel` before process-group kill.
 const DEFAULT_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Active interactive human UI session handle.
-///
-/// Disconnecting or dropping this handle immediately revokes all interactive
-/// authorization grants bound to the UI session and wakes any active
-/// Antigravity ACP run so its process group is terminated without delay.
-#[derive(Clone)]
-pub struct AiAntigravityUiSessionHandle {
-    active: Arc<AtomicBool>,
-    disconnect_wake: Arc<Notify>,
-    bound_terminators: Arc<SyncMutex<Vec<Weak<dyn AntigravityKillHandle>>>>,
+/// Maximum number of completed/consumed run keys remembered per provider to
+/// enforce the single-prompt-per-run rule after stream EOF and drop.
+const MAX_CONSUMED_RUN_ENTRIES: usize = 4096;
+
+/// Retention window for completed/consumed run keys (matches the maximum
+/// permitted `turn_timeout` and exceeds `MAX_INTERACTIVE_GRANT_TTL`).
+const CONSUMED_RUN_RETENTION: Duration = Duration::from_secs(3600);
+
+struct UiSessionState {
+    active: AtomicBool,
+    disconnect_wake: Notify,
+    bound_terminators: SyncMutex<Vec<Weak<dyn AntigravityKillHandle>>>,
 }
 
-impl std::fmt::Debug for AiAntigravityUiSessionHandle {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("AiAntigravityUiSessionHandle")
-            .field("active", &self.is_active())
-            .finish_non_exhaustive()
-    }
-}
-
-impl AiAntigravityUiSessionHandle {
-    /// Creates an active UI session handle for one foreground human connection.
-    #[must_use]
-    pub fn new() -> Self {
+impl UiSessionState {
+    fn new() -> Self {
         Self {
-            active: Arc::new(AtomicBool::new(true)),
-            disconnect_wake: Arc::new(Notify::new()),
-            bound_terminators: Arc::new(SyncMutex::new(Vec::new())),
+            active: AtomicBool::new(true),
+            disconnect_wake: Notify::new(),
+            bound_terminators: SyncMutex::new(Vec::new()),
         }
     }
 
-    /// Returns whether the foreground human UI session is still connected.
-    #[must_use]
-    pub fn is_active(&self) -> bool {
+    fn is_active(&self) -> bool {
         self.active.load(Ordering::SeqCst)
     }
 
-    /// Revokes interactive authority for this UI session, notifies all
-    /// listeners immediately, and synchronously terminates any bound active
-    /// Antigravity ACP child process.
-    pub fn disconnect(&self) {
+    fn disconnect(&self) {
         self.active.store(false, Ordering::SeqCst);
         self.disconnect_wake.notify_waiters();
         let handles: Vec<Arc<dyn AntigravityKillHandle>> = self
@@ -102,7 +88,7 @@ impl AiAntigravityUiSessionHandle {
         }
     }
 
-    pub(crate) fn bind_kill_handle(&self, kill: &Arc<dyn AntigravityKillHandle>) {
+    fn bind_kill_handle(&self, kill: &Arc<dyn AntigravityKillHandle>) {
         if let Ok(mut list) = self.bound_terminators.lock() {
             list.retain(|weak| weak.strong_count() > 0);
             list.push(Arc::downgrade(kill));
@@ -112,8 +98,110 @@ impl AiAntigravityUiSessionHandle {
         }
     }
 
-    pub(crate) fn disconnect_notified(&self) -> tokio::sync::futures::Notified<'_> {
+    fn disconnect_notified(&self) -> tokio::sync::futures::Notified<'_> {
         self.disconnect_wake.notified()
+    }
+}
+
+/// Read-only observer for an [`AiAntigravityUiSessionHandle`].
+///
+/// Held internally by [`AiAntigravityInteractiveGrant`]s and active
+/// [`AiAntigravityAcpProvider`] turns so the provider observes disconnection
+/// and terminates bound processes without extending the lifetime of the host's
+/// foreground UI handle. Dropping an observer does **not** disconnect the UI
+/// session; disconnecting or dropping the owning
+/// [`AiAntigravityUiSessionHandle`] immediately revokes every observer.
+#[derive(Clone)]
+pub struct AiAntigravityUiSessionObserver {
+    state: Arc<UiSessionState>,
+}
+
+impl std::fmt::Debug for AiAntigravityUiSessionObserver {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AiAntigravityUiSessionObserver")
+            .field("active", &self.is_active())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AiAntigravityUiSessionObserver {
+    /// Returns whether the owning foreground human UI session is still active.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.state.is_active()
+    }
+
+    pub(crate) fn bind_kill_handle(&self, kill: &Arc<dyn AntigravityKillHandle>) {
+        self.state.bind_kill_handle(kill);
+    }
+
+    pub(crate) fn disconnect_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.state.disconnect_notified()
+    }
+}
+
+/// Host-owned handle for one active foreground human UI session.
+///
+/// Intentionally **not** `Clone`. Calling [`Self::disconnect`] or **dropping**
+/// this handle immediately revokes all interactive authorization grants bound
+/// to the UI session, wakes any active Antigravity ACP run, and synchronously
+/// terminates every bound child process group without waiting for
+/// `turn_timeout`.
+///
+/// Pass `&handle` to [`AiAntigravityInteractiveGrant::new`] /
+/// [`AiAntigravityInteractiveGrant::for_run_lease`] (or obtain a read-only
+/// [`AiAntigravityUiSessionObserver`] via [`Self::observer`]) so grants and
+/// active runs observe disconnect without keeping the UI session alive.
+pub struct AiAntigravityUiSessionHandle {
+    state: Arc<UiSessionState>,
+}
+
+impl std::fmt::Debug for AiAntigravityUiSessionHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AiAntigravityUiSessionHandle")
+            .field("active", &self.is_active())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AiAntigravityUiSessionHandle {
+    /// Creates an active UI session handle for one foreground human connection.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(UiSessionState::new()),
+        }
+    }
+
+    /// Returns whether the foreground human UI session is still connected.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.state.is_active()
+    }
+
+    /// Creates a read-only [`AiAntigravityUiSessionObserver`] tied to this
+    /// host handle's lifecycle. Dropping observers never disconnects this
+    /// handle.
+    #[must_use]
+    pub fn observer(&self) -> AiAntigravityUiSessionObserver {
+        AiAntigravityUiSessionObserver {
+            state: self.state.clone(),
+        }
+    }
+
+    /// Revokes interactive authority for this UI session, notifies all
+    /// listeners immediately, and synchronously terminates any bound active
+    /// Antigravity ACP child process.
+    pub fn disconnect(&self) {
+        self.state.disconnect();
+    }
+}
+
+impl Drop for AiAntigravityUiSessionHandle {
+    fn drop(&mut self) {
+        self.disconnect();
     }
 }
 
@@ -149,17 +237,20 @@ impl GrantKey {
 /// attempt, lease generation, adapter, canonical input digest, and live
 /// foreground UI session.
 ///
-/// Hosts pre-issue this grant before dispatch using public inputs
-/// ([`Self::new`] or [`Self::for_run_lease`]) and register it in
+/// Intentionally **not** `Clone` and backed by an internal one-shot atomic
+/// consumption token so a grant can never be copied, re-issued, or consumed
+/// twice. Hosts pre-issue this grant before dispatch using public inputs
+/// ([`Self::new`] or [`Self::for_run_lease`]) while retaining ownership of the
+/// host [`AiAntigravityUiSessionHandle`], and register the grant in
 /// [`AiAntigravityInteractiveGrantService`].
-#[derive(Clone)]
 pub struct AiAntigravityInteractiveGrant {
     key: GrantKey,
     scope: AiScope,
     adapter_id: ProviderAdapterId,
     input_digest: String,
-    ui_session: AiAntigravityUiSessionHandle,
+    ui_session: AiAntigravityUiSessionObserver,
     expires_at: Instant,
+    consumed: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for AiAntigravityInteractiveGrant {
@@ -197,7 +288,7 @@ impl AiAntigravityInteractiveGrant {
         lease_generation: i64,
         adapter_id: ProviderAdapterId,
         input_digest: String,
-        ui_session: AiAntigravityUiSessionHandle,
+        ui_session: &AiAntigravityUiSessionHandle,
         ttl: Duration,
     ) -> Result<Self, ProviderError> {
         if principal.kind != agql_auth::PrincipalReferenceKind::UserSession
@@ -229,8 +320,9 @@ impl AiAntigravityInteractiveGrant {
             scope,
             adapter_id,
             input_digest,
-            ui_session,
+            ui_session: ui_session.observer(),
             expires_at: Instant::now() + ttl,
+            consumed: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -247,7 +339,7 @@ impl AiAntigravityInteractiveGrant {
         scope: AiScope,
         adapter_id: ProviderAdapterId,
         input_digest: String,
-        ui_session: AiAntigravityUiSessionHandle,
+        ui_session: &AiAntigravityUiSessionHandle,
         ttl: Duration,
     ) -> Result<Self, ProviderError> {
         Self::new(
@@ -306,9 +398,9 @@ impl AiAntigravityInteractiveGrant {
         &self.input_digest
     }
 
-    /// Foreground UI session handle bound to this grant.
+    /// Foreground UI session observer bound to this grant.
     #[must_use]
-    pub fn ui_session(&self) -> &AiAntigravityUiSessionHandle {
+    pub fn ui_session(&self) -> &AiAntigravityUiSessionObserver {
         &self.ui_session
     }
 }
@@ -339,8 +431,9 @@ pub struct AiAntigravityInteractiveGrantRequest {
 #[async_trait]
 pub trait AiAntigravityInteractiveAuthorizer: Send + Sync {
     /// Atomically verifies and consumes a single-use human interactive grant
-    /// matching `request`, returning the bound [`AiAntigravityUiSessionHandle`]
-    /// so UI disconnection immediately revokes the running process.
+    /// matching `request`, returning the bound [`AiAntigravityUiSessionObserver`]
+    /// so UI disconnection or host-handle drop immediately revokes and
+    /// terminates the running process.
     ///
     /// # Errors
     ///
@@ -350,7 +443,7 @@ pub trait AiAntigravityInteractiveAuthorizer: Send + Sync {
     async fn consume_interactive_grant(
         &self,
         request: &AiAntigravityInteractiveGrantRequest,
-    ) -> Result<AiAntigravityUiSessionHandle, ProviderError>;
+    ) -> Result<AiAntigravityUiSessionObserver, ProviderError>;
 }
 
 /// Built-in host-owned one-use interactive grant registry implementing
@@ -383,13 +476,20 @@ impl AiAntigravityInteractiveGrantService {
     /// already exists, the grant is already expired, or the bound UI session
     /// is already disconnected.
     pub fn issue_grant(&self, grant: AiAntigravityInteractiveGrant) -> Result<(), ProviderError> {
-        if !grant.ui_session.is_active() || Instant::now() >= grant.expires_at {
+        if grant.consumed.load(Ordering::SeqCst)
+            || !grant.ui_session.is_active()
+            || Instant::now() >= grant.expires_at
+        {
             return Err(ProviderError::Rejected);
         }
         let mut guard = self.grants.lock().map_err(|_| ProviderError::Rejected)?;
         // Prune expired or disconnected entries opportunistically.
         let now = Instant::now();
-        guard.retain(|_, existing| existing.expires_at > now && existing.ui_session.is_active());
+        guard.retain(|_, existing| {
+            !existing.consumed.load(Ordering::SeqCst)
+                && existing.expires_at > now
+                && existing.ui_session.is_active()
+        });
         if guard.contains_key(&grant.key) {
             return Err(ProviderError::Rejected);
         }
@@ -403,7 +503,7 @@ impl AiAntigravityInteractiveAuthorizer for AiAntigravityInteractiveGrantService
     async fn consume_interactive_grant(
         &self,
         request: &AiAntigravityInteractiveGrantRequest,
-    ) -> Result<AiAntigravityUiSessionHandle, ProviderError> {
+    ) -> Result<AiAntigravityUiSessionObserver, ProviderError> {
         let lookup_key = GrantKey::from_binding(request.binding);
         let grant = {
             let mut guard = self.grants.lock().map_err(|_| ProviderError::Rejected)?;
@@ -411,6 +511,9 @@ impl AiAntigravityInteractiveAuthorizer for AiAntigravityInteractiveGrantService
         }
         .ok_or(ProviderError::Rejected)?;
 
+        if grant.consumed.swap(true, Ordering::SeqCst) {
+            return Err(ProviderError::Rejected);
+        }
         if !grant.ui_session.is_active() {
             return Err(ProviderError::Cancelled);
         }
@@ -454,7 +557,7 @@ struct ActiveRunEntry {
     // lease is released.
     session: Arc<AntigravityWireSession>,
     _user_lease: AntigravityUserLeaseGuard,
-    ui_session: AiAntigravityUiSessionHandle,
+    ui_session: AiAntigravityUiSessionObserver,
     owner_fingerprint: [u8; 32],
     active: AtomicBool,
     interrupted: AtomicBool,
@@ -491,23 +594,83 @@ enum Slot {
     Installed(Arc<ActiveRunEntry>),
 }
 
-type ActiveTable = BTreeMap<RunKey, Slot>;
+#[derive(Default)]
+struct RunTable {
+    active: BTreeMap<RunKey, Slot>,
+    consumed: BTreeMap<RunKey, Instant>,
+    consumed_order: VecDeque<RunKey>,
+}
+
+impl RunTable {
+    fn prune_consumed(&mut self, now: Instant) {
+        while let Some(oldest_key) = self.consumed_order.front().copied() {
+            let should_evict = match self.consumed.get(&oldest_key) {
+                Some(&recorded_at) => {
+                    now.saturating_duration_since(recorded_at) >= CONSUMED_RUN_RETENTION
+                }
+                None => true,
+            };
+            if should_evict {
+                self.consumed_order.pop_front();
+                self.consumed.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn is_consumed(&mut self, run_key: &RunKey) -> bool {
+        self.prune_consumed(Instant::now());
+        self.consumed.contains_key(run_key)
+    }
+
+    fn mark_consumed(&mut self, run_key: RunKey) {
+        let now = Instant::now();
+        self.prune_consumed(now);
+        if self.consumed.contains_key(&run_key) {
+            return;
+        }
+        while self.consumed.len() >= MAX_CONSUMED_RUN_ENTRIES {
+            if let Some(evicted) = self.consumed_order.pop_front() {
+                self.consumed.remove(&evicted);
+            } else {
+                break;
+            }
+        }
+        self.consumed.insert(run_key, now);
+        self.consumed_order.push_back(run_key);
+    }
+
+    fn remove_exact_entry(
+        &mut self,
+        run_key: &RunKey,
+        entry: &Arc<ActiveRunEntry>,
+        record_consumed: bool,
+    ) {
+        if record_consumed {
+            self.mark_consumed(*run_key);
+        }
+        if let Some(Slot::Installed(existing)) = self.active.get(run_key)
+            && Arc::ptr_eq(existing, entry)
+        {
+            self.active.remove(run_key);
+        }
+    }
+}
 
 fn remove_exact_entry(
-    table: &SyncMutex<ActiveTable>,
+    table: &SyncMutex<RunTable>,
     run_key: &RunKey,
     entry: &Arc<ActiveRunEntry>,
+    record_consumed: bool,
 ) {
-    if let Ok(mut map) = table.lock()
-        && let Some(Slot::Installed(existing)) = map.get(run_key)
-        && Arc::ptr_eq(existing, entry)
-    {
-        map.remove(run_key);
+    if let Ok(mut guard) = table.lock() {
+        guard.remove_exact_entry(run_key, entry, record_consumed);
     }
 }
 
 struct TurnGuard {
-    table: Arc<SyncMutex<ActiveTable>>,
+    table: Arc<SyncMutex<RunTable>>,
     run_key: RunKey,
     entry: Arc<ActiveRunEntry>,
     complete: bool,
@@ -521,14 +684,17 @@ impl Drop for TurnGuard {
         }
         // Run-scoped single-prompt lifecycle: ALWAYS synchronously terminate
         // the child process BEFORE removing the active entry or releasing the
-        // exclusive OS-user lease (even when no Tokio runtime is present).
+        // exclusive OS-user lease (even when no Tokio runtime is present), and
+        // record the run key as consumed atomically with slot removal so a
+        // second prompt on the same run is rejected even after EOF/drop.
+        let record_consumed = self.complete || self.entry.session.dispatch_started();
         self.entry.session.terminate_sync();
-        remove_exact_entry(&self.table, &self.run_key, &self.entry);
+        remove_exact_entry(&self.table, &self.run_key, &self.entry, record_consumed);
     }
 }
 
 struct PendingSlotGuard {
-    table: Arc<SyncMutex<ActiveTable>>,
+    table: Arc<SyncMutex<RunTable>>,
     run_key: RunKey,
     pending: Arc<PendingLaunch>,
     armed: bool,
@@ -537,11 +703,11 @@ struct PendingSlotGuard {
 impl Drop for PendingSlotGuard {
     fn drop(&mut self) {
         if self.armed
-            && let Ok(mut map) = self.table.lock()
-            && let Some(Slot::Launching(existing)) = map.get(&self.run_key)
+            && let Ok(mut table) = self.table.lock()
+            && let Some(Slot::Launching(existing)) = table.active.get(&self.run_key)
             && Arc::ptr_eq(existing, &self.pending)
         {
-            map.remove(&self.run_key);
+            table.active.remove(&self.run_key);
         }
     }
 }
@@ -554,17 +720,21 @@ impl Drop for PendingSlotGuard {
 ///   launch fails closed with [`crate::AiProviderLaunchRefusal::VersionUnsupported`]).
 /// - Single foreground owner and single active process guarded by a
 ///   nonblocking exclusive lease keyed to the dedicated OS user across
-///   runtimes/processes.
+///   runtimes/processes (cross-process exclusion requires all host processes
+///   for an isolated OS user to share the same canonical `os_lock_dir` and
+///   inode namespace).
 /// - Atomic consumption of a short-lived one-use host interactive authorization
 ///   grant at final dispatch (even on direct [`AiProvider`] calls).
-/// - Single prompt per run, `BrokerOnly` Fixed Broker isolation, fenced
+/// - Single prompt per run (enforced across both active turns and completed
+///   runs after EOF/drop), `BrokerOnly` Fixed Broker isolation, fenced
 ///   resolved writes, authoritative once-only usage emission, and immediate
-///   revocation/termination on UI disconnect or cancellation.
+///   revocation/termination on UI disconnect, host UI handle drop, or
+///   cancellation.
 pub struct AiAntigravityAcpProvider {
     registration: Arc<AiAntigravityAcpRegistration>,
     authorizer: Arc<dyn AiAntigravityInteractiveAuthorizer>,
     launcher: Arc<dyn AntigravityLauncher>,
-    table: Arc<SyncMutex<ActiveTable>>,
+    table: Arc<SyncMutex<RunTable>>,
     turn_timeout: Duration,
     startup_timeout: Duration,
     cancel_timeout: Duration,
@@ -616,7 +786,7 @@ impl AiAntigravityAcpProvider {
             registration,
             authorizer: interactive_authorizer,
             launcher,
-            table: Arc::new(SyncMutex::new(BTreeMap::new())),
+            table: Arc::new(SyncMutex::new(RunTable::default())),
             turn_timeout,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
@@ -729,17 +899,21 @@ impl AiAntigravityAcpProvider {
         let run_key = RunKey::from_binding(&binding);
 
         // Single foreground owner and single active process per provider AND
-        // per dedicated OS user lease across runtimes/processes.
+        // per dedicated OS user lease across runtimes/processes. Also enforce
+        // single-prompt-per-run across already-completed/dispatched runs.
         let (pending, mut pending_guard) = {
-            let mut map = match self.table.lock() {
-                Ok(map) => map,
+            let mut table = match self.table.lock() {
+                Ok(table) => table,
                 Err(_) => {
                     return AiProviderDispatchOutcome::RejectedBeforeDispatch(
                         ProviderError::Rejected,
                     );
                 }
             };
-            if let Some(existing) = map.get(&run_key) {
+            if table.is_consumed(&run_key) {
+                return AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected);
+            }
+            if let Some(existing) = table.active.get(&run_key) {
                 match existing {
                     Slot::Launching(_) => {
                         return AiProviderDispatchOutcome::RejectedBeforeDispatch(
@@ -755,7 +929,7 @@ impl AiAntigravityAcpProvider {
                     }
                 }
             }
-            if !map.is_empty() {
+            if !table.active.is_empty() {
                 return AiProviderDispatchOutcome::RejectedBeforeDispatch(
                     ProviderError::RateLimited,
                 );
@@ -765,7 +939,9 @@ impl AiAntigravityAcpProvider {
                 cancelled: AtomicBool::new(false),
                 wake: Notify::new(),
             });
-            map.insert(run_key, Slot::Launching(pending.clone()));
+            table
+                .active
+                .insert(run_key, Slot::Launching(pending.clone()));
             let guard = PendingSlotGuard {
                 table: self.table.clone(),
                 run_key,
@@ -837,9 +1013,9 @@ impl AiAntigravityAcpProvider {
         // mutex guard across an `.await`).
         let install_result: Result<(), ProviderError> = {
             match self.table.lock() {
-                Ok(mut map) => {
+                Ok(mut table) => {
                     let still_ours = matches!(
-                        map.get(&run_key),
+                        table.active.get(&run_key),
                         Some(Slot::Launching(existing)) if Arc::ptr_eq(existing, &pending)
                     );
                     if pending.cancelled.load(Ordering::SeqCst)
@@ -849,7 +1025,7 @@ impl AiAntigravityAcpProvider {
                         Err(ProviderError::Cancelled)
                     } else {
                         pending_guard.armed = false;
-                        map.insert(run_key, Slot::Installed(entry.clone()));
+                        table.active.insert(run_key, Slot::Installed(entry.clone()));
                         Ok(())
                     }
                 }
@@ -1099,7 +1275,13 @@ impl AiProvider for AiAntigravityAcpProvider {
         request: &ModelRequest,
         context: &ProviderRequestContext,
     ) -> Result<(), ProviderError> {
-        self.validate_context(request, context).map(|_| ())
+        let (binding, _, _) = self.validate_context(request, context)?;
+        let run_key = RunKey::from_binding(&binding);
+        let mut table = self.table.lock().map_err(|_| ProviderError::Rejected)?;
+        if table.is_consumed(&run_key) || table.active.contains_key(&run_key) {
+            return Err(ProviderError::Rejected);
+        }
+        Ok(())
     }
 
     async fn dispatch(
@@ -1154,8 +1336,8 @@ impl AiProvider for AiAntigravityAcpProvider {
     ) -> Result<AiProviderRunInterruptOutcome, ProviderError> {
         let run_key = RunKey::from_binding(binding);
         let entry = {
-            let map = self.table.lock().map_err(|_| ProviderError::Rejected)?;
-            match map.get(&run_key) {
+            let table = self.table.lock().map_err(|_| ProviderError::Rejected)?;
+            match table.active.get(&run_key) {
                 Some(Slot::Launching(pending)) => {
                     if pending.owner_fingerprint != binding.owner_fingerprint() {
                         return Err(ProviderError::Rejected);
@@ -1175,7 +1357,12 @@ impl AiProvider for AiAntigravityAcpProvider {
             }
         };
         entry.session.cancel_and_reap(self.cancel_timeout).await;
-        remove_exact_entry(&self.table, &run_key, &entry);
+        remove_exact_entry(
+            &self.table,
+            &run_key,
+            &entry,
+            entry.session.dispatch_started(),
+        );
         Ok(AiProviderRunInterruptOutcome::Requested)
     }
 
@@ -1186,8 +1373,8 @@ impl AiProvider for AiAntigravityAcpProvider {
     ) -> Result<AiProviderRunCloseOutcome, ProviderError> {
         let run_key = RunKey::from_binding(binding);
         let entry = {
-            let map = self.table.lock().map_err(|_| ProviderError::Rejected)?;
-            match map.get(&run_key) {
+            let table = self.table.lock().map_err(|_| ProviderError::Rejected)?;
+            match table.active.get(&run_key) {
                 Some(Slot::Launching(pending)) => {
                     if pending.owner_fingerprint != binding.owner_fingerprint() {
                         return Err(ProviderError::Rejected);
@@ -1207,7 +1394,12 @@ impl AiProvider for AiAntigravityAcpProvider {
             }
         };
         entry.session.cancel_and_reap(self.cancel_timeout).await;
-        remove_exact_entry(&self.table, &run_key, &entry);
+        remove_exact_entry(
+            &self.table,
+            &run_key,
+            &entry,
+            entry.session.dispatch_started(),
+        );
         Ok(AiProviderRunCloseOutcome::Closed)
     }
 }
