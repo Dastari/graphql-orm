@@ -623,26 +623,34 @@ struct Item {
   and parameter lists (using `INSERT INTO ... DEFAULT VALUES` when no other
   columns are inserted). No UUID is generated, no DDL `IDENTITY` schema
   management is performed, and `SET IDENTITY_INSERT` is never emitted.
-- **Trigger-compatible readback inside the caller transaction:** Inserts run
-  `INSERT ...; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]` in
-  one parameterized batch on the pinned transaction connection, draining any
-  preceding result sets from `AFTER INSERT` triggers so nested inserts into
-  other `IDENTITY` tables cannot pollute the key, and read back the full
-  post-image (including server defaults and trigger updates) by the actual
-  generated key on the same connection inside the caller transaction.
+- **Trigger-compatible readback inside the caller transaction:** Inserts first
+  verify `COLUMNPROPERTY(OBJECT_ID(...), ..., 'IsIdentity') = 1` for the
+  declared primary key before executing `INSERT ...; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]`
+  in one parameterized batch on the pinned transaction connection. Cross-table
+  isolation comes from `SCOPE_IDENTITY()` itself (so nested trigger inserts into
+  other `IDENTITY` tables cannot pollute the key), while draining preceding
+  result sets skips any extra or decoy `SELECT` result sets emitted by `AFTER INSERT`
+  triggers. The full post-image (including server defaults and trigger updates)
+  is then read back by the actual generated key on the same connection inside
+  the caller transaction.
 - **Fail-closed refusals:** Compile-time validation requires `backend = "mssql"`,
   `schema_policy = "external_writable"`, a single non-nullable signed integer
   primary key (`i16`, `i32`, or `i64`, with optional matching `mssql_type` of
   `"SMALLINT"`, `"INT"`, or `"BIGINT"`), and refuses `upsert`, `nested_create` /
-  `nested_create_keys`, `default = "..."`, `schema_only`, and composite keys.
-  At runtime, a `NULL` `SCOPE_IDENTITY()` (for example from an
-  `INSTEAD OF INSERT` trigger that suppresses or diverts the insert) or a value
-  that overflows the Rust key type fails closed and poisons the transaction
-  against commit.
-- **Policies, hooks, and rollbacks:** `EntityPolicy`, `RowPolicy`,
-  `FieldPolicy`, `MutationPhase::Before` (with empty `id` before insert),
-  `MutationPhase::After` (with the actual generated key and post-image),
-  post-commit-only `Changed` events, and rollback gaps are preserved.
+  `nested_create_keys`, `repository_mutations`, `default = "..."`, `version`,
+  non-integer field annotations, `schema_only`, and composite keys. At runtime,
+  if the declared primary key is not an `IDENTITY` column (aborted before
+  `INSERT`, even when another column on the table is `IDENTITY`), if
+  `SCOPE_IDENTITY()` is `NULL` (for example from an `INSTEAD OF INSERT` trigger
+  that suppresses or diverts the insert), or if the generated key overflows the
+  Rust integer type, the create fails closed and poisons the transaction against
+  commit.
+- **Policies, hooks, `create_acknowledge`, and rollbacks:** `EntityPolicy`,
+  `RowPolicy`, `FieldPolicy`, `create_acknowledge = true`,
+  `MutationPhase::Before` (receiving empty `event.id == ""`, never a fake `"0"`,
+  before insert), `MutationPhase::After` (receiving the actual generated key and
+  post-image), post-commit-only `Changed` events, and rollback gaps are
+  preserved.
 
 ## Mapping Existing Tables
 

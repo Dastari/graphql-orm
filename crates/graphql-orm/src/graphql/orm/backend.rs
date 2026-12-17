@@ -383,8 +383,9 @@ pub trait WriteBackend: OrmBackend {
         values: &'a [SqlValue],
     ) -> BoxFuture<'a, crate::Result<Self::WriteResult>>;
 
-    /// Execute a SQL Server `INSERT ...; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]`
-    /// batch through the pinned transaction and return the generated scope identity.
+    /// Execute a SQL Server guarded `INSERT ...; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]`
+    /// batch (including the pre-`INSERT` `COLUMNPROPERTY(..., 'IsIdentity')` check) through the
+    /// pinned transaction and return the generated scope identity.
     #[doc(hidden)]
     fn insert_mssql_identity_in_transaction<'a>(
         _transaction: &'a mut Self::Transaction<'_>,

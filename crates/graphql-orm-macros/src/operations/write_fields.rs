@@ -1406,6 +1406,12 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         upsert_insert_values_numbered.push(expr.replacen('?', &placeholder, 1));
     }
     let insert_sql = if mssql_identity_pk {
+        let object_path = crate::backend::mssql_nstring_literal(
+            &crate::backend::mssql_object_id_path(sql_table_name),
+        );
+        let pk_col_name = crate::backend::mssql_nstring_literal(
+            &crate::backend::identifier_part_name(BackendKind::Mssql, pk_column),
+        );
         let base = if upsert_insert_columns.is_empty() {
             format!("INSERT INTO {sql_table_name} DEFAULT VALUES")
         } else {
@@ -1420,7 +1426,9 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                 upsert_insert_values_numbered.join(", ")
             )
         };
-        format!("{base}; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]")
+        format!(
+            "IF COALESCE(COLUMNPROPERTY(OBJECT_ID({object_path}), {pk_col_name}, 'IsIdentity'), 0) <> 1 THROW 50000, N'graphql-orm: declared mssql_identity primary key is not an IDENTITY column', 1; {base}; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]"
+        )
     } else {
         format!(
             "INSERT INTO {} ({}) VALUES ({})",

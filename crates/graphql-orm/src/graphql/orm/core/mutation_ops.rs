@@ -490,6 +490,12 @@ pub trait MutationHook<B: WriteBackend = DefaultWriteBackend>: Send + Sync {
     ///
     /// `ctx` is the GraphQL request that triggered the write, or `None` for a repository
     /// write. Return an error to abort and roll back the transaction.
+    ///
+    /// On creates for entities declaring `#[graphql_orm(auto_generated = "mssql_identity")]`,
+    /// `event.id` is empty (`""`, never a fake `"0"`) in
+    /// [`MutationPhase::Before`](super::mutation_types::MutationPhase::Before) and carries
+    /// the server-assigned key in
+    /// [`MutationPhase::After`](super::mutation_types::MutationPhase::After).
     fn on_mutation<'a>(
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,

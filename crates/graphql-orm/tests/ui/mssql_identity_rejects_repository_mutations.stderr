@@ -1,0 +1,5 @@
+error: auto_generated = "mssql_identity" cannot be combined with repository_mutations
+  --> tests/ui/mssql_identity_rejects_repository_mutations.rs:13:36
+   |
+13 |     #[graphql_orm(auto_generated = "mssql_identity")]
+   |                                    ^^^^^^^^^^^^^^^^

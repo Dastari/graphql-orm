@@ -23,4 +23,10 @@ fn mssql_rejects_invalid_identity_primary_key_declarations() {
     cases.compile_fail("tests/ui/mssql_identity_rejects_nested_create.rs");
     cases.compile_fail("tests/ui/mssql_identity_rejects_default.rs");
     cases.compile_fail("tests/ui/mssql_identity_rejects_mismatched_mssql_type.rs");
+    cases.compile_fail("tests/ui/mssql_identity_rejects_repository_mutations.rs");
+    cases.compile_fail("tests/ui/mssql_identity_rejects_schema_only.rs");
+    cases.compile_fail("tests/ui/mssql_identity_rejects_version.rs");
+    cases.compile_fail("tests/ui/mssql_identity_rejects_unsigned_pk.rs");
+    cases.compile_fail("tests/ui/mssql_identity_rejects_non_integer_annotation.rs");
+    cases.compile_fail("tests/ui/mssql_identity_rejects_mutation_shapes_upsert.rs");
 }

@@ -1,0 +1,5 @@
+error: auto_generated = "mssql_identity" is not supported on schema_only entities
+  --> tests/ui/mssql_identity_rejects_schema_only.rs:12:36
+   |
+12 |     #[graphql_orm(auto_generated = "mssql_identity")]
+   |                                    ^^^^^^^^^^^^^^^^

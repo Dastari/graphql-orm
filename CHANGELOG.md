@@ -22,18 +22,23 @@ for historical context.
   `i64`) with `backend = "mssql"` and `schema_policy = "external_writable"`.
   Omits the primary key from generated create inputs and `INSERT` column/bind
   lists (emitting `INSERT INTO ... DEFAULT VALUES` when no other columns are
-  inserted), never runs DDL `IDENTITY` management or `SET IDENTITY_INSERT`, and
-  reads back the actual server-assigned key via `SCOPE_IDENTITY()` in the same
-  parameterized batch on the pinned transaction connection before reading the
-  full post-image. Drains preceding `AFTER INSERT` trigger result sets so
-  triggers inserting into other `IDENTITY` tables cannot pollute the key, fails
-  closed and poisons the transaction if `SCOPE_IDENTITY()` returns `NULL` (for
-  example under an `INSTEAD OF INSERT` trigger) or overflows the Rust integer
-  key type, and refuses incompatible shapes (`upsert`, `nested_create`,
-  composite keys, non-`external_writable` policies, non-MSSQL backends) at
+  inserted), never runs DDL `IDENTITY` management or `SET IDENTITY_INSERT`,
+  guards before `INSERT` that the declared primary key actually has
+  `COLUMNPROPERTY(OBJECT_ID(...), ..., 'IsIdentity') = 1`, and reads back the
+  actual server-assigned key via `SCOPE_IDENTITY()` in the same parameterized
+  batch on the pinned transaction connection before reading the full post-image.
+  `SCOPE_IDENTITY()` isolates the key from nested trigger inserts into other
+  `IDENTITY` tables while draining preceding `AFTER INSERT` trigger result sets
+  skips extra or decoy trigger `SELECT` sets; fails closed and poisons the
+  transaction if the declared key is not `IDENTITY`, if `SCOPE_IDENTITY()`
+  returns `NULL` (for example under an `INSTEAD OF INSERT` trigger), or if the
+  value overflows the Rust integer key type, and refuses incompatible shapes
+  (`upsert`, `nested_create`, composite keys, `repository_mutations`,
+  `schema_only`, non-`external_writable` policies, non-MSSQL backends) at
   compile time. Preserves `EntityPolicy`, `RowPolicy`, `FieldPolicy`,
-  `MutationPhase::Before`/`After` hooks, post-commit `Changed` events, and
-  rollback gaps. `graphql-orm-macros` 0.339.0 moves in lockstep.
+  `create_acknowledge = true`, `MutationPhase::Before` (receiving empty
+  `event.id == ""`, never a fake `"0"`)/`After` hooks, post-commit `Changed`
+  events, and rollback gaps. `graphql-orm-macros` 0.339.0 moves in lockstep.
   [Migration](MIGRATION.md#sql-server-identity-primary-keys-on-generated-creates-1644)
 
 ## 0.338.0 (Breaking)

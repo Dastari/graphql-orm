@@ -2310,15 +2310,18 @@ async fn execute_with_client(
 
 const MSSQL_SCOPE_IDENTITY_COLUMN: &str = "__gom_identity";
 
-/// Execute a parameterized `INSERT ...; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]`
-/// batch on the pinned transaction connection and decode the final result set's scope identity.
+/// Execute a parameterized `IF COALESCE(COLUMNPROPERTY(...), 0) <> 1 THROW ...; INSERT ...;
+/// SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]` batch on the pinned transaction
+/// connection and decode the final result set's scope identity.
 ///
-/// Using `into_results()` drains every preceding result set (including any produced by an
-/// `AFTER INSERT` trigger) so the trailing `SELECT CAST(SCOPE_IDENTITY() AS BIGINT)` row is
-/// always read from the exact caller scope on the same connection. If `SCOPE_IDENTITY()` is
-/// `NULL` (for example when an `INSTEAD OF INSERT` trigger suppresses or diverts the insert,
-/// or the target column is not an `IDENTITY`), this fails closed and marks the transaction
-/// failed so the caller cannot commit a partial write.
+/// Cross-table isolation comes from `SCOPE_IDENTITY()` itself, which stays scoped to the caller
+/// batch rather than nested trigger inserts into other `IDENTITY` tables. Draining preceding
+/// result sets via `into_results()` skips any extra or decoy `SELECT` result sets emitted by an
+/// `AFTER INSERT` trigger so we always decode the trailing 1-row, 1-column `[__gom_identity]`
+/// result set. If the declared primary key is not an `IDENTITY` column (caught before `INSERT`),
+/// if `SCOPE_IDENTITY()` is `NULL` (for example under an `INSTEAD OF INSERT` trigger), or if the
+/// trailing result set shape does not match, this fails closed and poisons the transaction so the
+/// caller cannot commit a partial write.
 async fn insert_returning_scope_identity_with_client(
     client: &mut MssqlClient,
     sql: &str,
@@ -2329,6 +2332,11 @@ async fn insert_returning_scope_identity_with_client(
         async {
             let query = bind_query(sql, values, options)?;
             let stream = query.query(client).await.map_err(statement_failure)?;
+            // Note: pinned `tiberius::QueryStream::into_results()` drops empty trailing
+            // result sets after the first one; do not rely on total result-set counts.
+            // This is safe here because our trailing `SELECT CAST(SCOPE_IDENTITY() AS BIGINT)`
+            // always yields exactly 1 row (1 column, `[__gom_identity]`), so it is always
+            // retained as `results.last()`.
             let results = stream.into_results().await.map_err(statement_failure)?;
             let Some(last_set) = results.last() else {
                 return Err(StatementFailure {
@@ -2348,7 +2356,20 @@ async fn insert_returning_scope_identity_with_client(
                     reusable: true,
                 });
             }
-            let row = MssqlRow::new(results.into_iter().next_back().unwrap().remove(0));
+            let raw_row = results.into_iter().next_back().unwrap().remove(0);
+            if raw_row.len() != 1
+                || raw_row.columns().first().map(tiberius::Column::name)
+                    != Some(MSSQL_SCOPE_IDENTITY_COLUMN)
+            {
+                return Err(StatementFailure {
+                    error: sqlx::Error::Protocol(format!(
+                        "SQL Server IDENTITY insert expected 1 column named `{MSSQL_SCOPE_IDENTITY_COLUMN}`, got {} column(s)",
+                        raw_row.len()
+                    )),
+                    reusable: true,
+                });
+            }
+            let row = MssqlRow::new(raw_row);
             let identity = row
                 .try_get::<Option<i64>, _>(MSSQL_SCOPE_IDENTITY_COLUMN)
                 .map_err(|error| StatementFailure {

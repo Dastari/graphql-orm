@@ -14,11 +14,13 @@ Version 0.339.0 adds `#[graphql_orm(auto_generated = "mssql_identity")]` for
 single-column non-nullable `i16`/`i32`/`i64` SQL Server `IDENTITY` primary keys
 under `backend = "mssql"` and `schema_policy = "external_writable"` (#1644;
 **No action**). Generated create inputs and `INSERT` statements omit the primary
-key (using `DEFAULT VALUES` when no other columns are inserted) and append
-`SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]` with checked
-integer conversion and fail-closed compile-time validation of unsupported
-backends, schema policies, key types, and surfaces (`upsert`, `nested_create`,
-composite keys, `default`, `schema_only`). See
+key (using `DEFAULT VALUES` when no other columns are inserted), guard before
+`INSERT` that the declared primary key has `COLUMNPROPERTY(..., 'IsIdentity') = 1`,
+and append `SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]` with
+checked integer conversion and fail-closed compile-time validation of
+unsupported backends, schema policies, key types, and surfaces (`upsert`,
+`nested_create`, composite keys, `repository_mutations`, `default`, `version`,
+`schema_only`). See
 [Macros and attributes](../../docs/reference/graphql-orm/macros-and-attributes.md)
 and
 [ORM 0.339.0 (#1644)](../../MIGRATION.md#sql-server-identity-primary-keys-on-generated-creates-1644).

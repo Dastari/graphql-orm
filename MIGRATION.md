@@ -23,16 +23,26 @@ default `id` behavior are unchanged.
   on a non-nullable `i16`, `i32`, or `i64` primary-key field under
   `backend = "mssql"` and `schema_policy = "external_writable"`.
 - Generated create inputs and `INSERT` statements omit the primary key (using
-  `INSERT INTO ... DEFAULT VALUES` when no other columns are inserted), execute
+  `INSERT INTO ... DEFAULT VALUES` when no other columns are inserted), verify
+  before `INSERT` that `COLUMNPROPERTY(OBJECT_ID(...), ..., 'IsIdentity') = 1`
+  for the declared primary key, execute
   `SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]` in the same
   parameterized batch on the pinned transaction connection, verify exact integer
   bounds, and read back the full post-image inside the caller transaction.
-- `AFTER INSERT` triggers (including triggers inserting into other `IDENTITY`
-  tables or updating columns on the inserted row) remain compatible;
+- `SCOPE_IDENTITY()` isolates the returned key from `AFTER INSERT` trigger
+  inserts into other `IDENTITY` tables, and draining preceding result sets
+  skips extra or decoy trigger `SELECT` sets. Misconfigured non-`IDENTITY`
+  primary keys (even when another column on the table is `IDENTITY`) and
   `INSTEAD OF INSERT` triggers that leave `SCOPE_IDENTITY()` as `NULL` fail
   closed and poison the transaction against commit. Incompatible combinations
-  (`upsert`, `nested_create`, composite keys, non-`external_writable` schema
-  policies, non-MSSQL backends) are refused at compile time.
+  (`upsert`, `nested_create`, composite keys, `repository_mutations`,
+  `schema_only`, non-`external_writable` schema policies, non-MSSQL backends)
+  are refused at compile time.
+- During `MutationPhase::Before` hooks on `mssql_identity` creates,
+  `MutationEvent.id` is empty (`""`, never a fake `"0"`) because SQL Server has
+  not assigned the key yet; `MutationPhase::After` receives the actual
+  server-assigned key and post-image. `create_acknowledge = true` is supported
+  for idempotent replay.
 
 ## 0.338.0 (Breaking)
 

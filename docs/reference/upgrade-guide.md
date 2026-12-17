@@ -76,12 +76,14 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   `#[graphql_orm(auto_generated = "mssql_identity")]` for single-column
   non-nullable signed integer (`i16`/`i32`/`i64`) SQL Server `IDENTITY` primary
   keys under `backend = "mssql"` and `schema_policy = "external_writable"`.
-  Omits the key from create inputs and `INSERT` bindings, reads back the exact
+  Omits the key from create inputs and `INSERT` bindings, verifies
+  `COLUMNPROPERTY(..., 'IsIdentity') = 1` before `INSERT`, reads back the exact
   key via `SCOPE_IDENTITY()` and post-image on the same connection inside the
-  caller transaction, supports `AFTER INSERT` triggers (including triggers
-  writing to other `IDENTITY` tables), refuses `NULL` `SCOPE_IDENTITY()`,
-  overflow, and unsupported surfaces fail-closed, and preserves policies,
-  hooks, deferred `Changed` events, and rollback gaps.
+  caller transaction, supports `AFTER INSERT` triggers and
+  `create_acknowledge = true`, refuses non-`IDENTITY` PKs, `NULL`
+  `SCOPE_IDENTITY()`, overflow, and unsupported surfaces fail-closed, and
+  preserves policies, hooks (`Before` receives empty `id == ""`, never `"0"`),
+  deferred `Changed` events, and rollback gaps.
   [Migration](../../MIGRATION.md#sql-server-identity-primary-keys-on-generated-creates-1644)
 
 - **Action needed — Breaking** (ORM/macros 0.338.0, #215). Filterable/sortable

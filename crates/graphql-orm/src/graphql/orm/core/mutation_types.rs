@@ -349,6 +349,11 @@ pub struct MutationEvent {
     /// Generated metadata for the entity.
     pub metadata: &'static EntityMetadata,
     /// The identifier of the affected row, as generated code renders its primary key.
+    ///
+    /// For creates on an entity with `#[graphql_orm(auto_generated = "mssql_identity")]`,
+    /// this field is empty (`""`, never a fake `"0"`) during [`MutationPhase::Before`]
+    /// because SQL Server has not assigned the `IDENTITY` value yet, and holds the
+    /// actual server-assigned key during [`MutationPhase::After`].
     pub id: String,
     /// The columns the write sets. Sensitive values are redacted and sort-key shadow columns
     /// are omitted.

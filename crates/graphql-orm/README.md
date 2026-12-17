@@ -15,13 +15,17 @@ generated creates via `#[graphql_orm(auto_generated = "mssql_identity")]` on
 single-column non-nullable `i16`/`i32`/`i64` keys under `backend = "mssql"` and
 `schema_policy = "external_writable"` (#1644; **No action**). The key is
 omitted from create inputs and `INSERT` statements (no schema management or
-`SET IDENTITY_INSERT`), read back via `SCOPE_IDENTITY()` in the same
-parameterized batch on the pinned transaction connection, verified against exact
-integer bounds, and followed by post-image readback inside the caller
+`SET IDENTITY_INSERT`), verified before `INSERT` to be an `IDENTITY` column via
+`COLUMNPROPERTY(OBJECT_ID(...), ..., 'IsIdentity')`, read back via
+`SCOPE_IDENTITY()` in the same parameterized batch on the pinned transaction
+connection (with `SCOPE_IDENTITY()` isolating cross-table trigger inserts and
+result-set draining skipping extra trigger `SELECT` sets), verified against
+exact integer bounds, and followed by post-image readback inside the caller
 transaction while preserving `EntityPolicy`, `RowPolicy`, `FieldPolicy`,
-`MutationPhase::Before`/`After` hooks, post-commit `Changed` events,
-`AFTER INSERT` trigger compatibility, and fail-closed refusal of `NULL`
-`SCOPE_IDENTITY()` (such as `INSTEAD OF INSERT` triggers) or incompatible
+`create_acknowledge = true`, `MutationPhase::Before` (empty `id == ""`, never
+`"0"`)/`After` hooks, post-commit `Changed` events, `AFTER INSERT` trigger
+compatibility, and fail-closed refusal of non-`IDENTITY` PKs, `NULL`
+`SCOPE_IDENTITY()` (such as `INSTEAD OF INSERT` triggers), or incompatible
 surfaces. See
 [SQL Server IDENTITY primary keys](../../docs/reference/graphql-orm/mssql.md#sql-server-identity-primary-keys)
 and
