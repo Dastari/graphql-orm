@@ -199,12 +199,23 @@ pub(super) struct StreamBlockState {
     pub(super) kind: StreamBlockKind,
     pub(super) open: bool,
     pub(super) text: String,
+    pub(super) tool_name: Option<String>,
+    pub(super) tool_use_id: Option<String>,
+    pub(super) matched_final: bool,
 }
 
 #[derive(Debug)]
 pub(super) struct StreamMessageState {
     pub(super) blocks: BTreeMap<usize, StreamBlockState>,
     pub(super) stopped: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct AssistantMessageState {
+    pub(super) next_block_index: usize,
+    pub(super) frame_count: usize,
+    pub(super) model: Option<String>,
+    pub(super) stop_reason: Option<String>,
 }
 
 #[derive(Default)]
@@ -214,7 +225,9 @@ pub(super) struct TurnMessageState {
     pub(super) expected_user_content: Value,
     pub(super) active_stream_message_id: Option<String>,
     pub(super) stream_messages: BTreeMap<String, StreamMessageState>,
-    pub(super) emitted_assistant_text_blocks: BTreeSet<(String, usize)>,
+    pub(super) assistant_messages: BTreeMap<String, AssistantMessageState>,
+    pub(super) last_assistant_message_id: Option<String>,
+    pub(super) seen_assistant_uuids: BTreeSet<String>,
     pub(super) seen_tool_use_ids: BTreeSet<String>,
     pub(super) echoed_tool_result_ids: BTreeSet<String>,
     pub(super) completed_broker_tool_calls: usize,
@@ -678,10 +691,40 @@ pub(super) fn handle_system_non_init(
     match subtype {
         Some("compact_boundary") => Err(classified(Failure::ProtocolSideInference)),
         Some(name) if name.starts_with("hook_") => Err(rejected()),
+        // Reviewed informational status notification emitted by Claude Code
+        // 2.1.351 (including under `--include-partial-messages`) carrying
+        // `status` and `written_at`. Handled explicitly here rather than
+        // broadening `harness_tolerance` globally.
         Some("status") => {
-            if !tolerates_unknown_fields(map, &["type", "subtype", "status", "uuid", "session_id"])
+            if !tolerates_unknown_fields(
+                map,
+                &[
+                    "type",
+                    "subtype",
+                    "status",
+                    "uuid",
+                    "session_id",
+                    "written_at",
+                ],
+            ) || map
+                .get("written_at")
+                .filter(|v| !v.is_null())
+                .is_some_and(|v| v.as_str().is_none_or(str::is_empty))
+                || map
+                    .get("uuid")
+                    .filter(|v| !v.is_null())
+                    .is_some_and(|v| v.as_str().is_none_or(str::is_empty))
             {
                 return Err(rejected());
+            }
+            if let Some(status) = map.get("status").filter(|v| !v.is_null()) {
+                match status.as_str() {
+                    Some("requesting") => {}
+                    Some("compacting") => {
+                        return Err(classified(Failure::ProtocolSideInference));
+                    }
+                    _ => return Err(rejected()),
+                }
             }
             Ok(())
         }
@@ -706,11 +749,11 @@ pub(super) fn handle_system_non_init(
                 || map
                     .get("written_at")
                     .filter(|v| !v.is_null())
-                    .is_some_and(|v| !v.is_string())
+                    .is_some_and(|v| v.as_str().is_none_or(str::is_empty))
                 || map
                     .get("uuid")
                     .filter(|v| !v.is_null())
-                    .is_some_and(|v| !v.is_string())
+                    .is_some_and(|v| v.as_str().is_none_or(str::is_empty))
             {
                 return Err(rejected());
             }
@@ -803,7 +846,7 @@ pub(super) fn handle_user_frame(
         return Err(classified(Failure::ProtocolBackgroundActivity));
     }
     if map.get("isReplay").and_then(Value::as_bool) == Some(true) {
-        if turn.user_replay_seen {
+        if !system_init_verified || turn.user_replay_seen {
             return Err(rejected());
         }
         if map
@@ -895,6 +938,7 @@ pub(super) fn handle_stream_event(
             if turn.active_stream_message_id.is_some() {
                 return Err(rejected());
             }
+            validate_stream_reconciliation(turn)?;
             let msg = event
                 .get("message")
                 .and_then(Value::as_object)
@@ -918,7 +962,7 @@ pub(super) fn handle_stream_event(
             if let Some(usage) = msg.get("usage").filter(|v| !v.is_null()) {
                 validate_stream_usage_object(usage, false)?;
             }
-            if turn.stream_messages.contains_key(id) {
+            if turn.stream_messages.contains_key(id) || turn.assistant_messages.contains_key(id) {
                 return Err(rejected());
             }
             turn.usage_tracker
@@ -945,36 +989,55 @@ pub(super) fn handle_stream_event(
                 .and_then(|v| usize::try_from(v).ok())
                 .filter(|&i| i <= 1024)
                 .ok_or_else(rejected)?;
+            if turn
+                .assistant_messages
+                .get(&active_id)
+                .is_some_and(|assistant| index < assistant.next_block_index)
+            {
+                return Err(rejected());
+            }
             let block = event
                 .get("content_block")
                 .and_then(Value::as_object)
                 .ok_or_else(rejected)?;
-            let (kind, initial_text) = match block.get("type").and_then(Value::as_str) {
-                Some("text") => {
-                    let text = block
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .ok_or_else(rejected)?;
-                    (StreamBlockKind::Text, text.to_owned())
-                }
-                Some("thinking") => (StreamBlockKind::Thinking, String::new()),
-                Some("redacted_thinking") => (StreamBlockKind::RedactedThinking, String::new()),
-                Some("tool_use") => {
-                    let name = block
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| classified(Failure::ProtocolNativeTool))?;
-                    validate_broker_tool_use_name(name, registration)?;
-                    if let Some(id) = block.get("id").and_then(Value::as_str) {
-                        if !identifier(id) {
-                            return Err(rejected());
-                        }
-                        turn.seen_tool_use_ids.insert(id.to_owned());
+            let (kind, initial_text, tool_name, tool_use_id) =
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let text = block
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .ok_or_else(rejected)?;
+                        (StreamBlockKind::Text, text.to_owned(), None, None)
                     }
-                    (StreamBlockKind::ToolUse, String::new())
-                }
-                _ => return Err(rejected()),
-            };
+                    Some("thinking") => (StreamBlockKind::Thinking, String::new(), None, None),
+                    Some("redacted_thinking") => {
+                        (StreamBlockKind::RedactedThinking, String::new(), None, None)
+                    }
+                    Some("tool_use") => {
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| classified(Failure::ProtocolNativeTool))?;
+                        validate_broker_tool_use_name(name, registration)?;
+                        let tool_use_id = if let Some(id) = block.get("id").and_then(Value::as_str)
+                        {
+                            if !identifier(id) {
+                                return Err(rejected());
+                            }
+                            turn.seen_tool_use_ids.insert(id.to_owned());
+                            Some(id.to_owned())
+                        } else {
+                            None
+                        };
+                        (
+                            StreamBlockKind::ToolUse,
+                            String::new(),
+                            Some(name.to_owned()),
+                            tool_use_id,
+                        )
+                    }
+                    _ => return Err(rejected()),
+                };
             let msg_state = turn
                 .stream_messages
                 .get_mut(&active_id)
@@ -989,6 +1052,9 @@ pub(super) fn handle_stream_event(
                     kind,
                     open: true,
                     text: initial_text.clone(),
+                    tool_name,
+                    tool_use_id,
+                    matched_final: false,
                 },
             );
             if kind == StreamBlockKind::Text && !initial_text.is_empty() {
@@ -1128,6 +1194,15 @@ pub(super) fn handle_assistant_frame(
     {
         return Err(ProviderError::Rejected);
     }
+    if let Some(uuid_val) = map.get("uuid").filter(|v| !v.is_null()) {
+        let uuid = uuid_val
+            .as_str()
+            .filter(|id| identifier(id))
+            .ok_or_else(rejected)?;
+        if !turn.seen_assistant_uuids.insert(uuid.to_owned()) {
+            return Err(rejected());
+        }
+    }
     let message = map
         .get("message")
         .and_then(Value::as_object)
@@ -1143,18 +1218,46 @@ pub(super) fn handle_assistant_frame(
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
         return Err(rejected());
     }
-    if let Some(model) = message.get("model").and_then(Value::as_str)
-        && model != registration.model()
-        && model != registration.usage_model()
-    {
-        return Err(classified(Failure::ProtocolModelMismatch));
-    }
-    if let Some(stop_reason) = message.get("stop_reason").filter(|v| !v.is_null()) {
-        let stop_reason = stop_reason
+    let model = if let Some(model_val) = message.get("model").filter(|v| !v.is_null()) {
+        let model = model_val
+            .as_str()
+            .ok_or_else(|| classified(Failure::ProtocolModelMismatch))?;
+        if model != registration.model() && model != registration.usage_model() {
+            return Err(classified(Failure::ProtocolModelMismatch));
+        }
+        Some(model)
+    } else {
+        None
+    };
+    let stop_reason = if let Some(stop_val) = message.get("stop_reason").filter(|v| !v.is_null()) {
+        let stop_reason = stop_val
             .as_str()
             .ok_or_else(|| classified(Failure::ProtocolResponse))?;
         if !KNOWN_STOP_REASONS.contains(&stop_reason) {
             return Err(classified(Failure::ProtocolResponse));
+        }
+        Some(stop_reason)
+    } else {
+        None
+    };
+
+    // Reject out-of-order re-opening of an earlier assistant message.id after
+    // another message.id has arrived, and verify any prior streamed message
+    // was completely reconciled before moving on.
+    if let Some(prev_id) = turn.last_assistant_message_id.as_deref()
+        && prev_id != message_id
+    {
+        if turn.assistant_messages.contains_key(message_id) {
+            return Err(rejected());
+        }
+        if let Some(prev_stream) = turn.stream_messages.get(prev_id)
+            && (!prev_stream.stopped
+                || prev_stream
+                    .blocks
+                    .values()
+                    .any(|b| b.open || !b.matched_final))
+        {
+            return Err(rejected());
         }
     }
 
@@ -1163,83 +1266,155 @@ pub(super) fn handle_assistant_frame(
     turn.usage_tracker
         .observe_message(message_id, registration.maximum_model_calls() as usize)?;
 
+    // Refuse any extra assistant frame for a streamed message that has already
+    // stopped and matched all of its streamed blocks in earlier frame(s).
+    if let Some(stream_msg) = turn.stream_messages.get(message_id)
+        && let Some(existing_assistant) = turn.assistant_messages.get(message_id)
+        && existing_assistant.frame_count > 0
+        && stream_msg.stopped
+        && stream_msg
+            .blocks
+            .values()
+            .all(|b| !b.open && b.matched_final)
+    {
+        return Err(rejected());
+    }
+
     let content = message
         .get("content")
         .and_then(Value::as_array)
         .ok_or_else(rejected)?;
-    let streamed_blocks = turn.stream_messages.get(message_id).map(|m| &m.blocks);
-    let mut deltas = Vec::new();
-    for (index, block) in content.iter().enumerate() {
-        let block_map = block.as_object().ok_or_else(rejected)?;
-        let streamed_at_index = streamed_blocks.and_then(|blocks| blocks.get(&index));
-        match block_map.get("type").and_then(Value::as_str) {
-            Some("text") => {
-                let text = block_map
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(rejected)?;
-                if let Some(streamed) = streamed_at_index {
-                    if streamed.kind != StreamBlockKind::Text {
-                        return Err(rejected());
-                    }
-                    if streamed.text == text {
-                        continue;
-                    }
-                    if streamed.text.is_empty()
-                        && !text.is_empty()
-                        && turn
-                            .emitted_assistant_text_blocks
-                            .insert((message_id.to_owned(), index))
-                    {
-                        deltas.push(text.to_owned());
-                    } else {
-                        return Err(rejected());
-                    }
-                } else if !text.is_empty()
-                    && turn
-                        .emitted_assistant_text_blocks
-                        .insert((message_id.to_owned(), index))
-                {
-                    deltas.push(text.to_owned());
-                }
+    let assistant_state = turn
+        .assistant_messages
+        .entry(message_id.to_owned())
+        .or_default();
+    if let Some(model) = model {
+        if let Some(prev_model) = assistant_state.model.as_deref() {
+            if prev_model != model {
+                return Err(classified(Failure::ProtocolModelMismatch));
             }
-            // Raw thinking is never mapped to ReasoningSummaryDelta.
-            Some("thinking") => {
-                if let Some(streamed) = streamed_at_index
-                    && streamed.kind != StreamBlockKind::Thinking
-                {
-                    return Err(rejected());
-                }
-            }
-            Some("redacted_thinking") => {
-                if let Some(streamed) = streamed_at_index
-                    && streamed.kind != StreamBlockKind::RedactedThinking
-                {
-                    return Err(rejected());
-                }
-            }
-            Some("tool_use") => {
-                if let Some(streamed) = streamed_at_index
-                    && streamed.kind != StreamBlockKind::ToolUse
-                {
-                    return Err(rejected());
-                }
-                let name = block_map
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| classified(Failure::ProtocolNativeTool))?;
-                validate_broker_tool_use_name(name, registration)?;
-                if let Some(id) = block_map.get("id").and_then(Value::as_str) {
-                    if !identifier(id) {
-                        return Err(rejected());
-                    }
-                    turn.seen_tool_use_ids.insert(id.to_owned());
-                }
-            }
-            // Unknown content block type is a hard refusal.
-            _ => return Err(rejected()),
+        } else {
+            assistant_state.model = Some(model.to_owned());
         }
     }
+    if let Some(stop_reason) = stop_reason {
+        if let Some(prev_stop) = assistant_state.stop_reason.as_deref() {
+            if prev_stop != stop_reason {
+                return Err(classified(Failure::ProtocolResponse));
+            }
+        } else {
+            assistant_state.stop_reason = Some(stop_reason.to_owned());
+        }
+    }
+    if content.is_empty() && assistant_state.next_block_index > 0 {
+        return Err(rejected());
+    }
+    if assistant_state
+        .next_block_index
+        .checked_add(content.len())
+        .is_none_or(|total| total > 1025)
+    {
+        return Err(rejected());
+    }
+
+    let mut streamed_msg = turn.stream_messages.get_mut(message_id);
+    let mut deltas = Vec::new();
+    for block in content {
+        let block_index = assistant_state.next_block_index;
+        assistant_state.next_block_index += 1;
+        let block_map = block.as_object().ok_or_else(rejected)?;
+        let streamed_at_index = streamed_msg
+            .as_deref_mut()
+            .and_then(|msg| msg.blocks.get_mut(&block_index));
+        if let Some(streamed) = streamed_at_index {
+            if streamed.open || streamed.matched_final {
+                return Err(rejected());
+            }
+            match block_map.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    let text = block_map
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .ok_or_else(rejected)?;
+                    if streamed.kind != StreamBlockKind::Text || streamed.text != text {
+                        return Err(rejected());
+                    }
+                    streamed.matched_final = true;
+                }
+                // Raw thinking is never mapped to ReasoningSummaryDelta.
+                Some("thinking") => {
+                    if streamed.kind != StreamBlockKind::Thinking {
+                        return Err(rejected());
+                    }
+                    streamed.matched_final = true;
+                }
+                Some("redacted_thinking") => {
+                    if streamed.kind != StreamBlockKind::RedactedThinking {
+                        return Err(rejected());
+                    }
+                    streamed.matched_final = true;
+                }
+                Some("tool_use") => {
+                    if streamed.kind != StreamBlockKind::ToolUse {
+                        return Err(rejected());
+                    }
+                    let name = block_map
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| classified(Failure::ProtocolNativeTool))?;
+                    validate_broker_tool_use_name(name, registration)?;
+                    let id = if let Some(id) = block_map.get("id").and_then(Value::as_str) {
+                        if !identifier(id) {
+                            return Err(rejected());
+                        }
+                        turn.seen_tool_use_ids.insert(id.to_owned());
+                        Some(id)
+                    } else {
+                        None
+                    };
+                    if streamed.tool_name.as_deref() != Some(name)
+                        || streamed.tool_use_id.as_deref() != id
+                    {
+                        return Err(rejected());
+                    }
+                    streamed.matched_final = true;
+                }
+                // Unknown content block type is a hard refusal.
+                _ => return Err(rejected()),
+            }
+        } else {
+            match block_map.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    let text = block_map
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .ok_or_else(rejected)?;
+                    if !text.is_empty() {
+                        deltas.push(text.to_owned());
+                    }
+                }
+                // Raw thinking is never mapped to ReasoningSummaryDelta.
+                Some("thinking" | "redacted_thinking") => {}
+                Some("tool_use") => {
+                    let name = block_map
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| classified(Failure::ProtocolNativeTool))?;
+                    validate_broker_tool_use_name(name, registration)?;
+                    if let Some(id) = block_map.get("id").and_then(Value::as_str) {
+                        if !identifier(id) {
+                            return Err(rejected());
+                        }
+                        turn.seen_tool_use_ids.insert(id.to_owned());
+                    }
+                }
+                // Unknown content block type is a hard refusal.
+                _ => return Err(rejected()),
+            }
+        }
+    }
+    assistant_state.frame_count += 1;
+    turn.last_assistant_message_id = Some(message_id.to_owned());
 
     if let Some(usage) = message.get("usage").filter(|v| !v.is_null()) {
         turn.usage_tracker.record(
@@ -1250,6 +1425,30 @@ pub(super) fn handle_assistant_frame(
     }
 
     Ok(deltas)
+}
+
+/// Verifies bidirectional streamed-to-final reconciliation before a turn can
+/// complete or start a subsequent streamed message: every streamed message must
+/// have reached `message_stop` (no open stream message or block) and every
+/// streamed `(index, kind, text/tool)` block must have been matched in final
+/// `assistant` frame(s) for that `message.id`.
+pub(super) fn validate_stream_reconciliation(turn: &TurnMessageState) -> Result<(), ProviderError> {
+    if turn.active_stream_message_id.is_some() {
+        return Err(rejected());
+    }
+    for (message_id, msg_state) in &turn.stream_messages {
+        if !msg_state.stopped || !turn.assistant_messages.contains_key(message_id) {
+            return Err(rejected());
+        }
+        if msg_state
+            .blocks
+            .values()
+            .any(|block| block.open || !block.matched_final)
+        {
+            return Err(rejected());
+        }
+    }
+    Ok(())
 }
 
 fn validate_broker_tool_use_name(

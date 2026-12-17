@@ -524,7 +524,9 @@ mcp__broker__<tool>...`, `--permission-mode dontAsk`,
 
 Forbidden CLI flags — including `--bare` (which disables OAuth and forces
 `ANTHROPIC_API_KEY`), retained-session flags (`--resume`, `-r`, `--session-id`,
-`--continue`, `-c`, `--fork-session` in both split and `=value` forms),
+`--continue`, `-c`, `--fork-session` in split, `=value`, attached short-value
+such as `-r<id>`, and grouped short-flag such as `-pc`/`-cp` forms, as well as
+any unknown grouped single-dash short-flag token),
 permission bypasses, plugins, hooks, fallback models, worktrees, IDE/Chrome,
 and remote/cloud flags — and forbidden billing/endpoint environment variables
 (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
@@ -549,16 +551,24 @@ admission proof for resolved entity data.
 
 ### Wire protocol, tolerance, fencing, and usage attribution
 
-- **Offline `2.1.351` handshake verification:** An offline, zero-credential,
-  network-isolated Bubblewrap probe (`bwrap --unshare-net --clearenv` with
-  empty temporary `HOME`, `CLAUDE_CONFIG_DIR`, and `cwd` against the resolved
-  `2.1.351` binary) verified both brokered and empty-MCP handshakes. The wire
-  actor explicitly handles Claude Code `2.1.351`'s reviewed `system/ui_invalidate`
-  UI notification (without broadening `harness_tolerance` globally), optional
-  boolean `flush` on inbound MCP `control_request` envelopes, handshake
-  ordering where the CLI answers host `initialize` before MCP discovery
-  finishes, and one-shot correlated echoes of host MCP `control_response`
-  frames (refusing uncorrelated, altered, or replayed responses).
+- **Offline `2.1.351` 4-profile handshake verification:** An offline,
+  zero-credential, network-isolated Bubblewrap probe
+  (`bwrap --unshare-net --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --new-session --clearenv`
+  with empty temporary `HOME`, `CLAUDE_CONFIG_DIR`, and `cwd` against the
+  resolved `2.1.351` binary) verified all four launch profiles through
+  `AiClaudeCodeWireProcess`: (1) default brokered MCP, (2) default empty-MCP,
+  (3) `--include-partial-messages` brokered MCP, and (4)
+  `--include-partial-messages` empty-MCP. All four profiles reached the
+  expected `authentication_failed` refusal cleanly with zero responder calls,
+  no usage, and no `ProtocolViolation`. The wire actor explicitly handles
+  Claude Code `2.1.351`'s reviewed `system/ui_invalidate` and `system/status`
+  (with non-empty string `written_at`, strict status allowlist `"requesting"` /
+  `null`, and `"compacting"` refused as `ProtocolSideInference`) notifications
+  without broadening `harness_tolerance` globally, optional boolean `flush` on
+  inbound MCP `control_request` envelopes, handshake ordering where the CLI
+  answers host `initialize` before MCP discovery finishes, and one-shot
+  correlated echoes of host MCP `control_response` frames (refusing
+  uncorrelated, altered, or replayed responses).
 - **Pre-dispatch vs post-dispatch:** Unknown adapter/profile, unadmitted
   factory (`admits()` defaults to `false`), allow-list version refusal
   (`AiClaudeCodeSupportedVersions`), launch failure, missing/empty `initialize`
@@ -568,27 +578,42 @@ admission proof for resolved entity data.
   reservations are released unused. Once the `user` frame write begins, any
   failure, cancellation, timeout, missing/invalid `result`, or post-dispatch
   `system/init` mismatch fails closed as `FailedAfterPossibleExecution` with
-  uncertain usage (never zero). `--replay-user-messages` must echo the exact
-  sent user content before `ResponseStarted` (`AcceptedByProvider`), the
-  ephemeral `session_id` is bound across all frames, and both valid and invalid
-  `tools/call` callbacks are gated on verified `system/init` attestation.
+  uncertain usage (never zero). `system/init` attestation must succeed before
+  `--replay-user-messages` (`isReplay`) is accepted and `ResponseStarted`
+  (`AcceptedByProvider`) is emitted (matching all four `2.1.351` offline
+  profiles), `--replay-user-messages` must echo the exact sent user content,
+  the ephemeral `session_id` is bound across all frames, and both valid and
+  invalid `tools/call` callbacks are gated on verified `system/init`, replay,
+  and `ResponseStarted`.
 - **Init attestation & 3-tier tolerance:** `system/init` must match exact
   `mcp__broker__*` tools, `[{"name":"broker","status":"connected"}]` (with
   optional `"source":"sdk"`, or `[]` when tool-free), frozen `model`,
   `permissionMode == "dontAsk"`, registered `apiKeySource` (`"none"` for
   OAuth), `served_by_anthropic != false`, and empty `skills`, `slash_commands`,
-  `betas`, and `additional_directories`. Because `claude 2.1.351` always emits
-  its four built-in agent descriptors (`claude`, `Explore`, `general-purpose`,
-  `Plan`) and six built-in `builtin` plugins (`cc-plugin-agents-md`,
-  `cc-plugin-privacy`, `cc-plugin-plugin-authoring`, `cc-plugin-flag-gate`,
-  `cc-plugin-flag`, `cc-plugin-verbs`) even under `--tools "" --restricted
-  --safe-mode --setting-sources ""`, those exact descriptors are admitted ONLY
-  through a closed, version-pinned allowlist for `2.1.351`; any extra/unknown
-  agent or plugin, non-`builtin` plugin path, or non-`2.1.351` version fails
+  `betas`, and `additional_directories`. By explicit coordinator/maintainer
+  decision, because `claude 2.1.351` always emits its four built-in agent
+  descriptors (`claude`, `Explore`, `general-purpose`, `Plan`) and six built-in
+  `builtin` plugins (`cc-plugin-agents-md`, `cc-plugin-privacy`,
+  `cc-plugin-plugin-authoring`, `cc-plugin-flag-gate`, `cc-plugin-flag`,
+  `cc-plugin-verbs`) even under `--tools "" --restricted --safe-mode
+  --setting-sources ""`, those exact descriptors are admitted ONLY through a
+  closed, version-pinned `2.1.351`-only allowlist; any other CLI version,
+  extra/unknown agent or plugin name, or non-`builtin` plugin source/path fails
   closed. Account/email/subscription fields are dropped and never stored or
   logged. Partial `stream_event` deltas enforce per-message and per-index block
   lifetimes, validate nested `message_start` / `message_delta` usage objects,
-  and reconcile streamed text per block index against final assistant blocks.
+  and enforce **bidirectional** streamed-to-final reconciliation: every
+  streamed message must reach `message_stop` and every streamed
+  `(index, kind, text/tool)` block must be matched by kind and exact content in
+  final `assistant` frame(s) for that `message.id` before `result` can complete
+  (any omitted streamed block fails closed with `ProtocolViolation`, never
+  emitting `Usage` or `ResponseCompleted`). Multiple `assistant` frames sharing
+  one `message.id` accumulate blocks sequentially across frames for that
+  `message.id` (supporting per-block final frames in both partial and default
+  modes without silently dropping subsequent blocks, while failing closed on
+  out-of-order `message.id` re-opening, duplicate `uuid`, conflicting
+  `model`/`stop_reason`, or extra conflicting frames after a stopped streamed
+  message has already matched all streamed blocks).
   Informational unknown fields and up to 256 small informational unknown
   notifications are dropped (the 257th fails closed); unknown `control_request`,
   `can_use_tool`, `hook_callback`, `hook_*`, non-broker `tool_use`,

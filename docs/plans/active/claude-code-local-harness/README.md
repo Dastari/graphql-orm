@@ -49,6 +49,14 @@ allowing side-by-side coexistence with `AiCodexAppServerProvider` and
   - `SandboxedWorkspace` (native Bash/Edit/Read/Web tools and `can_use_tool`
     approval bridging) is out of scope and tracked as a separate follow-up.
   - Any foreign model key in `result.modelUsage` fails closed.
+- **Closed `2.1.351`-only built-in descriptor allowlist (approved):**
+  Coordinator/maintainer explicitly approved admitting `claude 2.1.351`'s four
+  built-in agents (`claude`, `Explore`, `general-purpose`, `Plan`) and six
+  `builtin` plugins (`cc-plugin-agents-md`, `cc-plugin-privacy`,
+  `cc-plugin-plugin-authoring`, `cc-plugin-flag-gate`, `cc-plugin-flag`,
+  `cc-plugin-verbs`, each requiring `path == "builtin"` and
+  `source == "<name>@builtin"`) strictly pinned to version `2.1.351`. Any other
+  CLI version, plugin source/path, or agent/plugin name fails closed.
 
 ## Non-goals
 
@@ -74,24 +82,47 @@ Read-only verification of `claude --help` on `2.1.351 (Claude Code)` confirmed:
 so turn/round bounds are enforced in the wire protocol state machine.
 
 An offline, zero-credential, network-isolated Bubblewrap probe
-(`bwrap --unshare-net --clearenv` with empty temporary `HOME`,
-`CLAUDE_CONFIG_DIR`, and `cwd` against the resolved `2.1.351` binary) verified
-both brokered and empty-MCP handshakes without host credentials, network, or
-paid inference:
-- `2.1.351` emits `system/ui_invalidate` (carrying `written_at`), sets
-  `"flush": true` on inbound MCP `control_request` envelopes, answers host
-  `initialize` before `notifications/initialized` and `tools/list` finish, and
-  echoes host MCP `control_response` frames back on stdout.
+(`bwrap --unshare-net --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --new-session --clearenv`
+with empty temporary `HOME`, `CLAUDE_CONFIG_DIR`, and `cwd` against the
+resolved `2.1.351` binary) verified all four launch profiles through
+`AiClaudeCodeWireProcess` without host credentials, network, or paid inference:
+1. Default brokered MCP
+2. Default empty-MCP
+3. `--include-partial-messages` brokered MCP
+4. `--include-partial-messages` empty-MCP
+
+Verified observations across all four profiles:
+- `2.1.351` emits `system/ui_invalidate` (carrying `written_at`) and, under
+  `--include-partial-messages`, `system/status` (`status: "requesting"` with
+  `written_at`). Both are handled explicitly in `notifications.rs` without
+  broadening `harness_tolerance`, and `system/status` validates `status`
+  strictly (refusing `"compacting"` as `ProtocolSideInference` and unknown
+  values as `ProtocolViolation`).
+- `2.1.351` sets `"flush": true` on inbound MCP `control_request` envelopes,
+  answers host `initialize` before `notifications/initialized` and `tools/list`
+  finish, echoes host MCP `control_response` frames back on stdout, and emits
+  `system/init` before `user` (`isReplay: true`) in all four profiles.
 - Even under `--tools "" --restricted --safe-mode --setting-sources ""`,
   `2.1.351` reports four built-in agent descriptors (`claude`, `Explore`,
   `general-purpose`, `Plan`) and six `builtin` plugin descriptors
   (`cc-plugin-agents-md`, `cc-plugin-privacy`, `cc-plugin-plugin-authoring`,
   `cc-plugin-flag-gate`, `cc-plugin-flag`, `cc-plugin-verbs`). These are
-  admitted strictly via a closed, version-pinned allowlist for `2.1.351` only;
-  any other agent, plugin, non-`builtin` path, or CLI version fails closed.
-- The brokered probe reported exact `tools: ["mcp__broker__read_record"]` and
-  `mcp_servers: [{"name":"broker","status":"connected","source":"sdk"}]` and
-  terminated offline with the expected `no_credential` API error.
+  admitted strictly via the approved closed, version-pinned `2.1.351`-only
+  allowlist; any other agent, plugin, non-`builtin` source/path, or CLI version
+  fails closed.
+- Both brokered profiles reported exact `tools: ["mcp__broker__read_record"]`
+  and `mcp_servers: [{"name":"broker","status":"connected","source":"sdk"}]`;
+  both empty-MCP profiles reported `tools: []` and `mcp_servers: []`; all four
+  profiles reached `ResponseStarted` and terminated cleanly with the expected
+  `authentication_failed` refusal (`ProviderError::Rejected`, 0 responder
+  calls, no usage, no `ProtocolViolation`).
+- Streamed partial deltas enforce **bidirectional** streamed-to-final
+  reconciliation (every streamed message must reach `message_stop` and every
+  streamed block must match by kind and exact content in final `assistant`
+  frame(s) before `result` can complete) and sequential per-`message.id` block
+  accumulation across multi-frame `assistant` messages (supporting split
+  per-block frames in both partial and default modes while failing closed on
+  conflicts or omissions).
 
 ## Acceptance gates
 

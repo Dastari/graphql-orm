@@ -1027,13 +1027,26 @@ async fn h1_strict_attestation_before_prompt_disclosure_and_tool_callbacks() {
             .await
             .unwrap();
         let mut failed = false;
+        let mut saw_response_started = false;
         while let Some(item) = stream.next().await {
-            if item.is_err() {
-                failed = true;
-                break;
+            match item {
+                Ok(ProviderEvent::ResponseStarted { .. }) => saw_response_started = true,
+                Ok(_) => {}
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
             }
         }
         assert!(failed, "{label} before system/init must fail closed");
+        assert!(
+            !saw_response_started,
+            "{label}: isReplay before system/init must fail before ResponseStarted"
+        );
+        assert!(
+            !p.accepted_by_provider(),
+            "{label}: isReplay before system/init must not set accepted_by_provider"
+        );
         assert_eq!(
             valid_calls.load(Ordering::SeqCst),
             0,
@@ -1451,4 +1464,694 @@ async fn h4_wire_interrupt_fences_already_buffered_frames() {
         "interrupted wire stream must reject buffered frames as Cancelled, got {next:?}"
     );
     assert!(p.take_turn_usage().is_none());
+}
+
+#[tokio::test]
+async fn r2_1_bidirectional_stream_reconciliation_refuses_omitted_streamed_blocks() {
+    let registration = Arc::new(golden_registration("claude-r2-1", vec![], true));
+    let expected_literal = "Message content as a JSON string; decode it as ordinary text:\n\"hi\"";
+    let make_usage = || {
+        json!({
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0
+        })
+    };
+
+    // Case A: streamed text block 0 ("STREAM-ONLY-A"), final assistant has content: [] -> refused!
+    let case_a = vec![
+        golden_init_response("init-1"),
+        golden_system_init(&registration),
+        golden_user_replay(expected_literal),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_start", "message": {"id": "msg_r2_a", "model": GOLDEN_MODEL}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "STREAM-ONLY-A"}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_stop", "index": 0}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_stop"}
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": super::tests_support::GOLDEN_SESSION_ID,
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_a",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "stop_reason": "end_turn",
+                "content": [],
+                "usage": make_usage()
+            }
+        }),
+        golden_result_success(GOLDEN_MODEL, 10, 0, 0, 5, 1),
+    ];
+
+    // Case B: streamed text blocks 0 ("kept") + 1 ("OMITTED-B"), final assistant has only [text "kept"] -> refused!
+    let case_b = vec![
+        golden_init_response("init-1"),
+        golden_system_init(&registration),
+        golden_user_replay(expected_literal),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_start", "message": {"id": "msg_r2_b", "model": GOLDEN_MODEL}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "kept"}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_stop", "index": 0}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "OMITTED-B"}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_stop", "index": 1}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_stop"}
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": super::tests_support::GOLDEN_SESSION_ID,
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_b",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "kept"}],
+                "usage": make_usage()
+            }
+        }),
+        golden_result_success(GOLDEN_MODEL, 10, 0, 0, 5, 1),
+    ];
+
+    // Case C: streamed thinking block 0 + text block 1 ("OMITTED-C"), final assistant has only [thinking] -> refused!
+    let case_c = vec![
+        golden_init_response("init-1"),
+        golden_system_init(&registration),
+        golden_user_replay(expected_literal),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_start", "message": {"id": "msg_r2_c", "model": GOLDEN_MODEL}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hidden"}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_stop", "index": 0}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "OMITTED-C"}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_stop", "index": 1}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_stop"}
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": super::tests_support::GOLDEN_SESSION_ID,
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_c",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "stop_reason": "end_turn",
+                "content": [{"type": "thinking", "thinking": "hidden"}],
+                "usage": make_usage()
+            }
+        }),
+        golden_result_success(GOLDEN_MODEL, 10, 0, 0, 5, 1),
+    ];
+
+    for (label, frames) in [
+        ("Case A (final content: [])", case_a),
+        ("Case B (missing trailing text block)", case_b),
+        ("Case C (thinking-only final frame)", case_c),
+    ] {
+        let t = Arc::new(ScriptedTransport::new(frames));
+        let p = AiClaudeCodeWireProcess::new(registration.clone(), t).unwrap();
+        p.initialize().await.unwrap();
+        let mut stream = p.prompt(vec!["hi".to_owned()], None).await.unwrap();
+        let mut saw_usage = false;
+        let mut saw_completed = false;
+        let mut err_cat = None;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(ProviderEvent::Usage { .. }) => saw_usage = true,
+                Ok(ProviderEvent::ResponseCompleted { .. }) => saw_completed = true,
+                Ok(_) => {}
+                Err(e) => {
+                    err_cat = Some(e.safe_category());
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            err_cat,
+            Some(Failure::ProtocolViolation),
+            "{label} must fail closed with ProtocolViolation"
+        );
+        assert!(!saw_usage, "{label} must never emit Usage");
+        assert!(!saw_completed, "{label} must never emit ResponseCompleted");
+        assert!(
+            p.take_turn_usage().is_none(),
+            "{label} must never store turn usage"
+        );
+    }
+}
+
+#[tokio::test]
+async fn r2_2_system_status_handles_written_at_and_validates_status_strictly() {
+    let registration = Arc::new(golden_registration("claude-r2-2", vec![], true));
+    let session_id = super::tests_support::GOLDEN_SESSION_ID;
+    let expected_literal = "Message content as a JSON string; decode it as ordinary text:\n\"hi\"";
+
+    // Sanitized 2.1.351 --include-partial-messages transcript with system/status
+    // carrying written_at and status: "requesting" (followed by status: null).
+    let transport = Arc::new(ScriptedTransport::new(vec![
+        golden_init_response("init-1"),
+        golden_system_init(&registration),
+        json!({
+            "type": "system",
+            "subtype": "status",
+            "status": "requesting",
+            "session_id": session_id,
+            "uuid": "550e8400-e29b-41d4-a716-446655440000",
+            "written_at": "2026-12-17T12:33:29.564Z"
+        }),
+        json!({
+            "type": "system",
+            "subtype": "status",
+            "status": null,
+            "session_id": session_id,
+            "uuid": "550e8400-e29b-41d4-a716-446655440001",
+            "written_at": "2026-12-17T12:33:29.565Z"
+        }),
+        golden_user_replay(expected_literal),
+        golden_assistant_text("msg_status_ok", GOLDEN_MODEL, "ok", 10, 0, 0, 5),
+        golden_result_success(GOLDEN_MODEL, 10, 0, 0, 5, 1),
+    ]));
+    let process = AiClaudeCodeWireProcess::new(registration.clone(), transport).unwrap();
+    process.initialize().await.unwrap();
+    let mut stream = process.prompt(vec!["hi".to_owned()], None).await.unwrap();
+    let mut completed = false;
+    while let Some(item) = stream.next().await {
+        if matches!(
+            item.expect("sanitized 2.1.351 system/status frame must succeed"),
+            ProviderEvent::ResponseCompleted { .. }
+        ) {
+            completed = true;
+        }
+    }
+    assert!(completed);
+
+    // Negative cases: compacting status, unknown status, empty/non-string written_at,
+    // and unknown notification carrying written_at (harness_tolerance NOT broadened).
+    for (label, bad_frame, expected_failure) in [
+        (
+            "compacting status",
+            json!({
+                "type": "system",
+                "subtype": "status",
+                "status": "compacting",
+                "session_id": session_id,
+                "uuid": "550e8400-e29b-41d4-a716-446655440002",
+                "written_at": "2026-12-17T12:33:29.566Z"
+            }),
+            Failure::ProtocolSideInference,
+        ),
+        (
+            "unknown status value",
+            json!({
+                "type": "system",
+                "subtype": "status",
+                "status": "failed",
+                "session_id": session_id,
+                "written_at": "2026-12-17T12:33:29.566Z"
+            }),
+            Failure::ProtocolViolation,
+        ),
+        (
+            "empty written_at",
+            json!({
+                "type": "system",
+                "subtype": "status",
+                "status": "requesting",
+                "session_id": session_id,
+                "written_at": ""
+            }),
+            Failure::ProtocolViolation,
+        ),
+        (
+            "non-string written_at",
+            json!({
+                "type": "system",
+                "subtype": "status",
+                "status": "requesting",
+                "session_id": session_id,
+                "written_at": 12345
+            }),
+            Failure::ProtocolViolation,
+        ),
+        (
+            "unknown notification with written_at must still fail closed",
+            json!({
+                "type": "ui_unknown_notice",
+                "session_id": session_id,
+                "written_at": "2026-12-17T12:33:29.566Z"
+            }),
+            Failure::ProtocolUnknownNotification,
+        ),
+    ] {
+        let t = Arc::new(ScriptedTransport::new(vec![
+            golden_init_response("init-1"),
+            golden_system_init(&registration),
+            bad_frame,
+        ]));
+        let p = AiClaudeCodeWireProcess::new(registration.clone(), t).unwrap();
+        p.initialize().await.unwrap();
+        let mut stream = p.prompt(vec!["hi".to_owned()], None).await.unwrap();
+        let err = stream
+            .next()
+            .await
+            .expect("must yield error")
+            .expect_err(&format!("{label} must fail closed"));
+        assert_eq!(err.safe_category(), expected_failure, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn r2_3_multi_frame_assistant_messages_accumulate_blocks_and_reject_conflicts() {
+    let partial_reg = Arc::new(golden_registration("claude-r2-3-partial", vec![], true));
+    let default_reg = Arc::new(golden_registration("claude-r2-3-default", vec![], false));
+    let expected_literal = "Message content as a JSON string; decode it as ordinary text:\n\"hi\"";
+    let session_id = super::tests_support::GOLDEN_SESSION_ID;
+
+    // Case D (partial mode): streamed thinking at 0 + streamed text "Hello" at 1,
+    // followed by separate per-block assistant frames [thinking] and [text "Hello"]
+    // sharing one message.id -> MUST reconcile cleanly and emit ["Hello"] once!
+    let t = Arc::new(ScriptedTransport::new(vec![
+        golden_init_response("init-1"),
+        golden_system_init(&partial_reg),
+        golden_user_replay(expected_literal),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_start", "message": {"id": "msg_r2_d", "model": GOLDEN_MODEL}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "plan"}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_stop", "index": 0}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Hello"}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_stop", "index": 1}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_stop"}
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": session_id,
+            "uuid": "uuid-d-1",
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_d",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "stop_reason": null,
+                "content": [{"type": "thinking", "thinking": "plan"}],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 3,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0
+                }
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": session_id,
+            "uuid": "uuid-d-2",
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_d",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "Hello"}],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 5,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0
+                }
+            }
+        }),
+        golden_result_success(GOLDEN_MODEL, 10, 0, 0, 5, 1),
+    ]));
+    let p = AiClaudeCodeWireProcess::new(partial_reg.clone(), t).unwrap();
+    p.initialize().await.unwrap();
+    let mut stream = p.prompt(vec!["hi".to_owned()], None).await.unwrap();
+    let mut texts = Vec::new();
+    let mut completed = false;
+    while let Some(item) = stream.next().await {
+        match item.expect("Case D split frames sharing one ID must reconcile cleanly") {
+            ProviderEvent::TextDelta { text } => texts.push(text),
+            ProviderEvent::ResponseCompleted { .. } => completed = true,
+            _ => {}
+        }
+    }
+    assert_eq!(texts, vec!["Hello"]);
+    assert!(completed);
+
+    // Case D conflict: extra conflicting 3rd frame after all streamed blocks matched -> fail closed!
+    let t = Arc::new(ScriptedTransport::new(vec![
+        golden_init_response("init-1"),
+        golden_system_init(&partial_reg),
+        golden_user_replay(expected_literal),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_start", "message": {"id": "msg_r2_d_extra", "model": GOLDEN_MODEL}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_stop", "index": 0}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Hello"}}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "content_block_stop", "index": 1}
+        }),
+        json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": {"type": "message_stop"}
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": session_id,
+            "uuid": "uuid-d-extra-1",
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_d_extra",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "content": [{"type": "thinking", "thinking": "plan"}],
+                "usage": {"input_tokens": 10, "output_tokens": 3, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": session_id,
+            "uuid": "uuid-d-extra-2",
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_d_extra",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "content": [{"type": "text", "text": "Hello"}],
+                "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": session_id,
+            "uuid": "uuid-d-extra-3",
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_d_extra",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "content": [{"type": "text", "text": "Hello"}],
+                "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+            }
+        }),
+        golden_result_success(GOLDEN_MODEL, 10, 0, 0, 5, 1),
+    ]));
+    let p = AiClaudeCodeWireProcess::new(partial_reg, t).unwrap();
+    p.initialize().await.unwrap();
+    let mut stream = p.prompt(vec!["hi".to_owned()], None).await.unwrap();
+    let mut err_cat = None;
+    while let Some(item) = stream.next().await {
+        if let Err(e) = item {
+            err_cat = Some(e.safe_category());
+            break;
+        }
+    }
+    assert_eq!(
+        err_cat,
+        Some(Failure::ProtocolViolation),
+        "extra conflicting assistant frame after all streamed blocks matched must fail closed"
+    );
+
+    // Case E (default mode): two text frames sharing one message.id MUST emit BOTH text blocks!
+    let t = Arc::new(ScriptedTransport::new(vec![
+        golden_init_response("init-1"),
+        golden_system_init(&default_reg),
+        golden_user_replay(expected_literal),
+        json!({
+            "type": "assistant",
+            "session_id": session_id,
+            "uuid": "uuid-e-1",
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_e",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "stop_reason": null,
+                "content": [{"type": "text", "text": "First"}],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 2,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0
+                }
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": session_id,
+            "uuid": "uuid-e-2",
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_r2_e",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "SECOND-E"}],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 5,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0
+                }
+            }
+        }),
+        golden_result_success(GOLDEN_MODEL, 10, 0, 0, 5, 1),
+    ]));
+    let p = AiClaudeCodeWireProcess::new(default_reg.clone(), t).unwrap();
+    p.initialize().await.unwrap();
+    let mut stream = p.prompt(vec!["hi".to_owned()], None).await.unwrap();
+    let mut texts = Vec::new();
+    let mut completed = false;
+    while let Some(item) = stream.next().await {
+        match item.expect("Case E two text frames sharing one ID must succeed") {
+            ProviderEvent::TextDelta { text } => texts.push(text),
+            ProviderEvent::ResponseCompleted { .. } => completed = true,
+            _ => {}
+        }
+    }
+    assert_eq!(texts, vec!["First", "SECOND-E"]);
+    assert!(completed);
+
+    // Out-of-order message.id re-opening (msg_1 -> msg_2 -> msg_1) MUST fail closed!
+    let t = Arc::new(ScriptedTransport::new(vec![
+        golden_init_response("init-1"),
+        golden_system_init(&default_reg),
+        golden_user_replay(expected_literal),
+        golden_assistant_text("msg_ooo_1", GOLDEN_MODEL, "one", 5, 0, 0, 2),
+        golden_assistant_text("msg_ooo_2", GOLDEN_MODEL, "two", 5, 0, 0, 3),
+        golden_assistant_text("msg_ooo_1", GOLDEN_MODEL, "reopened", 5, 0, 0, 3),
+    ]));
+    let p = AiClaudeCodeWireProcess::new(default_reg.clone(), t).unwrap();
+    p.initialize().await.unwrap();
+    let mut stream = p.prompt(vec!["hi".to_owned()], None).await.unwrap();
+    let mut err_cat = None;
+    while let Some(item) = stream.next().await {
+        if let Err(e) = item {
+            err_cat = Some(e.safe_category());
+            break;
+        }
+    }
+    assert_eq!(
+        err_cat,
+        Some(Failure::ProtocolViolation),
+        "out-of-order re-opened message.id must fail closed"
+    );
+
+    // Duplicate assistant frame uuid MUST fail closed!
+    let t = Arc::new(ScriptedTransport::new(vec![
+        golden_init_response("init-1"),
+        golden_system_init(&default_reg),
+        golden_user_replay(expected_literal),
+        json!({
+            "type": "assistant",
+            "session_id": session_id,
+            "uuid": "dup-uuid",
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_dup",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "content": [{"type": "text", "text": "First"}],
+                "usage": {"input_tokens": 10, "output_tokens": 2, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "session_id": session_id,
+            "uuid": "dup-uuid",
+            "parent_tool_use_id": null,
+            "message": {
+                "id": "msg_dup",
+                "type": "message",
+                "role": "assistant",
+                "model": GOLDEN_MODEL,
+                "content": [{"type": "text", "text": "Second"}],
+                "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+            }
+        }),
+    ]));
+    let p = AiClaudeCodeWireProcess::new(default_reg, t).unwrap();
+    p.initialize().await.unwrap();
+    let mut stream = p.prompt(vec!["hi".to_owned()], None).await.unwrap();
+    let mut err_cat = None;
+    while let Some(item) = stream.next().await {
+        if let Err(e) = item {
+            err_cat = Some(e.safe_category());
+            break;
+        }
+    }
+    assert_eq!(
+        err_cat,
+        Some(Failure::ProtocolViolation),
+        "duplicate assistant uuid must fail closed"
+    );
 }

@@ -140,6 +140,12 @@ fn forbidden_cli_flags_including_bare_and_forbidden_env_vars_are_refused() {
         "--resume=session-123",
         "-r",
         "-r=session-123",
+        "-rdeadbeef",
+        "-r11111111-1111-1111-1111-111111111111",
+        "-cfoo",
+        "-pc",
+        "-cp",
+        "-pv",
         "--session-id",
         "--session-id=11111111-1111-1111-1111-111111111111",
     ] {
@@ -148,6 +154,10 @@ fn forbidden_cli_flags_including_bare_and_forbidden_env_vars_are_refused() {
             "forbidden flag {flag} must be refused"
         );
     }
+    assert!(
+        AiClaudeCodeLaunchProfile::validate_cli_arguments(&["-p", "--verbose"]).is_ok(),
+        "canonical single short flag -p must remain allowed"
+    );
     for split in [
         ["--resume", "session-123"],
         ["-r", "session-123"],

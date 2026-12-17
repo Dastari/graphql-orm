@@ -258,9 +258,10 @@ impl AiClaudeCodeLaunchProfile {
 
     /// Validates a CLI argument list against the Claude Code forbidden-flag
     /// denylist (including `--bare`, retained-session flags `--resume`/`-r`/
-    /// `--session-id`/`--continue`/`--fork-session`, permission bypasses,
-    /// plugins, hooks, fallback models, worktrees, IDE/Chrome, and remote/cloud
-    /// flags).
+    /// `--session-id`/`--continue`/`-c`/`--fork-session` in split, `=value`,
+    /// attached short-value like `-r<id>`, and grouped short-flag like `-pc` /
+    /// `-cp` forms, permission bypasses, plugins, hooks, fallback models,
+    /// worktrees, IDE/Chrome, and remote/cloud flags).
     ///
     /// # Errors
     ///
@@ -275,10 +276,14 @@ impl AiClaudeCodeLaunchProfile {
                 ));
             }
             let flag = arg.split_once('=').map_or(arg, |(name, _)| name);
+            let is_attached_or_grouped_short = flag
+                .strip_prefix('-')
+                .is_some_and(|rest| !rest.starts_with('-') && rest.len() > 1);
             if FORBIDDEN_EXACT_FLAGS.contains(&flag)
                 || FORBIDDEN_FLAG_PREFIXES
                     .iter()
                     .any(|prefix| flag.starts_with(prefix))
+                || is_attached_or_grouped_short
             {
                 return Err(ProviderError::InvalidConfiguration(
                     "disallowed Claude Code CLI flag".to_owned(),

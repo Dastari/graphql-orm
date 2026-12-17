@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::notifications::{
     TurnMessageState, attest_system_init, handle_assistant_frame, handle_stream_event,
     handle_system_non_init, handle_user_frame, ignore_unknown_notification,
-    validate_rate_limit_event, validate_result_envelope,
+    validate_rate_limit_event, validate_result_envelope, validate_stream_reconciliation,
 };
 use super::process::AiClaudeCodeWireProcess;
 use crate::providers::claude_code::{
@@ -329,7 +329,6 @@ impl AiClaudeCodeWireProcess {
                     Some("result") => {
                         if !state.system_init_verified
                             || !turn.user_replay_seen
-                            || turn.active_stream_message_id.is_some()
                             || state
                                 .broker
                                 .as_ref()
@@ -342,6 +341,7 @@ impl AiClaudeCodeWireProcess {
                             registration.usage_model(),
                             &mut state.session_id,
                         )?;
+                        validate_stream_reconciliation(&turn)?;
                         let usage = AiClaudeCodeUsage::decode_with_tracker(
                             &value,
                             registration.usage_model(),
