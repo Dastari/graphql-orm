@@ -14,6 +14,14 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.340.1
+
+- **No action**. `graphql-orm` and `graphql-orm-macros` now combine
+  `#[graphql(...)]` options on each handwritten `#[graphql_object_fields]`
+  method into one attribute (#1647). Guards, directives, cache settings,
+  tags and visibility options compile with the derived field name.
+  An explicit `name` still takes precedence.
+
 ## 0.340.0 (Breaking)
 
 - **Action needed — Breaking** security hardening for GHSA-6cxv-w26w-mh9p.
