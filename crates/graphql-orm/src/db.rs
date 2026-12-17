@@ -2713,7 +2713,8 @@ where
             Result<T, crate::graphql::errors::OrmPublicError>,
         >,
     {
-        self.retention_transaction_with_auth(None, callback).await
+        self.retention_transaction_with_auth_boxed(None, callback)
+            .await
     }
 
     /// Run host-only append-only retention maintenance with transaction-local
@@ -2739,10 +2740,35 @@ where
             Result<T, crate::graphql::errors::OrmPublicError>,
         >,
     {
-        Self::check_write_scope()?;
-        ORM_TRANSACTION_ACTIVE
-            .scope(true, self.retention_transaction_body_boxed(auth, callback))
+        self.retention_transaction_with_auth_boxed(auth, callback)
             .await
+    }
+
+    #[inline(never)]
+    fn retention_transaction_with_auth_boxed<'a, 'auth, T, F>(
+        &'a self,
+        auth: Option<&'auth crate::graphql::orm::DbAuthContext>,
+        callback: F,
+    ) -> std::pin::Pin<
+        Box<
+            impl std::future::Future<Output = Result<T, crate::graphql::orm::TransactionError>>
+            + use<'a, 'auth, B, T, F>,
+        >,
+    >
+    where
+        F: for<'tx> FnOnce(
+            &'tx mut crate::graphql::orm::RetentionContext<'_, B>,
+        ) -> futures::future::BoxFuture<
+            'tx,
+            Result<T, crate::graphql::errors::OrmPublicError>,
+        >,
+    {
+        Box::pin(async move {
+            Self::check_write_scope()?;
+            ORM_TRANSACTION_ACTIVE
+                .scope(true, self.retention_transaction_body_boxed(auth, callback))
+                .await
+        })
     }
 
     #[inline(never)]
@@ -2873,7 +2899,7 @@ where
             &'tx mut crate::graphql::orm::ReadSnapshotContext<'_, B>,
         ) -> futures::future::BoxFuture<'tx, Result<T, OrmPublicError>>,
     {
-        self.read_snapshot_transaction_with_auth(None, callback)
+        self.read_snapshot_transaction_with_auth_boxed(None, callback)
             .await
     }
 
@@ -2899,17 +2925,7 @@ where
             &'tx mut crate::graphql::orm::ReadSnapshotContext<'_, B>,
         ) -> futures::future::BoxFuture<'tx, Result<T, OrmPublicError>>,
     {
-        use crate::graphql::orm::ReadSnapshotError;
-
-        if ORM_TRANSACTION_ACTIVE
-            .try_with(|active| *active)
-            .unwrap_or(false)
-        {
-            return Err(ReadSnapshotError::NestedTransaction);
-        }
-
-        ORM_TRANSACTION_ACTIVE
-            .scope(true, self.read_snapshot_body_boxed(auth, callback))
+        self.read_snapshot_transaction_with_auth_boxed(auth, callback)
             .await
     }
 
@@ -2929,7 +2945,20 @@ where
             &'tx mut crate::graphql::orm::ReadSnapshotContext<'_, B>,
         ) -> futures::future::BoxFuture<'tx, Result<T, OrmPublicError>>,
     {
-        Box::pin(self.read_snapshot_transaction_with_auth(auth, callback))
+        Box::pin(async move {
+            use crate::graphql::orm::ReadSnapshotError;
+
+            if ORM_TRANSACTION_ACTIVE
+                .try_with(|active| *active)
+                .unwrap_or(false)
+            {
+                return Err(ReadSnapshotError::NestedTransaction);
+            }
+
+            ORM_TRANSACTION_ACTIVE
+                .scope(true, self.read_snapshot_body_boxed(auth, callback))
+                .await
+        })
     }
 
     #[inline(never)]
@@ -3034,7 +3063,7 @@ where
             Result<T, crate::graphql::errors::OrmPublicError>,
         >,
     {
-        self.transaction_with_auth(mode, None, callback).await
+        self.transaction_with_auth_boxed(mode, None, callback).await
     }
 
     /// Run an ORM transaction with backend-neutral transaction-local auth state.
@@ -3059,21 +3088,46 @@ where
             Result<T, crate::graphql::errors::OrmPublicError>,
         >,
     {
-        if mode == crate::graphql::orm::TransactionMode::ReadSnapshot {
-            return self
-                .read_snapshot_transaction_with_auth_boxed(auth, |context| {
-                    callback(context.mutation_context())
-                })
+        self.transaction_with_auth_boxed(mode, auth, callback).await
+    }
+
+    #[inline(never)]
+    fn transaction_with_auth_boxed<'a, 'auth, T, F>(
+        &'a self,
+        mode: crate::graphql::orm::TransactionMode,
+        auth: Option<&'auth crate::graphql::orm::DbAuthContext>,
+        callback: F,
+    ) -> std::pin::Pin<
+        Box<
+            impl std::future::Future<Output = Result<T, crate::graphql::orm::TransactionError>>
+            + use<'a, 'auth, B, T, F>,
+        >,
+    >
+    where
+        F: for<'tx> FnOnce(
+            &'tx mut crate::graphql::orm::MutationContext<'_, B>,
+        ) -> futures::future::BoxFuture<
+            'tx,
+            Result<T, crate::graphql::errors::OrmPublicError>,
+        >,
+    {
+        Box::pin(async move {
+            if mode == crate::graphql::orm::TransactionMode::ReadSnapshot {
+                return self
+                    .read_snapshot_transaction_with_auth_boxed(auth, |context| {
+                        callback(context.mutation_context())
+                    })
+                    .await
+                    .map_err(crate::graphql::orm::ReadSnapshotError::into_transaction_error);
+            }
+            Self::check_write_scope()?;
+            ORM_TRANSACTION_ACTIVE
+                .scope(
+                    true,
+                    self.write_transaction_body_boxed(mode, auth, callback),
+                )
                 .await
-                .map_err(crate::graphql::orm::ReadSnapshotError::into_transaction_error);
-        }
-        Self::check_write_scope()?;
-        ORM_TRANSACTION_ACTIVE
-            .scope(
-                true,
-                self.write_transaction_body_boxed(mode, auth, callback),
-            )
-            .await
+        })
     }
 
     #[inline(never)]
@@ -4305,5 +4359,70 @@ mod database_contract_tests {
             &db.inner.detached_writes,
             &modified.inner.detached_writes
         ));
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    fn assert_bounded_transaction_futures<B: TransactionBackend>() {
+        fn future_size<A, Fut: std::future::Future, F: FnOnce(A) -> Fut>(_: F) -> usize {
+            std::mem::size_of::<Fut>()
+        }
+
+        let tx_size = future_size(|db: &Database<B>| {
+            db.transaction(crate::graphql::orm::TransactionMode::StateMachine, |_| {
+                Box::pin(async { Ok::<(), OrmPublicError>(()) })
+            })
+        });
+        let tx_auth_size = future_size(|db: &Database<B>| {
+            db.transaction_with_auth(
+                crate::graphql::orm::TransactionMode::StateMachine,
+                None,
+                |_| Box::pin(async { Ok::<(), OrmPublicError>(()) }),
+            )
+        });
+        let snapshot_size = future_size(|db: &Database<B>| {
+            db.read_snapshot_transaction(|_| Box::pin(async { Ok::<(), OrmPublicError>(()) }))
+        });
+        let retention_size = future_size(|db: &Database<B>| {
+            db.retention_transaction(|_| Box::pin(async { Ok::<(), OrmPublicError>(()) }))
+        });
+
+        assert!(tx_size <= 256, "transaction future grew to {tx_size} bytes");
+        assert!(
+            tx_auth_size <= 256,
+            "transaction_with_auth future grew to {tx_auth_size} bytes"
+        );
+        assert!(
+            snapshot_size <= 256,
+            "read_snapshot_transaction future grew to {snapshot_size} bytes"
+        );
+        assert!(
+            retention_size <= 256,
+            "retention_transaction future grew to {retention_size} bytes"
+        );
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    #[test]
+    fn transaction_runner_futures_stay_bounded_across_backends() {
+        #[cfg(feature = "sqlite")]
+        {
+            assert_bounded_transaction_futures::<crate::graphql::orm::SqliteBackend>();
+            fn future_size<A, Fut: std::future::Future, F: FnOnce(A) -> Fut>(_: F) -> usize {
+                std::mem::size_of::<Fut>()
+            }
+            let nowait_size = future_size(|db: &Database<crate::graphql::orm::SqliteBackend>| {
+                db.try_state_machine_transaction(|_| {
+                    Box::pin(async { Ok::<(), OrmPublicError>(()) })
+                })
+            });
+            assert!(
+                nowait_size <= 512,
+                "try_state_machine_transaction future grew to {nowait_size} bytes"
+            );
+        }
+        #[cfg(feature = "postgres")]
+        assert_bounded_transaction_futures::<crate::graphql::orm::PostgresBackend>();
+        #[cfg(feature = "_mssql")]
+        assert_bounded_transaction_futures::<crate::graphql::orm::MssqlBackend>();
     }
 }
