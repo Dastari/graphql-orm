@@ -28,12 +28,21 @@ failure or a busy error from the callback. The ORM never replays the callback.
 
 The runner reuses an idle connection or opens one when the pool has spare
 capacity, including on lazy pools and after idle eviction. It returns
-`Contended` immediately when all slots are checked out. Another checkout
-can take the last slot during pool growth, so that checkout has a 100 ms
-limit or the pool's acquisition timeout, whichever is shorter. A timeout
-also returns `Contended`. Connection setup and `after_connect` count toward
-this limit. Both state machine runners await the return of a clean checkout
-before post-commit actions, so consecutive writes can reuse a single slot.
+`Contended` immediately when all slots are checked out. During growth, the
+checkout limit is 100 ms or the pool's acquisition timeout, whichever is
+shorter. This includes connection setup, `after_connect` and any wait behind
+another caller's transaction if it takes the last slot. Timing out returns
+`Contended` and abandons setup. If setup consistently exceeds the limit,
+each retry times out before the connection opens.
+
+ORM-owned SQLite reads, mutations and transactions eagerly return clean
+checkouts before completion and before post-commit actions. Raw `db.pool()`
+checkouts return asynchronously on drop. On a single-connection pool such
+as `Database::connect_sqlite("sqlite::memory:")`, explicitly acquire the raw
+connection and call `PoolConnection::return_to_pool().await` before an
+immediate `try_state_machine_transaction`. Yielding after drop gives SQLx a
+chance to return the connection, but the attempt can still report
+`Contended` until the return finishes.
 
 For external pools, SQLx 0.8.6 `Pool::try_acquire` reuses idle connections
 without the `test_before_acquire` ping or `before_acquire` hook. SQLx enforces

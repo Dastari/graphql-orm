@@ -2906,7 +2906,14 @@ where
                 let pool = self
                     .try_pool()
                     .map_err(|_| ReadSnapshotError::WriteRefused)?;
-                let mut tx = B::begin_read_snapshot(pool).await?;
+                let mut lease = crate::graphql::orm::sqlite_write_lease::BackendWriteLease::none();
+                let begun = B::begin_read_snapshot_on_lease(pool, &mut lease).await;
+                if begun.is_err() {
+                    let error = begun.map(drop).expect_err("checked above");
+                    lease.finish(false).await;
+                    return Err(error);
+                }
+                let mut tx = begun?;
                 B::apply_auth_context_to_write_transaction(&mut tx, auth)
                     .await
                     .map_err(classify_read_snapshot_error::<B>)?;
@@ -2930,6 +2937,7 @@ where
                 // A read transaction has no work to commit. End it without
                 // running the mutation runner's journal or post-commit machinery.
                 let ended = context.rollback().await;
+                lease.finish(ended.is_ok()).await;
                 let Some(result) = result.filter(|_| !write_refused) else {
                     log_failed_rollback(ended);
                     return Err(ReadSnapshotError::WriteRefused);
@@ -3226,9 +3234,17 @@ pub enum TryTransactionOutcome<T> {
 impl Database<crate::graphql::orm::SqliteBackend> {
     /// Try a SQLite `StateMachine` transaction without waiting for the writer lock.
     /// A fully checked-out pool returns contention immediately. With spare
-    /// capacity, the pool can open a connection. That checkout has a 100 ms
-    /// limit (or a shorter pool timeout) in case another caller takes the
-    /// last slot. The limit includes connection setup and `after_connect`.
+    /// capacity, checkout can take up to 100 ms or the shorter pool timeout.
+    /// That budget includes connection setup (`after_connect` included) and
+    /// any wait behind another caller's transaction if it wins the last slot
+    /// during growth. A timeout returns [`TryTransactionOutcome::Contended`]
+    /// and abandons setup. Retrying cannot finish a consistently slower setup.
+    ///
+    /// ORM-owned SQLite reads, mutations and transactions eagerly return clean
+    /// checkouts. Raw [`Self::pool`] checkouts return asynchronously on drop.
+    /// On a single-slot pool such as `Database::connect_sqlite("sqlite::memory:")`,
+    /// call `PoolConnection::return_to_pool().await` before an immediate attempt,
+    /// or yield after drop to give SQLx a chance to return the slot.
     ///
     /// Idle reuse follows SQLx 0.8.6 `Pool::try_acquire`, which skips the
     /// `test_before_acquire` ping and `before_acquire` hook. SQLx checks

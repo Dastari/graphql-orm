@@ -556,3 +556,211 @@ async fn nested_attempt_is_rejected_and_panic_rolls_back() {
         5000
     );
 }
+
+async fn memory_notes() -> Database {
+    let db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    sqlx::query("CREATE TABLE observed_notes (id TEXT PRIMARY KEY, label TEXT NOT NULL)")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn memory_nowait_after_generated_query() {
+    let db = memory_notes().await;
+    let schema = schema(&db).finish();
+    for iteration in 0..50 {
+        let response = schema
+            .execute("{ observedNotes { edges { node { id } } } }")
+            .await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(
+            db.try_state_machine_transaction(ok).await.unwrap(),
+            Committed(()),
+            "iteration {iteration}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn memory_nowait_after_generated_create() {
+    let db = memory_notes().await;
+    let schema = schema(&db).finish();
+    for iteration in 0..50 {
+        let response = schema.execute(create(&iteration.to_string())).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(
+            db.try_state_machine_transaction(ok).await.unwrap(),
+            Committed(()),
+            "iteration {iteration}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn memory_nowait_after_default_transaction() {
+    let db = memory_notes().await;
+    for iteration in 0..50 {
+        db.transaction(TransactionMode::Default, |tx| {
+            Box::pin(async move {
+                tx.insert::<ObservedNote>(note(&iteration.to_string()))
+                    .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            db.try_state_machine_transaction(ok).await.unwrap(),
+            Committed(()),
+            "iteration {iteration}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn memory_nowait_after_refresh_commits_without_retry() {
+    let db = memory_notes().await;
+    for _ in 0..50 {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let rows = EntityQuery::<ObservedNote>::new()
+                .fetch_all(&db)
+                .await
+                .unwrap();
+            let result = db
+                .try_state_machine_transaction(|_| Box::pin(async move { Ok(rows.len()) }))
+                .await
+                .unwrap();
+            match result {
+                Committed(count) => {
+                    assert_eq!(count, 0);
+                    assert_eq!(attempts, 1);
+                    break;
+                }
+                Contended => assert!(attempts < 1000, "refresh loop made no progress"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn memory_nowait_after_rollback() {
+    let db = memory_notes().await;
+    db.transaction::<(), _>(TransactionMode::Default, |_| {
+        Box::pin(async { Err(OrmPublicError::new(OrmErrorCode::Conflict)) })
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(
+        db.try_state_machine_transaction(ok).await.unwrap(),
+        Committed(())
+    );
+    let schema = schema(&db).finish();
+    assert!(schema.execute(create("duplicate")).await.errors.is_empty());
+    assert!(!schema.execute(create("duplicate")).await.errors.is_empty());
+    assert_eq!(
+        db.try_state_machine_transaction(ok).await.unwrap(),
+        Committed(())
+    );
+}
+
+#[tokio::test]
+async fn single_slot_nowait_after_read_snapshot() {
+    let file = File::new().await;
+    let db = Database::new(file.pool(BUSY, 1).await);
+    db.read_snapshot_transaction(|_| Box::pin(async { Ok(()) }))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.try_state_machine_transaction(ok).await.unwrap(),
+        Committed(())
+    );
+    db.transaction(TransactionMode::ReadSnapshot, ok)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.try_state_machine_transaction(ok).await.unwrap(),
+        Committed(())
+    );
+}
+
+#[tokio::test]
+async fn cancelling_during_checkout_return_preserves_private_memory() {
+    use graphql_orm::graphql::orm::{execute_with_binds, fetch_rows};
+    use tokio::sync::Notify;
+
+    let returning = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .test_before_acquire(false)
+        .after_release({
+            let returning = returning.clone();
+            let resume = resume.clone();
+            move |_, _| {
+                let returning = returning.clone();
+                let resume = resume.clone();
+                Box::pin(async move {
+                    returning.notify_one();
+                    resume.notified().await;
+                    Ok(true)
+                })
+            }
+        })
+        .connect_with(
+            SqliteConnectOptions::new()
+                .in_memory(true)
+                .shared_cache(false),
+        )
+        .await
+        .unwrap();
+
+    // Drop the caller while SQLx is returning the only copy of the database.
+    {
+        let create =
+            execute_with_binds::<SqliteBackend>("CREATE TABLE marker(id INTEGER)", &[], &pool);
+        tokio::select! {
+            result = create => panic!("returned before release completed: {result:?}"),
+            () = returning.notified() => {}
+            () = tokio::time::sleep(PROMPT) => panic!("return did not start"),
+        }
+    }
+    resume.notify_one();
+    timeout(PROMPT, async {
+        let read = fetch_rows::<SqliteBackend>(&pool, "SELECT * FROM marker", &[]);
+        let (rows, ()) = tokio::join!(read, async {
+            returning.notified().await;
+            resume.notify_one();
+        });
+        assert!(rows.unwrap().is_empty());
+        pool.close().await;
+    })
+    .await
+    .expect("cancelled return leaked the checkout");
+}
+
+#[tokio::test]
+async fn closing_pool_during_default_transaction_finishes() {
+    let db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let pool = db.pool().clone();
+    timeout(PROMPT, async {
+        let transaction = db.transaction(TransactionMode::Default, |_| {
+            Box::pin(async move {
+                entered.send(()).unwrap();
+                pool.close_event().await;
+                Ok(())
+            })
+        });
+        let (result, ()) = tokio::join!(transaction, async {
+            ready.await.unwrap();
+            db.pool().close().await;
+        });
+        result.unwrap();
+    })
+    .await
+    .expect("pool close waited forever for the checkout");
+}

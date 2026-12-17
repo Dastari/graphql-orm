@@ -1960,11 +1960,20 @@ match db.try_state_machine_transaction(move |tx| {
 ```
 
 The runner reuses an idle connection or opens one if the pool has room.
-A fully checked-out pool returns `Contended` immediately. If another caller
-takes the last slot during growth, a 100 ms checkout limit bounds the wait.
-The limit includes connection setup and can be shortened by the pool timeout.
+A fully checked-out pool returns `Contended` immediately. During pool growth,
+checkout has a 100 ms limit or the shorter pool timeout. This includes setup
+and `after_connect`, plus any wait behind another caller's transaction if it
+takes the last slot. A timeout returns `Contended` and abandons setup. If
+setup always exceeds the limit, retries will never open a connection.
 See the [migration guide](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651)
 for SQLx hook behavior.
+
+ORM-owned SQLite reads, mutations and transactions return clean pool slots
+before they finish. Raw `db.pool()` checkouts return asynchronously on drop.
+On a single-connection pool such as `Database::connect_sqlite("sqlite::memory:")`,
+call `PoolConnection::return_to_pool().await` before an immediate
+`try_state_machine_transaction`. If you rely on drop, yield to let SQLx run
+the return task. The attempt can still report `Contended` until it finishes.
 
 `Contended` means checkout was unavailable or timed out, or SQLite refused
 `BEGIN IMMEDIATE` with a busy or locked result. The callback never ran and
