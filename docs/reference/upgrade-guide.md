@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,27 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.338.0**; **`graphql-orm-macros` 0.338.0**; **`graphql-orm-operation-catalog` 0.25.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.424.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.339.0**; **`graphql-orm-macros` 0.339.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.424.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+
+- **No action** (ORM/macros 0.339.0, #1644). Adds opt-in
+  `#[graphql_orm(auto_generated = "mssql_identity")]` for single-column
+  non-nullable signed integer (`i16`/`i32`/`i64`) SQL Server `IDENTITY` primary
+  keys under `backend = "mssql"` and `schema_policy = "external_writable"`.
+  Omits the key from create inputs and `INSERT` bindings, verifies
+  `COLUMNPROPERTY(..., 'IsIdentity') = 1` before `INSERT`, reads back the exact
+  key via `SCOPE_IDENTITY()` and post-image on the same connection inside the
+  caller transaction, supports `AFTER INSERT` triggers and
+  `create_acknowledge = true`, refuses non-`IDENTITY` PKs, `NULL`
+  `SCOPE_IDENTITY()`, overflow, and unsupported surfaces fail-closed, and
+  preserves policies, hooks (`Before` receives empty `id == ""`, never `"0"`),
+  deferred `Changed` events, and rollback gaps.
+  [Migration](../../MIGRATION.md#sql-server-identity-primary-keys-on-generated-creates-1644)
+
+### workspace-2026.12.17.1
+
+Commit `461481ca9e75` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.17.1)
+
+Packages (changed in bold): **`graphql-orm` 0.338.0**; **`graphql-orm-macros` 0.338.0**; **`graphql-orm-operation-catalog` 0.25.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.424.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
 - **Action needed — Breaking** (ORM/macros 0.338.0, #215). Filterable/sortable
   columns with `read = false`, `#[input_only]`, or `#[graphql(skip)]` are

@@ -1,0 +1,5 @@
+error: auto_generated = "mssql_identity" requires schema_policy = "external_writable" (schema management and IDENTITY_INSERT are not supported)
+  --> tests/ui/mssql_identity_rejects_external_read_only.rs:12:36
+   |
+12 |     #[graphql_orm(auto_generated = "mssql_identity")]
+   |                                    ^^^^^^^^^^^^^^^^

@@ -1963,3 +1963,535 @@ mod conditional_propagation_expansion {
         }
     }
 }
+
+#[cfg(test)]
+mod mssql_identity_pk_tests {
+    #[cfg(feature = "mssql")]
+    use super::generate_graphql_operations;
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    use crate::entity::generate_graphql_entity;
+
+    #[test]
+    #[cfg(feature = "sqlite")]
+    fn refuses_mssql_identity_on_sqlite_backend() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[repository_entity(
+                backend = "sqlite",
+                table = "items",
+                plural = "Items",
+                schema_policy = "external_writable"
+            )]
+            struct Item {
+                #[primary_key]
+                #[graphql_orm(auto_generated = "mssql_identity")]
+                id: i32,
+                label: String,
+            }
+        };
+        let err = generate_graphql_entity(&input)
+            .expect_err("sqlite must refuse mssql_identity")
+            .to_string();
+        assert!(err.contains("requires backend = \"mssql\""), "{err}");
+    }
+
+    #[test]
+    #[cfg(feature = "postgres")]
+    fn refuses_mssql_identity_on_postgres_backend() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[repository_entity(
+                backend = "postgres",
+                table = "items",
+                plural = "Items",
+                schema_policy = "external_writable"
+            )]
+            struct Item {
+                #[primary_key]
+                #[graphql_orm(auto_generated = "mssql_identity")]
+                id: i32,
+                label: String,
+            }
+        };
+        let err = generate_graphql_entity(&input)
+            .expect_err("postgres must refuse mssql_identity")
+            .to_string();
+        assert!(err.contains("requires backend = \"mssql\""), "{err}");
+    }
+
+    #[test]
+    #[cfg(feature = "mssql")]
+    fn emits_scope_identity_insert_without_pk_binding_or_uuid() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[repository_entity(
+                backend = "mssql",
+                table = "dbo.Items",
+                plural = "Items",
+                schema_policy = "external_writable"
+            )]
+            struct Item {
+                #[primary_key]
+                #[graphql_orm(auto_generated = "mssql_identity")]
+                id: i32,
+                label: String,
+            }
+        };
+        let entity_tokens = generate_graphql_entity(&input)
+            .expect("entity derive should accept mssql_identity")
+            .to_string();
+        assert!(
+            entity_tokens.contains("is_generated : true"),
+            "{entity_tokens}"
+        );
+        assert!(
+            !entity_tokens.contains("IDENTITY_INSERT"),
+            "{entity_tokens}"
+        );
+
+        let ops_tokens = generate_graphql_operations(&input)
+            .expect("operations derive should accept mssql_identity")
+            .to_string();
+        assert!(
+            ops_tokens.contains(
+                "IF COALESCE(COLUMNPROPERTY(OBJECT_ID(N'[dbo].[Items]'), N'id', 'IsIdentity'), 0) <> 1 THROW 50000, N'graphql-orm: declared mssql_identity primary key is not an IDENTITY column', 1; INSERT INTO [dbo].[Items] ([label]) VALUES (@P1); SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]"
+            ),
+            "{ops_tokens}"
+        );
+        assert!(
+            ops_tokens.contains("const __GOM_MSSQL_IDENTITY : bool = true"),
+            "{ops_tokens}"
+        );
+        assert!(
+            ops_tokens.contains("__convert_mssql_identity"),
+            "{ops_tokens}"
+        );
+        assert!(
+            ops_tokens.contains(
+                "const __GOM_CREATE_MUTATION_FIELDS : & 'static [& 'static str] = & [\"label\"]"
+            ),
+            "{ops_tokens}"
+        );
+        assert!(
+            !ops_tokens.contains("Uuid :: new_v4"),
+            "identity insert must not generate UUIDs: {ops_tokens}"
+        );
+        assert!(
+            !ops_tokens.contains("IDENTITY_INSERT"),
+            "identity insert must never emit IDENTITY_INSERT: {ops_tokens}"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "mssql")]
+    fn emits_default_values_insert_when_no_writable_non_pk_columns_exist() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[repository_entity(
+                backend = "mssql",
+                table = "dbo.SequenceTickets",
+                plural = "SequenceTickets",
+                schema_policy = "external_writable"
+            )]
+            struct SequenceTicket {
+                #[primary_key]
+                #[graphql_orm(auto_generated = "mssql_identity")]
+                id: i64,
+                #[graphql_orm(write = false)]
+                issued_label: String,
+            }
+        };
+        let ops_tokens = generate_graphql_operations(&input)
+            .expect("zero-column identity insert should compile")
+            .to_string();
+        assert!(
+            ops_tokens.contains(
+                "IF COALESCE(COLUMNPROPERTY(OBJECT_ID(N'[dbo].[SequenceTickets]'), N'id', 'IsIdentity'), 0) <> 1 THROW 50000, N'graphql-orm: declared mssql_identity primary key is not an IDENTITY column', 1; INSERT INTO [dbo].[SequenceTickets] DEFAULT VALUES; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]"
+            ),
+            "{ops_tokens}"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "mssql")]
+    fn quotes_mssql_identity_guard_table_and_column_identifiers_safely() {
+        assert_eq!(
+            crate::backend::mssql_object_id_path("[dbo].[Items]"),
+            "[dbo].[Items]"
+        );
+        assert_eq!(crate::backend::mssql_object_id_path("Items"), "[Items]");
+        assert_eq!(
+            crate::backend::mssql_object_id_path("\"dbo\".\"O'Brien]Items\""),
+            "[dbo].[O'Brien]]Items]"
+        );
+        assert_eq!(
+            crate::backend::mssql_nstring_literal(&crate::backend::mssql_object_id_path(
+                "\"dbo\".\"O'Brien]Items\""
+            )),
+            "N'[dbo].[O''Brien]]Items]'"
+        );
+        assert_eq!(
+            crate::backend::mssql_nstring_literal(&crate::backend::identifier_part_name(
+                crate::backend::BackendKind::Mssql,
+                "[item's]]id]"
+            )),
+            "N'item''s]id'"
+        );
+
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[repository_entity(
+                backend = "mssql",
+                table = "UnqualifiedItems",
+                plural = "UnqualifiedItems",
+                schema_policy = "external_writable"
+            )]
+            struct UnqualifiedItem {
+                #[primary_key]
+                #[graphql_orm(auto_generated = "mssql_identity", db_column = "item_id")]
+                id: i32,
+                label: String,
+            }
+        };
+        let ops_tokens = generate_graphql_operations(&input)
+            .expect("unqualified table with custom db_column should compile")
+            .to_string();
+        assert!(
+            ops_tokens.contains("OBJECT_ID(N'[UnqualifiedItems]'), N'item_id', 'IsIdentity'"),
+            "{ops_tokens}"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "mssql")]
+    fn accepts_single_pk_mutation_shapes_create_and_create_acknowledge() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[graphql_entity(
+                backend = "mssql",
+                table = "dbo.AckItems",
+                plural = "AckItems",
+                schema_policy = "external_writable",
+                mutation_shapes = "create",
+                create_acknowledge = true,
+                auth = "none"
+            )]
+            struct AckItem {
+                #[primary_key]
+                #[graphql_orm(auto_generated = "mssql_identity")]
+                id: i32,
+                label: String,
+            }
+        };
+        let ops_tokens = generate_graphql_operations(&input)
+            .expect("single-PK mutation_shapes=create + create_acknowledge should compile")
+            .to_string();
+        assert!(
+            ops_tokens.contains("const __GOM_MSSQL_IDENTITY : bool = true"),
+            "{ops_tokens}"
+        );
+        assert!(
+            ops_tokens.contains("const __GOM_CREATE_ACKNOWLEDGE : bool = true"),
+            "{ops_tokens}"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "mssql")]
+    fn refuses_invalid_mssql_identity_declarations() {
+        let cases: &[(&str, &str)] = &[
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "requires schema_policy = \"external_writable\"",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_read_only")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "requires schema_policy = \"external_writable\"",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: i32,
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = false)]
+                    tenant: i32,
+                    label: String,
+                }
+                "#,
+                "requires a single-column primary key",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: String,
+                    label: String,
+                }
+                "#,
+                "requires a non-nullable signed integer primary key of type i16, i32, or i64",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: Option<i32>,
+                    label: String,
+                }
+                "#,
+                "requires a non-nullable signed integer primary key of type i16, i32, or i64",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: u16,
+                    label: String,
+                }
+                "#,
+                "requires a non-nullable signed integer primary key of type i16, i32, or i64",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: u32,
+                    label: String,
+                }
+                "#,
+                "requires a non-nullable signed integer primary key of type i16, i32, or i64",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: u64,
+                    label: String,
+                }
+                "#,
+                "requires a non-nullable signed integer primary key of type i16, i32, or i64",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = false)]
+                    id: i32,
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    seq: i32,
+                }
+                "#,
+                "may only be declared on a single-column primary key field",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable", upsert = "code")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: i32,
+                    #[unique]
+                    code: String,
+                    label: String,
+                }
+                "#,
+                "cannot be combined with upsert",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable", repository_mutations = true)]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "cannot be combined with repository_mutations",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable", schema_only = true)]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "is not supported on schema_only entities",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity", version)]
+                    id: i64,
+                    label: String,
+                }
+                "#,
+                "cannot be combined with version",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity", json)]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "cannot be combined with non-integer field annotations",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[date_field]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "cannot be combined with non-integer field annotations",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[boolean_field]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "cannot be combined with non-integer field annotations",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity", decimal(precision = 10, scale = 2))]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "decimal metadata is only valid on rust_decimal::Decimal fields",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity", enum_text)]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "enum_text requires a field whose type is an async-graphql Enum or Option of one",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity", mssql_type = "BIGINT")]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "only supports mssql_type = \"INT\"",
+            ),
+            (
+                r#"
+                #[repository_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = true, auto_generated = "mssql_identity")]
+                    id: i32,
+                    label: String,
+                }
+                "#,
+                "auto_generated may only be declared once per field",
+            ),
+            (
+                r#"
+                #[graphql_entity(backend = "mssql", table = "dbo.Items", plural = "Items", schema_policy = "external_writable", mutation_shapes = "create")]
+                struct Item {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = "mssql_identity")]
+                    id: i32,
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = false)]
+                    tenant: i32,
+                    label: String,
+                }
+                "#,
+                "requires a single-column primary key",
+            ),
+        ];
+
+        for (source, expected) in cases {
+            let input: syn::DeriveInput = syn::parse_str(source).unwrap();
+            let err = generate_graphql_entity(&input)
+                .expect_err("expected refusal")
+                .to_string();
+            assert!(
+                err.contains(expected),
+                "expected `{expected}` for:\n{source}\ngot: `{err}`"
+            );
+        }
+
+        // `mutation_shapes = "upsert"` on an `mssql_identity` entity is also refused in operations derive.
+        let upsert_shape_input: syn::DeriveInput = syn::parse_quote! {
+            #[graphql_entity(
+                backend = "mssql",
+                table = "dbo.Items",
+                plural = "Items",
+                schema_policy = "external_writable",
+                mutation_shapes = "upsert"
+            )]
+            struct Item {
+                #[primary_key]
+                #[graphql_orm(auto_generated = "mssql_identity")]
+                id: i32,
+                label: String,
+            }
+        };
+        let err = generate_graphql_operations(&upsert_shape_input)
+            .expect_err("mutation_shapes = \"upsert\" must be refused without upsert")
+            .to_string();
+        assert!(
+            err.contains("mutation_shapes selects unavailable upsert mutation"),
+            "{err}"
+        );
+    }
+}

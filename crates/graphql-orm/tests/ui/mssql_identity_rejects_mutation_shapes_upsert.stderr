@@ -1,0 +1,5 @@
+error: mutation_shapes selects unavailable upsert mutation: configure graphql_entity upsert = "field, ..." to generate it
+ --> tests/ui/mssql_identity_rejects_mutation_shapes_upsert.rs:9:23
+  |
+9 |     mutation_shapes = "upsert"
+  |                       ^^^^^^^^

@@ -383,6 +383,22 @@ pub trait WriteBackend: OrmBackend {
         values: &'a [SqlValue],
     ) -> BoxFuture<'a, crate::Result<Self::WriteResult>>;
 
+    /// Execute a SQL Server guarded `INSERT ...; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]`
+    /// batch (including the pre-`INSERT` `COLUMNPROPERTY(..., 'IsIdentity')` check) through the
+    /// pinned transaction and return the generated scope identity.
+    #[doc(hidden)]
+    fn insert_mssql_identity_in_transaction<'a>(
+        _transaction: &'a mut Self::Transaction<'_>,
+        _sql: &'a str,
+        _values: &'a [SqlValue],
+    ) -> BoxFuture<'a, crate::Result<i64>> {
+        Box::pin(async {
+            Err(sqlx::Error::Protocol(
+                "SQL Server IDENTITY insert is only supported on the mssql backend".to_string(),
+            ))
+        })
+    }
+
     /// Apply transaction-local database authorization state.
     fn apply_auth_context_to_write_transaction<'a>(
         _transaction: &'a mut Self::Transaction<'_>,
@@ -1543,6 +1559,18 @@ impl WriteBackend for MssqlBackend {
         values: &'a [SqlValue],
     ) -> BoxFuture<'a, crate::Result<Self::WriteResult>> {
         Box::pin(async move { transaction.execute(sql, values).await })
+    }
+
+    fn insert_mssql_identity_in_transaction<'a>(
+        transaction: &'a mut Self::Transaction<'_>,
+        sql: &'a str,
+        values: &'a [SqlValue],
+    ) -> BoxFuture<'a, crate::Result<i64>> {
+        Box::pin(async move {
+            transaction
+                .insert_returning_scope_identity(sql, values)
+                .await
+        })
     }
 
     fn commit_write_transaction<'a>(

@@ -28,6 +28,7 @@ mod generated_root_opt_out_ui;
 mod host_timestamp_ui;
 mod internal_keys_ui;
 mod legacy_noop_attributes_ui;
+mod mssql_identity_pk_ui;
 mod mssql_search_ui;
 mod mssql_temporal_column_ui;
 mod mssql_write_unavailable_ui;

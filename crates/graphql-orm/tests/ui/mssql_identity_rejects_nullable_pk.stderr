@@ -1,0 +1,5 @@
+error: auto_generated = "mssql_identity" requires a non-nullable signed integer primary key of type i16, i32, or i64
+  --> tests/ui/mssql_identity_rejects_nullable_pk.rs:13:9
+   |
+13 |     id: Option<i32>,
+   |         ^^^^^^^^^^^

@@ -661,6 +661,25 @@ pub(crate) fn backend_render_identifier_path(backend: BackendKind, identifier: &
         .join(".")
 }
 
+/// Format a string as a T-SQL Unicode string literal (`N'...'`), doubling single quotes.
+pub(crate) fn mssql_nstring_literal(value: &str) -> String {
+    format!("N'{}'", value.replace('\'', "''"))
+}
+
+/// Canonicalize an MSSQL table identifier path to bracket-delimited segments
+/// (`[schema].[table]` or `[table]`) for `OBJECT_ID(N'...')`, independent of
+/// `QUOTED_IDENTIFIER` and safely escaping embedded `]` characters.
+pub(crate) fn mssql_object_id_path(table: &str) -> String {
+    identifier_path_parts(BackendKind::Mssql, table)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let raw = identifier_part_name(BackendKind::Mssql, part);
+            format!("[{}]", raw.replace(']', "]]"))
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 /// Whether a declared table path's own name, compared without ASCII case and
 /// with or without delimiters, is one that read-policy SQL generates:
 /// `__gom_self`, `__gom_row_<n>`, `__gom_visibility_<n>`, `__gom_closure_<n>`

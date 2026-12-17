@@ -1,0 +1,5 @@
+error: auto_generated may only be declared once per field
+  --> tests/ui/mssql_identity_rejects_duplicate_auto_generated.rs:12:42
+   |
+12 |     #[graphql_orm(auto_generated = true, auto_generated = "mssql_identity")]
+   |                                          ^^^^^^^^^^^^^^

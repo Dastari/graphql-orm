@@ -1,0 +1,5 @@
+error: auto_generated = "mssql_identity" cannot be combined with version
+  --> tests/ui/mssql_identity_rejects_version.rs:12:36
+   |
+12 |     #[graphql_orm(auto_generated = "mssql_identity", version)]
+   |                                    ^^^^^^^^^^^^^^^^

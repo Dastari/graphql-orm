@@ -42,6 +42,8 @@ pub(in crate::operations) struct CreateInput<'a> {
     /// `create_acknowledge = true`: the `Before` hook may acknowledge without
     /// writing and the result reports `replayed` (#1618).
     pub(in crate::operations) create_acknowledge: bool,
+    /// `auto_generated = "mssql_identity"`: SQL Server assigns the integer primary key.
+    pub(in crate::operations) mssql_identity_pk: bool,
     pub(in crate::operations) result_error_code_none: &'a TokenStream,
     pub(in crate::operations) notify_on_created: &'a TokenStream,
     pub(in crate::operations) generates_public_create: bool,
@@ -90,6 +92,7 @@ pub(in crate::operations) fn create(
         create_output_authorization,
         create_replayed_output_authorization,
         create_acknowledge,
+        mssql_identity_pk,
         result_error_code_none,
         notify_on_created,
         generates_public_create,
@@ -339,6 +342,17 @@ pub(in crate::operations) fn create(
         } else {
             quote! {}
         };
+        let mssql_identity_impl = if mssql_identity_pk {
+            quote! {
+                const __GOM_MSSQL_IDENTITY: bool = true;
+
+                fn __gom_identity_key_from_i64(value: i64) -> ::graphql_orm::Result<Self::Key> {
+                    ::graphql_orm::__private::repository_write::__convert_mssql_identity::<Self::Key>(value)
+                }
+            }
+        } else {
+            quote! {}
+        };
         let adapter = quote! {
             // Keep the key type private even when the entity is public.
             // The enum is local to the resolver, so a host item of the same
@@ -358,6 +372,7 @@ pub(in crate::operations) fn create(
 
                 const __GOM_INSERT_SQL: &'static str = #insert_sql;
                 #create_acknowledge_const
+                #mssql_identity_impl
                 const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
                 const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<Self::Input>] = #struct_name::__GOM_CREATE_FIELDS;
 

@@ -768,6 +768,9 @@ pub(crate) mod standalone_create {
         /// create without writing, naming an existing row's key (#1618).
         const __GOM_CREATE_ACKNOWLEDGE: bool = false;
 
+        /// Whether inserts omit the primary key and read back SQL Server `SCOPE_IDENTITY()`.
+        const __GOM_MSSQL_IDENTITY: bool = false;
+
         /// Compile-time `INSERT` template emitted by `graphql-orm-macros`.
         ///
         /// Remains an associated `&'static str` constant rather than a runtime
@@ -786,6 +789,13 @@ pub(crate) mod standalone_create {
         fn __gom_build_create_insert(
             input: &Self::Input,
         ) -> async_graphql::Result<GeneratedCreateInsert<Self::Key>>;
+
+        fn __gom_identity_key_from_i64(_value: i64) -> crate::Result<Self::Key> {
+            Err(sqlx::Error::Protocol(
+                "SQL Server IDENTITY primary key conversion is not enabled for this entity"
+                    .to_string(),
+            ))
+        }
 
         // The state owns any temporaries that the inline ID expression kept
         // alive across the hook await, including the cloned composite row key.
@@ -951,7 +961,12 @@ pub(crate) mod standalone_create {
             let authority = Some((ctx, write.authority()));
             let action = ChangeAction::Created;
             let replay_key = {
-                let (id, _key_state) = T::__gom_create_input_key_id(&key);
+                let (id, _key_state) = if T::__GOM_MSSQL_IDENTITY {
+                    (String::new(), None)
+                } else {
+                    let (id, state) = T::__gom_create_input_key_id(&key);
+                    (id, Some(state))
+                };
                 let acknowledgement = T::__GOM_CREATE_ACKNOWLEDGE
                     .then(|| tx.__arm_create_acknowledgement::<T::Row>());
                 let before_hook = tx
@@ -995,9 +1010,18 @@ pub(crate) mod standalone_create {
             }
 
             outcome.write_attempted();
-            tx.execute(sql, &values)
-                .await
-                .map_err(graphql_error_from_sqlx)?;
+            let key = if T::__GOM_MSSQL_IDENTITY {
+                let raw_identity = tx
+                    .__insert_mssql_identity(sql, &values)
+                    .await
+                    .map_err(graphql_error_from_sqlx)?;
+                T::__gom_identity_key_from_i64(raw_identity).map_err(graphql_error_from_sqlx)?
+            } else {
+                tx.execute(sql, &values)
+                    .await
+                    .map_err(graphql_error_from_sqlx)?;
+                key
+            };
 
             let row = T::__gom_read_created_row(tx, &key)
                 .await

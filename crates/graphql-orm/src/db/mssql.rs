@@ -1475,6 +1475,28 @@ impl MssqlTransaction {
         result.map_err(|failure| self.poison(failure))
     }
 
+    pub(crate) async fn insert_returning_scope_identity(
+        &mut self,
+        sql: &str,
+        values: &[SqlValue],
+    ) -> crate::Result<i64> {
+        self.pool.require_external_writable()?;
+        if self.failed {
+            return Err(failed_transaction());
+        }
+        let lease = self.lease.as_mut().ok_or_else(inactive_transaction)?;
+        let result = self
+            .pool
+            .bounded(insert_returning_scope_identity_with_client(
+                &mut lease.client,
+                sql,
+                values,
+                self.pool.options(),
+            ))
+            .await;
+        result.map_err(|failure| self.poison(failure))
+    }
+
     pub(crate) async fn commit(mut self) -> crate::Result<()> {
         if self.lease.is_none() {
             return Err(inactive_transaction());
@@ -2279,6 +2301,87 @@ async fn execute_with_client(
             let result = query.execute(client).await.map_err(statement_failure)?;
             Ok(MssqlWriteResult {
                 rows_affected: statement_rows_affected(result.rows_affected()),
+            })
+        },
+        StatementFailure::from,
+    )
+    .await
+}
+
+const MSSQL_SCOPE_IDENTITY_COLUMN: &str = "__gom_identity";
+
+/// Execute a parameterized `IF COALESCE(COLUMNPROPERTY(...), 0) <> 1 THROW ...; INSERT ...;
+/// SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]` batch on the pinned transaction
+/// connection and decode the final result set's scope identity.
+///
+/// Cross-table isolation comes from `SCOPE_IDENTITY()` itself, which stays scoped to the caller
+/// batch rather than nested trigger inserts into other `IDENTITY` tables. Draining preceding
+/// result sets via `into_results()` skips any extra or decoy `SELECT` result sets emitted by an
+/// `AFTER INSERT` trigger so we always decode the trailing 1-row, 1-column `[__gom_identity]`
+/// result set. If the declared primary key is not an `IDENTITY` column (caught before `INSERT`),
+/// if `SCOPE_IDENTITY()` is `NULL` (for example under an `INSTEAD OF INSERT` trigger), or if the
+/// trailing result set shape does not match, this fails closed and poisons the transaction so the
+/// caller cannot commit a partial write.
+async fn insert_returning_scope_identity_with_client(
+    client: &mut MssqlClient,
+    sql: &str,
+    values: &[SqlValue],
+    options: &MssqlPoolOptions,
+) -> Result<i64, StatementFailure> {
+    catch_driver_panic(
+        async {
+            let query = bind_query(sql, values, options)?;
+            let stream = query.query(client).await.map_err(statement_failure)?;
+            // Note: pinned `tiberius::QueryStream::into_results()` drops empty trailing
+            // result sets after the first one; do not rely on total result-set counts.
+            // This is safe here because our trailing `SELECT CAST(SCOPE_IDENTITY() AS BIGINT)`
+            // always yields exactly 1 row (1 column, `[__gom_identity]`), so it is always
+            // retained as `results.last()`.
+            let results = stream.into_results().await.map_err(statement_failure)?;
+            let Some(last_set) = results.last() else {
+                return Err(StatementFailure {
+                    error: sqlx::Error::Protocol(
+                        "SQL Server IDENTITY insert did not return a scope identity result set"
+                            .to_string(),
+                    ),
+                    reusable: true,
+                });
+            };
+            if last_set.len() != 1 {
+                return Err(StatementFailure {
+                    error: sqlx::Error::Protocol(format!(
+                        "SQL Server IDENTITY insert expected 1 scope identity row, got {}",
+                        last_set.len()
+                    )),
+                    reusable: true,
+                });
+            }
+            let raw_row = results.into_iter().next_back().unwrap().remove(0);
+            if raw_row.len() != 1
+                || raw_row.columns().first().map(tiberius::Column::name)
+                    != Some(MSSQL_SCOPE_IDENTITY_COLUMN)
+            {
+                return Err(StatementFailure {
+                    error: sqlx::Error::Protocol(format!(
+                        "SQL Server IDENTITY insert expected 1 column named `{MSSQL_SCOPE_IDENTITY_COLUMN}`, got {} column(s)",
+                        raw_row.len()
+                    )),
+                    reusable: true,
+                });
+            }
+            let row = MssqlRow::new(raw_row);
+            let identity = row
+                .try_get::<Option<i64>, _>(MSSQL_SCOPE_IDENTITY_COLUMN)
+                .map_err(|error| StatementFailure {
+                    error,
+                    reusable: true,
+                })?;
+            identity.ok_or_else(|| StatementFailure {
+                error: sqlx::Error::Protocol(
+                    "SQL Server IDENTITY insert returned NULL SCOPE_IDENTITY(); ensure the primary key is an IDENTITY column and no INSTEAD OF INSERT trigger suppressed or diverted the insert"
+                        .to_string(),
+                ),
+                reusable: true,
             })
         },
         StatementFailure::from,

@@ -64,3 +64,28 @@ async fn composite_operations(db: &Database<MssqlBackend>) -> graphql_orm::Resul
     let _ = CompositeRecord::delete_by_key(db, &key).await?;
     Ok(())
 }
+
+#[derive(RepositoryEntity, Clone, serde::Serialize, serde::Deserialize)]
+#[repository_entity(
+    backend = "mssql",
+    table = "identity_records",
+    plural = "IdentityRecords",
+    schema_policy = "external_writable"
+)]
+struct IdentityRecord {
+    #[primary_key]
+    #[graphql_orm(auto_generated = "mssql_identity")]
+    id: i32,
+    label: String,
+}
+
+#[allow(dead_code)]
+async fn identity_operations(db: &Database<MssqlBackend>) -> graphql_orm::Result<()> {
+    let input = CreateIdentityRecordInput {
+        label: "row".into(),
+    };
+    let created = IdentityRecord::insert(db, input).await?;
+    let _: i32 = created.id;
+    let _ = IdentityRecord::find_by_id(db, &created.id).await?;
+    Ok(())
+}

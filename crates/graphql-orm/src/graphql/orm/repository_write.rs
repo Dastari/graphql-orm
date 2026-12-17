@@ -38,6 +38,21 @@ fn runtime_error(message: impl Into<String>) -> sqlx::Error {
     sqlx::Error::Protocol(message.into())
 }
 
+/// Convert a SQL Server `BIGINT` scope identity into the entity's exact Rust
+/// primary key type (`i16`, `i32`, or `i64`), failing closed on overflow.
+#[doc(hidden)]
+pub fn __convert_mssql_identity<K>(value: i64) -> crate::Result<K>
+where
+    K: TryFrom<i64>,
+    K::Error: std::fmt::Display,
+{
+    K::try_from(value).map_err(|error| {
+        runtime_error(format!(
+            "SQL Server IDENTITY value {value} does not fit into target primary key type: {error}"
+        ))
+    })
+}
+
 /// Explicit generated-code call marker required by
 /// `graphql_orm::__private::repository_write` helpers to distinguish macro
 /// expansions from handwritten application calls.
@@ -179,6 +194,8 @@ where
     const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
     const __GOM_MANAGED_VERSION_COLUMN: Option<&'static str>;
     const __GOM_HAS_NOTIFY_HANDLER: bool;
+    /// Whether inserts omit the primary key and read back SQL Server `SCOPE_IDENTITY()`.
+    const __GOM_MSSQL_IDENTITY: bool = false;
     const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];
     const __GOM_UPDATE_FIELDS: &'static [GeneratedUpdateField<Self::UpdateInput>];
 
@@ -187,6 +204,12 @@ where
     fn __gom_bind_id(id: &Self::Id) -> SqlValue;
 
     fn __gom_id_string(id: &Self::Id) -> String;
+
+    fn __gom_identity_id_from_i64(_value: i64) -> crate::Result<Self::Id> {
+        Err(runtime_error(
+            "SQL Server IDENTITY primary key conversion is not enabled for this entity",
+        ))
+    }
 
     fn __gom_capture_state(&self) -> crate::Result<EntityState>;
 
@@ -319,6 +342,11 @@ where
         .await?;
 
         let (created_pk, bind_values) = T::__gom_prepare_insert(&input)?;
+        let before_id = if T::__GOM_MSSQL_IDENTITY {
+            String::new()
+        } else {
+            T::__gom_id_string(&created_pk)
+        };
 
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -329,7 +357,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: T::__gom_id_string(&created_pk),
+                    id: before_id,
                     changes: mutation_changes_for_entity::<T>(
                         T::__GOM_CREATE_MUTATION_FIELDS,
                         &bind_values,
@@ -341,7 +369,15 @@ where
             .await
             .map_err(sqlx_error_from_graphql)?;
 
-        hook_ctx.execute(T::__GOM_INSERT_SQL, &bind_values).await?;
+        let created_pk = if T::__GOM_MSSQL_IDENTITY {
+            let raw_identity = hook_ctx
+                .__insert_mssql_identity(T::__GOM_INSERT_SQL, &bind_values)
+                .await?;
+            T::__gom_identity_id_from_i64(raw_identity)?
+        } else {
+            hook_ctx.execute(T::__GOM_INSERT_SQL, &bind_values).await?;
+            created_pk
+        };
         let entity = fetch_by_bound_id::<T, B>(
             hook_ctx,
             T::__gom_bind_id(&created_pk),
@@ -2669,12 +2705,20 @@ where
     const __GOM_SELECT_BY_KEY_SQL: &'static str;
     const __GOM_SELECT_BY_KEY_CREATED_SQL: &'static str;
     const __GOM_SELECT_BY_KEY_FOR_UPDATE_SQL: &'static str;
+    /// Whether inserts omit the primary key and read back SQL Server `SCOPE_IDENTITY()`.
+    const __GOM_MSSQL_IDENTITY: bool = false;
     const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];
     const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
 
     fn __gom_prepare_insert(
         input: &Self::CreateInput,
     ) -> crate::Result<(Vec<SqlValue>, String, Vec<SqlValue>)>;
+
+    fn __gom_identity_key_from_i64(_value: i64) -> crate::Result<(Vec<SqlValue>, String)> {
+        Err(runtime_error(
+            "SQL Server IDENTITY primary key conversion is not enabled for this entity",
+        ))
+    }
 
     /// Refuse create values the declared column types cannot hold. Runs before
     /// and after the create input transform.
@@ -2788,6 +2832,11 @@ where
         )
         .await?;
         let (created_pk, created_key_id, bind_values) = T::__gom_prepare_insert(&input)?;
+        let before_id = if T::__GOM_MSSQL_IDENTITY {
+            String::new()
+        } else {
+            created_key_id.clone()
+        };
         hook_ctx
             .__run_entity_mutation_hook::<T>(
                 None,
@@ -2797,7 +2846,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: created_key_id.clone(),
+                    id: before_id,
                     changes: mutation_changes_for_entity::<T>(
                         T::__GOM_CREATE_MUTATION_FIELDS,
                         &bind_values,
@@ -2808,7 +2857,15 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        hook_ctx.execute(T::__GOM_INSERT_SQL, &bind_values).await?;
+        let (created_pk, created_key_id) = if T::__GOM_MSSQL_IDENTITY {
+            let raw_identity = hook_ctx
+                .__insert_mssql_identity(T::__GOM_INSERT_SQL, &bind_values)
+                .await?;
+            T::__gom_identity_key_from_i64(raw_identity)?
+        } else {
+            hook_ctx.execute(T::__GOM_INSERT_SQL, &bind_values).await?;
+            (created_pk, created_key_id)
+        };
         let entity = append_only_fetch_by_id_locking::<T, B>(
             hook_ctx,
             &created_pk,
