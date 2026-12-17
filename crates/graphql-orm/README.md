@@ -1969,11 +1969,12 @@ See the [migration guide](../../MIGRATION.md#sqlite-no-wait-state-machine-transa
 for SQLx hook behavior.
 
 ORM-owned SQLite reads, mutations and transactions return clean pool slots
-before they finish. Raw `db.pool()` checkouts return asynchronously on drop.
-On a single-connection pool such as `Database::connect_sqlite("sqlite::memory:")`,
-call `PoolConnection::return_to_pool().await` before an immediate
-`try_state_machine_transaction`. If you rely on drop, yield to let SQLx run
-the return task. The attempt can still report `Contended` until it finishes.
+before they finish. Raw `db.pool()` checkouts return asynchronously on drop,
+and yielding is not enough because SQLx's return ping runs on SQLite's worker
+thread. On a single-connection pool such as `Database::connect_sqlite("sqlite::memory:")`,
+explicitly acquire the raw connection and call
+`PoolConnection::return_to_pool().await` before an immediate
+`try_state_machine_transaction`.
 
 `Contended` means checkout was unavailable or timed out, or SQLite refused
 `BEGIN IMMEDIATE` with a busy or locked result. The callback never ran and

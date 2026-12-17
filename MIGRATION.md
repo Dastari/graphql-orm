@@ -37,12 +37,11 @@ each retry times out before the connection opens.
 
 ORM-owned SQLite reads, mutations and transactions eagerly return clean
 checkouts before completion and before post-commit actions. Raw `db.pool()`
-checkouts return asynchronously on drop. On a single-connection pool such
-as `Database::connect_sqlite("sqlite::memory:")`, explicitly acquire the raw
-connection and call `PoolConnection::return_to_pool().await` before an
-immediate `try_state_machine_transaction`. Yielding after drop gives SQLx a
-chance to return the connection, but the attempt can still report
-`Contended` until the return finishes.
+checkouts return asynchronously on drop, and yielding is not enough because
+SQLx's return ping runs on SQLite's worker thread. On a single-connection
+pool such as `Database::connect_sqlite("sqlite::memory:")`, explicitly
+acquire the raw connection and call `PoolConnection::return_to_pool().await`
+before an immediate `try_state_machine_transaction`.
 
 For external pools, SQLx 0.8.6 `Pool::try_acquire` reuses idle connections
 without the `test_before_acquire` ping or `before_acquire` hook. SQLx enforces
