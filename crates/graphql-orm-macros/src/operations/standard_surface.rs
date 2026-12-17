@@ -476,6 +476,7 @@ pub(super) struct StandardWriteSurfaceInput<'a> {
     pub(super) create_mutation_field_literals: &'a [syn::LitStr],
     pub(super) managed_version_column_option: &'a proc_macro2::TokenStream,
     pub(super) has_notify_handler: bool,
+    pub(super) mssql_identity_pk: bool,
     pub(super) pk_id_for_ref: &'a proc_macro2::TokenStream,
     pub(super) created_pk_init: &'a proc_macro2::TokenStream,
     pub(super) prepend_pk_bind: &'a proc_macro2::TokenStream,
@@ -564,6 +565,7 @@ pub(super) fn emit_standard_write_surface(
         create_mutation_field_literals,
         managed_version_column_option,
         has_notify_handler,
+        mssql_identity_pk,
         pk_id_for_ref,
         created_pk_init,
         prepend_pk_bind,
@@ -642,6 +644,17 @@ pub(super) fn emit_standard_write_surface(
         None => String::new(),
     };
     let update_where_sql = format!("{update_where_base_sql}{managed_version_guard}");
+    let mssql_identity_repo_impl = if mssql_identity_pk {
+        quote! {
+            const __GOM_MSSQL_IDENTITY: bool = true;
+
+            fn __gom_identity_id_from_i64(value: i64) -> ::graphql_orm::Result<Self::Id> {
+                ::graphql_orm::__private::repository_write::__convert_mssql_identity::<Self::Id>(value)
+            }
+        }
+    } else {
+        quote! {}
+    };
     quote! {
         #operation_metadata_impl
 
@@ -1019,6 +1032,7 @@ pub(super) fn emit_standard_write_surface(
             const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
             const __GOM_MANAGED_VERSION_COLUMN: ::std::option::Option<&'static str> = #managed_version_column_option;
             const __GOM_HAS_NOTIFY_HANDLER: bool = #has_notify_handler;
+            #mssql_identity_repo_impl
             const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;
             const __GOM_UPDATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedUpdateField<#update_input>] = Self::__GOM_UPDATE_FIELDS;
 

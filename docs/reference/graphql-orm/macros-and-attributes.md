@@ -3,7 +3,7 @@ title: GraphQL ORM macro and attribute reference
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-17
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -147,7 +147,7 @@ still subject to entity policy and backend/schema-policy restrictions.
 | `#[graphql_orm(default = "SQL expression" \| false)]` | explicit SQL default or disables the implicit default; one declaration only |
 | `#[graphql_orm(decimal(precision = P, scale = S))]` | required for `rust_decimal::Decimal`; portable precision is 1 through 18 and scale must not exceed precision |
 | `#[graphql_orm(mssql_money)]` | SQL Server only: exact native `MONEY` field as `rust_decimal::Decimal` or `Option<Decimal>`; scale 4 and signed 64-bit scaled range; cannot be combined with `decimal(...)` |
-| `#[graphql_orm(auto_generated = bool)]` | declares whether the value is database-generated |
+| `#[graphql_orm(auto_generated = bool \| "mssql_identity")]` | `bool` selects client UUID generation (`true`) or caller-supplied keys (`false`); `"mssql_identity"` selects server-assigned SQL Server `IDENTITY` primary keys on `backend = "mssql"` with `schema_policy = "external_writable"` and a single non-nullable `i16`, `i32`, or `i64` primary key (see [SQL Server IDENTITY primary keys](mssql.md#sql-server-identity-primary-keys)) |
 | `#[date_field]`, `#[boolean_field]`, `#[json_field]`, `#[graphql_orm(json)]` | type metadata; JSON disables filter/order generation |
 | `#[graphql_orm(enum_text)]` | stores an async-graphql `Enum`, or `Option` of one, as its GraphQL value names in a text column; inputs, outputs and the filter use the enum type. See [enum text fields](#enum-text-fields) |
 | `#[transform(read = "…")]` | synchronous read transform; see [write transforms](#write-transforms) for rejected `write` declarations |

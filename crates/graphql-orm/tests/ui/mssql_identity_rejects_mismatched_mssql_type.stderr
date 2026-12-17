@@ -1,0 +1,5 @@
+error: auto_generated = "mssql_identity" on `i32` only supports mssql_type = "INT"
+  --> tests/ui/mssql_identity_rejects_mismatched_mssql_type.rs:12:36
+   |
+12 |     #[graphql_orm(auto_generated = "mssql_identity", mssql_type = "BIGINT")]
+   |                                    ^^^^^^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error: auto_generated = "mssql_identity" cannot be combined with nested_create or nested_create_keys
+  --> tests/ui/mssql_identity_rejects_nested_create.rs:14:36
+   |
+14 |     #[graphql_orm(auto_generated = "mssql_identity")]
+   |                                    ^^^^^^^^^^^^^^^^

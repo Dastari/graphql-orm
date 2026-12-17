@@ -1130,6 +1130,33 @@ where
         Ok(result)
     }
 
+    /// Execute a SQL Server `IDENTITY` insert batch on this context's pinned transaction
+    /// and return the generated `SCOPE_IDENTITY()` value.
+    #[doc(hidden)]
+    pub async fn __insert_mssql_identity(
+        &mut self,
+        sql: &str,
+        values: &[SqlValue],
+    ) -> crate::Result<i64> {
+        self.mode.require_write()?;
+        super::super::ensure_sql_write_allowed()?;
+        // Record the write before awaiting so even a NULL SCOPE_IDENTITY() refusal
+        // (for example when an INSTEAD OF INSERT trigger diverted the insert without
+        // raising a SQL Server error) trips WriteTracker and refuses later commits.
+        self.runtime_state.note_write();
+        match &mut self.tx {
+            WriteTransaction::Borrowed(tx) => {
+                B::insert_mssql_identity_in_transaction(tx, sql, values).await
+            }
+            WriteTransaction::Owned(tx) => {
+                B::insert_mssql_identity_in_transaction(tx, sql, values).await
+            }
+            WriteTransaction::Leased(_) => Err(sqlx::Error::Protocol(
+                "SQL Server IDENTITY insert is only supported on the mssql backend".to_string(),
+            )),
+        }
+    }
+
     /// Record a write that changed rows through [`Self::fetch_rows`], such as
     /// `UPDATE ... RETURNING`.
     #[doc(hidden)]

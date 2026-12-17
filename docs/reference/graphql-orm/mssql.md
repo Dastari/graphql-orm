@@ -3,7 +3,7 @@ title: "Microsoft SQL Server Backend"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-17
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -593,6 +593,56 @@ See the dependency-minimal [compiled transaction example](../../../crates/graphq
 and owned `host_integer_key` consumer test. Its MSSQL/PostgreSQL standalone
 entry point is compile-only; the consumer test executes the function on owned
 infrastructure. The SQLite standalone entry point executes against in-memory SQL.
+
+## SQL Server IDENTITY primary keys
+
+For externally managed SQL Server tables with a single integer `IDENTITY` primary
+key, declare `#[graphql_orm(auto_generated = "mssql_identity")]` on the primary
+key field with `schema_policy = "external_writable"`:
+
+```rust
+#[derive(RepositoryEntity, Clone, serde::Serialize, serde::Deserialize)]
+#[repository_entity(
+    backend = "mssql",
+    table = "dbo.Items",
+    plural = "Items",
+    schema_policy = "external_writable"
+)]
+struct Item {
+    #[primary_key]
+    #[graphql_orm(auto_generated = "mssql_identity")]
+    id: i32,
+    label: String,
+    #[graphql_orm(write = false)]
+    server_default: String,
+}
+```
+
+- **Omitted from input and `INSERT`:** The primary key is omitted from
+  `Create<Entity>Input`, `GraphQLCreate<Entity>Input`, and the `INSERT` column
+  and parameter lists (using `INSERT INTO ... DEFAULT VALUES` when no other
+  columns are inserted). No UUID is generated, no DDL `IDENTITY` schema
+  management is performed, and `SET IDENTITY_INSERT` is never emitted.
+- **Trigger-compatible readback inside the caller transaction:** Inserts run
+  `INSERT ...; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]` in
+  one parameterized batch on the pinned transaction connection, draining any
+  preceding result sets from `AFTER INSERT` triggers so nested inserts into
+  other `IDENTITY` tables cannot pollute the key, and read back the full
+  post-image (including server defaults and trigger updates) by the actual
+  generated key on the same connection inside the caller transaction.
+- **Fail-closed refusals:** Compile-time validation requires `backend = "mssql"`,
+  `schema_policy = "external_writable"`, a single non-nullable signed integer
+  primary key (`i16`, `i32`, or `i64`, with optional matching `mssql_type` of
+  `"SMALLINT"`, `"INT"`, or `"BIGINT"`), and refuses `upsert`, `nested_create` /
+  `nested_create_keys`, `default = "..."`, `schema_only`, and composite keys.
+  At runtime, a `NULL` `SCOPE_IDENTITY()` (for example from an
+  `INSTEAD OF INSERT` trigger that suppresses or diverts the insert) or a value
+  that overflows the Rust key type fails closed and poisons the transaction
+  against commit.
+- **Policies, hooks, and rollbacks:** `EntityPolicy`, `RowPolicy`,
+  `FieldPolicy`, `MutationPhase::Before` (with empty `id` before insert),
+  `MutationPhase::After` (with the actual generated key and post-image),
+  post-commit-only `Changed` events, and rollback gaps are preserved.
 
 ## Mapping Existing Tables
 

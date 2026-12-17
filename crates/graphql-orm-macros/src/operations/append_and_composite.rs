@@ -17,6 +17,8 @@ pub(super) struct AppendOnlySurfaceInput<'a> {
     pub(super) sql_table_name: &'a str,
     pub(super) select_columns_sql: &'a str,
     pub(super) primary_key_fields: &'a [PrimaryKeyField],
+    pub(super) pk_type_ty: &'a syn::Type,
+    pub(super) mssql_identity_pk: bool,
     pub(super) backend_marker: &'a proc_macro2::TokenStream,
     pub(super) has_composite_primary_key: bool,
     pub(super) mutations_disabled: bool,
@@ -76,6 +78,8 @@ pub(super) fn emit_append_only_surface(
         sql_table_name,
         select_columns_sql,
         primary_key_fields,
+        pk_type_ty,
+        mssql_identity_pk,
         backend_marker,
         has_composite_primary_key,
         mutations_disabled,
@@ -265,6 +269,20 @@ pub(super) fn emit_append_only_surface(
         let append_select_sql = select_for_mode(StaticRowLockMode::None);
         let append_select_created_sql = select_for_mode(StaticRowLockMode::CreatedRowReadback);
         let append_select_for_update_sql = select_for_mode(StaticRowLockMode::ForUpdate);
+        let mssql_identity_append_impl = if mssql_identity_pk {
+            quote! {
+                const __GOM_MSSQL_IDENTITY: bool = true;
+
+                fn __gom_identity_key_from_i64(
+                    value: i64,
+                ) -> ::graphql_orm::Result<(::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>, ::std::string::String)> {
+                    let key = ::graphql_orm::__private::repository_write::__convert_mssql_identity::<#pk_type_ty>(value)?;
+                    ::std::result::Result::Ok((Self::__gom_key_values(&key), key.to_string()))
+                }
+            }
+        } else {
+            quote! {}
+        };
         quote! {
             #[derive(Clone, Debug)]
             pub struct #create_input { #(#create_input_fields)* }
@@ -335,6 +353,7 @@ pub(super) fn emit_append_only_surface(
                 const __GOM_SELECT_BY_KEY_SQL: &'static str = #append_select_sql;
                 const __GOM_SELECT_BY_KEY_CREATED_SQL: &'static str = #append_select_created_sql;
                 const __GOM_SELECT_BY_KEY_FOR_UPDATE_SQL: &'static str = #append_select_for_update_sql;
+                #mssql_identity_append_impl
                 const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;
                 const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
 

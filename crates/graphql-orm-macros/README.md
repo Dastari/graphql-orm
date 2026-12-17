@@ -3,12 +3,25 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.339.0 adds `#[graphql_orm(auto_generated = "mssql_identity")]` for
+single-column non-nullable `i16`/`i32`/`i64` SQL Server `IDENTITY` primary keys
+under `backend = "mssql"` and `schema_policy = "external_writable"` (#1644;
+**No action**). Generated create inputs and `INSERT` statements omit the primary
+key (using `DEFAULT VALUES` when no other columns are inserted) and append
+`SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]` with checked
+integer conversion and fail-closed compile-time validation of unsupported
+backends, schema policies, key types, and surfaces (`upsert`, `nested_create`,
+composite keys, `default`, `schema_only`). See
+[Macros and attributes](../../docs/reference/graphql-orm/macros-and-attributes.md)
+and
+[ORM 0.339.0 (#1644)](../../MIGRATION.md#sql-server-identity-primary-keys-on-generated-creates-1644).
 
 Version 0.338.0 (unreleased on `next/breaking`) separates public GraphQL
 `WhereInput` / `OrderByInput` exposure from trusted Rust repository predicates

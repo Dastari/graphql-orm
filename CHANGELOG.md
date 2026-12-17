@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,28 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## 0.339.0
+
+- **No action (#1644):** Adds typed SQL Server `IDENTITY` primary-key support
+  for generated creates via `#[graphql_orm(auto_generated = "mssql_identity")]`
+  on single-column, non-nullable signed integer primary keys (`i16`, `i32`,
+  `i64`) with `backend = "mssql"` and `schema_policy = "external_writable"`.
+  Omits the primary key from generated create inputs and `INSERT` column/bind
+  lists (emitting `INSERT INTO ... DEFAULT VALUES` when no other columns are
+  inserted), never runs DDL `IDENTITY` management or `SET IDENTITY_INSERT`, and
+  reads back the actual server-assigned key via `SCOPE_IDENTITY()` in the same
+  parameterized batch on the pinned transaction connection before reading the
+  full post-image. Drains preceding `AFTER INSERT` trigger result sets so
+  triggers inserting into other `IDENTITY` tables cannot pollute the key, fails
+  closed and poisons the transaction if `SCOPE_IDENTITY()` returns `NULL` (for
+  example under an `INSTEAD OF INSERT` trigger) or overflows the Rust integer
+  key type, and refuses incompatible shapes (`upsert`, `nested_create`,
+  composite keys, non-`external_writable` policies, non-MSSQL backends) at
+  compile time. Preserves `EntityPolicy`, `RowPolicy`, `FieldPolicy`,
+  `MutationPhase::Before`/`After` hooks, post-commit `Changed` events, and
+  rollback gaps. `graphql-orm-macros` 0.339.0 moves in lockstep.
+  [Migration](MIGRATION.md#sql-server-identity-primary-keys-on-generated-creates-1644)
 
 ## 0.338.0 (Breaking)
 

@@ -3,12 +3,36 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.339.0
+
+### SQL Server IDENTITY primary keys on generated creates (#1644)
+
+**No action** in `graphql-orm` and `graphql-orm-macros` `0.339.0`. Strictly
+additive; existing `auto_generated = true`, `auto_generated = false`, and
+default `id` behavior are unchanged.
+
+- Externally managed writable SQL Server tables with a single integer `IDENTITY`
+  primary key can opt in with `#[graphql_orm(auto_generated = "mssql_identity")]`
+  on a non-nullable `i16`, `i32`, or `i64` primary-key field under
+  `backend = "mssql"` and `schema_policy = "external_writable"`.
+- Generated create inputs and `INSERT` statements omit the primary key (using
+  `INSERT INTO ... DEFAULT VALUES` when no other columns are inserted), execute
+  `SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]` in the same
+  parameterized batch on the pinned transaction connection, verify exact integer
+  bounds, and read back the full post-image inside the caller transaction.
+- `AFTER INSERT` triggers (including triggers inserting into other `IDENTITY`
+  tables or updating columns on the inserted row) remain compatible;
+  `INSTEAD OF INSERT` triggers that leave `SCOPE_IDENTITY()` as `NULL` fail
+  closed and poison the transaction against commit. Incompatible combinations
+  (`upsert`, `nested_create`, composite keys, non-`external_writable` schema
+  policies, non-MSSQL backends) are refused at compile time.
 
 ## 0.338.0 (Breaking)
 

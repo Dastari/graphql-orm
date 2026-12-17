@@ -1,0 +1,5 @@
+error: auto_generated = "mssql_identity" may only be declared on a single-column primary key field
+  --> tests/ui/mssql_identity_rejects_non_pk_field.rs:14:36
+   |
+14 |     #[graphql_orm(auto_generated = "mssql_identity")]
+   |                                    ^^^^^^^^^^^^^^^^

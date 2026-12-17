@@ -102,7 +102,9 @@ pub(super) struct WriteFieldsInput<'a> {
     pub(super) graphql_rename_fields: Option<&'a str>,
     pub(super) serde_rename_all: Option<&'a str>,
     pub(super) auto_generated_pk: bool,
+    pub(super) mssql_identity_pk: bool,
     pub(super) pk_field: &'a syn::Ident,
+    pub(super) pk_type_ty: &'a syn::Type,
     pub(super) pk_column: &'a str,
     pub(super) pk_is_uuid: bool,
     pub(super) created_pk_value: &'a proc_macro2::TokenStream,
@@ -169,7 +171,9 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         graphql_rename_fields,
         serde_rename_all,
         auto_generated_pk,
+        mssql_identity_pk,
         pk_field,
+        pk_type_ty,
         pk_column,
         pk_is_uuid,
         created_pk_value,
@@ -1377,6 +1381,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
     }
 
     // Build INSERT SQL template with backend-native placeholders (`?`, `$1..$N`, `@P1..@PN`).
+    let client_generated_pk = auto_generated_pk && !mssql_identity_pk;
     let mut placeholder_index = 1usize;
     let mut next_placeholder = || {
         let current = placeholder_index;
@@ -1386,7 +1391,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
     let mut upsert_insert_columns: Vec<String> = Vec::new();
     let mut upsert_insert_values: Vec<String> = Vec::new();
     let mut upsert_insert_values_numbered: Vec<String> = Vec::new();
-    if auto_generated_pk {
+    if client_generated_pk {
         upsert_insert_columns.push(pk_column.to_string());
         upsert_insert_values.push("?".to_string());
         upsert_insert_values_numbered.push(next_placeholder());
@@ -1400,17 +1405,35 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         let placeholder = next_placeholder();
         upsert_insert_values_numbered.push(expr.replacen('?', &placeholder, 1));
     }
-    let insert_sql = format!(
-        "INSERT INTO {} ({}) VALUES ({})",
-        sql_table_name,
-        upsert_insert_columns
-            .iter()
-            .map(|column| backend_render_identifier_path(backend, column))
-            .collect::<Vec<_>>()
-            .join(", "),
-        upsert_insert_values_numbered.join(", ")
-    );
-    let create_mutation_fields = if auto_generated_pk {
+    let insert_sql = if mssql_identity_pk {
+        let base = if upsert_insert_columns.is_empty() {
+            format!("INSERT INTO {sql_table_name} DEFAULT VALUES")
+        } else {
+            format!(
+                "INSERT INTO {} ({}) VALUES ({})",
+                sql_table_name,
+                upsert_insert_columns
+                    .iter()
+                    .map(|column| backend_render_identifier_path(backend, column))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                upsert_insert_values_numbered.join(", ")
+            )
+        };
+        format!("{base}; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS [__gom_identity]")
+    } else {
+        format!(
+            "INSERT INTO {} ({}) VALUES ({})",
+            sql_table_name,
+            upsert_insert_columns
+                .iter()
+                .map(|column| backend_render_identifier_path(backend, column))
+                .collect::<Vec<_>>()
+                .join(", "),
+            upsert_insert_values_numbered.join(", ")
+        )
+    };
+    let create_mutation_fields = if client_generated_pk {
         let mut fields = vec![pk_column.to_string()];
         fields.extend(insert_columns.iter().cloned());
         fields
@@ -1421,7 +1444,11 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         .iter()
         .map(|field| syn::LitStr::new(field, struct_name.span()))
         .collect();
-    let created_pk_init = if auto_generated_pk {
+    let created_pk_init = if mssql_identity_pk {
+        quote! {
+            let created_pk: #pk_type_ty = 0;
+        }
+    } else if client_generated_pk {
         if pk_is_uuid {
             quote! {
                 let created_pk = ::graphql_orm::uuid::Uuid::new_v4();
@@ -1436,7 +1463,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
             let created_pk = input.#pk_field.clone();
         }
     };
-    let prepend_pk_bind = if auto_generated_pk {
+    let prepend_pk_bind = if client_generated_pk {
         quote! {
             bind_values.push(#created_pk_value);
         }

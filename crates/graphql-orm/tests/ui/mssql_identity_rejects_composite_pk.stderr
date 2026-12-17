@@ -1,0 +1,5 @@
+error: auto_generated = "mssql_identity" requires a single-column primary key
+  --> tests/ui/mssql_identity_rejects_composite_pk.rs:12:36
+   |
+12 |     #[graphql_orm(auto_generated = "mssql_identity")]
+   |                                    ^^^^^^^^^^^^^^^^
