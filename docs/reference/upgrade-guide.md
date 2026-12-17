@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.340.0**; **`graphql-orm-macros` 0.340.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.424.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.340.1**; **`graphql-orm-macros` 0.340.1**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.425.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
 - **Action needed — Breaking** (AI 0.426.0, AI Harnesses 0.12.0, #1240). Adds the
   opt-in `provider-antigravity-acp` interactive human-only ACP adapter
@@ -87,6 +87,7 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   [Harnesses Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#0110-to-0120-strict-antigravity-single-instance-and-fail-closed-control-plane-restrictions-1240) ·
   [AI Changelog](../../crates/graphql-orm-ai/CHANGELOG.md#unreleased---04260) ·
   [Harnesses Changelog](../../crates/graphql-orm-ai-harnesses/CHANGELOG.md#unreleased---0120)
+- **No action** (ORM/macros 0.340.1, #1647). Handwritten `#[graphql_object_fields]` methods accept supported `#[graphql(...)]` options without an explicit field name. [Migration](../../MIGRATION.md#03401)
 - **No action** (AI 0.425.0, #1239). Adds the opt-in `provider-claude-code`
   local harness adapter (`AiClaudeCodeProvider`, `AiClaudeCodeRegistration`,
   `AiClaudeCodeLaunchProfile`, `AiClaudeCodeSupportedVersions`,
@@ -101,6 +102,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   remains `"0.95.0"`).
   [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04241-to-04250-claude-code-local-harness-provider-slice-a-1239) ·
   [Changelog](../../crates/graphql-orm-ai/CHANGELOG.md#unreleased---04250)
+
+### workspace-2026.12.17.3
+
+Commit `9a0552583331` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.17.3)
+
+Packages (changed in bold): **`graphql-orm` 0.340.0**; **`graphql-orm-macros` 0.340.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.424.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+
 - **Action needed — Breaking** (ORM/macros 0.340.0, GHSA-4pxr-w5rj-5m3f). ORM-owned objects accept only `rename_fields` on structs and `name`, `skip` and `skip_output` on fields in `#[graphql(...)]`. All other options, including `guard`, `visible`, `directive`, `requires_scopes`, `cache_control`, `inaccessible`, `tag`, `flatten` and `complexity`, fail compilation. Use ORM policies or delegate to `SimpleObject`. [Migration](../../MIGRATION.md#orm-owned-output-options-ghsa-4pxr-w5rj-5m3f)
 - **Action needed — Breaking** (ORM/macros 0.340.0, GHSA-6cxv-w26w-mh9p). Enabled scalar output skips hide GraphQL fields. For write-input exclusion alone use `#[graphql_orm(skip_input)]` and review predicates, ordering and subscriptions. [Migration](../../MIGRATION.md#scalar-output-skips-ghsa-6cxv-w26w-mh9p)
 

@@ -244,6 +244,7 @@ impl Parse for Wrapping {
 /// What a handwritten method's attributes declare.
 #[derive(Default)]
 struct FieldOptions {
+    graphql: Vec<Meta>,
     name: Option<String>,
     skipped: bool,
     read_policy: Option<String>,
@@ -251,7 +252,7 @@ struct FieldOptions {
 }
 
 /// Read a method's `#[graphql(...)]` and `#[graphql_orm(...)]` attributes, and
-/// remove the latter: only this macro understands them.
+/// remove both so we can emit a single attribute for async-graphql.
 fn field_options(method: &mut syn::ImplItemFn) -> syn::Result<FieldOptions> {
     let mut options = FieldOptions::default();
     for attribute in &method.attrs {
@@ -265,6 +266,14 @@ fn field_options(method: &mut syn::ImplItemFn) -> syn::Result<FieldOptions> {
             for option in
                 attribute.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?
             {
+                // Darling ignores a leading `::` when matching options, but syn's
+                // is_ident does not. Reject qualified paths before forwarding them.
+                if option.path().get_ident().is_none() {
+                    return Err(syn::Error::new_spanned(
+                        option.path(),
+                        "graphql_object_fields requires plain identifier option names inside #[graphql(...)]",
+                    ));
+                }
                 options.skipped |= flag(&option, "skip")?;
                 for unsupported in ["flatten", "entity", "derived"] {
                     if option.path().is_ident(unsupported) {
@@ -281,6 +290,7 @@ fn field_options(method: &mut syn::ImplItemFn) -> syn::Result<FieldOptions> {
                 {
                     options.name = Some(string_literal(&value.value, "name")?);
                 }
+                options.graphql.push(option);
             }
         } else if attribute.path().is_ident("graphql_orm") {
             attribute.parse_nested_meta(|meta| {
@@ -309,9 +319,9 @@ fn field_options(method: &mut syn::ImplItemFn) -> syn::Result<FieldOptions> {
             })?;
         }
     }
-    method
-        .attrs
-        .retain(|attribute| !attribute.path().is_ident("graphql_orm"));
+    method.attrs.retain(|attribute| {
+        !attribute.path().is_ident("graphql_orm") && !attribute.path().is_ident("graphql")
+    });
     Ok(options)
 }
 
@@ -480,6 +490,20 @@ fn handwritten_fields(
             continue;
         };
         let options = field_options(method)?;
+        let rust_name = method.sig.ident.unraw().to_string();
+        // async-graphql's Object reads and removes only the first #[graphql]
+        // on a method. Keep all options together, including on skipped helpers.
+        let mut graphql = options.graphql;
+        let api_name = options.name.unwrap_or_else(|| {
+            let name = derived_field_name(&rust_name, graphql_rename_fields, serde_rename_all);
+            if !options.skipped {
+                graphql.push(syn::parse_quote!(name = #name));
+            }
+            name
+        });
+        method
+            .attrs
+            .push(syn::parse_quote!(#[graphql(#(#graphql),*)]));
         if options.skipped {
             if options.read_policy.is_some() || options.subscribe {
                 return Err(syn::Error::new_spanned(
@@ -509,10 +533,6 @@ fn handwritten_fields(
                 ));
             }
         };
-        let rust_name = method.sig.ident.unraw().to_string();
-        let api_name = options.name.clone().unwrap_or_else(|| {
-            derived_field_name(&rust_name, graphql_rename_fields, serde_rename_all)
-        });
         if generated_names.contains(&api_name) {
             return Err(syn::Error::new_spanned(
                 &method.sig.ident,
@@ -549,11 +569,6 @@ fn handwritten_fields(
                 description
             }
         };
-        if options.name.is_none() {
-            method
-                .attrs
-                .push(syn::parse_quote!(#[graphql(name = #api_name)]));
-        }
         let context = context_ident(method)?;
         let index = definitions.len();
         let body = &method.block;
@@ -682,6 +697,51 @@ mod tests {
     }
 
     #[test]
+    fn handwritten_options_share_one_attribute_with_the_derived_name() {
+        for (rule, name) in [
+            ("camelCase", "wordCount"),
+            ("PascalCase", "WordCount"),
+            ("snake_case", "word_count"),
+        ] {
+            let expanded = composed(
+                &format!(r#""{rule}""#),
+                quote! { impl Record {
+                    #[graphql(guard = "Check",)]
+                    #[graphql(cache_control(private), tag = "internal")]
+                    async fn word_count(&self) -> async_graphql::Result<i32> { Ok(1) }
+                } },
+            )
+            .unwrap();
+            assert_eq!(expanded.matches("graphql (").count(), 1, "{expanded}");
+            for option in [
+                r#"guard = "Check""#,
+                "cache_control (private)",
+                r#"tag = "internal""#,
+                &format!(r#"name = "{name}""#),
+            ] {
+                assert!(expanded.contains(option), "{expanded}");
+            }
+        }
+    }
+
+    #[test]
+    fn handwritten_options_keep_an_explicit_name_in_a_later_attribute() {
+        let expanded = composed(
+            r#""PascalCase""#,
+            quote! { impl Record {
+                #[graphql(guard = "Check")]
+                #[graphql(name = "customName")]
+                async fn word_count(&self) -> async_graphql::Result<i32> { Ok(1) }
+            } },
+        )
+        .unwrap();
+        assert_eq!(expanded.matches("graphql (").count(), 1, "{expanded}");
+        assert!(expanded.contains(r#"guard = "Check""#));
+        assert!(expanded.contains(r#"name = "customName""#));
+        assert!(expanded.contains(r#""word_count" , "customName""#));
+    }
+
+    #[test]
     fn the_field_check_precedes_the_handwritten_body() {
         let expanded = composed("", field()).unwrap();
         let callback = expanded
@@ -783,6 +843,40 @@ mod tests {
     }
 
     #[test]
+    fn handwritten_graphql_options_require_plain_identifiers() {
+        for options in [
+            quote!(::flatten),
+            quote!(::entity),
+            quote!(::derived(name = "other", into = "String")),
+            quote!(::skip),
+            quote!(name = "custom", ::flatten),
+            quote!(name = "custom", ::entity),
+            quote!(name = "custom", ::derived(name = "other", into = "String")),
+            quote!(name = "custom", ::skip),
+            quote!(::name = "custom"),
+            quote!(other::skip),
+        ] {
+            let expanded = composed(
+                "",
+                quote! { impl Record {
+                    #[graphql(#options)]
+                    async fn more(&self) -> async_graphql::Result<i32> { Ok(1) }
+                } },
+            )
+            .unwrap();
+            assert!(expanded.contains("compile_error"), "{options}: {expanded}");
+            assert!(
+                expanded.contains("plain identifier"),
+                "{options}: {expanded}"
+            );
+            assert!(
+                expanded.contains("@ object { Record } { } { } }"),
+                "{expanded}"
+            );
+        }
+    }
+
+    #[test]
     fn a_refused_field_keeps_the_generated_object() {
         for (handwritten, message) in [
             (
@@ -818,6 +912,13 @@ mod tests {
             (
                 quote! { impl Record { fn sync(&self) -> async_graphql::Result<i32> { Ok(1) } } },
                 "must be an `async fn`",
+            ),
+            (
+                quote! { impl Record {
+                    #[cfg_attr(all(), graphql(guard = "Check"))]
+                    async fn more(&self) -> async_graphql::Result<i32> { Ok(1) }
+                } },
+                "does not support conditional compilation of a single field",
             ),
             (
                 quote! { impl Record {
