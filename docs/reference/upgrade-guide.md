@@ -72,6 +72,20 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.340.0**; **`graphql-orm-macros` 0.340.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.424.1; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **No action** (AI 0.425.0, #1239). Adds the opt-in `provider-claude-code`
+  local harness adapter (`AiClaudeCodeProvider`, `AiClaudeCodeRegistration`,
+  `AiClaudeCodeLaunchProfile`, `AiClaudeCodeSupportedVersions`,
+  `AiClaudeCodeWireProcess`, `AiClaudeCodeSdkBroker`, `AiClaudeCodeUsage`) for
+  run-scoped `BrokerOnly` (`--no-session-persistence`) `stream-json` execution
+  over host-owned stdio pipes with external `CLAUDE_CONFIG_DIR` credential
+  custody, `--bare` and billing/endpoint env refusals, init attestation, 3-tier
+  tolerance, `FencedTransport` write-fence poisoning, side-model drift refusal,
+  and additive `cache_write_input_tokens` / `harness_kind = "claude_code"` /
+  `provider_instance_id` usage attribution via
+  `AiBudgetService::reconcile_with_usage_details` (`AI_SCHEMA_MODULE_VERSION`
+  remains `"0.95.0"`).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#04241-to-04250-claude-code-local-harness-provider-slice-a-1239) ·
+  [Changelog](../../crates/graphql-orm-ai/CHANGELOG.md#unreleased---04250)
 - **Action needed — Breaking** (ORM/macros 0.340.0, GHSA-4pxr-w5rj-5m3f). ORM-owned objects accept only `rename_fields` on structs and `name`, `skip` and `skip_output` on fields in `#[graphql(...)]`. All other options, including `guard`, `visible`, `directive`, `requires_scopes`, `cache_control`, `inaccessible`, `tag`, `flatten` and `complexity`, fail compilation. Use ORM policies or delegate to `SimpleObject`. [Migration](../../MIGRATION.md#orm-owned-output-options-ghsa-4pxr-w5rj-5m3f)
 - **Action needed — Breaking** (ORM/macros 0.340.0, GHSA-6cxv-w26w-mh9p). Enabled scalar output skips hide GraphQL fields. For write-input exclusion alone use `#[graphql_orm(skip_input)]` and review predicates, ordering and subscriptions. [Migration](../../MIGRATION.md#scalar-output-skips-ghsa-6cxv-w26w-mh9p)
 

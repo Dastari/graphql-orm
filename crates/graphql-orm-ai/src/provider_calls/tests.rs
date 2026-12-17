@@ -29,7 +29,11 @@ mod compaction_dispatch_tests;
 mod continuation_tests;
 #[cfg(all(
     feature = "sqlite",
-    any(feature = "provider-codex-app-server", feature = "provider-grok-acp")
+    any(
+        feature = "provider-codex-app-server",
+        feature = "provider-grok-acp",
+        feature = "provider-claude-code"
+    )
 ))]
 mod dynamic_tool_wire_tests;
 #[cfg(feature = "sqlite")]
@@ -101,7 +105,11 @@ use uuid::Uuid;
 use super::dispatch::lease_after_delay;
 #[cfg(feature = "sqlite")]
 use super::dispatch::{LiveProviderPoll, next_live_provider_event, retain_provider_event};
-#[cfg(any(feature = "provider-codex-app-server", feature = "provider-grok-acp"))]
+#[cfg(any(
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code"
+))]
 use super::dynamic_tools::DynamicToolResponder;
 #[cfg(feature = "tool-media-image")]
 use super::tool_media::validate_combined_media_batch;

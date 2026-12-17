@@ -10,6 +10,7 @@ pub const AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE: std::time::Duration =
 #[cfg(any(
     feature = "local-harness",
     feature = "provider-grok-acp",
+    feature = "provider-claude-code",
     feature = "provider-codex-app-server"
 ))]
 pub(crate) enum ResolvedWrite<T> {
@@ -29,6 +30,7 @@ pub(crate) enum ResolvedWrite<T> {
     any(
         feature = "local-harness",
         feature = "provider-grok-acp",
+        feature = "provider-claude-code",
         feature = "provider-codex-app-server",
         feature = "provider-openai-core",
         feature = "provider-anthropic-core",
@@ -58,6 +60,7 @@ thread_local! {
 #[cfg(any(
     feature = "local-harness",
     feature = "provider-grok-acp",
+    feature = "provider-claude-code",
     feature = "provider-codex-app-server"
 ))]
 pub(crate) async fn write_resolved_before<T>(

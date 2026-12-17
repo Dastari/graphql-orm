@@ -18,6 +18,49 @@ pub(super) struct AuthorizedProviderTransfer {
 
 pub(crate) const CONTEXT_COMPACTION_PURPOSE: &str = "context_compaction";
 
+/// Crate-private per-dispatch side channel carrying optional 5-channel token
+/// sub-counts (`cache_write_input_tokens`) and harness attribution from
+/// in-crate local harness adapters to [`crate::AiBudgetService::reconcile_with_usage_details`]
+/// without altering [`crate::ProviderEvent::Usage`] (D3(a)).
+#[derive(Clone)]
+pub(crate) struct UsageDetailsChannel {
+    slot: Arc<std::sync::Mutex<Option<crate::AiUsageRecordingDetails>>>,
+}
+
+impl std::fmt::Debug for UsageDetailsChannel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("UsageDetailsChannel(<redacted>)")
+    }
+}
+
+impl UsageDetailsChannel {
+    pub(crate) fn new() -> Self {
+        Self {
+            slot: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    #[cfg(feature = "provider-claude-code")]
+    pub(crate) fn record(
+        &self,
+        details: crate::AiUsageRecordingDetails,
+    ) -> Result<(), crate::ProviderError> {
+        let mut guard = self
+            .slot
+            .lock()
+            .map_err(|_| crate::ProviderError::Rejected)?;
+        if guard.is_some() {
+            return Err(crate::ProviderError::Rejected);
+        }
+        *guard = Some(details);
+        Ok(())
+    }
+
+    pub(crate) fn take(&self) -> Option<crate::AiUsageRecordingDetails> {
+        self.slot.lock().ok().and_then(|mut guard| guard.take())
+    }
+}
+
 /// Safe context accompanying a provider call.
 ///
 /// Fields are private so an authorized manifest cannot be swapped after this
@@ -39,6 +82,7 @@ pub struct ProviderRequestContext {
     pub(super) static_offering_reset_receipt:
         Option<Arc<crate::provider_session::AiStaticOfferingResetReceipt>>,
     pub(super) tool_source_delivery: Option<Arc<crate::provider_calls::ToolSourceDelivery>>,
+    pub(super) usage_details: Option<UsageDetailsChannel>,
 }
 
 impl ProviderRequestContext {
@@ -70,6 +114,7 @@ impl ProviderRequestContext {
             retained_tool_images: Vec::new(),
             static_offering_reset_receipt: None,
             tool_source_delivery: None,
+            usage_details: None,
         }
         .with_authorized_transfer(manifest, proof)
     }

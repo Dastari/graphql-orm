@@ -19,6 +19,7 @@ use super::{
 #[cfg(any(
     feature = "local-harness",
     feature = "provider-grok-acp",
+    feature = "provider-claude-code",
     feature = "provider-codex-app-server"
 ))]
 use super::{DELAY_BEFORE_RESOLVED_WRITE, ResolvedWrite, write_resolved_before};
@@ -27,6 +28,7 @@ use crate::{AiError, AiScope, ModelInputBlock, ModelRequest};
 #[cfg(any(
     feature = "local-harness",
     feature = "provider-grok-acp",
+    feature = "provider-claude-code",
     feature = "provider-codex-app-server"
 ))]
 #[tokio::test]

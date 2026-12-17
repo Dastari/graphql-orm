@@ -66,7 +66,11 @@ impl ProviderAdapterId {
 
     /// Identity for the profile of a registration that was already validated
     /// with a rule at least as strict as [`Self::for_profile`].
-    #[cfg(any(feature = "provider-codex-app-server", feature = "provider-grok-acp"))]
+    #[cfg(any(
+        feature = "provider-codex-app-server",
+        feature = "provider-grok-acp",
+        feature = "provider-claude-code"
+    ))]
     pub(crate) fn for_registered_profile(kind: ProviderKind, profile_id: &str) -> Self {
         debug_assert!(valid_profile_id(profile_id));
         Self {
