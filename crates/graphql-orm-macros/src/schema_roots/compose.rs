@@ -1912,6 +1912,15 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "sqlite", feature = "mssql"))]
+    fn expand_ok(tokens: proc_macro2::TokenStream) -> String {
+        let parsed = syn::parse2::<ComposeSchemaRootsArgs>(tokens);
+        match parsed.and_then(expand_planned) {
+            Ok(stream) => stream.to_string(),
+            Err(err) => panic!("expected compose_schema_roots! to accept input, got: {err}"),
+        }
+    }
+
     #[test]
     fn rejects_single_root_set() {
         let err = expand_err(quote! {
