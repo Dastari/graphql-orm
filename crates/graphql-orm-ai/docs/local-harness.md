@@ -709,8 +709,16 @@ The opt-in `provider-antigravity-acp` feature supplies
   drops never cancel legitimate turns); process termination always completes
   synchronously before the OS-user lease is released. Generic completion,
   autonomous continuation, background workers/retries, raw inference proxies,
-  and second prompts on the same run (including after stream EOF/drop via
-  bounded completed-run tracking) are refused. Rate limits, auth loss, crashes,
+  and second prompts on the same run are refused across active turns, stream
+  EOF/drop, and provider replacement via a process-wide single-prompt ledger
+  shared across all `AiAntigravityAcpProvider` and
+  `AiAntigravityInteractiveGrantService` instances. Recorded bindings do not
+  wall-clock expire while in-process, and if the bounded ledger (`4,096`
+  distinct bindings) reaches capacity, further dispatches fail closed with
+  `ProviderError::Rejected` rather than evicting an existing key; across full
+  OS process restarts, durable run-claim ownership and monotonic
+  lease-generation advancement in `OrmAiRunService` prevent reusing an old
+  claim. Rate limits, auth loss, crashes,
   and unknown outcomes stop for manual review with zero automatic failover or
   account rotation.
 - **BrokerOnly, strict ACP parsing, fencing, and authoritative usage:** Client

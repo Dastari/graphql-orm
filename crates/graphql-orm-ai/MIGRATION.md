@@ -46,9 +46,17 @@ change.
     for the foreground human UI connection; calling `disconnect()` or dropping
     the host handle immediately revokes pending grants and synchronously
     terminates any bound active process, while grants and active turns hold
-    only read-only `AiAntigravityUiSessionObserver` handles. Completed runs
-    remain tracked in a bounded set so a second prompt on the same run is
-    refused even after stream EOF/drop.
+    only read-only `AiAntigravityUiSessionObserver` handles. Active and
+    completed run bindings are tracked in a process-wide single-prompt ledger
+    shared across all `AiAntigravityAcpProvider` and
+    `AiAntigravityInteractiveGrantService` instances (surviving stream
+    EOF/drop and provider replacement): recorded keys do not wall-clock expire
+    while in-process, and if the bounded ledger (`4,096` distinct bindings)
+    reaches capacity, further dispatches fail closed with
+    `ProviderError::Rejected` rather than evicting an existing key. Across
+    full OS process restarts, durable run-claim ownership and monotonic
+    lease-generation advancement in `OrmAiRunService` prevent reusing an old
+    claim.
   - Production official binary admission remains **closed** in Slice A (empty
     reviewed allowlist -> `AiProviderLaunchRefusal::VersionUnsupported`) until
     an audited official `antigravity-acp` release proves binary digest, fixed

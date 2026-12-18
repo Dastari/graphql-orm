@@ -32,8 +32,9 @@ use super::launch::{
 };
 use super::profile::{AntigravityPromptInput, AntigravityWireSession};
 use super::provider::{
-    AiAntigravityAcpProvider, AiAntigravityInteractiveGrant, AiAntigravityInteractiveGrantService,
-    AiAntigravityUiSessionHandle,
+    AiAntigravityAcpProvider, AiAntigravityInteractiveAuthorizer, AiAntigravityInteractiveGrant,
+    AiAntigravityInteractiveGrantRequest, AiAntigravityInteractiveGrantService,
+    AiAntigravityUiSessionHandle, AiAntigravityUiSessionObserver, ConsumedRunLedger,
 };
 use super::registration::{
     AI_ANTIGRAVITY_ACP_PROFILE_ID, AiAntigravityAcpExecutionMode, AiAntigravityAcpRegistration,
@@ -3209,9 +3210,10 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
     ));
     assert!(!kill1.is_killed());
 
-    // 2. Second prompt on the same active run is refused.
-    grants
-        .issue_grant(synthetic_grant(
+    // 2. Second prompt on the same active run is refused at grant issuance,
+    //    preflight, and dispatch.
+    assert!(matches!(
+        grants.issue_grant(synthetic_grant(
             &owner,
             synthetic_scope(),
             owner_binding,
@@ -3219,8 +3221,15 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
             reg.canonical_input_digest(&req).unwrap(),
             &ui,
             Duration::from_secs(30),
-        ))
-        .unwrap();
+        )),
+        Err(ProviderError::Rejected)
+    ));
+    assert!(matches!(
+        provider
+            .prepare_dispatch(&req, &synthetic_context(&req, owner_binding))
+            .await,
+        Err(ProviderError::Rejected)
+    ));
     assert!(matches!(
         provider
             .stream_with_dynamic_tools(
@@ -3985,16 +3994,17 @@ async fn r5_r2_single_prompt_rejects_second_dispatch_after_eof_and_stream_drop()
     drop(stream);
     assert_eq!(launcher.launches.load(Ordering::Acquire), 1);
 
-    // 2. prepare_dispatch and a second dispatch on the SAME run (even with a freshly issued grant)
-    //    MUST fail closed with `ProviderError::Rejected` and ZERO second launches!
+    // 2. prepare_dispatch, fresh grant issuance, and a second dispatch on the
+    //    SAME run MUST fail closed with `ProviderError::Rejected` and ZERO
+    //    second launches!
     assert!(matches!(
         provider
             .prepare_dispatch(&req, &synthetic_context(&req, binding))
             .await,
         Err(ProviderError::Rejected)
     ));
-    grants
-        .issue_grant(synthetic_grant(
+    assert!(matches!(
+        grants.issue_grant(synthetic_grant(
             &principal,
             synthetic_scope(),
             binding,
@@ -4002,8 +4012,9 @@ async fn r5_r2_single_prompt_rejects_second_dispatch_after_eof_and_stream_drop()
             digest,
             &ui,
             Duration::from_secs(30),
-        ))
-        .expect("fresh grant issues for run-boundary test");
+        )),
+        Err(ProviderError::Rejected)
+    ));
     let second = provider
         .dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
@@ -4656,4 +4667,788 @@ fn r4_r2_unix_uid_uses_effective_uid_and_rejects_foreign_owner() {
             AiProviderLaunchRefusal::IdentityMismatch
         ))
     ));
+}
+
+struct R3PerLaunchScriptedLauncher {
+    manifest: AiAntigravityAcpReleaseManifestEntry,
+    launches: AtomicUsize,
+    fail_handshake_on_launch: Option<usize>,
+}
+
+impl R3PerLaunchScriptedLauncher {
+    fn new(manifest: AiAntigravityAcpReleaseManifestEntry) -> Self {
+        Self {
+            manifest,
+            launches: AtomicUsize::new(0),
+            fail_handshake_on_launch: None,
+        }
+    }
+
+    fn failing_handshake_on(
+        manifest: AiAntigravityAcpReleaseManifestEntry,
+        launch_index: usize,
+    ) -> Self {
+        Self {
+            manifest,
+            launches: AtomicUsize::new(0),
+            fail_handshake_on_launch: Some(launch_index),
+        }
+    }
+}
+
+#[async_trait]
+impl AntigravityLauncher for R3PerLaunchScriptedLauncher {
+    fn check_release_admission(
+        &self,
+        registration: &AiAntigravityAcpRegistration,
+    ) -> Result<AiAntigravityAcpReleaseManifestEntry, ProviderError> {
+        registration
+            .match_reviewed_release(std::slice::from_ref(&self.manifest))
+            .copied()
+            .ok_or(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::VersionUnsupported,
+            ))
+    }
+
+    async fn launch(
+        &self,
+        _registration: &AiAntigravityAcpRegistration,
+        _manifest: &AiAntigravityAcpReleaseManifestEntry,
+    ) -> Result<LaunchedAntigravityProcess, ProviderError> {
+        let n = self.launches.fetch_add(1, Ordering::AcqRel);
+        let frames = if self.fail_handshake_on_launch == Some(n) {
+            // EOF during pre-dispatch initialize handshake (before prompt write).
+            vec![]
+        } else {
+            let session_id = format!("sess-r3-ledger-{n}");
+            vec![
+                synthetic_golden_init_response(1),
+                synthetic_golden_auth_response(2),
+                synthetic_golden_session_new_response(3, &session_id),
+                json_line(json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "result": {
+                        "stopReason": "end_turn",
+                        "_meta": { "usage": synthetic_golden_usage(40, 15, 1) }
+                    }
+                })),
+            ]
+        };
+        Ok(LaunchedAntigravityProcess {
+            transport: Arc::new(SyntheticScriptedTransport::new(frames)),
+            kill: Arc::new(SpyKillHandle::new()),
+        })
+    }
+}
+
+/// Custom authorizer that always grants a live observer, proving the provider
+/// itself enforces the process-wide consumed-run ledger even if an external
+/// `AiAntigravityInteractiveAuthorizer` implementation does not.
+struct PermissiveTestAuthorizer {
+    observer: AiAntigravityUiSessionObserver,
+}
+
+#[async_trait]
+impl AiAntigravityInteractiveAuthorizer for PermissiveTestAuthorizer {
+    async fn consume_interactive_grant(
+        &self,
+        _request: &AiAntigravityInteractiveGrantRequest,
+    ) -> Result<AiAntigravityUiSessionObserver, ProviderError> {
+        Ok(self.observer.clone())
+    }
+}
+
+async fn complete_one_turn_and_drop(
+    provider: &AiAntigravityAcpProvider,
+    grants: &AiAntigravityInteractiveGrantService,
+    reg: &AiAntigravityAcpRegistration,
+    principal: &agql_auth::PrincipalReference,
+    binding: AiProviderRunBinding,
+    req: &ModelRequest,
+    ui: &AiAntigravityUiSessionHandle,
+) {
+    let digest = reg.canonical_input_digest(req).expect("digest");
+    grants
+        .issue_grant(synthetic_grant(
+            principal,
+            synthetic_scope(),
+            binding,
+            provider.adapter_id(),
+            digest,
+            ui,
+            Duration::from_secs(30),
+        ))
+        .expect("grant issues");
+    let mut stream = provider
+        .stream_with_dynamic_tools(
+            crate::ModelDispatchRequest::withholding(req.clone()),
+            synthetic_context(req, binding),
+            Arc::new(FakeDynamicResponder::new(false)),
+        )
+        .await
+        .expect("turn dispatches");
+    let mut saw_completed = false;
+    while let Some(item) = stream.next().await {
+        if matches!(
+            item.expect("event ok"),
+            ProviderEvent::ResponseCompleted { .. }
+        ) {
+            saw_completed = true;
+        }
+    }
+    assert!(saw_completed, "turn must reach ResponseCompleted");
+    drop(stream);
+}
+
+#[tokio::test]
+async fn r5_r3_consumed_ledger_capacity_saturation_fails_closed_without_evicting_existing_keys() {
+    let (_lock_dir, reg) = synthetic_registration("agy_r5_r3_cap");
+    let reg = Arc::new(reg);
+    let launcher = Arc::new(R3PerLaunchScriptedLauncher::new(synthetic_manifest(
+        SYNTHETIC_SHA,
+    )));
+    let ledger = Arc::new(ConsumedRunLedger::new(4));
+    let grants = Arc::new(AiAntigravityInteractiveGrantService::with_ledger_for_test(
+        ledger.clone(),
+    ));
+    let provider = AiAntigravityAcpProvider::with_launcher_and_ledger_for_test(
+        reg.clone(),
+        grants.clone(),
+        launcher.clone(),
+        Duration::from_secs(30),
+        ledger.clone(),
+    )
+    .expect("provider");
+
+    let principal = synthetic_principal("r3-cap-owner");
+    let req = synthetic_request("Capacity saturation check");
+    let digest = reg.canonical_input_digest(&req).expect("digest");
+    let ui = AiAntigravityUiSessionHandle::new();
+
+    // 1. Fill the bounded ledger to exact capacity (4 distinct bindings).
+    let mut bindings = Vec::new();
+    for _ in 0..4 {
+        let binding = synthetic_binding_for(&principal);
+        complete_one_turn_and_drop(&provider, &grants, &reg, &principal, binding, &req, &ui).await;
+        bindings.push(binding);
+    }
+    assert_eq!(launcher.launches.load(Ordering::Acquire), 4);
+    assert_eq!(ledger.counts(), (4, 0));
+
+    // Also build a provider backed by a permissive custom authorizer sharing
+    // the same ledger so we prove the provider itself fails closed even when
+    // an authorizer does not block the dispatch.
+    let permissive_provider = AiAntigravityAcpProvider::with_launcher_and_ledger_for_test(
+        reg.clone(),
+        Arc::new(PermissiveTestAuthorizer {
+            observer: ui.observer(),
+        }),
+        launcher.clone(),
+        Duration::from_secs(30),
+        ledger.clone(),
+    )
+    .expect("permissive provider");
+
+    // 2. Next distinct binding (#5) MUST fail closed (never evicting #1).
+    let fifth = synthetic_binding_for(&principal);
+    assert!(matches!(
+        provider
+            .prepare_dispatch(&req, &synthetic_context(&req, fifth))
+            .await,
+        Err(ProviderError::Rejected)
+    ));
+    assert!(matches!(
+        grants.issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            fifth,
+            provider.adapter_id(),
+            digest.clone(),
+            &ui,
+            Duration::from_secs(30),
+        )),
+        Err(ProviderError::Rejected)
+    ));
+    assert!(matches!(
+        permissive_provider
+            .dispatch_with_dynamic_tools(
+                crate::ModelDispatchRequest::withholding(req.clone()),
+                synthetic_context(&req, fifth),
+                Arc::new(FakeDynamicResponder::new(false)),
+            )
+            .await,
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+    ));
+    assert_eq!(
+        launcher.launches.load(Ordering::Acquire),
+        4,
+        "capacity saturation must fail closed with zero additional launches"
+    );
+
+    // 3. Original key #1 MUST still be rejected everywhere with 0 launches.
+    let first = bindings[0];
+    assert!(matches!(
+        provider
+            .prepare_dispatch(&req, &synthetic_context(&req, first))
+            .await,
+        Err(ProviderError::Rejected)
+    ));
+    assert!(matches!(
+        grants.issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            first,
+            provider.adapter_id(),
+            digest,
+            &ui,
+            Duration::from_secs(30),
+        )),
+        Err(ProviderError::Rejected)
+    ));
+    assert!(matches!(
+        permissive_provider
+            .dispatch_with_dynamic_tools(
+                crate::ModelDispatchRequest::withholding(req.clone()),
+                synthetic_context(&req, first),
+                Arc::new(FakeDynamicResponder::new(false)),
+            )
+            .await,
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+    ));
+    assert_eq!(
+        launcher.launches.load(Ordering::Acquire),
+        4,
+        "original key #1 must never be evicted and must trigger zero additional launches"
+    );
+    assert_eq!(ledger.counts(), (4, 0));
+
+    // 4. Pre-dispatch handshake failure must release its reservation and NOT
+    //    leak capacity or falsely mark the never-dispatched binding consumed.
+    let (_lock_dir2, reg2) = synthetic_registration("agy_r5_r3_cap_release");
+    let reg2 = Arc::new(reg2);
+    let launcher2 = Arc::new(R3PerLaunchScriptedLauncher::failing_handshake_on(
+        synthetic_manifest(SYNTHETIC_SHA),
+        1,
+    ));
+    let ledger2 = Arc::new(ConsumedRunLedger::new(2));
+    let grants2 = Arc::new(AiAntigravityInteractiveGrantService::with_ledger_for_test(
+        ledger2.clone(),
+    ));
+    let provider2 = AiAntigravityAcpProvider::with_launcher_and_ledger_for_test(
+        reg2.clone(),
+        grants2.clone(),
+        launcher2.clone(),
+        Duration::from_secs(30),
+        ledger2.clone(),
+    )
+    .expect("provider2");
+    let b_ok_1 = synthetic_binding_for(&principal);
+    complete_one_turn_and_drop(&provider2, &grants2, &reg2, &principal, b_ok_1, &req, &ui).await;
+    assert_eq!(ledger2.counts(), (1, 0));
+
+    let b_pre_fail = synthetic_binding_for(&principal);
+    let digest2 = reg2.canonical_input_digest(&req).expect("digest2");
+    grants2
+        .issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            b_pre_fail,
+            provider2.adapter_id(),
+            digest2,
+            &ui,
+            Duration::from_secs(30),
+        ))
+        .expect("grant issues for pre-dispatch failure");
+    let failed = provider2
+        .dispatch_with_dynamic_tools(
+            crate::ModelDispatchRequest::withholding(req.clone()),
+            synthetic_context(&req, b_pre_fail),
+            Arc::new(FakeDynamicResponder::new(false)),
+        )
+        .await;
+    assert!(matches!(
+        failed,
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(_)
+    ));
+    assert_eq!(
+        ledger2.counts(),
+        (1, 0),
+        "pre-dispatch failure must release its reservation without leaking capacity"
+    );
+    // Slot #2 is still usable by the next distinct valid binding.
+    let b_ok_2 = synthetic_binding_for(&principal);
+    complete_one_turn_and_drop(&provider2, &grants2, &reg2, &principal, b_ok_2, &req, &ui).await;
+    assert_eq!(ledger2.counts(), (2, 0));
+    let b_overflow = synthetic_binding_for(&principal);
+    assert!(matches!(
+        provider2
+            .prepare_dispatch(&req, &synthetic_context(&req, b_overflow))
+            .await,
+        Err(ProviderError::Rejected)
+    ));
+}
+
+#[tokio::test]
+async fn r5_r3_consumed_run_key_does_not_time_expire_while_binding_remains_valid() {
+    let (_lock_dir, reg) = synthetic_registration("agy_r5_r3_no_expiry");
+    let reg = Arc::new(reg);
+    let launcher = Arc::new(R3PerLaunchScriptedLauncher::new(synthetic_manifest(
+        SYNTHETIC_SHA,
+    )));
+    let ledger = Arc::new(ConsumedRunLedger::new(16));
+    let grants = Arc::new(AiAntigravityInteractiveGrantService::with_ledger_for_test(
+        ledger.clone(),
+    ));
+    let short_turn_timeout = Duration::from_millis(25);
+    let provider = AiAntigravityAcpProvider::with_launcher_and_ledger_for_test(
+        reg.clone(),
+        grants.clone(),
+        launcher.clone(),
+        short_turn_timeout,
+        ledger.clone(),
+    )
+    .expect("provider");
+
+    let principal = synthetic_principal("r3-expiry-owner");
+    let binding = synthetic_binding_for(&principal);
+    let req = synthetic_request("No time-based expiry");
+    let digest = reg.canonical_input_digest(&req).expect("digest");
+    let ui = AiAntigravityUiSessionHandle::new();
+
+    complete_one_turn_and_drop(&provider, &grants, &reg, &principal, binding, &req, &ui).await;
+    assert_eq!(launcher.launches.load(Ordering::Acquire), 1);
+    assert_eq!(ledger.counts(), (1, 0));
+
+    // Wait well past the provider's turn_timeout (3x turn_timeout): the
+    // consumed-run ledger stores no wall-clock TTL and MUST retain the
+    // consumed binding indefinitely in-process while the binding remains valid.
+    tokio::time::sleep(short_turn_timeout * 3).await;
+    assert_eq!(ledger.counts(), (1, 0));
+
+    assert!(matches!(
+        provider
+            .prepare_dispatch(&req, &synthetic_context(&req, binding))
+            .await,
+        Err(ProviderError::Rejected)
+    ));
+    assert!(matches!(
+        grants.issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            binding,
+            provider.adapter_id(),
+            digest,
+            &ui,
+            Duration::from_secs(30),
+        )),
+        Err(ProviderError::Rejected)
+    ));
+
+    let permissive_provider = AiAntigravityAcpProvider::with_launcher_and_ledger_for_test(
+        reg.clone(),
+        Arc::new(PermissiveTestAuthorizer {
+            observer: ui.observer(),
+        }),
+        launcher.clone(),
+        short_turn_timeout,
+        ledger.clone(),
+    )
+    .expect("permissive provider");
+    assert!(matches!(
+        permissive_provider
+            .dispatch_with_dynamic_tools(
+                crate::ModelDispatchRequest::withholding(req.clone()),
+                synthetic_context(&req, binding),
+                Arc::new(FakeDynamicResponder::new(false)),
+            )
+            .await,
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+    ));
+    assert_eq!(
+        launcher.launches.load(Ordering::Acquire),
+        1,
+        "completed run key must never expire and must trigger zero second launches"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn r5_r3_renewed_multi_hour_orm_run_lease_stays_rejected_after_first_prompt() {
+    use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, Clock, SessionContext};
+
+    use crate::{
+        AiAccessDecision, AiAccessPolicy, AiContentProtectionMode, AiContentProtectionPolicy,
+        AiContentProtectionPolicyResolver, AiError, AiRunServiceLimits, AiScopeInput,
+        AiSessionAction, AiSessionService, CreateAiSessionInput, DatabaseManagedContentProtector,
+        OrmAiRunService, OrmAiRuntimeRecoveryService, OrmAiSessionService, SendAiMessageInput,
+    };
+
+    #[derive(Debug)]
+    struct MutableClock(SyncMutex<time::OffsetDateTime>);
+    impl Clock for MutableClock {
+        fn now(&self) -> time::OffsetDateTime {
+            *self.0.lock().expect("clock lock")
+        }
+    }
+
+    struct AllowAllAccess;
+    #[async_trait]
+    impl AiAccessPolicy for AllowAllAccess {
+        async fn can_access_scope(
+            &self,
+            _: &AuthPrincipal,
+            _: &AiScope,
+            _: AiSessionAction,
+        ) -> AiAccessDecision {
+            AiAccessDecision::allow("agy-r3-allow", "v1")
+        }
+
+        async fn can_access_session(
+            &self,
+            _: &AuthPrincipal,
+            _: AiSessionId,
+            _: AiSessionAction,
+        ) -> AiAccessDecision {
+            AiAccessDecision::allow("agy-r3-allow", "v1")
+        }
+    }
+
+    struct AllowAllProt;
+    #[async_trait]
+    impl AiContentProtectionPolicyResolver for AllowAllProt {
+        async fn resolve(
+            &self,
+            _: &AuthPrincipal,
+            scope: &AiScope,
+        ) -> Result<AiContentProtectionPolicy, AiError> {
+            Ok(AiContentProtectionPolicy {
+                scope: scope.clone(),
+                mode: AiContentProtectionMode::DatabaseManaged,
+                key_policy_reference: None,
+                version: 1,
+                ready: true,
+            })
+        }
+    }
+
+    let (database, _server) = crate::migrated_test_database::migrated_test_database().await;
+    let start =
+        time::OffsetDateTime::from_unix_timestamp(time::OffsetDateTime::now_utc().unix_timestamp())
+            .expect("timestamp");
+    let mutable_clock = Arc::new(MutableClock(SyncMutex::new(start)));
+    let clock: Arc<dyn Clock> = mutable_clock.clone();
+    OrmAiRuntimeRecoveryService::new(database.clone(), clock.clone())
+        .readiness_proof()
+        .await
+        .expect("runtime epoch opens");
+
+    let scope = AiScope::new("org", "tenant-renewed-lease");
+    let principal = AuthPrincipal::from(
+        AuthUser::new("renewed-lease-owner".to_owned(), uuid::Uuid::new_v4())
+            .with_session(SessionContext::default())
+            .with_token_claims(AccessTokenMetadata {
+                expires_at: Some(start + time::Duration::hours(4)),
+                ..AccessTokenMetadata::default()
+            }),
+    );
+
+    let sessions = OrmAiSessionService::new(
+        database.clone(),
+        Arc::new(AllowAllAccess),
+        Arc::new(AllowAllProt),
+        Arc::new(DatabaseManagedContentProtector),
+    )
+    .with_clock(clock.clone());
+    let created = sessions
+        .create_session(
+            &principal,
+            CreateAiSessionInput {
+                execution_selection: None,
+                scope: AiScopeInput {
+                    kind: scope.kind.clone(),
+                    id: scope.id.clone(),
+                    tenant_id: scope.tenant_id.clone(),
+                },
+                title: Some("Renewed lease test".to_owned()),
+            },
+        )
+        .await
+        .expect("session creates");
+    sessions
+        .send_message(
+            &principal,
+            SendAiMessageInput {
+                session_id: created.id,
+                text: "Multi-hour lease turn".to_owned(),
+                attachment_ids: vec![],
+                client_message_id: uuid::Uuid::new_v4(),
+                references: vec![],
+            },
+        )
+        .await
+        .expect("message enqueues run");
+
+    let runs = OrmAiRunService::new(
+        database.clone(),
+        clock.clone(),
+        AiRunServiceLimits::new(
+            time::Duration::hours(2),
+            time::Duration::minutes(1),
+            16,
+            3,
+            3,
+        )
+        .expect("2-hour lease limits"),
+    );
+    let claimed = runs
+        .claim_next("antigravity-renewed-worker")
+        .await
+        .expect("claim ok")
+        .expect("claimed lease");
+    let running = runs.start(&claimed).await.expect("run started");
+    let binding = AiProviderRunBinding::from_lease(&running).expect("binding from lease");
+
+    let (_lock_dir, reg) = synthetic_registration("agy_r5_r3_renewed_lease");
+    let reg = Arc::new(reg);
+    let launcher = Arc::new(R3PerLaunchScriptedLauncher::new(synthetic_manifest(
+        SYNTHETIC_SHA,
+    )));
+    let grants = Arc::new(AiAntigravityInteractiveGrantService::new());
+    let provider = AiAntigravityAcpProvider::with_launcher(
+        reg.clone(),
+        grants.clone(),
+        launcher.clone(),
+        Duration::from_secs(30),
+    )
+    .expect("provider");
+    let req = synthetic_request("Single prompt on multi-hour lease");
+    let digest = reg.canonical_input_digest(&req).expect("digest");
+    let ui = AiAntigravityUiSessionHandle::new();
+
+    grants
+        .issue_grant(
+            AiAntigravityInteractiveGrant::for_run_lease(
+                &running,
+                scope.clone(),
+                provider.adapter_id(),
+                digest.clone(),
+                &ui,
+                Duration::from_secs(30),
+            )
+            .expect("grant from lease"),
+        )
+        .expect("first grant issues");
+    let mut stream = provider
+        .stream_with_dynamic_tools(
+            crate::ModelDispatchRequest::withholding(req.clone()),
+            synthetic_context_with_scope(&req, binding, scope.clone()),
+            Arc::new(FakeDynamicResponder::new(false)),
+        )
+        .await
+        .expect("first turn dispatches");
+    while let Some(item) = stream.next().await {
+        item.expect("event ok");
+    }
+    drop(stream);
+    assert_eq!(launcher.launches.load(Ordering::Acquire), 1);
+
+    // Advance the ORM clock past 1 hour (75 minutes) and renew the live lease
+    // via heartbeat — proving the exact (session, run, attempt, generation)
+    // binding remains valid well past 1 hour while the provider still refuses
+    // any second prompt.
+    *mutable_clock.0.lock().expect("clock lock") = start + time::Duration::minutes(75);
+    let renewed = runs
+        .heartbeat(&running)
+        .await
+        .expect("lease renewal succeeds past 1 hour");
+    let renewed_binding = AiProviderRunBinding::from_lease(&renewed).expect("renewed binding");
+    assert_eq!(renewed_binding, binding);
+
+    assert!(matches!(
+        provider
+            .prepare_dispatch(
+                &req,
+                &synthetic_context_with_scope(&req, renewed_binding, scope.clone()),
+            )
+            .await,
+        Err(ProviderError::Rejected)
+    ));
+    assert!(matches!(
+        grants.issue_grant(
+            AiAntigravityInteractiveGrant::for_run_lease(
+                &renewed,
+                scope.clone(),
+                provider.adapter_id(),
+                digest,
+                &ui,
+                Duration::from_secs(30),
+            )
+            .expect("grant builds"),
+        ),
+        Err(ProviderError::Rejected)
+    ));
+    let permissive_provider = AiAntigravityAcpProvider::with_launcher(
+        reg.clone(),
+        Arc::new(PermissiveTestAuthorizer {
+            observer: ui.observer(),
+        }),
+        launcher.clone(),
+        Duration::from_secs(30),
+    )
+    .expect("permissive provider");
+    assert!(matches!(
+        permissive_provider
+            .dispatch_with_dynamic_tools(
+                crate::ModelDispatchRequest::withholding(req.clone()),
+                synthetic_context_with_scope(&req, renewed_binding, scope),
+                Arc::new(FakeDynamicResponder::new(false)),
+            )
+            .await,
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+    ));
+    assert_eq!(launcher.launches.load(Ordering::Acquire), 1);
+}
+
+#[tokio::test]
+async fn r5_r3_provider_replacement_cannot_replay_completed_run_key() {
+    let (_lock_dir, reg) = synthetic_registration("agy_r5_r3_replace");
+    let reg = Arc::new(reg);
+    let launcher = Arc::new(R3PerLaunchScriptedLauncher::new(synthetic_manifest(
+        SYNTHETIC_SHA,
+    )));
+    let grants = Arc::new(AiAntigravityInteractiveGrantService::new());
+    let grants_preissued = Arc::new(AiAntigravityInteractiveGrantService::new());
+
+    let principal = synthetic_principal("r3-replace-owner");
+    let binding = synthetic_binding_for(&principal);
+    let req = synthetic_request("Provider replacement replay check");
+    let digest = reg.canonical_input_digest(&req).expect("digest");
+    let ui = AiAntigravityUiSessionHandle::new();
+
+    // Pre-issue a second grant in an independent GrantService BEFORE turn 1
+    // starts, so we also verify `consume_interactive_grant` blocks replay once
+    // turn 1 consumes the RunKey in the process-wide ledger.
+    let provider1 = AiAntigravityAcpProvider::with_launcher(
+        reg.clone(),
+        grants.clone(),
+        launcher.clone(),
+        Duration::from_secs(30),
+    )
+    .expect("provider1");
+    grants_preissued
+        .issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            binding,
+            provider1.adapter_id(),
+            digest.clone(),
+            &ui,
+            Duration::from_secs(30),
+        ))
+        .expect("pre-issued grant registers before turn 1");
+
+    // 1. Complete turn 1 on provider1 and drop both the stream and provider1.
+    complete_one_turn_and_drop(&provider1, &grants, &reg, &principal, binding, &req, &ui).await;
+    drop(provider1);
+    assert_eq!(launcher.launches.load(Ordering::Acquire), 1);
+
+    // 2. Construct a fresh provider2 with the same registration, launcher, and
+    //    grant service -> MUST reject prepare_dispatch, fresh grant issuance
+    //    (on both the same and a brand-new GrantService), and dispatch!
+    let provider2 = AiAntigravityAcpProvider::with_launcher(
+        reg.clone(),
+        grants.clone(),
+        launcher.clone(),
+        Duration::from_secs(30),
+    )
+    .expect("provider2");
+    assert!(matches!(
+        provider2
+            .prepare_dispatch(&req, &synthetic_context(&req, binding))
+            .await,
+        Err(ProviderError::Rejected)
+    ));
+    assert!(matches!(
+        grants.issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            binding,
+            provider2.adapter_id(),
+            digest.clone(),
+            &ui,
+            Duration::from_secs(30),
+        )),
+        Err(ProviderError::Rejected)
+    ));
+    let fresh_grants = AiAntigravityInteractiveGrantService::new();
+    assert!(matches!(
+        fresh_grants.issue_grant(synthetic_grant(
+            &principal,
+            synthetic_scope(),
+            binding,
+            provider2.adapter_id(),
+            digest,
+            &ui,
+            Duration::from_secs(30),
+        )),
+        Err(ProviderError::Rejected)
+    ));
+    assert!(matches!(
+        provider2
+            .dispatch_with_dynamic_tools(
+                crate::ModelDispatchRequest::withholding(req.clone()),
+                synthetic_context(&req, binding),
+                Arc::new(FakeDynamicResponder::new(false)),
+            )
+            .await,
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+    ));
+
+    // 3. Even a fresh provider3 using the pre-issued grant (issued before turn
+    //    1 started) MUST be rejected by `consume_interactive_grant`!
+    let provider3 = AiAntigravityAcpProvider::with_launcher(
+        reg.clone(),
+        grants_preissued,
+        launcher.clone(),
+        Duration::from_secs(30),
+    )
+    .expect("provider3");
+    assert!(matches!(
+        provider3
+            .dispatch_with_dynamic_tools(
+                crate::ModelDispatchRequest::withholding(req.clone()),
+                synthetic_context(&req, binding),
+                Arc::new(FakeDynamicResponder::new(false)),
+            )
+            .await,
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+    ));
+
+    // 4. Even a fresh provider4 backed by a custom permissive authorizer MUST
+    //    reject the completed RunKey via the process-wide ledger with 0 launches!
+    let provider4 = AiAntigravityAcpProvider::with_launcher(
+        reg.clone(),
+        Arc::new(PermissiveTestAuthorizer {
+            observer: ui.observer(),
+        }),
+        launcher.clone(),
+        Duration::from_secs(30),
+    )
+    .expect("provider4");
+    assert!(matches!(
+        provider4
+            .dispatch_with_dynamic_tools(
+                crate::ModelDispatchRequest::withholding(req.clone()),
+                synthetic_context(&req, binding),
+                Arc::new(FakeDynamicResponder::new(false)),
+            )
+            .await,
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+    ));
+    assert_eq!(
+        launcher.launches.load(Ordering::Acquire),
+        1,
+        "provider replacement must never trigger a second launch for a completed RunKey"
+    );
 }

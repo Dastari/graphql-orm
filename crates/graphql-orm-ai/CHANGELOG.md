@@ -64,8 +64,13 @@ verification across Linux and macOS. See the
   unambiguous broker JSON-RPC ID correlation (rejecting cross-type numeric vs
   string ID collisions before responder invocation and recording only valid
   executed calls), non-`Clone` atomic one-shot human interactive authorization
-  grants bound to `UserSession` principal and `AiScope`, bounded completed-run
-  tracking enforcing single-prompt-per-run even after stream EOF/drop,
+  grants bound to `UserSession` principal and `AiScope`, a process-wide
+  fail-closed bounded single-prompt consumed-run ledger shared across
+  `AiAntigravityAcpProvider` and `AiAntigravityInteractiveGrantService`
+  instances (with no wall-clock expiry and fail-closed capacity saturation
+  instead of eviction, enforcing single-prompt-per-run across EOF/drop and
+  provider replacement while `OrmAiRunService` lease advancement prevents
+  reusing old claims across full OS process restarts),
   race-free UI disconnect and host-handle-drop revocation/termination,
   mandatory cross-process `O_NOFOLLOW` exclusive OS-user `flock` leasing under
   non-world-writable parents (requiring all host processes for an isolated OS
