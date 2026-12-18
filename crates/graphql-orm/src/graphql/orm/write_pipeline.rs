@@ -696,12 +696,13 @@ pub trait GeneratedWriteConfig {
         action: ChangeAction,
         before: Option<&Self>,
         after: Option<&Self>,
+        changed_columns: Option<&[&'static str]>,
     ) -> crate::Result<()>
     where
         Self: Sized,
         Self::Backend: WriteBackend,
     {
-        let _ = (hook_ctx, action, before, after);
+        let _ = (hook_ctx, action, before, after, changed_columns);
         Ok(())
     }
 }
@@ -1041,6 +1042,7 @@ pub(crate) mod standalone_create {
                 ChangeAction::Created,
                 None,
                 Some(&row),
+                None,
             )
             .map_err(graphql_error_from_sqlx)?;
             let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
@@ -1484,6 +1486,7 @@ pub(crate) mod nested_create {
             ChangeAction::Created,
             None,
             Some(&created),
+            None,
         )
         .map_err(graphql_error_from_sqlx)?;
         let after = created
@@ -1693,6 +1696,7 @@ pub(crate) mod nested_create {
             ChangeAction::Created,
             None,
             Some(&row),
+            None,
         )
         .map_err(graphql_error_from_sqlx)?;
         let after = row.__gom_capture_state().map_err(graphql_error_from_sqlx)?;
@@ -2210,11 +2214,34 @@ pub(crate) mod graphql_upsert {
                 .map_err(graphql_error_from_callback)?;
             T::Row::__gom_upsert_require_version_advanced(current_entity.as_ref(), &row)
                 .map_err(graphql_error_from_sqlx)?;
+            // Match the SQL renderer's policy omissions, without changing hook
+            // bindings. If no assignment remains, the renderer may self-assign
+            // a conflict column. Treat that fallback as unknown.
+            let explicit = T::Row::__GOM_UPSERT_EXPLICIT_COLUMNS;
+            let filtered;
+            let assigned_fields = if denied_columns.is_empty() {
+                Some(explicit)
+            } else if explicit.len() == T::Row::__GOM_UPSERT_CHANGE_FIELDS.len() {
+                filtered = explicit
+                    .iter()
+                    .copied()
+                    .zip(T::Row::__GOM_UPSERT_CHANGE_FIELDS)
+                    .filter(|(_, field)| !denied_columns.contains(field))
+                    .map(|(column, _)| column)
+                    .collect::<Vec<_>>();
+                (!filtered.is_empty()
+                    || T::Row::__gom_upsert_clock().is_some()
+                    || T::Row::__GOM_UPSERT_MANAGED_VERSION_COLUMN.is_some())
+                .then_some(filtered.as_slice())
+            } else {
+                None
+            };
             <T::Row as GeneratedWriteConfig>::__gom_note_relation_write(
                 &mut hook_ctx,
                 action,
                 current_entity.as_ref(),
                 Some(&row),
+                assigned_fields,
             )
             .map_err(graphql_error_from_sqlx)?;
             let after_state = Some(
@@ -2239,7 +2266,7 @@ pub(crate) mod graphql_upsert {
                 action,
                 current_entity.as_ref(),
                 &row,
-                (action == ChangeAction::Updated).then_some(T::Row::__GOM_UPSERT_CHANGE_FIELDS),
+                assigned_fields,
             )
             .await
             .map_err(graphql_error_from_sqlx)?;
@@ -2446,6 +2473,7 @@ where
             &mut tx,
             ChangeAction::Deleted,
             Some(&row),
+            None,
             None,
         )
         .map_err(graphql_error_from_sqlx)?;
@@ -2748,6 +2776,7 @@ where
             ChangeAction::Updated,
             Some(&current),
             Some(&row),
+            Some(&changed_fields),
         )
         .map_err(graphql_error_from_sqlx)?;
         let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
@@ -3064,6 +3093,7 @@ where
             ChangeAction::Updated,
             Some(&current),
             Some(&row),
+            Some(&changed_fields),
         )
         .map_err(graphql_error_from_sqlx)?;
         let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
@@ -3250,6 +3280,7 @@ where
             &mut tx,
             ChangeAction::Deleted,
             Some(&row),
+            None,
             None,
         )
         .map_err(graphql_error_from_sqlx)?;
@@ -3729,6 +3760,7 @@ pub(crate) mod dependent_delete {
                     ChangeAction::Deleted,
                     Some(&locked),
                     None,
+                    None,
                 )
                 .map_err(graphql_error_from_sqlx)?;
 
@@ -4001,6 +4033,7 @@ pub(crate) mod dependent_delete {
                     ChangeAction::Updated,
                     Some(&current),
                     Some(&row),
+                    Some(&changed_fields),
                 )
                 .map_err(graphql_error_from_sqlx)?;
                 let after_state =

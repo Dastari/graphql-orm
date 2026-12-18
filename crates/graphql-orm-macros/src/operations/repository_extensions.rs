@@ -342,6 +342,7 @@ pub(super) fn emit_queue_changed_event_method(
                     ::std::vec::Vec::new(),
                     &mut visited,
                     &[],
+                    false,
                 )
                 .await?;
                 Self::__gom_propagate_relation_transitions(
@@ -352,6 +353,7 @@ pub(super) fn emit_queue_changed_event_method(
                     #entity_name_lit,
                     &source_id,
                     &mut visited,
+                    false,
                 )
                 .await?;
             }
@@ -370,6 +372,7 @@ pub(super) fn emit_queue_changed_event_method(
                         ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                         hook_ctx,
                         action,
+                        before,
                         entity,
                         changed_columns,
                     )
@@ -437,10 +440,17 @@ pub(super) fn emit_queue_changed_event_method(
 pub(super) fn emit_changed_companion_source_impls(
     struct_name: &syn::Ident,
     changed_companions: &[(syn::Path, proc_macro2::Span)],
+    primary_key_fields: &[PrimaryKeyField],
+    managed_version: Option<&str>,
+    implicit_clock: bool,
 ) -> proc_macro2::TokenStream {
     if changed_companions.is_empty() {
         return quote! {};
     }
+    let pk_types = primary_key_fields.iter().map(|field| &field.field_type);
+    let automatic_columns = managed_version
+        .into_iter()
+        .chain(implicit_clock.then_some("updated_at"));
     let assertions = changed_companions.iter().map(|(companion_path, _)| {
         quote! {
             const _: () = {
@@ -457,6 +467,9 @@ pub(super) fn emit_changed_companion_source_impls(
     });
     quote! {
         impl ::graphql_orm::graphql::subscriptions::__ChangedCompanionSource for #struct_name {
+            type PrimaryKey = (#(#pk_types,)*);
+            const AUTOMATIC_COLUMNS: &'static [&'static str] = &[#(#automatic_columns),*];
+
             fn __gom_companion_source_key_values(
                 &self,
             ) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
@@ -480,22 +493,19 @@ pub(super) fn queue_change_with_before_override(
     if !has_propagation && !has_companions {
         return quote! {};
     }
-    let note_override = if has_propagation {
-        note_method.map(|note_method| {
-            quote! {
-                fn #note_method(
-                    hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                    action: ::graphql_orm::graphql::orm::ChangeAction,
-                    before: ::std::option::Option<&Self>,
-                    after: ::std::option::Option<&Self>,
-                ) -> ::graphql_orm::Result<()> {
-                    Self::__gom_record_relation_write(hook_ctx, action, before, after)
-                }
+    let note_override = note_method.map(|note_method| {
+        quote! {
+            fn #note_method(
+                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                action: ::graphql_orm::graphql::orm::ChangeAction,
+                before: ::std::option::Option<&Self>,
+                after: ::std::option::Option<&Self>,
+                changed_columns: ::std::option::Option<&[&'static str]>,
+            ) -> ::graphql_orm::Result<()> {
+                <Self as ::graphql_orm::graphql::orm::GeneratedWriteConfig>::__gom_note_relation_write(hook_ctx, action, before, after, changed_columns)
             }
-        })
-    } else {
-        None
-    };
+        }
+    });
     quote! {
         #note_override
 

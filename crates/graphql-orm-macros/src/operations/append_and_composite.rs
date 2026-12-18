@@ -212,11 +212,7 @@ pub(super) fn emit_append_only_surface(
                 changed_replay,
                 &entity_meta.changed_companions,
             );
-        let append_companion_source_impls =
-            super::repository_extensions::emit_changed_companion_source_impls(
-                struct_name,
-                &entity_meta.changed_companions,
-            );
+
         let append_queue_change_future =
             super::repository_extensions::queue_changed_event_future_expr(
                 queue_changed_event_is_async,
@@ -413,7 +409,6 @@ pub(super) fn emit_append_only_surface(
                 }
             }
 
-            #append_companion_source_impls
             #keyset_trait_impl
         }
     } else {
@@ -616,11 +611,7 @@ pub(super) fn emit_composite_mutation_surface(
                 changed_replay,
                 changed_companions,
             );
-        let composite_companion_source_impls =
-            super::repository_extensions::emit_changed_companion_source_impls(
-                struct_name,
-                changed_companions,
-            );
+
         let composite_queue_change_with_before =
             super::repository_extensions::queue_change_with_before_override(
                 has_propagation,
@@ -923,7 +914,6 @@ pub(super) fn emit_composite_mutation_surface(
                 #composite_queue_change_with_before
             }
 
-            #composite_companion_source_impls
 
             impl ::graphql_orm::graphql::orm::MutationContextInsert<#backend_marker> for #struct_name {
                 type CreateInput = #create_input;

@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -24,14 +24,20 @@ for historical context.
     companion subscriptions pay zero projection or propagation cost).
   - Source-side `changed_companions = ["ProjectionType", ...]` (codegen-only;
     does not alter `EntityMetadata` or migration fingerprints, enforces same
-    table and primary-key columns at compile time, and filters out `Updated`
-    writes that touch no mapped projection column).
+    table, ordered key columns and Rust key types at compile time). A changed
+    key value fails the write. The update filter counts managed version and
+    timestamp assignments and skips known disjoint updates.
   - Projection-side `changed_source = "companion"` (valid only with
     `schema_policy = "external_read_only"`, enabled subscriptions, and without
     `key_only_deletes`). Companion writes emit key-only post-commit `Direct`
     witnesses on `Created`/`Updated` (never raw observer snapshots), suppress
     direct `Deleted` events, and drive upward propagation with projection-typed
     provenance (yielding delete-target hops on child hard-deletes).
+  - Explicit drains hold companion witnesses until commit. Ancestors receive
+    no raw snapshots, including through unmarked parents. Former parents
+    follow committed relation-transition policy. Propagation read errors can
+    fail the originating write. Trusted Rust hosts can emit a `SubscriptionEvent`
+    to request a policy-checked re-read.
   - `compose_schema_roots!` permits `generated_subscriptions: "all"` on a
     read-only root set when every entity in that set declares
     `changed_source = "companion"` (external non-companion read-only sets stay

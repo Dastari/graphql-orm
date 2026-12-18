@@ -1050,6 +1050,7 @@ type QueueTargetFn<T, K, B> = for<'b, 'tx> fn(
     &'b str,
     Vec<String>,
     Vec<super::SubscriptionEventSource<B>>,
+    bool,
 );
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
@@ -1062,6 +1063,7 @@ type PropagateTargetFn<T, B> = for<'b, 'tx> fn(
     Vec<String>,
     &'b mut std::collections::HashSet<String>,
     &'b [super::SubscriptionEventSource<B>],
+    bool,
 ) -> BoxFuture<'b, crate::Result<()>>;
 
 /// Entity-level function pointers for one hoisted upward propagation hop.
@@ -1071,6 +1073,8 @@ pub struct PropagationHooks<S, T, K, B: crate::graphql::orm::WriteBackend> {
     pub source_keys: fn(&S) -> Vec<SqlValue>,
     pub target_keys: fn(&T) -> Vec<SqlValue>,
     pub target_key: fn(&T) -> K,
+    /// Keep every hop of a companion write snapshot-free and commit-only.
+    pub companion_origin: bool,
     pub queue_target: QueueTargetFn<T, K, B>,
     pub propagate_target: PropagateTargetFn<T, B>,
 }
@@ -1255,6 +1259,7 @@ where
                 source_id,
                 next_path.clone(),
                 next_provenance.clone(),
+                hooks.companion_origin,
             );
             (hooks.propagate_target)(
                 hook_ctx,
@@ -1265,6 +1270,7 @@ where
                 next_path,
                 visited,
                 &next_provenance,
+                hooks.companion_origin,
             )
             .await?;
         }
@@ -1392,6 +1398,7 @@ where
                 source_id,
                 next_path.clone(),
                 next_provenance.clone(),
+                hooks.companion_origin,
             );
             (hooks.propagate_target)(
                 hook_ctx,
@@ -1402,6 +1409,7 @@ where
                 next_path,
                 visited,
                 &next_provenance,
+                hooks.companion_origin,
             )
             .await?;
         }

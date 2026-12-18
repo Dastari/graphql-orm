@@ -685,6 +685,7 @@ pub(super) fn emit_upsert_repository_and_trait(
                 const __GOM_UPSERT_INSERT_VALUES: &'static [&'static str] = &[#(#upsert_insert_value_literals),*];
                 const __GOM_UPSERT_CONFLICT_COLUMNS: &'static [&'static str] = &[#(#upsert_conflict_column_literals),*];
                 #upsert_bound_columns_const
+                const __GOM_UPSERT_EXPLICIT_COLUMNS: &'static [&'static str] = &[#(#upsert_update_columns),*];
                 const __GOM_UPSERT_UPDATE_COLUMNS: &'static [&'static str] = &[#(#upsert_update_column_literals),*];
                 const __GOM_UPSERT_MANAGED_VERSION_COLUMN: ::std::option::Option<&'static str> = #managed_version_column_option;
                 const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;

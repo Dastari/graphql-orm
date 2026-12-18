@@ -6,7 +6,7 @@ use crate::db::Database;
 use crate::graphql::orm::{ChangeAction, MutationContext};
 use crate::graphql::orm::{Entity, FromSqlRow, SqlValue, WriteBackend};
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
-use crate::graphql::subscriptions::{SubscriptionEvent, SubscriptionEventSource};
+use crate::graphql::subscriptions::SubscriptionEvent;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use futures::future::BoxFuture;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
@@ -31,9 +31,12 @@ pub trait ChangedCompanion<S, B: WriteBackend>:
 }
 
 /// Internal generated source-side hook supplying primary-key values for
-/// debug-mode projection key consistency checks.
+/// projection key consistency checks.
 #[doc(hidden)]
 pub trait __ChangedCompanionSource: Entity {
+    type PrimaryKey;
+    /// SQL expressions assigned in addition to the bound update fields.
+    const AUTOMATIC_COLUMNS: &'static [&'static str];
     fn __gom_companion_source_key_values(&self) -> Vec<SqlValue>;
 }
 
@@ -60,8 +63,8 @@ pub trait __ChangedCompanionTarget<B: WriteBackend>:
     /// Generated `<Entity>ChangedEvent` type for this companion projection.
     type ChangedEvent: Clone + Send + Sync + 'static;
 
-    /// Generated key type passed to `__gom_queue_propagated_changed_event`.
-    type PropagationKey: Clone + Send + Sync + 'static;
+    type PrimaryKey;
+    const HAS_RELATIONS: bool;
 
     /// Complete primary-key SQL values for this projection row.
     fn __gom_companion_key_values(&self) -> Vec<SqlValue>;
@@ -73,31 +76,22 @@ pub trait __ChangedCompanionTarget<B: WriteBackend>:
     /// Canonical string identifier for upward propagation provenance.
     fn __gom_companion_source_id(&self) -> String;
 
-    /// Generated propagated-event queue hook for this companion projection.
-    #[allow(clippy::too_many_arguments)]
-    fn __gom_queue_propagated_changed_event(
+    /// Record tuples before an After hook can write the same row again.
+    fn __gom_record_companion_write(
         hook_ctx: &mut MutationContext<'_, B>,
         action: ChangeAction,
-        source_action: ChangeAction,
-        id: Self::PropagationKey,
-        parent_entity: Option<&Self>,
-        source_entity: &str,
-        source_id: &str,
-        path: Vec<String>,
-        provenance: Vec<SubscriptionEventSource<B>>,
-    );
+        before: Option<&Self>,
+        after: Option<&Self>,
+    ) -> crate::Result<()>;
 
-    /// Generated upward-propagation driver for this companion projection.
-    #[allow(clippy::too_many_arguments)]
-    fn __gom_propagate_changed_event<'a>(
+    /// Queue current edges and net committed transitions from this projection.
+    fn __gom_propagate_companion<'a>(
         hook_ctx: &'a mut MutationContext<'_, B>,
         action: ChangeAction,
+        before: Option<&'a Self>,
         entity: &'a Self,
-        source_entity: &'a str,
         source_id: &'a str,
-        path: Vec<String>,
         visited: &'a mut HashSet<String>,
-        provenance: &'a [SubscriptionEventSource<B>],
     ) -> BoxFuture<'a, crate::Result<()>>;
 
     /// Optional replay publisher when the projection opts into `changed_replay`.

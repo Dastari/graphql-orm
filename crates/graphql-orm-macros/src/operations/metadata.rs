@@ -226,6 +226,7 @@ pub(super) fn emit_generated_write_config(
     delete_many_scopes: &proc_macro2::TokenStream,
     requires_entity_policy: bool,
     has_propagation: bool,
+    changed_companions: &[(syn::Path, proc_macro2::Span)],
 ) -> proc_macro2::TokenStream {
     // The entity's generated write configuration: what request admission
     // reads instead of taking it from each resolver.
@@ -271,15 +272,29 @@ pub(super) fn emit_generated_write_config(
         });
         // Committed relation transitions (#255): record each write before
         // its `After` hooks run.
-        let note_relation_write = has_propagation.then(|| {
+        let record_source = has_propagation.then(|| {
             quote! {
+                Self::__gom_record_relation_write(hook_ctx, action, before, after)?;
+            }
+        });
+        let record_companions = changed_companions.iter().map(|(projection, _)| quote! {
+            ::graphql_orm::__private::repository_write::__record_companion_write::<Self, #projection, #backend_marker>(
+                hook_ctx, action, before, after, changed_columns,
+            )?;
+        });
+        let note_relation_write = (has_propagation || !changed_companions.is_empty()).then(|| {
+            quote! {
+                #[allow(unused_variables)]
                 fn __gom_note_relation_write(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     action: ::graphql_orm::graphql::orm::ChangeAction,
                     before: ::std::option::Option<&Self>,
                     after: ::std::option::Option<&Self>,
+                    changed_columns: ::std::option::Option<&[&'static str]>,
                 ) -> ::graphql_orm::Result<()> {
-                    Self::__gom_record_relation_write(hook_ctx, action, before, after)
+                    #record_source
+                    #(#record_companions)*
+                    ::std::result::Result::Ok(())
                 }
             }
         });

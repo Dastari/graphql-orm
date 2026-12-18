@@ -613,11 +613,7 @@ pub(super) fn emit_standard_write_surface(
         changed_replay,
         changed_companions,
     );
-    let changed_companion_source_impls =
-        super::repository_extensions::emit_changed_companion_source_impls(
-            struct_name,
-            changed_companions,
-        );
+
     let queue_change_future = super::repository_extensions::queue_changed_event_future_expr(
         queue_changed_event_is_async,
         quote! { hook_ctx },
@@ -1256,7 +1252,6 @@ pub(super) fn emit_standard_write_surface(
             }
         }
 
-        #changed_companion_source_impls
         #dependent_deletes_impl
     }
 }

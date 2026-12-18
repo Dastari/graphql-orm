@@ -1075,6 +1075,7 @@ fn generate_graphql_operations_unfiltered(
         update_assignments_shared_with_graphql,
         update_assignments_repo_call,
         update_assignments_graphql_call,
+        has_updated_at_column,
         upsert_clock_expr,
         upsert_clock,
         repository_updated_at,
@@ -1414,7 +1415,7 @@ fn generate_graphql_operations_unfiltered(
     } else {
         pk_id_for_entity.clone()
     };
-    let generated_write_config = emit_generated_write_config(
+    let mut generated_write_config = emit_generated_write_config(
         struct_name,
         &backend_marker,
         &resolver_auth_mode,
@@ -1434,6 +1435,16 @@ fn generate_graphql_operations_unfiltered(
         &delete_many_scopes,
         composite_graphql_writes,
         has_propagation,
+        &entity_meta.changed_companions,
+    );
+    generated_write_config.extend(
+        super::repository_extensions::emit_changed_companion_source_impls(
+            struct_name,
+            &entity_meta.changed_companions,
+            &primary_key_fields,
+            managed_version_column,
+            has_updated_at_column,
+        ),
     );
     let mssql_composite_writes = composite_repository_mutations && backend == BackendKind::Mssql;
     // SQL Server reports the stored row's key in an upsert's hook events.
@@ -1983,6 +1994,7 @@ fn generate_graphql_operations_unfiltered(
         readonly_composite_changed,
         computed_field_invalidation_target,
     ) = emit_propagation_and_readonly_changed(PropagationAndReadonlyChangedInput {
+        primary_key_fields: &primary_key_fields,
         entity_meta: &entity_meta,
         struct_name,
         backend_marker: &backend_marker,

@@ -1,0 +1,92 @@
+error[E0271]: type mismatch resolving `<MismatchedPkView as __ChangedCompanionTarget<SqliteBackend>>::PrimaryKey == (String,)`
+  --> tests/ui/companion_changed_pk_arity.rs:23:27
+   |
+23 |     changed_companions = ["MismatchedPkView"]
+   |                           ^^^^^^^^^^^^^^^^^^ type mismatch resolving `<MismatchedPkView as __ChangedCompanionTarget<SqliteBackend>>::PrimaryKey == (String,)`
+   |
+note: expected this to be `(std::string::String,)`
+  --> tests/ui/companion_changed_pk_arity.rs:3:25
+   |
+ 3 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |                         ^^^^^^^^^^^^^^^^^
+   = note: expected tuple `(std::string::String,)`
+              found tuple `(std::string::String, std::string::String)`
+note: required by a bound in `orm::repository_write::__queue_companion_changed`
+  --> src/graphql/orm/repository_write.rs
+   |
+   | pub async fn __queue_companion_changed<S, P, B>(
+   |              ------------------------- required by a bound in this function
+...
+   |     P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
+   |                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__queue_companion_changed`
+   = note: this error originates in the derive macro `GraphQLOperations` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0271]: type mismatch resolving `<MismatchedPkView as __ChangedCompanionTarget<SqliteBackend>>::PrimaryKey == (String,)`
+  --> tests/ui/companion_changed_pk_arity.rs:19:25
+   |
+19 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |                         ^^^^^^^^^^^^^^^^^ type mismatch resolving `<MismatchedPkView as __ChangedCompanionTarget<SqliteBackend>>::PrimaryKey == (String,)`
+   |
+note: expected this to be `(std::string::String,)`
+  --> tests/ui/companion_changed_pk_arity.rs:3:25
+   |
+ 3 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |                         ^^^^^^^^^^^^^^^^^
+   = note: expected tuple `(std::string::String,)`
+              found tuple `(std::string::String, std::string::String)`
+note: required by a bound in `orm::repository_write::__queue_companion_changed`
+  --> src/graphql/orm/repository_write.rs
+   |
+   | pub async fn __queue_companion_changed<S, P, B>(
+   |              ------------------------- required by a bound in this function
+...
+   |     P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
+   |                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__queue_companion_changed`
+   = note: this error originates in the derive macro `GraphQLOperations` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: changed_companions: companion `MismatchedPkView` primary-key column count does not match source `SourceRecord`; companion projections must declare the same primary key
+  --> tests/ui/companion_changed_pk_arity.rs:19:25
+   |
+19 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |                         ^^^^^^^^^^^^^^^^^ evaluation of `_` failed inside this call
+   |
+note: inside `graphql_orm::prelude::assert_changed_companion_compatible`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_display(&$arg);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/graphql/orm/root_sets.rs
+   |
+   | /         const_fail!(
+   | |             ConstMessage::new()
+   | |                 .push("changed_companions: companion `")
+   | |                 .push(companion_entity)
+...  |
+   | |                 .push("`; companion projections must declare the same primary key")
+   | |         );
+   | |_________- in this macro invocation
+   = note: this error originates in the derive macro `GraphQLOperations` which comes from the expansion of the macro `const_fail` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0271]: type mismatch resolving `<MismatchedPkView as __ChangedCompanionTarget<SqliteBackend>>::PrimaryKey == (String,)`
+  --> tests/ui/companion_changed_pk_arity.rs:23:27
+   |
+23 |     changed_companions = ["MismatchedPkView"]
+   |                           ^^^^^^^^^^^^^^^^^^ type mismatch resolving `<MismatchedPkView as __ChangedCompanionTarget<SqliteBackend>>::PrimaryKey == (String,)`
+   |
+note: expected this to be `(std::string::String,)`
+  --> tests/ui/companion_changed_pk_arity.rs:3:25
+   |
+ 3 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |                         ^^^^^^^^^^^^^^^^^
+   = note: expected tuple `(std::string::String,)`
+              found tuple `(std::string::String, std::string::String)`
+note: required by a bound in `orm::repository_write::__record_companion_write`
+  --> src/graphql/orm/repository_write.rs
+   |
+   | pub fn __record_companion_write<S, P, B>(
+   |        ------------------------ required by a bound in this function
+...
+   |     P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
+   |                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__record_companion_write`
+   = note: this error originates in the derive macro `GraphQLOperations` (in Nightly builds, run with -Z macro-backtrace for more info)

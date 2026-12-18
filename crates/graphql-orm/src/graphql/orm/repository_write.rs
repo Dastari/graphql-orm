@@ -27,7 +27,9 @@ use crate::graphql::errors::{
     MutationOutcomeTracker, OrmErrorCode, OrmPublicError, sqlx_error_from_graphql,
     sqlx_error_from_public,
 };
-use crate::graphql::subscriptions::SubscriptionEvent;
+use crate::graphql::subscriptions::{
+    __ChangedCompanionSource, __ChangedCompanionTarget, ChangedCompanion, SubscriptionEvent,
+};
 use std::any::Any;
 #[cfg(test)]
 use std::borrow::Cow;
@@ -403,6 +405,7 @@ where
             ChangeAction::Created,
             None,
             Some(&entity),
+            None,
         )?;
         let after_state = Some(entity.__gom_capture_state()?);
 
@@ -645,6 +648,7 @@ where
         ChangeAction::Updated,
         Some(&current_entity),
         Some(&entity),
+        Some(&changed_fields),
     )?;
     let after_state = Some(entity.__gom_capture_state()?);
 
@@ -838,12 +842,13 @@ where
 
     // Record every row's origin before any `After` hook can write another
     // matched row.
-    for previous in &matched_entities {
+    for (previous, plan) in matched_entities.iter().zip(&row_plans) {
         <T as GeneratedWriteConfig>::__gom_note_relation_write(
             hook_ctx,
             ChangeAction::Updated,
             Some(previous),
             None,
+            Some(&plan.changed_fields),
         )?;
     }
     let mut committed_rows = Vec::new();
@@ -870,6 +875,7 @@ where
             ChangeAction::Updated,
             Some(&previous),
             Some(&entity),
+            Some(&plan.changed_fields),
         )?;
         hook_ctx
             .__run_generated_write_hook(
@@ -1231,6 +1237,7 @@ where
         ChangeAction::Deleted,
         Some(&entity),
         None,
+        None,
     )?;
 
     hook_ctx
@@ -1372,6 +1379,7 @@ where
             hook_ctx,
             ChangeAction::Deleted,
             Some(entity),
+            None,
             None,
         )?;
     }
@@ -1624,6 +1632,7 @@ where
                     &mut hook_ctx,
                     ChangeAction::Deleted,
                     Some(entity),
+                    None,
                     None,
                 )?;
             }
@@ -1944,6 +1953,8 @@ where
     const __GOM_UPSERT_CONFLICT_COLUMNS: &'static [&'static str];
     /// Conflict columns that SQL Server compares with the bind itself.
     const __GOM_UPSERT_BOUND_COLUMNS: &'static [&'static str] = &[];
+    /// Unquoted SQL assignment names, independent of hook value bindings.
+    const __GOM_UPSERT_EXPLICIT_COLUMNS: &'static [&'static str];
     const __GOM_UPSERT_UPDATE_COLUMNS: &'static [&'static str];
     const __GOM_UPSERT_MANAGED_VERSION_COLUMN: Option<&'static str>;
     const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];
@@ -2002,8 +2013,9 @@ where
         action: ChangeAction,
         before: Option<&Self>,
         after: Option<&Self>,
+        changed_columns: Option<&[&'static str]>,
     ) -> crate::Result<()> {
-        let _ = (hook_ctx, action, before, after);
+        let _ = (hook_ctx, action, before, after, changed_columns);
         Ok(())
     }
 }
@@ -2205,6 +2217,7 @@ where
             action,
             current_entity.as_ref(),
             Some(&entity),
+            Some(T::__GOM_UPSERT_EXPLICIT_COLUMNS),
         )?;
         let after_state = Some(entity.__gom_upsert_capture_state()?);
 
@@ -2231,7 +2244,7 @@ where
             action,
             current_entity.as_ref(),
             &entity,
-            (action == ChangeAction::Updated).then_some(T::__GOM_UPSERT_CHANGE_FIELDS),
+            (action == ChangeAction::Updated).then_some(T::__GOM_UPSERT_EXPLICIT_COLUMNS),
         )
         .await?;
         Ok(UpsertOutcome { action, entity })
@@ -2618,6 +2631,7 @@ where
                 ChangeAction::Updated,
                 current_entity.as_ref(),
                 Some(&entity),
+                Some(&changed_fields),
             )?;
             let entity_id = T::__gom_id_string(entity.__gom_pk_ref());
             hook_ctx
@@ -3020,8 +3034,9 @@ where
         action: ChangeAction,
         before: Option<&Self>,
         after: Option<&Self>,
+        changed_columns: Option<&[&'static str]>,
     ) -> crate::Result<()> {
-        let _ = (hook_ctx, action, before, after);
+        let _ = (hook_ctx, action, before, after, changed_columns);
         Ok(())
     }
 }
@@ -3202,6 +3217,7 @@ where
             ChangeAction::Created,
             None,
             Some(&entity),
+            None,
         )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -3333,6 +3349,7 @@ where
             ChangeAction::Created,
             None,
             Some(&entity),
+            None,
         )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -3488,6 +3505,7 @@ where
             ChangeAction::Updated,
             Some(&current_entity),
             Some(&entity),
+            Some(&changed_fields),
         )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -3600,6 +3618,7 @@ where
             hook_ctx,
             ChangeAction::Deleted,
             Some(&entity),
+            None,
             None,
         )?;
         hook_ctx
@@ -3918,6 +3937,7 @@ where
             ChangeAction::Updated,
             Some(&current_entity),
             Some(&entity),
+            Some(&changed_fields),
         )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -4294,63 +4314,109 @@ pub fn __queue_direct_changed_event<B, E>(
     }
 }
 
-/// Queue a same-table companion projection's `Changed` witness and upward
-/// propagation for a trusted generated write on source entity `S`.
-///
-/// No-op unless `P` is enabled on the database's shared event bus via
-/// [`Database::enable_changed_companion`]. For `Updated` writes with a known
-/// changed-column slice, writes that touch no column mapped by `P` emit no
-/// witness and execute no propagation queries.
+// The explicit columns include bound fields (and CAS's version). Chain in
+// generated expressions separately so hook field/value pairs stay aligned.
+// An unknown assignment set cannot safely rule out any projection.
+fn companion_applies<S: __ChangedCompanionSource, P: Entity + 'static, B: WriteBackend>(
+    hook_ctx: &MutationContext<'_, B>,
+    action: ChangeAction,
+    explicit: Option<&[&str]>,
+) -> crate::Result<bool> {
+    if !hook_ctx.database()?.is_changed_companion_enabled::<P>() {
+        return Ok(false);
+    }
+    Ok(action != ChangeAction::Updated
+        || explicit.is_none_or(|columns| {
+            columns
+                .iter()
+                .chain(S::AUTOMATIC_COLUMNS)
+                .any(|assigned| P::columns().iter().any(|column| column.name == *assigned))
+        }))
+}
+
+fn checked_projection<S, P, B>(source: &S) -> crate::Result<P>
+where
+    B: WriteBackend,
+    S: __ChangedCompanionSource,
+    P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
+{
+    let projected = P::project(source);
+    if projected.__gom_companion_key_values() != source.__gom_companion_source_key_values() {
+        return Err(runtime_error(format!(
+            "ChangedCompanion<{}>::project for {} must preserve primary-key values",
+            S::entity_name(),
+            P::entity_name(),
+        )));
+    }
+    Ok(projected)
+}
+
+/// Capture projected relation tuples before an After hook can supersede them.
+#[doc(hidden)]
+pub fn __record_companion_write<S, P, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    action: ChangeAction,
+    before: Option<&S>,
+    after: Option<&S>,
+    changed_columns: Option<&[&str]>,
+) -> crate::Result<()>
+where
+    B: WriteBackend,
+    S: __ChangedCompanionSource,
+    P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
+{
+    if !P::HAS_RELATIONS || !companion_applies::<S, P, B>(hook_ctx, action, changed_columns)? {
+        return Ok(());
+    }
+    let project = checked_projection::<S, P, B>;
+    P::__gom_record_companion_write(
+        hook_ctx,
+        action,
+        before.map(project).transpose()?.as_ref(),
+        after.map(project).transpose()?.as_ref(),
+    )
+}
+
+/// Queue a same-table companion's key-only witness and upward propagation.
 #[doc(hidden)]
 pub async fn __queue_companion_changed<S, P, B>(
     token: GeneratedCallToken,
     hook_ctx: &mut MutationContext<'_, B>,
     action: ChangeAction,
+    before: Option<&S>,
     source: &S,
     changed_columns: Option<&[&str]>,
 ) -> crate::Result<()>
 where
     B: WriteBackend,
-    S: Entity + crate::graphql::subscriptions::__ChangedCompanionSource + Send + Sync + 'static,
-    P: crate::graphql::subscriptions::ChangedCompanion<S, B>
-        + crate::graphql::subscriptions::__ChangedCompanionTarget<B>,
+    S: __ChangedCompanionSource + Send + Sync + 'static,
+    P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
 {
-    if !hook_ctx.database()?.is_changed_companion_enabled::<P>() {
+    if !companion_applies::<S, P, B>(hook_ctx, action, changed_columns)? {
         return Ok(());
     }
-    if action == ChangeAction::Updated
-        && let Some(cols) = changed_columns
-        && !cols
-            .iter()
-            .any(|changed| P::columns().iter().any(|column| column.name == *changed))
-    {
-        return Ok(());
-    }
-    queue_companion_changed_boxed::<S, P, B>(token, hook_ctx, action, source).await
+    queue_companion_changed_boxed::<S, P, B>(token, hook_ctx, action, before, source).await
 }
 
 fn queue_companion_changed_boxed<'a, S, P, B>(
     token: GeneratedCallToken,
     hook_ctx: &'a mut MutationContext<'_, B>,
     action: ChangeAction,
+    before: Option<&'a S>,
     source: &'a S,
 ) -> futures::future::BoxFuture<'a, crate::Result<()>>
 where
     B: WriteBackend,
-    S: Entity + crate::graphql::subscriptions::__ChangedCompanionSource + Send + Sync + 'static,
-    P: crate::graphql::subscriptions::ChangedCompanion<S, B>
-        + crate::graphql::subscriptions::__ChangedCompanionTarget<B>,
+    S: __ChangedCompanionSource + Send + Sync + 'static,
+    P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
 {
     Box::pin(async move {
-        let projected = P::project(source);
+        let projected = checked_projection::<S, P, B>(source)?;
         let keys = projected.__gom_companion_key_values();
-        debug_assert_eq!(
-            source.__gom_companion_source_key_values(),
-            keys,
-            "ChangedCompanion<{}>::project for {} must preserve primary-key values",
-            S::entity_name(),
-            P::entity_name(),
-        );
+        let previous = before
+            .filter(|_| P::HAS_RELATIONS)
+            .map(checked_projection::<S, P, B>)
+            .transpose()?;
         if action != ChangeAction::Deleted {
             let event = projected.__gom_companion_direct_event(action);
             if let Some(witness) =
@@ -4358,21 +4424,22 @@ where
             {
                 match P::__gom_companion_publish_replay() {
                     Some(publish) => hook_ctx.queue_changed_replay(witness, publish),
-                    None => hook_ctx.queue_event(witness),
+                    None => hook_ctx.queue_companion_witness(witness),
                 }
             }
         }
+        if !P::HAS_RELATIONS {
+            return Ok(());
+        }
         let source_id = projected.__gom_companion_source_id();
         let mut visited = __origin_propagation_visited(token, P::entity_name(), &keys, &source_id)?;
-        P::__gom_propagate_changed_event(
+        P::__gom_propagate_companion(
             hook_ctx,
             action,
+            previous.as_ref(),
             &projected,
-            P::entity_name(),
             &source_id,
-            Vec::new(),
             &mut visited,
-            &[],
         )
         .await
     })
