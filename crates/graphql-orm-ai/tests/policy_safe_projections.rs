@@ -1360,7 +1360,17 @@ fn operation_catalog_and_backup_descriptors_expose_no_writes_or_private_columns(
         .iter()
         .filter(|operation| operation.entity_name().ends_with("Summary"))
         .collect::<Vec<_>>();
-    assert!(!projections.is_empty());
+    let subscriptions = projections
+        .iter()
+        .filter(|op| op.kind() == GraphqlOperationKind::Subscription)
+        .map(|op| op.field_name().to_owned())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        subscriptions,
+        ["Session", "Run", "Message", "Attachment", "Approval"]
+            .map(|kind| name(&format!("ai{kind}SummaryChanged")))
+            .into()
+    );
     let private = [
         "owner_principal_kind",
         "owner_subject",
@@ -2069,6 +2079,24 @@ async fn changed_requires_both_halves_strict_mode_and_an_opted_in_resolver() {
     let resolver = Arc::new(projection_changed::Resolver::default());
     let alice = principal("alice");
     resolver.callers.lock().unwrap().push(alice.clone());
+    let mut without_approvals = database.clone();
+    AiProjectionPolicy::install_with(
+        &mut without_approvals,
+        AiProjectionPolicyConfig::new(access.clone()).with_changed_subscriptions(resolver.clone()),
+        HostEntityPolicy,
+        HostRowPolicy,
+    )
+    .unwrap();
+    let schema = host_schema::schema_builder(without_approvals).finish();
+    let frame = schema
+        .execute_stream(as_principal(
+            "subscription { aiApprovalSummaryChanged { id } }",
+            alice.clone(),
+        ))
+        .next()
+        .await
+        .unwrap();
+    assert_eq!(refused_response(frame), ["\"AUTHORIZATION_MISCONFIGURED\""]);
     projection_changed::enable(&mut database, access, resolver);
     let legacy = database
         .clone()
@@ -2189,4 +2217,59 @@ async fn changed_rechecks_current_identity_during_delivery_and_while_idle() {
             refused_response(frame);
         }
     }
+}
+
+#[tokio::test]
+async fn row_policy_sees_rehydrated_scopes_even_when_identity_is_unchanged() {
+    use projection_changed::*;
+    struct Scoped;
+    #[async_trait::async_trait]
+    impl AiAccessPolicy for Scoped {
+        async fn can_access_scope(
+            &self,
+            principal: &AuthPrincipal,
+            _: &AiScope,
+            _: AiSessionAction,
+        ) -> AiAccessDecision {
+            if principal.has_scope("ai.chat") {
+                AiAccessDecision::allow("test", "v1")
+            } else {
+                AiAccessDecision::deny("test", "v1")
+            }
+        }
+        async fn can_access_session(
+            &self,
+            _: &AuthPrincipal,
+            _: AiSessionId,
+            _: AiSessionAction,
+        ) -> AiAccessDecision {
+            AiAccessDecision::allow("test", "v1")
+        }
+    }
+    let mut db = migrated_database().await;
+    let sessions = writer(&db);
+    let owner = principal("alice");
+    let AuthPrincipal::User(user) = owner.clone() else {
+        unreachable!()
+    };
+    let resolver = Arc::new(Resolver::default());
+    resolver.callers.lock().unwrap().push(owner.clone());
+    AiProjectionPolicy::install_with(
+        &mut db,
+        AiProjectionPolicyConfig::new(Arc::new(Scoped))
+            .with_changed_subscriptions(resolver.clone()),
+        HostEntityPolicy,
+        HostRowPolicy,
+    )
+    .unwrap();
+    let schema = host_schema::schema_builder(db).finish();
+    let mut stream = subscribe(&schema, owner.clone(), "aiSessionSummary", None).await;
+    let narrowed = AuthPrincipal::from(user.with_scopes(Vec::<String>::new()));
+    assert_eq!(narrowed.reference(), owner.reference());
+    resolver.callers.lock().unwrap()[0] = narrowed;
+    create(&sessions, &owner).await;
+    quiet(&mut stream).await;
+    resolver.callers.lock().unwrap()[0] = owner.clone();
+    let visible = create(&sessions, &owner).await;
+    assert_eq!(next(&mut stream).await["id"], visible.to_string());
 }
