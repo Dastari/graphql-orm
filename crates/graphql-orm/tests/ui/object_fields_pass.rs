@@ -15,6 +15,7 @@ impl Before {
 #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[graphql_entity(backend = "sqlite", table = "befores", plural = "Befores")]
 #[graphql_orm(object_fields)]
+#[graphql(rename_fields = "camelCase")]
 struct Before {
     #[primary_key]
     #[sortable]

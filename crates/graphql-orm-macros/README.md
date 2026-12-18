@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.342.1 sets an explicit field naming rule in the shared query hygiene
+fixture so its federation key matches the generated resolver fixture in
+[PascalCase builds](../../MIGRATION.md#compile-tests-under-pascalcase-1650)
+(#1650, **No action**).
+
 Version 0.342.0 adds the codegen-only entity attributes
 `changed_companions = ["ProjectionType", ...]` (source side, with compile-time
 same-table and primary-key assertions) and `changed_source = "companion"`

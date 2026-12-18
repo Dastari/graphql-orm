@@ -44,10 +44,10 @@ error: search_relation relation `labels` of `UiFieldGuardedRelationsNote` is hid
     | |_____________________________^
 
 error: search_relation relation `labels` of `UiRepositorySkippedNote` is hidden or guarded in GraphQL output; remove the output restriction or remove `search_relation`
-   --> tests/ui/search_relation_guarded_relation.rs:166:5
+   --> tests/ui/search_relation_guarded_relation.rs:167:5
     |
-166 | /     #[graphql(skip)]
-167 | |     #[graphql_orm(search_relation(fields = ["label"]))]
-168 | |     #[relation(target = "UiGuardLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
-169 | |     labels: Vec<UiGuardLabel>,
+167 | /     #[graphql(skip)]
+168 | |     #[graphql_orm(search_relation(fields = ["label"]))]
+169 | |     #[relation(target = "UiGuardLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
+170 | |     labels: Vec<UiGuardLabel>,
     | |_____________________________^

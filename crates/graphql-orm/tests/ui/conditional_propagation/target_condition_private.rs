@@ -13,6 +13,7 @@ struct Target {
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[graphql_entity(backend = "sqlite", table = "sources", plural = "Sources")]
+#[graphql(rename_fields = "camelCase")]
 struct Source {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
