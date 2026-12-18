@@ -16,7 +16,8 @@
 //! preview, content hash, author principal snapshot, client idempotency key
 //! or provider identity); attachments map the same safe metadata as
 //! [`crate::AiAttachmentView`] (no storage or quarantine reference, content or
-//! upload-token hash, cleanup lease or scanner internals). The struct doc
+//! upload-token hash, cleanup lease or scanner internals). Approvals map only
+//! identity, session, tool call and lifecycle metadata. The struct doc
 //! comments become GraphQL descriptions, so they stay short and
 //! client-facing.
 //!
@@ -175,6 +176,17 @@ pub struct AiSessionSummary {
         emit_fk = false
     )]
     pub attachments: Vec<AiAttachmentSummary>,
+    /// Approvals of this session the caller may read.
+    #[graphql(skip)]
+    #[serde(default)]
+    #[relation(
+        target = "AiApprovalSummary",
+        from = "id",
+        to = "session_id",
+        multiple,
+        emit_fk = false
+    )]
+    pub approvals: Vec<AiApprovalSummary>,
 }
 
 /// Read-only summary of an AI run in a session owned by the caller: its input
@@ -522,4 +534,99 @@ pub struct AiAttachmentSummary {
         emit_fk = false
     )]
     pub message: Option<AiMessageSummary>,
+}
+
+/// Read-only lifecycle of a tool approval in a session owned by the caller.
+#[graphql_orm::graphql_policy_object]
+#[derive(
+    GraphQLEntity,
+    GraphQLOperations,
+    GraphQLRelations,
+    SimpleObject,
+    serde::Serialize,
+    serde::Deserialize,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[graphql(complex)]
+#[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_approvals",
+        plural = "AiApprovalSummaries",
+        default_sort = "created_at ASC",
+        schema_policy = "external_read_only",
+        read_policy = "graphql_orm_ai.projection.read",
+        mutations = false,
+        subscriptions = false,
+        backup = false
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "graphql_orm_ai_approvals",
+        plural = "AiApprovalSummaries",
+        default_sort = "created_at ASC",
+        schema_policy = "external_read_only",
+        read_policy = "graphql_orm_ai.projection.read",
+        mutations = false,
+        subscriptions = false,
+        backup = false
+    )
+)]
+#[cfg_attr(
+    feature = "_mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "graphql_orm_ai_approvals",
+        plural = "AiApprovalSummaries",
+        default_sort = "created_at ASC",
+        schema_policy = "external_read_only",
+        read_policy = "graphql_orm_ai.projection.read",
+        mutations = false,
+        subscriptions = false,
+        backup = false,
+        exact_string_filters = true
+    )
+)]
+pub struct AiApprovalSummary {
+    /// Approval ID.
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "uuid")]
+    pub id: graphql_orm::uuid::Uuid,
+    /// Parent session ID.
+    #[filterable(type = "uuid")]
+    pub session_id: graphql_orm::uuid::Uuid,
+    /// Tool call ID.
+    pub tool_call_id: graphql_orm::uuid::Uuid,
+    /// Stored state. Compare the expiry timestamp to the current time even for pending or approved rows.
+    #[filterable(type = "string")]
+    pub state: String,
+    /// Creation timestamp in Unix seconds.
+    #[sortable]
+    pub created_at: i64,
+    /// Expiry timestamp in Unix seconds.
+    pub expires_at: i64,
+    /// Decision timestamp in Unix seconds.
+    pub decided_at: Option<i64>,
+    /// Consumption timestamp in Unix seconds.
+    pub consumed_at: Option<i64>,
+    /// Payload purge timestamp in Unix seconds.
+    pub payload_purged_at: Option<i64>,
+    /// Session containing the approval.
+    #[graphql(skip)]
+    #[serde(default)]
+    #[relation(
+        target = "AiSessionSummary",
+        from = "session_id",
+        to = "id",
+        emit_fk = false
+    )]
+    pub session: Option<AiSessionSummary>,
 }

@@ -10,6 +10,16 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.427.0
+
+- **Added (#184)** owner-only `AiApprovalSummary` lifecycle reads and the
+  `AiSessionSummary.approvals` relation. Configure both read authorities with
+  `AiProjectionPolicy::install_with` and `AiProjectionPolicyConfig`.
+  The existing installer keeps approval reads closed.
+- The [projection tests](docs/policy-safe-projections.md#tests) now cover
+  SQLite, PostgreSQL and SQL Server. The schema module stays at `0.95.0`.
+  See the [migration guide](MIGRATION.md#04260-to-04270-approval-summaries-184).
+
 ## Unreleased - 0.426.0
 
 **Action needed** only for callers invoking harness quota pooling, quota
