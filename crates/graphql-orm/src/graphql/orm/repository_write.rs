@@ -31,7 +31,6 @@ use crate::graphql::subscriptions::{
     __ChangedCompanionSource, __ChangedCompanionTarget, ChangedCompanion, SubscriptionEvent,
 };
 use std::any::Any;
-#[cfg(test)]
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::future::Future;
@@ -4314,6 +4313,48 @@ pub fn __queue_direct_changed_event<B, E>(
     }
 }
 
+// Only skip a notification when we can prove that the columns are distinct.
+// A path, malformed delimiter or other uncertain spelling stays eligible.
+fn companion_column_name(dialect: DatabaseBackend, column: &str) -> Option<Cow<'_, str>> {
+    let mut bytes = column.bytes();
+    let name = if matches!(bytes.next()?, b'a'..=b'z' | b'A'..=b'Z' | b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+    {
+        if dialect == DatabaseBackend::Postgres {
+            Cow::Owned(super::dialect::postgres_resolved_identifier(column))
+        } else {
+            Cow::Borrowed(column)
+        }
+    } else {
+        Cow::Owned(dialect.delimited_column_name(column)?)
+    };
+    // PostgreSQL can truncate names and SQL Server catalogue collations can
+    // equate non-ASCII names beyond the ASCII case folding used below.
+    match dialect {
+        DatabaseBackend::Postgres if name.len() > 63 => None,
+        DatabaseBackend::Mssql if !name.is_ascii() => None,
+        DatabaseBackend::Mysql => None,
+        _ => Some(name),
+    }
+}
+
+fn companion_columns_may_match(dialect: DatabaseBackend, assigned: &str, mapped: &str) -> bool {
+    if assigned == mapped {
+        return true;
+    }
+    let (Some(assigned), Some(mapped)) = (
+        companion_column_name(dialect, assigned),
+        companion_column_name(dialect, mapped),
+    ) else {
+        return true;
+    };
+    if dialect == DatabaseBackend::Postgres {
+        assigned == mapped
+    } else {
+        assigned.eq_ignore_ascii_case(&mapped)
+    }
+}
+
 // The explicit columns include bound fields (and CAS's version). Chain in
 // generated expressions separately so hook field/value pairs stay aligned.
 // An unknown assignment set cannot safely rule out any projection.
@@ -4327,10 +4368,11 @@ fn companion_applies<S: __ChangedCompanionSource, P: Entity + 'static, B: WriteB
     }
     Ok(action != ChangeAction::Updated
         || explicit.is_none_or(|columns| {
-            columns
-                .iter()
-                .chain(S::AUTOMATIC_COLUMNS)
-                .any(|assigned| P::columns().iter().any(|column| column.name == *assigned))
+            columns.iter().chain(S::AUTOMATIC_COLUMNS).any(|assigned| {
+                P::columns()
+                    .iter()
+                    .any(|column| companion_columns_may_match(B::DIALECT, assigned, column.name))
+            })
         }))
 }
 
@@ -4463,6 +4505,66 @@ pub fn __origin_propagation_visited(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn companion_columns_follow_backend_identifier_rules() {
+        use DatabaseBackend::{Mssql, Postgres, Sqlite};
+
+        for (dialect, left, right) in [
+            (Sqlite, "\"Revision\"", "revision"),
+            (Sqlite, "[folder_id]", "`FOLDER_ID`"),
+            (Sqlite, "`a``b`", "\"a`b\""),
+            (Postgres, "\"revision\"", "revision"),
+            (Postgres, "Revision", "revision"),
+            (Mssql, "[folder_id]", "folder_id"),
+            (Mssql, "\"FOLDER_ID\"", "folder_id"),
+            (Mssql, "[a]]b]", "\"A]B\""),
+            (Mssql, "\"a\"\"b\"", "[A\"B]"),
+        ] {
+            assert!(companion_columns_may_match(dialect, left, right));
+            assert!(companion_columns_may_match(dialect, right, left));
+        }
+        assert!(!companion_columns_may_match(
+            Postgres,
+            "\"Revision\"",
+            "revision"
+        ));
+        assert!(!companion_columns_may_match(
+            Postgres,
+            "\"a\"\"B\"",
+            "\"a\"\"b\""
+        ));
+        assert!(!companion_columns_may_match(Mssql, "[a]]b]", "[ab]"));
+    }
+
+    #[test]
+    fn companion_columns_skip_only_known_disjoint_assignments() {
+        use DatabaseBackend::{Mssql, Postgres, Sqlite};
+
+        for dialect in [Sqlite, Postgres, Mssql] {
+            for uncertain in ["", "\"broken", "\"a\"b\"", "t.title", "a\0b"] {
+                assert!(companion_columns_may_match(dialect, uncertain, "title"));
+                assert!(companion_columns_may_match(dialect, "title", uncertain));
+            }
+            assert!(!companion_columns_may_match(
+                dialect,
+                "lease_heartbeat_at",
+                "title"
+            ));
+            assert!(!companion_columns_may_match(
+                dialect,
+                "\"heartbeat_at\"",
+                "title"
+            ));
+        }
+        assert!(companion_columns_may_match(Sqlite, "[a]]b]", "title"));
+        assert!(companion_columns_may_match(Mssql, "[broken", "title"));
+        assert!(companion_columns_may_match(
+            Postgres,
+            &"a".repeat(64),
+            "title"
+        ));
+    }
 
     #[test]
     fn row_lock_mode_renders_closed_clauses_per_backend() {

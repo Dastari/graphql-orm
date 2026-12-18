@@ -109,6 +109,8 @@ struct ItemRecord {
     #[filterable(type = "string")]
     #[sortable]
     id: String,
+    // Only the source quotes the FK. ItemView's relation uses the bare name.
+    #[graphql_orm(db_column = "\"folder_id\"")]
     folder_id: Option<String>,
     owner: String,
     label: String,
@@ -1653,6 +1655,7 @@ struct VersionView {
     #[primary_key]
     #[sortable]
     id: String,
+    #[graphql_orm(db_column = "\"revision\"")]
     revision: i64,
 }
 
@@ -1677,6 +1680,7 @@ struct ClockView {
     #[primary_key]
     #[sortable]
     id: String,
+    #[graphql_orm(db_column = "\"updated_at\"")]
     updated_at: i64,
 }
 
@@ -1721,6 +1725,7 @@ async fn automatic_sql_assignments_notify_each_mapped_projection() {
         "graphqlBulk",
         "graphqlUpsert",
     ];
+    let mut missing = Vec::new();
     for (index, mode) in modes.into_iter().enumerate() {
         sqlx::query("UPDATE clocked SET updated_at=0")
             .execute(db.pool())
@@ -1810,8 +1815,13 @@ async fn automatic_sql_assignments_notify_each_mapped_projection() {
         assert_eq!(revision, index as i64 + 1);
         assert!(time > 0);
         assert_eq!(status, mode);
-        assert!(version.try_recv().is_ok(), "missing version after {mode}");
-        assert!(clock.try_recv().is_ok(), "missing clock after {mode}");
+        if version.try_recv().is_err() {
+            missing.push((mode, "version"));
+        }
+        if clock.try_recv().is_err() {
+            missing.push((mode, "clock"));
+        }
         assert!(version.try_recv().is_err() && clock.try_recv().is_err());
     }
+    assert!(missing.is_empty(), "missing witnesses: {missing:?}");
 }
