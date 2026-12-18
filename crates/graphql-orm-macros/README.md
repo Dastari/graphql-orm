@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.344.0 reuses the `DatabaseOrderBy` defaults for
+[unbound ordering](../../MIGRATION.md#unbound-ordering-677) to reduce
+generated code (#677, **No action**).
+
 Version 0.343.1 stays aligned with the runtime for the
 [SQLite no-wait cancellation tests](../../MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
 (#1664, **No action**). Generated code is unchanged.

@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.344.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.344.0.
+  [Unbound ordering](MIGRATION.md#unbound-ordering-677) now emits one SQL
+  renderer per order input instead of four (#677).
+
 ## 0.343.1
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.343.1.
