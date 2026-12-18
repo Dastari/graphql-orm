@@ -30,17 +30,31 @@ fn ui_lock_follows_cargos_configured_target_directory() {
     // process's environment while other tests may be accessing it.
     const CONFIGURED_TARGET: &str = "GRAPHQL_ORM_UI_TEST_CONFIGURED_TARGET";
     if let Some(target) = std::env::var_os(CONFIGURED_TARGET) {
-        assert_eq!(
-            ui::lock_path(),
-            std::path::PathBuf::from(target).join("graphql-orm-ui.lock")
+        let target = std::path::PathBuf::from(target);
+        assert_eq!(ui::lock_path(), target.join("graphql-orm-ui.lock"));
+
+        // Start cold, then simulate Cargo writing its shorter project lockfile.
+        let project = target.join("tests/trybuild/graphql-orm");
+        let generated = project.join("Cargo.lock");
+        let sibling = project.join("Cargo.toml");
+        drop(ui::lock_project());
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(&generated, "version = 4\n").unwrap();
+        std::fs::write(&sibling, "[workspace]\n").unwrap();
+
+        let _owner = ui::lock_project();
+        assert!(
+            !generated.try_exists().unwrap(),
+            "trybuild would reuse the old lockfile"
         );
+        assert_eq!(std::fs::read_to_string(sibling).unwrap(), "[workspace]\n");
         return;
     }
 
     let target = ui::lock_path()
         .parent()
         .unwrap()
-        .join("configured-ui-target");
+        .join(format!("configured-ui-target-{}", std::process::id()));
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",

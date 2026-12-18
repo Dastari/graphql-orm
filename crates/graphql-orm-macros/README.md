@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.343.2 stays aligned with the runtime for the
+[compile test lockfile fix](../../MIGRATION.md#compile-test-lockfiles-1666)
+(#1666, **No action**). Generated code is unchanged.
+
 Version 0.343.1 stays aligned with the runtime for the
 [SQLite no-wait cancellation tests](../../MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
 (#1664, **No action**). Generated code is unchanged.
