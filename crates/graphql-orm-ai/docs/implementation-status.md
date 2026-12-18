@@ -32,7 +32,9 @@ verification evidence belongs in the focused guides.
 - SQLite is the default implementation profile. Disposable PostgreSQL and
   SQL Server tests cover [policy-safe reads](policy-safe-projections.md) of
   sessions, runs, messages, attachments and owner-only approval lifecycles.
-  Approval summaries require an explicit approval read policy. Deployment
+  Opt-in `Changed` delivery rechecks current principals and propagates child
+  changes to readable parents. Approval summaries require an explicit approval
+  read policy. Deployment
   acceptance remains with the host.
 - The crate supplies bounded provider adapters, protected persistence,
   budgets, egress, current-principal rehydration, fencing, session lifecycle,

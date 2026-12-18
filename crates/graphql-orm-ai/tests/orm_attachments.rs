@@ -1362,3 +1362,40 @@ async fn delegated_request_principals_are_refused_on_every_attachment_root() {
         "released"
     );
 }
+
+#[tokio::test]
+async fn projections_receive_attachment_upload_witnesses() {
+    use graphql_orm::graphql::subscriptions::SubscriptionEvent;
+    let fixture = fixture().await;
+    let owner = principal("owner");
+    let session = create_session(&fixture, &owner).await;
+    let db = fixture.attachment_service.database();
+    db.enable_changed_companion::<AiAttachmentSummary>();
+    db.enable_changed_companion::<AiSessionSummary>();
+    let mut direct = db
+        .ensure_event_sender::<SubscriptionEvent<AiAttachmentSummaryChangedEvent, AiOrmBackend>>()
+        .subscribe();
+    let mut parent = db
+        .ensure_event_sender::<SubscriptionEvent<AiSessionSummaryChangedEvent, AiOrmBackend>>()
+        .subscribe();
+    let ticket = fixture
+        .attachment_service
+        .create_upload(
+            &owner,
+            CreateAiAttachmentUploadInput {
+                session_id: session.id,
+                filename: "sample.png".into(),
+                declared_mime: Some("image/png".into()),
+                expected_byte_count: 64,
+            },
+        )
+        .await
+        .unwrap();
+    let attachment = direct.try_recv().unwrap();
+    assert_eq!(attachment.event.id, ticket.attachment().id);
+    assert!(attachment.event.entity.is_none());
+    assert!(std::iter::from_fn(|| parent.try_recv().ok()).any(
+        |w| w.event.source_entity.as_deref() == Some("AiAttachmentSummary")
+            && w.event.id == session.id
+    ));
+}

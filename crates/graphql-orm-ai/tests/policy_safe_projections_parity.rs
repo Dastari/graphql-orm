@@ -1,4 +1,4 @@
-//! Projection reads on disposable PostgreSQL and SQL Server databases.
+//! Projection reads and subscriptions on disposable PostgreSQL and SQL Server databases.
 
 #![cfg(any(feature = "postgres", feature = "_mssql"))]
 
@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 #[path = "support/durable_database.rs"]
 mod durable_database;
+#[path = "support/projection_changed.rs"]
+mod projection_changed;
 #[path = "support/projection_fixtures.rs"]
 mod projection_fixtures;
 use durable_database::{apply_parity_migration, owned_database};
@@ -83,7 +85,7 @@ mod composed {
                         source_label: "ai",
                         schema_policy: "external_read_only",
                         generated_mutations: "none",
-                        generated_subscriptions: "none",
+                        generated_subscriptions: "all",
                         entities: [AiSessionSummary, AiRunSummary, AiMessageSummary, AiAttachmentSummary, AiApprovalSummary],
                     },
                 },
@@ -153,6 +155,7 @@ async fn owned_projection_reads_enforce_current_authority() {
     let mut ai = read_only
         .with_source_label("ai")
         .with_authorized_scan_config(AuthorizedScanConfig::new([7; 32], 2, 4));
+    #[cfg(feature = "_mssql")]
     AiProjectionPolicy::install_with(
         &mut ai,
         AiProjectionPolicyConfig::new(access.clone()).with_approvals(access.clone()),
@@ -160,6 +163,10 @@ async fn owned_projection_reads_enforce_current_authority() {
         HostRowPolicy,
     )
     .unwrap();
+    #[cfg(feature = "postgres")]
+    let resolver = Arc::new(projection_changed::Resolver::default());
+    #[cfg(feature = "postgres")]
+    projection_changed::enable(&mut ai, access.clone(), resolver.clone());
     let schema = composed::try_schema_builder(composed::RootSetDatabases { host, ai })
         .unwrap()
         .finish();
@@ -223,4 +230,15 @@ async fn owned_projection_reads_enforce_current_authority() {
     access.denied_tenants.lock().unwrap().clear();
     seed_scan_pressure(&database).await;
     check_scan_budget(&schema).await;
+
+    // SQL Server requires a separate pool for an external_read_only root set.
+    // Use the writer bus in a single external_writable schema for delivery.
+    #[cfg(feature = "_mssql")]
+    let (schema, resolver) = {
+        let mut service = database.clone();
+        let resolver = Arc::new(projection_changed::Resolver::default());
+        projection_changed::enable(&mut service, access.clone(), resolver.clone());
+        (single::schema_builder(service).finish(), resolver)
+    };
+    projection_changed::service_changes(&schema, &database, &access, &resolver).await;
 }

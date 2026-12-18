@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.428.0 adds [opt-in projection subscriptions](docs/policy-safe-projections.md#changed-subscriptions)
+for all five summaries. Use `install_with` and `with_changed_subscriptions`
+on the shared writer bus. Review [SDL and configuration changes](MIGRATION.md#04270-to-04280-projection-subscriptions-184)
+before upgrading. No data migration is needed.
+
 AI 0.427.0 adds [owner-only approval summaries](docs/policy-safe-projections.md#approval-authority)
 and the `AiSessionSummary.approvals` relation. Enable lifecycle reads with
 `AiProjectionPolicy::install_with` and an approval policy. The existing

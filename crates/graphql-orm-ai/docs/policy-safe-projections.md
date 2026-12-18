@@ -43,8 +43,10 @@ safe columns over the same AI-owned tables and nothing else.
   `toolCallId` is a scalar only.
 
 Owner and tenant columns and deletion timestamps are mapped as `private`
-fields: the row policy compares them in SQL, and they never appear in output,
-`where`, `orderBy`, aggregates, catalogues or client metadata. Protected
+fields. The row policy compares them in SQL. They are absent from output,
+`where`, `orderBy`, aggregates and client-facing operation descriptors.
+The Rust diagnostic `generated().schema_signature()` can include private
+column names for fingerprinting. It contains no row values. Protected
 content and previews, content and upload-token hashes, storage and quarantine
 references, principal snapshots and references, client idempotency keys,
 provider identities, and claim, lease, fencing, checkpoint, recovery and
@@ -52,11 +54,11 @@ execution-selection state are not mapped at all, so they are never selected.
 Message content stays behind the content-protection service and the existing
 `aiMessages` / `aiMessageBlocks` roots.
 
-Every projection declares `mutations = false`, `subscriptions = false`,
+Every projection declares `mutations = false`, `subscriptions = true`,
 `backup = false` and `schema_policy = "external_read_only"`. There are no
 generated writes, so nothing bypasses the command and custody invariants of
-the AI services, and no generated `Changed` subscription (see
-[Not included](#not-included)).
+the AI services. [Changed subscriptions](#changed-subscriptions) require
+separate opt-in at runtime.
 
 ## Authorization
 
@@ -116,8 +118,8 @@ naming a projection is denied.
 For the projections it enforces:
 
 1. **Entity:** only reads by an authenticated, non-delegated `AuthPrincipal`
-   in the request data, on a generated query root or relation field. Writes,
-   subscriptions, repository reads (including under `SystemAccess`) and calls
+   in the request data, on a generated query root, relation field or configured
+   subscription. Writes, repository reads (including under `SystemAccess`) and calls
    without a request are refused with `FORBIDDEN`. Session-bound delegations,
    sessionless grants and credentials narrowed to an actor or an exact
    operation are refused like on every other AI root. An API token and a user
@@ -216,13 +218,13 @@ decided. To keep this bounded:
   expected to own. A scan that reaches `max_scanned_rows` fails closed with
   `AUTHORIZATION_MISCONFIGURED` after deciding that many rows, rather than
   returning a partial page or count.
-- Keep `AiAccessPolicy` cheap, or memoize inside the host's own policy per
-  request only; never across requests or principals.
+- Keep `AiAccessPolicy` cheap. For finite queries, limit any memoization to
+  one request and principal. A subscription can outlive a grant. Recheck
+  access on each decision, including repeated checks within one frame.
 
-The principal in the request is the authority: rehydrate it from the
-authentication layer before execution, as for every other AI root. The policy
-re-evaluates `AiAccessPolicy` on every request, so a revoked session or scope
-hides the rows on the next request.
+For queries, rehydrate the principal from the authentication layer before
+execution. The policy re-evaluates `AiAccessPolicy` on every request, so a
+revoked session or scope hides the rows on the next request.
 
 ## Schema ownership
 
@@ -313,13 +315,74 @@ pool's access mode. Build its handle from a read-only pool such as
 `MssqlPool::connect_ado`. Changing only the schema policy on a writable pool
 fails composition with `DatabaseAccessModeMismatch`.
 
-## Not included
+## Changed subscriptions
 
-- **`Changed` subscriptions.** The AI services write through their own
-  persistence records, so a generated projection subscription would never be
-  notified, and child-to-parent propagation with denied-source suppression
-  needs its own design. Use the existing durable `aiSessionEvents` and inbox
-  streams for live updates.
+Since 0.428.0 a single root set exposes `aiSessionSummaryChanged`,
+`aiRunSummaryChanged`, `aiMessageSummaryChanged`, `aiAttachmentSummaryChanged`
+and `aiApprovalSummaryChanged` for the listed summaries. The configuration
+above keeps composed subscriptions off. To opt in, change the `ai` set to
+`generated_subscriptions: "all"` and use this policy setup before serving.
+
+```rust,ignore
+let config = AiProjectionPolicyConfig::new(access)
+    .with_approvals(approvals)
+    .with_changed_subscriptions(resolver);
+AiProjectionPolicy::install_with(&mut ai, config, HostEntityPolicy, HostRowPolicy)?;
+```
+
+Derive the host, custody writer and composed `ai` handles by cloning one
+`Database::connect` result. This shares the process-local `EventSenders`.
+Connecting twice to the same tables creates independent event buses.
+For SQL Server use a single `external_writable` set for delivery. The
+separate read-only pool required by a composed set cannot receive the
+writer's witnesses.
+
+The resolver implements `agql_auth::CurrentPrincipalResolver`. Without it
+admission fails with `AUTHORIZATION_MISCONFIGURED`. Omitting `with_approvals`
+disables approval reads on that handle. Another clone can enable approval
+witnesses for the lifetime of the shared bus. An authorized session subscriber
+can then receive an anonymous parent invalidation on hard deletion. On an
+unconfigured bus writes skip projection construction and propagation reads.
+A run update limited to lease heartbeat and expiry also skips them.
+
+When several sets share a backend, identified propagation requires the source
+and target projections to be bound to the same handle. For example, omitting
+`AiApprovalSummary` from the set suppresses identified approval updates on
+`aiSessionSummaryChanged` even with approval authority configured.
+
+Admission, periodic authority checks, SQL visibility and individual row
+checks each resolve the request reference anew. A delegated credential,
+identity mismatch, revocation or transient resolver outage suppresses
+delivery or ends the stream immediately, with no grace period. The current
+principal must pass the same ownership, scope, session and applicable
+approval checks as a query. Select scalar fields only. For example,
+
+```graphql
+subscription {
+  aiSessionSummaryChanged {
+    action changeKind id sourceEntity sourceId path
+    aiSessionSummary { id title state }
+  }
+}
+```
+
+- Committed generated writes enqueue a key-only witness. Delivery reads the
+  current summary and checks selected fields. Rollbacks, failed commits,
+  raw observer events and writes outside the process produce no frames.
+- Runs, messages, attachments and approvals invalidate their session with
+  `UPDATED`. Messages can also invalidate an existing linked run. Attachments
+  do not invalidate messages. Propagation reads happen inside the write
+  transaction and an error can abort it. A propagated event identifies the
+  source summary and path only after both source and target pass current
+  policy. A hard-deleted child can invalidate a surviving readable parent
+  with null source identity. There is no child delete frame.
+- Treat events as refetch hints. One transaction can cause multiple events
+  and bulk changes can produce bursts. Lag ends the stream with
+  `SUBSCRIPTION_CONTINUITY_LOST`. Refetch and resubscribe. Losing visibility
+  silently hides a row without a removal event, so refresh cached lists on
+  authority changes. Use `aiSessionEvents` and the inbox for durable history.
+
+## Not included
 - **Tool policies.** The crate has no reader or writer for
   `graphql_orm_ai_tool_policies` (`AiToolPolicyRecord`). The host's
   `AiToolAuthorizationPolicy` and `AiToolPolicySet` supply live authority.
@@ -348,3 +411,6 @@ count, tenant, revocation and scan-budget checks on disposable PostgreSQL and
 SQL Server databases through a composed `external_read_only` handle labelled
 `ai`. Case-distinct owners remain isolated even under case-insensitive SQL
 Server collation. These tests use the same bound fixtures as SQLite.
+All three backends exercise service writes, propagation, denial and rollback.
+SQLite also checks rehydration, failed commits, hard deletion, heartbeat
+suppression and propagation read counts.

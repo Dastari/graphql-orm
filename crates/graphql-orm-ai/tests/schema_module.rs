@@ -28,6 +28,9 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
     let catalog = SchemaModuleCatalog::compose(&[&module]).expect("AI module should validate");
 
     assert_eq!(catalog.modules().len(), 1);
+    // SQLite module fingerprint before enabling same-table companion witnesses.
+    #[cfg(feature = "sqlite")]
+    assert_eq!(catalog.modules()[0].fingerprint, "8cde270738e0225a");
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
     assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.95.0");
     assert_eq!(catalog.entities().len(), 53);

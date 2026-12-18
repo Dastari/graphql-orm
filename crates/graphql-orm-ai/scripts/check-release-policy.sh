@@ -139,7 +139,12 @@ if grep -Eq '^src/persistence(\.rs|/.+\.rs)$' <<<"${changed}"; then
     echo "release-policy: baseline AI_SCHEMA_MODULE_VERSION unreadable" >&2
     exit 1
   fi
-  if [[ "${current_schema}" == "${baseline_schema}" ]]; then
+  # Standalone companion declarations affect generated write hooks only.
+  # Keep the version gate for any other line, including a mixed diff.
+  companion='^[[:space:]]*changed_companions = \[crate::projections::Ai(Session|Run|Message|Attachment|Approval)Summary\],$'
+  if [[ "${current_schema}" == "${baseline_schema}" ]] &&
+    ! git -C "${repository_root}" diff --quiet -I "${companion}" "${base}" HEAD -- \
+      "${crate_prefix}/src/persistence.rs" "${crate_prefix}/src/persistence"; then
     echo "release-policy: persistence changes require a new schema-module version" >&2
     exit 1
   fi
