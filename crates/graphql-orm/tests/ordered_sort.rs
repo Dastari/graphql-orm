@@ -171,6 +171,31 @@ fn by(field: ExpiringThingOrderField) -> ExpiringThingOrderByInput {
     DatabaseOrderField::order(field, Asc)
 }
 
+#[test]
+fn unbound_orders_render_identically_with_and_without_a_clock() {
+    let clock = PolicyClock::from_unix_seconds(17).unwrap();
+    let empty = ExpiringThingOrderByInput::default();
+    let mixed = ExpiringThingOrderByInput {
+        expires_at: Some(Asc),
+        id: Some(Desc),
+        ..Default::default()
+    };
+    assert_eq!(empty.to_sql_order(), None);
+    assert_eq!(
+        mixed.to_sql_order().as_deref(),
+        Some(if cfg!(feature = "_mssql") {
+            "[id] DESC, [expires_at] ASC"
+        } else {
+            "id DESC, expires_at ASC"
+        })
+    );
+    for order in [empty, mixed] {
+        let expected = order.to_sql_order().map(SortExpression::unbound);
+        assert_eq!(order.to_sort_expression(), expected);
+        assert_eq!(order.to_sort_expression_at_clock(clock), expected);
+    }
+}
+
 #[tokio::test]
 async fn the_ordered_form_and_chained_calls_sort_in_caller_order() {
     use ExpiringThingOrderField as Field;
