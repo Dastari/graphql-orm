@@ -1,0 +1,259 @@
+//! Library-side coverage for writes that require private custody types.
+
+use crate::persistence::{
+    AiApprovalRecord, AiAttachmentRecord, AiMessageRecord, AiRunRecord,
+    UpdateAiApprovalRecordInput, UpdateAiAttachmentRecordInput, UpdateAiMessageRecordInput,
+    UpdateAiRunRecordInput,
+};
+use crate::*;
+use graphql_orm::graphql::errors::OrmPublicError;
+use graphql_orm::graphql::orm::{ReadQueryObserver, TransactionMode};
+use graphql_orm::graphql::subscriptions::SubscriptionEvent;
+use graphql_orm::prelude::Database;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+#[allow(dead_code)]
+mod projection_changed;
+#[allow(dead_code)]
+mod projection_fixtures;
+use projection_changed::*;
+use projection_fixtures::*;
+
+mod schema {
+    use super::*;
+    graphql_orm::schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
+        entities: [AiSessionSummary, AiRunSummary, AiMessageSummary, AiAttachmentSummary, AiApprovalSummary],
+    }
+}
+
+type Db = Database<AiOrmBackend>;
+type Witness<E> = SubscriptionEvent<E, AiOrmBackend>;
+
+async fn setup() -> (
+    Db,
+    schema::AppSchema,
+    Arc<SwitchableAccess>,
+    agql_auth::AuthPrincipal,
+) {
+    let (mut db, _server) = crate::migrated_test_database::migrated_test_database().await;
+    seed(&db).await;
+    let access = Arc::new(SwitchableAccess::default());
+    let resolver = Arc::new(Resolver::default());
+    let owner = principal("alice");
+    resolver.callers.lock().unwrap().push(owner.clone());
+    enable(&mut db, access.clone(), resolver);
+    let schema = schema::schema_builder(db.clone()).finish();
+    (db, schema, access, owner)
+}
+
+async fn rename(db: &Db, id: Uuid) {
+    AiAttachmentRecord::update_by_id(
+        db,
+        &id,
+        UpdateAiAttachmentRecordInput {
+            safe_filename: Some("edited.txt".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn attachment_and_approval_propagation_rechecks_the_source() {
+    let (db, schema, access, alice) = setup().await;
+    let mut session = subscribe(
+        &schema,
+        alice.clone(),
+        "aiSessionSummary",
+        Some(ALICE_SESSION),
+    )
+    .await;
+    let mut message = subscribe(&schema, alice.clone(), "aiMessageSummary", None).await;
+    let mut attachment = subscribe(&schema, alice.clone(), "aiAttachmentSummary", None).await;
+    let mut approval = subscribe(&schema, alice, "aiApprovalSummary", Some(ALICE_APPROVAL)).await;
+    rename(&db, FOREIGN_ATTACHMENT).await;
+    rename(&db, ALICE_ATTACHMENT).await;
+    assert_eq!(
+        next(&mut attachment).await["id"],
+        ALICE_ATTACHMENT.to_string()
+    );
+    let parent = next(&mut session).await;
+    assert_eq!(parent["sourceEntity"], "AiAttachmentSummary");
+    assert_eq!(parent["sourceId"], ALICE_ATTACHMENT.to_string());
+    assert_eq!(parent["path"], serde_json::json!([name("session")]));
+    quiet(&mut message).await;
+    for state in ["approved", "consumed"] {
+        AiApprovalRecord::update_by_id(
+            &db,
+            &ALICE_APPROVAL,
+            UpdateAiApprovalRecordInput {
+                state: Some(state.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        if state == "approved" {
+            assert_eq!(next(&mut approval).await["id"], ALICE_APPROVAL.to_string());
+            assert_eq!(
+                next(&mut session).await["sourceEntity"],
+                "AiApprovalSummary"
+            );
+            access
+                .denied_approvals
+                .lock()
+                .unwrap()
+                .insert(ALICE_SESSION);
+        } else {
+            quiet(&mut approval).await;
+            quiet(&mut session).await;
+        }
+    }
+
+    AiAttachmentRecord::delete_by_id(&db, &ALICE_ATTACHMENT)
+        .await
+        .unwrap();
+    let parent = next(&mut session).await;
+    assert_eq!(parent["changeKind"], "PROPAGATED");
+    assert_eq!(parent["action"], "UPDATED");
+    assert!(parent["sourceEntity"].is_null() && parent["sourceId"].is_null());
+    quiet(&mut attachment).await;
+}
+
+#[tokio::test]
+async fn message_updates_invalidate_the_linked_run_and_session() {
+    let (db, schema, _, alice) = setup().await;
+    let mut run = subscribe(&schema, alice.clone(), "aiRunSummary", Some(ALICE_RUN)).await;
+    let mut session = subscribe(&schema, alice, "aiSessionSummary", Some(ALICE_SESSION)).await;
+    AiMessageRecord::update_by_id(
+        &db,
+        &ALICE_MESSAGE,
+        UpdateAiMessageRecordInput {
+            finalized_at: Some(Some(42)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    for (stream, path) in [(&mut run, "run"), (&mut session, "session")] {
+        let event = next(stream).await;
+        assert_eq!(event["sourceEntity"], "AiMessageSummary");
+        assert_eq!(event["path"], serde_json::json!([name(path)]));
+        assert_eq!(event["sourceId"], ALICE_MESSAGE.to_string());
+    }
+}
+
+#[derive(Clone, Default)]
+struct Reads(Arc<Mutex<Vec<String>>>);
+impl ReadQueryObserver for Reads {
+    fn on_read(&self, sql: &str, _: usize) {
+        self.0.lock().unwrap().push(sql.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn disabled_companions_and_unmapped_heartbeats_skip_parent_reads() {
+    let (db, _server) = crate::migrated_test_database::migrated_test_database().await;
+    seed(&db).await;
+    let reads = Reads::default();
+    let mut db = db.with_read_query_observer(reads.clone());
+    let access = Arc::new(SwitchableAccess::default());
+    AiProjectionPolicy::install(&mut db, access.clone(), HostEntityPolicy, HostRowPolicy).unwrap();
+    let mut run = db
+        .ensure_event_sender::<Witness<AiRunSummaryChangedEvent>>()
+        .subscribe();
+    let mut session = db
+        .ensure_event_sender::<Witness<AiSessionSummaryChangedEvent>>()
+        .subscribe();
+    rename(&db, ALICE_ATTACHMENT).await;
+    let config = AiProjectionPolicyConfig::new(access)
+        .with_changed_subscriptions(Arc::new(Resolver::default()));
+    AiProjectionPolicy::install_with(&mut db, config, HostEntityPolicy, HostRowPolicy).unwrap();
+    AiApprovalRecord::update_by_id(
+        &db,
+        &ALICE_APPROVAL,
+        UpdateAiApprovalRecordInput {
+            state: Some("approved".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    AiRunRecord::update_by_id(
+        &db,
+        &ALICE_RUN,
+        UpdateAiRunRecordInput {
+            lease_heartbeat_at: Some(Some(10)),
+            lease_expires_at: Some(Some(20)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(session.try_recv().is_err() && run.try_recv().is_err());
+    assert!(
+        !reads
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|sql| sql.contains("graphql_orm_ai_sessions"))
+    );
+    rename(&db, FOREIGN_ATTACHMENT).await;
+    assert!(session.try_recv().is_ok());
+    assert!(
+        reads
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|sql| sql.contains("graphql_orm_ai_sessions"))
+    );
+}
+
+#[tokio::test]
+async fn deferred_commit_failure_discards_direct_and_propagated_witnesses() {
+    let (db, schema, _, alice) = setup().await;
+    graphql_orm::sqlx::query("CREATE TABLE commit_guard (parent INTEGER REFERENCES commit_guard(row_id) DEFERRABLE INITIALLY DEFERRED, row_id INTEGER PRIMARY KEY)").execute(db.pool()).await.unwrap();
+    let mut stream = subscribe(&schema, alice, "aiSessionSummary", None).await;
+    let mut session = db
+        .ensure_event_sender::<Witness<AiSessionSummaryChangedEvent>>()
+        .subscribe();
+    let mut child = db
+        .ensure_event_sender::<Witness<AiAttachmentSummaryChangedEvent>>()
+        .subscribe();
+    let outcome = db
+        .transaction(TransactionMode::Default, |tx| {
+            Box::pin(async move {
+                tx.update_by_id::<AiAttachmentRecord>(
+                    &ALICE_ATTACHMENT,
+                    UpdateAiAttachmentRecordInput {
+                        safe_filename: Some("discard.txt".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                tx.emit_queued_events();
+                graphql_orm::sqlx::query("INSERT INTO commit_guard (parent) VALUES (99)")
+                    .execute(tx.executor().unwrap())
+                    .await
+                    .unwrap();
+                Ok::<_, OrmPublicError>(())
+            })
+        })
+        .await;
+    assert!(outcome.is_err());
+    assert!(session.try_recv().is_err() && child.try_recv().is_err());
+    quiet(&mut stream).await;
+}

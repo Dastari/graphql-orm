@@ -97,7 +97,9 @@ only scoped exception to generated missing-doc warnings.
 
 Public Rust/runtime changes must update `README.md`, `CHANGELOG.md`, and
 `MIGRATION.md` together. The policy also enforces crate-version movement and a
-new schema-module version for persistence changes.
+new schema-module version for persistence changes. Standalone
+`changed_companions` declarations only affect generated event hooks and
+leave the module fingerprint unchanged.
 
 On a committed branch, compare against the reviewed base:
 

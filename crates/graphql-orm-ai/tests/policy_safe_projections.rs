@@ -146,6 +146,8 @@ mod transition_fixture {
 
 use transition_fixture::*;
 
+#[path = "support/projection_changed.rs"]
+mod projection_changed;
 #[path = "support/projection_fixtures.rs"]
 mod projection_fixtures;
 use projection_fixtures::*;
@@ -226,7 +228,7 @@ macro_rules! composed_schema_roots {
                     source_label: "ai",
                     schema_policy: "external_read_only",
                     generated_mutations: "none",
-                    generated_subscriptions: "none",
+                    generated_subscriptions: "all",
                     entities: [
                         AiSessionSummary,
                         AiRunSummary,
@@ -563,6 +565,36 @@ async fn host_sdl_exposes_only_the_safe_allowlist_and_no_writes() {
             );
         }
     }
+    for kind in ["Session", "Run", "Message", "Attachment", "Approval"] {
+        let view = format!("ai{kind}Summary");
+        assert!(sdl.contains(&format!("\t{}Changed(", name(&view))));
+        let marker = format!("type Ai{kind}SummaryChangedEvent {{");
+        let fields = sdl
+            .split_once(&marker)
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0
+            .lines()
+            .filter_map(|line| line.trim().split_once(':').map(|(key, _)| key.to_owned()))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            fields,
+            [
+                "id",
+                "action",
+                "changeKind",
+                "path",
+                "sourceEntity",
+                "sourceId",
+                &view
+            ]
+            .map(name)
+            .into()
+        );
+        assert!(!sdl.contains(&format!("Ai{kind}SummaryChangedFrame")));
+    }
     for write in [
         "AiSessionSummary(input",
         "createAiSessionSummary",
@@ -574,17 +606,14 @@ async fn host_sdl_exposes_only_the_safe_allowlist_and_no_writes() {
         "createAiApprovalSummary",
         "updateAiApprovalSummary",
         "deleteAiApprovalSummary",
-        "aiApprovalSummaryChanged",
         "aiApprovalSummariesAggregate",
         "deleteAiAttachmentSummary",
-        "aiSessionSummaryChanged",
-        "aiMessageSummaryChanged",
         "CreateAiSessionSummaryInput",
     ] {
         let write = name(write);
         assert!(
             !sdl.contains(&write),
-            "generated write or subscription {write} reached the SDL"
+            "generated write {write} reached the SDL"
         );
     }
     // Descriptions are client-facing: no Rust paths or internal columns.
@@ -743,7 +772,8 @@ async fn approval_schema_and_catalogue_map_only_lifecycle_columns() {
         roots,
         BTreeSet::from([
             name("aiApprovalSummary").as_str(),
-            name("aiApprovalSummaries").as_str()
+            name("aiApprovalSummaries").as_str(),
+            name("aiApprovalSummaryChanged").as_str()
         ])
     );
     let catalog = format!("{:?}", catalog.operations());
@@ -1344,7 +1374,11 @@ fn operation_catalog_and_backup_descriptors_expose_no_writes_or_private_columns(
     for operation in projections {
         assert_eq!(
             operation.kind(),
-            GraphqlOperationKind::Query,
+            if operation.field_name().ends_with("Changed") {
+                GraphqlOperationKind::Subscription
+            } else {
+                GraphqlOperationKind::Query
+            },
             "{}",
             operation.field_name()
         );
@@ -1990,4 +2024,169 @@ async fn host_relation_read_predicates_are_forwarded_and_projections_isolated() 
             }),
         Some("AUTHORIZATION_MISCONFIGURED")
     );
+}
+
+#[tokio::test]
+async fn composed_changed_streams_follow_committed_service_writes() {
+    let access = Arc::new(SwitchableAccess::default());
+    let (host, mut ai) = composed_handles(access.clone()).await;
+    let database = host.clone();
+    let resolver = Arc::new(projection_changed::Resolver::default());
+    projection_changed::enable(&mut ai, access.clone(), resolver.clone());
+    let schema =
+        composed_schema::try_schema_builder(composed_schema::RootSetDatabases { host, ai })
+            .unwrap()
+            .finish();
+    projection_changed::service_changes(&schema, &database, &access, &resolver).await;
+}
+
+#[tokio::test]
+async fn changed_requires_both_halves_strict_mode_and_an_opted_in_resolver() {
+    use futures::StreamExt;
+    let mut database = migrated_database().await;
+    let request = "subscription { aiSessionSummaryChanged { id } }";
+    let access = Arc::new(SwitchableAccess::default());
+    let mut disabled = database.clone();
+    AiProjectionPolicy::install(
+        &mut disabled,
+        access.clone(),
+        HostEntityPolicy,
+        HostRowPolicy,
+    )
+    .unwrap();
+    let mut partial = database.clone();
+    partial.set_entity_policy(AiProjectionPolicy::new(access.clone(), HostEntityPolicy));
+    partial.set_row_policy(HostRowPolicy);
+    let mut unconfigured = database.clone();
+    AiProjectionPolicy::install_with(
+        &mut unconfigured,
+        AiProjectionPolicyConfig::new(access.clone()).with_approvals(access.clone()),
+        HostEntityPolicy,
+        HostRowPolicy,
+    )
+    .unwrap();
+    let missing = database.clone();
+    let resolver = Arc::new(projection_changed::Resolver::default());
+    let alice = principal("alice");
+    resolver.callers.lock().unwrap().push(alice.clone());
+    projection_changed::enable(&mut database, access, resolver);
+    let legacy = database
+        .clone()
+        .with_authorization_mode(AuthorizationMode::LegacyPermissive);
+    for db in [disabled, partial, missing, unconfigured, legacy] {
+        let schema = host_schema::schema_builder(db).finish();
+        let frame = schema
+            .execute_stream(as_principal(request, alice.clone()))
+            .next()
+            .await
+            .unwrap();
+        assert_eq!(refused_response(frame), ["\"AUTHORIZATION_MISCONFIGURED\""]);
+    }
+    let schema = host_schema::schema_builder(database).finish();
+    for (_, caller) in delegated_principals("alice") {
+        let frame = schema
+            .execute_stream(as_principal(request, caller))
+            .next()
+            .await
+            .unwrap();
+        assert_eq!(refused_response(frame), ["\"FORBIDDEN\""]);
+    }
+    let traversal = "subscription { aiRunSummaryChanged { aiRunSummary { session { id } } } }";
+    let frame = schema
+        .execute_stream(as_principal(traversal, alice))
+        .next()
+        .await
+        .unwrap();
+    refused_response(frame);
+}
+
+#[tokio::test]
+async fn global_and_keyed_streams_isolate_owners_classes_and_tenants_and_ignore_raw_events() {
+    use graphql_orm::graphql::orm::{ChangeAction, ChangeKind};
+    use projection_changed::*;
+    let mut db = migrated_database().await;
+    let sessions = writer(&db);
+    let alice = principal("alice");
+    let bob = principal("bob");
+    let token = api_token("alice");
+    let resolver = Arc::new(Resolver::default());
+    resolver
+        .callers
+        .lock()
+        .unwrap()
+        .extend([alice.clone(), bob.clone(), token.clone()]);
+    let access = Arc::new(SwitchableAccess::default());
+    enable(&mut db, access.clone(), resolver);
+    let schema = host_schema::schema_builder(db.clone()).finish();
+    let id = create(&sessions, &alice).await;
+    let mut owner = subscribe(&schema, alice, "aiSessionSummary", None).await;
+    let mut by_key = subscribe(&schema, bob.clone(), "aiSessionSummary", Some(id)).await;
+    let mut by_class = subscribe(&schema, token, "aiSessionSummary", None).await;
+    db.emit_event(AiSessionSummaryChangedEvent {
+        action: ChangeAction::Updated,
+        change_kind: ChangeKind::Direct,
+        id,
+        source_entity: None,
+        source_id: None,
+        path: vec![],
+        entity: None,
+    });
+    create(&sessions, &bob).await;
+    quiet(&mut owner).await;
+    access
+        .denied_tenants
+        .lock()
+        .unwrap()
+        .insert("tenant-1".into());
+    let alice = principal("alice");
+    sessions
+        .send_message(&alice, message_input(id))
+        .await
+        .unwrap();
+    quiet(&mut owner).await;
+    access.denied_tenants.lock().unwrap().clear();
+    let visible = create(&sessions, &alice).await;
+    assert_eq!(next(&mut owner).await["id"], visible.to_string());
+    quiet(&mut by_key).await;
+    quiet(&mut by_class).await;
+}
+
+#[tokio::test]
+async fn changed_rechecks_current_identity_during_delivery_and_while_idle() {
+    use futures::StreamExt;
+    use projection_changed::*;
+    use tokio::time::{Duration, timeout};
+    let mut db = migrated_database()
+        .await
+        .with_subscription_authority_recheck_interval(Duration::from_secs(1));
+    let sessions = writer(&db);
+    let alice = principal("alice");
+    let resolver = Arc::new(Resolver::default());
+    enable(
+        &mut db,
+        Arc::new(SwitchableAccess::default()),
+        resolver.clone(),
+    );
+    let schema = host_schema::schema_builder(db).finish();
+    for failure in [
+        Some(agql_auth::AuthError::Forbidden),
+        Some(agql_auth::AuthError::AuthServiceUnavailable),
+        None,
+    ] {
+        *resolver.callers.lock().unwrap() = vec![alice.clone()];
+        *resolver.failure.lock().unwrap() = None;
+        let mut stream = subscribe(&schema, alice.clone(), "aiSessionSummary", None).await;
+        if failure.is_none() {
+            *resolver.callers.lock().unwrap() = vec![principal("bob")];
+        } else {
+            *resolver.failure.lock().unwrap() = failure;
+            create(&sessions, &alice).await;
+        }
+        if let Some(frame) = timeout(Duration::from_secs(4), stream.next())
+            .await
+            .expect("authority watcher must close the stream")
+        {
+            refused_response(frame);
+        }
+    }
 }

@@ -11,6 +11,7 @@ use graphql_orm::prelude::*;
     graphql_entity(
         backend = "sqlite",
         table = "graphql_orm_ai_runs",
+        changed_companions = [crate::projections::AiRunSummary],
         plural = "GraphqlOrmAiRuns",
         default_sort = "created_at ASC",
         keyset = "recovery_examined_at asc, created_at asc, id asc"
@@ -21,6 +22,7 @@ use graphql_orm::prelude::*;
     graphql_entity(
         backend = "postgres",
         table = "graphql_orm_ai_runs",
+        changed_companions = [crate::projections::AiRunSummary],
         plural = "GraphqlOrmAiRuns",
         default_sort = "created_at ASC",
         keyset = "recovery_examined_at asc, created_at asc, id asc"
@@ -31,6 +33,7 @@ use graphql_orm::prelude::*;
     graphql_entity(
         backend = "mssql",
         table = "graphql_orm_ai_runs",
+        changed_companions = [crate::projections::AiRunSummary],
         plural = "GraphqlOrmAiRuns",
         default_sort = "created_at ASC",
         keyset = "recovery_examined_at asc, created_at asc, id asc",
