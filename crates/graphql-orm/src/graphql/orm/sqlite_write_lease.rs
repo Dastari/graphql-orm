@@ -263,9 +263,7 @@ impl SqliteWriteLease {
         Box::pin(self.begin_nowait())
     }
 
-    pub(crate) async fn begin_nowait(&mut self) -> crate::Result<NowaitBegin<'_>> {
-        use sqlx::Connection as _;
-
+    async fn disable_busy_timeout(&mut self) -> crate::Result<i64> {
         let timeout = sqlx::query_scalar("PRAGMA busy_timeout")
             .persistent(false)
             .fetch_one(self.connection_mut())
@@ -273,11 +271,18 @@ impl SqliteWriteLease {
         // Arm before submitting anything to the worker. Cancellation can race
         // either PRAGMA or the acknowledgement of a successful BEGIN.
         self.state = SqliteWriteLeaseState::ChangingTimeout;
+        set_busy_timeout(self.connection_mut(), 0).await?;
+        Ok(timeout)
+    }
+
+    pub(crate) async fn begin_nowait(&mut self) -> crate::Result<NowaitBegin<'_>> {
+        use sqlx::Connection as _;
+
+        let timeout = self.disable_busy_timeout().await?;
         let connection = self
             .connection
             .as_mut()
             .expect("SQLite write lease owns its connection");
-        set_busy_timeout(connection, 0).await?;
         match connection.begin_with("BEGIN IMMEDIATE").await {
             Ok(mut tx) => {
                 set_busy_timeout(&mut tx, timeout).await?;
@@ -498,7 +503,8 @@ enum OwnedWriteLock {
 ///
 /// Every statement runs under the write lock: SQLite never has to upgrade a read transaction,
 /// which fails at once instead of waiting for `busy_timeout`. A `StateMachine` write takes the
-/// lock when it begins. Any other write takes it with its first statement: until then the open
+/// lock when it begins, as does every no-wait generated mutation. Other writes
+/// take it with their first statement: until then the open
 /// deferred transaction has read nothing, so it is replaced by `BEGIN IMMEDIATE` without changing
 /// what the write sees. A `Before` hook that runs ahead of that statement therefore does not
 /// block other writers, and may write through another connection.
@@ -512,6 +518,38 @@ pub(crate) struct SqliteOwnedWrite {
 
 #[cfg(feature = "sqlite")]
 impl SqliteOwnedWrite {
+    pub(crate) async fn try_begin(pool: &sqlx::SqlitePool) -> crate::Result<Self> {
+        use crate::db::SqliteMutationContention;
+        use sqlx::TransactionManager as _;
+
+        let Some(mut lease) = SqliteWriteLease::try_acquire(pool).await? else {
+            return Err(SqliteMutationContention::Pool.refusal(sqlx::Error::PoolTimedOut));
+        };
+        let timeout = lease.disable_busy_timeout().await?;
+        // Keep ChangingTimeout armed across BEGIN and restoration. The normal
+        // open() would let cancellation recycle a lease with its timeout off.
+        if let Err(error) = sqlx::sqlite::SqliteTransactionManager::begin(
+            lease.connection_mut(),
+            Some(std::borrow::Cow::Borrowed("BEGIN IMMEDIATE")),
+        )
+        .await
+        {
+            if !is_sqlite_busy(&error) {
+                return Err(error);
+            }
+            lease.restore_after_busy_boxed(timeout).await?;
+            lease.finish_boxed(true).await;
+            return Err(SqliteMutationContention::Writer.refusal(error));
+        }
+        set_busy_timeout(lease.connection_mut(), timeout).await?;
+        lease.state = SqliteWriteLeaseState::Owned;
+        Ok(Self {
+            lease,
+            lock: OwnedWriteLock::Held,
+            timing: None,
+        })
+    }
+
     pub(crate) async fn begin(pool: &sqlx::SqlitePool, immediate: bool) -> crate::Result<Self> {
         let mut write = Self {
             lease: SqliteWriteLease::acquire(pool).await?,

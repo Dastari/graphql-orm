@@ -764,3 +764,326 @@ async fn closing_pool_during_default_transaction_finishes() {
     .await
     .expect("pool close waited forever for the checkout");
 }
+
+const UPDATE: &str =
+    r#"mutation { updateObservedNote(id: "one", input: { label: "changed" }) { success } }"#;
+
+fn no_wait(query: impl Into<String>) -> async_graphql::Request {
+    async_graphql::Request::new(query).data(SqliteMutationNoWait)
+}
+
+struct Admission(Arc<Mutex<Vec<u32>>>);
+
+impl EntityPolicy for Admission {
+    fn can_access_entity<'a>(
+        &'a self,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        _: &'a Database,
+        _: &'static str,
+        _: Option<&'static str>,
+        kind: EntityAccessKind,
+        surface: EntityAccessSurface,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        if kind == EntityAccessKind::Write && surface == EntityAccessSurface::GraphqlMutation {
+            self.0
+                .lock()
+                .unwrap()
+                .push(*ctx.unwrap().data_unchecked::<u32>());
+        }
+        Box::pin(async { Ok(true) })
+    }
+}
+
+fn assert_contention(response: &async_graphql::Response, expected: SqliteMutationContention) {
+    assert_eq!(response.errors.len(), 1, "{response:?}");
+    assert_eq!(
+        error_code(response).as_deref(),
+        Some("SERVICE_UNAVAILABLE"),
+        "{response:?}"
+    );
+    let error = &response.errors[0];
+    assert_eq!(SqliteMutationContention::from_error(error), Some(expected));
+    let name = match expected {
+        SqliteMutationContention::Pool => "pool",
+        SqliteMutationContention::Writer => "writer",
+    };
+    assert_eq!(
+        error
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("sqliteMutationContention"),
+        Some(&async_graphql::Value::from(name))
+    );
+    let wire: async_graphql::ServerError =
+        serde_json::from_value(serde_json::to_value(error).unwrap()).unwrap();
+    assert_eq!(SqliteMutationContention::from_error(&wire), None);
+}
+
+#[tokio::test]
+async fn generated_update_refuses_a_held_writer_before_hooks() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let mut db = Database::new(file.pool(BUSY, 1).await)
+        .with_transaction_observer(observed.observer())
+        .with_mutation_error_outcome(true);
+    let phases = Arc::new(Mutex::new(Vec::new()));
+    let admissions = Arc::new(Mutex::new(Vec::new()));
+    db.set_entity_policy(Admission(admissions.clone()));
+    db.set_mutation_hook(Hook(phases.clone()));
+    let mut changes = db
+        .ensure_event_sender::<ObservedNoteChangedEvent>()
+        .subscribe();
+    execute_fixture(&db, "INSERT INTO observed_notes VALUES ('one','original')").await;
+    let schema = schema(&db).finish();
+    let holder = file.pool(BUSY, 1).await;
+    let blocker = holder.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let response = timeout(PROMPT, schema.execute(no_wait(UPDATE).data(1u32)))
+        .await
+        .expect("writer admission must not queue");
+    assert_contention(&response, SqliteMutationContention::Writer);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("outcome"),
+        Some(&async_graphql::Value::from("refused"))
+    );
+    assert_eq!(*admissions.lock().unwrap(), [1]);
+    assert!(phases.lock().unwrap().is_empty());
+    assert!(changes.try_recv().is_err());
+    assert_failed(&observed, InternalErrorCause::LockTimeout);
+    let mut conn = db.pool().acquire().await.unwrap();
+    assert_eq!(busy_timeout(&mut conn).await, 5000);
+    assert!(!conn.is_in_transaction());
+    let label = "SELECT label FROM observed_notes WHERE id = 'one'";
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(label)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap(),
+        "original"
+    );
+    conn.return_to_pool().await;
+    blocker.rollback().await.unwrap();
+
+    let response = schema.execute(no_wait(UPDATE).data(2u32)).await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(*admissions.lock().unwrap(), [1, 2]);
+    assert_eq!(
+        *phases.lock().unwrap(),
+        [MutationPhase::Before, MutationPhase::After]
+    );
+    assert_eq!(observed.only().outcome, TransactionOutcome::Committed);
+    changes.try_recv().unwrap();
+    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(label)
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        "changed"
+    );
+}
+
+#[tokio::test]
+async fn generated_single_and_bulk_refuse_pool_exhaustion_but_not_closure() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let mut db =
+        Database::new(file.pool(BUSY, 1).await).with_transaction_observer(observed.observer());
+    let phases = Arc::new(Mutex::new(Vec::new()));
+    db.set_mutation_hook(Hook(phases.clone()));
+    let schema = schema(&db).finish();
+    let mut held = db.pool().acquire().await.unwrap();
+    for query in [
+        &create("one"),
+        UPDATE,
+        r#"mutation { updateObservedNotes(where: {id: {eq: "one"}}, input: {label: "changed"}) { success } }"#,
+        r#"mutation { deleteObservedNotes(where: {id: {eq: "one"}}) { success } }"#,
+    ] {
+        let response = timeout(PROMPT, schema.execute(no_wait(query)))
+            .await
+            .unwrap();
+        assert_contention(&response, SqliteMutationContention::Pool);
+        let event = observed.only();
+        assert_eq!(event.outcome, TransactionOutcome::BeginFailed);
+        assert_eq!(event.cause, Some(InternalErrorCause::PoolTimeout));
+    }
+    assert!(phases.lock().unwrap().is_empty());
+    held.return_to_pool().await;
+    assert_eq!(notes(&db).await, 0);
+    db.pool().close().await;
+    let response = schema.execute(no_wait(create("closed"))).await;
+    assert_eq!(
+        SqliteMutationContention::from_error(&response.errors[0]),
+        None
+    );
+    assert_eq!(observed.only().cause, Some(InternalErrorCause::PoolClosed));
+}
+
+struct DeferThenRefuse(Arc<AtomicUsize>);
+
+impl MutationHook for DeferThenRefuse {
+    fn on_mutation<'a>(
+        &'a self,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        tx: &'a mut MutationContext<'_>,
+        event: &'a MutationEvent,
+    ) -> BoxFuture<'a, async_graphql::Result<()>> {
+        Box::pin(async move {
+            if event.phase == MutationPhase::After {
+                let actions = self.0.clone();
+                tx.defer(move |_| async move {
+                    actions.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, std::convert::Infallible>(())
+                });
+                if *ctx.unwrap().data_unchecked::<bool>() {
+                    // The same wire code and label from a callback prove nothing.
+                    let mut error =
+                        OrmPublicError::new(OrmErrorCode::ServiceUnavailable).into_graphql_error();
+                    error
+                        .extensions
+                        .as_mut()
+                        .unwrap()
+                        .set("sqliteMutationContention", "writer");
+                    return Err(error);
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn generated_hook_refusal_rolls_back_without_signalling_contention() {
+    let file = File::new().await;
+    let observed = Observed::default();
+    let db = file.database(BUSY, Some(&observed)).await;
+    #[cfg(feature = "change-journal")]
+    let db = {
+        let db = db.with_change_journal();
+        db.ensure_change_journal_recorder(&graphql_orm_entity_metadata())
+            .await
+            .unwrap();
+        db
+    };
+    let mut db = db;
+    let actions = Arc::new(AtomicUsize::new(0));
+    db.set_mutation_hook(DeferThenRefuse(actions.clone()));
+    let schema = schema(&db).finish();
+    let response = schema.execute(no_wait(create("rollback")).data(true)).await;
+    assert_eq!(
+        error_code(&response).as_deref(),
+        Some("SERVICE_UNAVAILABLE"),
+        "{response:?}"
+    );
+    assert_eq!(
+        SqliteMutationContention::from_error(&response.errors[0]),
+        None
+    );
+    assert!(matches!(
+        observed.only().outcome,
+        TransactionOutcome::RolledBack | TransactionOutcome::Dropped
+    ));
+    assert_eq!(notes(&db).await, 0);
+    assert_eq!(actions.load(Ordering::SeqCst), 0);
+
+    let response = schema.execute(no_wait(create("keep")).data(false)).await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(observed.only().outcome, TransactionOutcome::Committed);
+    assert_eq!(actions.load(Ordering::SeqCst), 1);
+    #[cfg(feature = "change-journal")]
+    {
+        let journal = db
+            .export_changes(ChangeWindow {
+                after_sequence: None,
+                until: i64::MAX,
+            })
+            .await
+            .unwrap();
+        assert_eq!(journal.len(), 1);
+        assert_eq!(journal[0].primary_key, "keep");
+    }
+}
+
+#[tokio::test]
+async fn generated_update_still_waits_by_default() {
+    let file = File::new().await;
+    let db = Database::new(file.pool(BUSY, 1).await);
+    execute_fixture(&db, "INSERT INTO observed_notes VALUES ('one','original')").await;
+    let holder = file.pool(BUSY, 1).await;
+    let blocker = holder.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let schema = schema(&db).finish();
+    let mut pending = Box::pin(schema.execute(UPDATE));
+    assert!(timeout(SHORT_BUSY, &mut pending).await.is_err());
+    blocker.rollback().await.unwrap();
+    let response = pending.await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT label FROM observed_notes")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        "changed"
+    );
+}
+
+struct StallAfterWrite(Arc<AtomicUsize>);
+
+impl MutationHook for StallAfterWrite {
+    fn on_mutation<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        tx: &'a mut MutationContext<'_>,
+        event: &'a MutationEvent,
+    ) -> BoxFuture<'a, async_graphql::Result<()>> {
+        Box::pin(async move {
+            if event.phase == MutationPhase::After {
+                assert_eq!(
+                    busy_timeout(tx.executor().map_err(OrmPublicError::from)?).await,
+                    5000
+                );
+                self.0.fetch_add(1, Ordering::SeqCst);
+                loop {
+                    tokio::task::yield_now().await;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn generated_cancellation_restores_or_discards_the_owned_lease() {
+    let file = File::new().await;
+    let mut db = Database::new(file.pool(BUSY, 1).await);
+    let written = Arc::new(AtomicUsize::new(0));
+    db.set_mutation_hook(StallAfterWrite(written.clone()));
+    let schema = schema(&db).finish();
+    // Cancel at successive worker wakeups until the After hook has run.
+    let mut discarded = false;
+    for polls in 1..100 {
+        let attempt = schema.execute(no_wait(create("cancel")));
+        let result = super::super::write_lock_start::cancel_after(polls, attempt).await;
+        assert!(result.is_none(), "{result:?}");
+        discarded |= db.pool().size() == 0;
+        let mut conn = timeout(PROMPT, db.pool().acquire()).await.unwrap().unwrap();
+        assert!(!conn.is_in_transaction());
+        assert_eq!(busy_timeout(&mut conn).await, 5000);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM observed_notes")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap(),
+            0
+        );
+        conn.return_to_pool().await;
+        if written.load(Ordering::SeqCst) != 0 {
+            break;
+        }
+    }
+    assert!(discarded);
+    assert_eq!(written.load(Ordering::SeqCst), 1);
+}

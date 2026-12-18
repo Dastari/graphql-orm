@@ -548,7 +548,7 @@ where
         db: &'tx crate::db::Database<B>,
         mode: TransactionMode,
     ) -> crate::Result<Self> {
-        Self::begin_inner(db, mode, None, false).await
+        Self::begin_inner(db, mode, None, false, false).await
     }
 
     /// Begin a driver-neutral transaction and install its database-visible
@@ -559,7 +559,16 @@ where
         mode: TransactionMode,
         auth: Option<&DbAuthContext>,
     ) -> crate::Result<Self> {
-        Self::begin_inner(db, mode, auth, true).await
+        Self::begin_inner(db, mode, auth, true, false).await
+    }
+
+    pub(crate) async fn begin_generated(
+        db: &'tx crate::db::Database<B>,
+        mode: TransactionMode,
+        auth: Option<&DbAuthContext>,
+        sqlite_no_wait: bool,
+    ) -> crate::Result<Self> {
+        Self::begin_inner(db, mode, auth, true, sqlite_no_wait).await
     }
 
     async fn begin_inner(
@@ -567,6 +576,7 @@ where
         mode: TransactionMode,
         auth: Option<&DbAuthContext>,
         apply_auth: bool,
+        sqlite_no_wait: bool,
     ) -> crate::Result<Self> {
         async fn prepare<B: WriteBackend>(
             db: &crate::db::Database<B>,
@@ -585,7 +595,12 @@ where
         let clock = db.transaction_probe_clock(mode);
         // A leased transaction has no session state to prepare: SQLite has neither a
         // database-visible auth context nor a journal setting.
-        if let Some(begin) = B::begin_leased_write(db.pool(), mode) {
+        let leased = if sqlite_no_wait {
+            B::try_begin_sqlite_mutation(db.pool())
+        } else {
+            None
+        };
+        if let Some(begin) = leased.or_else(|| B::begin_leased_write(db.pool(), mode)) {
             let (mut tx, mut probe) = clock.observe(begin.await)?;
             // The probe reads the lease's lock timing live, so a write
             // cancelled mid-statement is reported as it stood.

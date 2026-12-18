@@ -315,6 +315,56 @@ impl MutationOutcomeTracker {
     }
 }
 
+/// Request data opting generated SQLite mutation fields into no-wait writer admission.
+///
+/// Add with `async_graphql::Request::data(SqliteMutationNoWait)`. Each field tries
+/// separately, after entity admission and before transaction hooks. This does not
+/// bound policy work, statements or commit. A spare pool slot may take up to
+/// 100 ms to open. See [the checkout and cancellation rules](crate::db::Database::try_state_machine_transaction).
+/// Other backends and standalone repository writes are unaffected.
+#[cfg(feature = "sqlite")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SqliteMutationNoWait;
+
+/// A generated SQLite field could not start its write transaction.
+/// No transaction hook ran. Earlier admission work and sibling fields may have
+/// had effects. Only retry a single isolated field with fresh, repeatable admission.
+#[cfg(feature = "sqlite")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqliteMutationContention {
+    /// No connection was available within the checkout budget.
+    Pool,
+    /// SQLite refused the immediate writer lock.
+    Writer,
+}
+
+// Keep the source private. An application refusal can use the same public code
+// and extensions without having failed at this particular transaction boundary.
+#[cfg(feature = "sqlite")]
+struct PreWriteContention(SqliteMutationContention);
+
+#[cfg(feature = "sqlite")]
+impl SqliteMutationContention {
+    /// Recognize an ORM refusal in the original in-process execution response.
+    /// Serialized errors, ordinary busy errors and callback failures carry no proof.
+    pub fn from_error(error: &async_graphql::ServerError) -> Option<Self> {
+        error.source::<PreWriteContention>().map(|source| source.0)
+    }
+
+    pub(crate) fn is_refusal(error: &async_graphql::Error) -> bool {
+        error
+            .source
+            .as_ref()
+            .is_some_and(|s| s.is::<PreWriteContention>())
+    }
+
+    pub(crate) fn refusal(self, error: sqlx::Error) -> sqlx::Error {
+        let mut public = OrmPublicError::from_sqlx(&error);
+        public.detail = Some(Box::new(ErrorDetail::Contention(self)));
+        sqlx_error_from_public(public)
+    }
+}
+
 /// Public-facing ORM error with an optional internal diagnostic source.
 #[derive(Clone)]
 pub struct OrmPublicError {
@@ -340,6 +390,8 @@ pub struct OrmPublicError {
 #[derive(Clone)]
 enum ErrorDetail {
     Application(ApplicationRefusal),
+    #[cfg(feature = "sqlite")]
+    Contention(SqliteMutationContention),
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     ReadSnapshot(super::orm::ReadSnapshotError),
 }
@@ -602,6 +654,11 @@ impl OrmPublicError {
     /// Convert into a GraphQL error, preserving explicit application callback extensions.
     /// Infrastructure failures expose only safe ORM extensions.
     pub fn into_graphql_error(mut self) -> async_graphql::Error {
+        #[cfg(feature = "sqlite")]
+        let contention = match self.detail.as_deref() {
+            Some(ErrorDetail::Contention(reason)) => Some(*reason),
+            _ => None,
+        };
         if let Some(ErrorDetail::Application(refusal)) = self.detail.take().map(|detail| *detail) {
             if let Some(internal) = &self.internal {
                 tracing_log_internal(&self, internal);
@@ -620,6 +677,17 @@ impl OrmPublicError {
                 extensions.set("correlationId", correlation_id.clone());
             }
         });
+        #[cfg(feature = "sqlite")]
+        if let Some(reason) = contention {
+            error.source = Some(std::sync::Arc::new(PreWriteContention(reason)));
+            error.extensions.get_or_insert_with(Default::default).set(
+                "sqliteMutationContention",
+                match reason {
+                    SqliteMutationContention::Pool => "pool",
+                    SqliteMutationContention::Writer => "writer",
+                },
+            );
+        }
         // Keep internal diagnostics on the server-side Debug path only.
         if let Some(internal) = &self.internal {
             tracing_log_internal(&self, internal);
