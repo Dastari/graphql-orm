@@ -338,16 +338,19 @@ impl RuntimeGraphqlModule {
                 }
                 let name = self.object_name(c);
                 let mut generated_input_members = Vec::new();
-                let mut append = |kind, input_type: String, field_name: String, ty: String| {
-                    let required = ty.ends_with('!');
-                    generated_input_members.push(GraphqlGeneratedInputMember {
-                        kind,
-                        input_type,
-                        field_name,
-                        type_ref: parse_graphql_type(&ty).expect("runtime generated input type"),
-                        required,
-                    });
-                };
+                let mut append =
+                    |kind, input_type: String, field_name: String, ty: String, filter_input| {
+                        let required = ty.ends_with('!');
+                        generated_input_members.push(GraphqlGeneratedInputMember {
+                            kind,
+                            input_type,
+                            field_name,
+                            type_ref: parse_graphql_type(&ty)
+                                .expect("runtime generated input type"),
+                            required,
+                            filter_input,
+                        });
+                    };
                 for field in &c.fields {
                     if self.projection(&field.id).is_none()
                         && field.effective_export(c) == GraphqlSemanticExport::Exportable
@@ -371,6 +374,7 @@ impl RuntimeGraphqlModule {
                                     scalar::name(field.value_kind),
                                     if required { "!" } else { "" }
                                 ),
+                                None,
                             );
                         }
                         if options.update
@@ -381,6 +385,7 @@ impl RuntimeGraphqlModule {
                                 format!("Update{name}Input"),
                                 field.api_name.clone(),
                                 scalar::name(field.value_kind).into(),
+                                None,
                             );
                         }
                     }
@@ -390,6 +395,7 @@ impl RuntimeGraphqlModule {
                             format!("{name}WhereInput"),
                             field.api_name.clone(),
                             super::schema::filter_name(field.value_kind),
+                            Some(filter_input(field.value_kind)),
                         );
                     }
                     if c.primary_key.contains(&field.id) {
@@ -403,6 +409,7 @@ impl RuntimeGraphqlModule {
                             format!("{name}KeyInput"),
                             field.api_name.clone(),
                             format!("{scalar}!"),
+                            None,
                         );
                     }
                 }
@@ -430,6 +437,7 @@ impl RuntimeGraphqlModule {
                         format!("{name}LinksInput"),
                         relation.api_name.clone(),
                         change.clone(),
+                        None,
                     );
                     for member in ["set", "add", "remove"] {
                         append(
@@ -437,6 +445,7 @@ impl RuntimeGraphqlModule {
                             change.clone(),
                             member.into(),
                             format!("[{}KeyInput!]", self.object_name(target)),
+                            None,
                         );
                     }
                 }

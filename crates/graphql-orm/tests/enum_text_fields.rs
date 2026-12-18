@@ -173,7 +173,8 @@ struct HiddenStage {
     #[filterable(type = "string")]
     #[sortable]
     id: String,
-    #[graphql_orm(enum_text, non_exportable)]
+    #[graphql_orm(enum_text, non_exportable, filter = "public")]
+    #[filterable]
     internal: TicketStage,
     #[graphql_orm(enum_text, read = false)]
     #[graphql(skip)]
@@ -1308,6 +1309,15 @@ fn hidden_fields_declare_enum_inputs() {
         GraphqlGeneratedInputKind as Kind, GraphqlSemanticTypeKind, GraphqlSemanticTypeRef,
     };
     let entity = HiddenStage::graphql_semantic_metadata().expect("metadata");
+    let internal = entity
+        .generated_input_members
+        .iter()
+        .find(|member| member.kind == Kind::Where && member.field_name == f("internal"))
+        .expect("host-only enum filter");
+    assert_eq!(
+        internal.filter_input.as_ref(),
+        Some(&EnumFilter::<TicketStage>::graphql_semantic_filter_input())
+    );
     for name in ["internal", "written"] {
         for (kind, nullable) in [(Kind::Create, name == "written"), (Kind::Update, true)] {
             let member = entity

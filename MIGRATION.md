@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.343.0 (Breaking)
+
+### Host-only filter contracts (#1649)
+
+**Action needed** for hosts constructing or exhaustively matching
+`GraphqlGeneratedInputMember` from `graphql-orm-operation-catalog` 0.26.0.
+Update `graphql-orm` and `graphql-orm-macros` together to 0.343.0.
+Add `filter_input: None` to existing literals and include the field or
+`..` in patterns. A generated `Where` member can supply `Some(contract)`
+when the producer knows the operator grammar. The contract must match
+the member's exact GraphQL type and pass filter validation. Other input
+families must use `None`.
+
+The derives and runtime schema now supply this contract even when no
+readable field uses the filter. Hosts comparing an SDL with a live semantic
+catalogue can inspect both `entity.fields` and `entity.generated_input_members`.
+The latter remains host-only. Serialization, public fingerprints, model
+access and the GraphQL schema are unchanged. No data migration is needed.
+
 ## 0.342.0
 
 ### Same-table companion `Changed` witnesses (#184)
