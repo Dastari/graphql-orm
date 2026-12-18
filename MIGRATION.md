@@ -10,6 +10,14 @@ supersedes: []
 
 # Migration Guide
 
+## 0.342.1
+
+### Compile tests under PascalCase (#1650)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.342.1.
+Only compile-test fixtures changed. Generated names, schemas and stored data
+are unchanged. Keep your existing `GRAPHQL_ORM_FIELD_CASE` setting.
+
 ## 0.342.0
 
 ### Same-table companion `Changed` witnesses (#184)

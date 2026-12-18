@@ -1,4 +1,5 @@
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql(rename_fields = "camelCase")]
 #[graphql_entity(
     table = "records",
     aggregate = true,

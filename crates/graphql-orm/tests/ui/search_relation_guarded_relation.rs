@@ -40,7 +40,7 @@ impl graphql_orm::graphql::loaders::BatchLoadEntity<graphql_orm::SqliteBackend> 
 
 // 1. Delegated relation with visible = false.
 #[derive(GraphQLEntity, SimpleObject, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[graphql(complex)]
+#[graphql(complex, rename_fields = "camelCase")]
 #[graphql_entity(backend = "sqlite", table = "ui_vis_false_notes", plural = "UiVisFalseNotes")]
 #[graphql_orm(search(index = true))]
 struct UiVisibleFalseNote {
@@ -60,7 +60,7 @@ impl UiVisibleFalseNote {}
 
 // 2. Delegated relation with dynamic visible = "is_visible".
 #[derive(GraphQLEntity, SimpleObject, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[graphql(complex)]
+#[graphql(complex, rename_fields = "camelCase")]
 #[graphql_entity(backend = "sqlite", table = "ui_vis_fn_notes", plural = "UiVisFnNotes")]
 #[graphql_orm(search(index = true))]
 struct UiVisibleFnNote {
@@ -80,7 +80,7 @@ impl UiVisibleFnNote {}
 
 // 3. Delegated relation with guard = "AdminGuard".
 #[derive(GraphQLEntity, SimpleObject, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[graphql(complex)]
+#[graphql(complex, rename_fields = "camelCase")]
 #[graphql_entity(backend = "sqlite", table = "ui_guard_rel_notes", plural = "UiGuardRelNotes")]
 #[graphql_orm(search(index = true))]
 struct UiGuardedRelationNote {
@@ -108,7 +108,7 @@ impl UiGuardedRelationNote {}
     serde::Serialize,
     serde::Deserialize,
 )]
-#[graphql(complex, guard = "AdminGuard")]
+#[graphql(complex, guard = "AdminGuard", rename_fields = "camelCase")]
 #[graphql_entity(backend = "sqlite", table = "ui_struct_guard_notes", plural = "UiStructGuardNotes")]
 #[graphql_orm(search(index = true))]
 struct UiStructGuardedRelationsNote {
@@ -132,7 +132,7 @@ struct UiStructGuardedRelationsNote {
     serde::Serialize,
     serde::Deserialize,
 )]
-#[graphql(complex)]
+#[graphql(complex, rename_fields = "camelCase")]
 #[graphql_entity(backend = "sqlite", table = "ui_rel_guard_notes", plural = "UiRelGuardNotes")]
 #[graphql_orm(search(index = true))]
 struct UiFieldGuardedRelationsNote {
@@ -157,6 +157,7 @@ struct UiFieldGuardedRelationsNote {
 )]
 #[repository_entity(backend = "sqlite", table = "ui_repo_skip_notes", plural = "UiRepoSkipNotes")]
 #[graphql_orm(search(index = true))]
+#[graphql(rename_fields = "camelCase")]
 struct UiRepositorySkippedNote {
     #[primary_key]
     #[sortable]
