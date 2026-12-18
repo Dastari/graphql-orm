@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use super::AiClaudeCodeWireProcess;
 use crate::{
     AiHarnessDriverKind, AiHarnessInstanceId, AiHarnessQuotaUpdate, AiQuotaPatch, AiQuotaWindow,
-    AiQuotaWindowKind, ProviderError,
+    AiQuotaWindowKind, MAX_AI_USAGE_TIMESTAMP_SECONDS, ProviderError,
 };
 
 impl AiClaudeCodeWireProcess {
@@ -66,7 +66,8 @@ pub(super) fn quota_update(
         None | Some(Value::Null) => None,
         Some(value) => {
             let reset = value.as_i64()?;
-            if reset <= checked_at || OffsetDateTime::from_unix_timestamp(reset).is_err() {
+            // Keep Unix seconds bounded even when a consumer enables time/large-dates.
+            if reset <= checked_at || reset > MAX_AI_USAGE_TIMESTAMP_SECONDS {
                 return None;
             }
             Some(reset)

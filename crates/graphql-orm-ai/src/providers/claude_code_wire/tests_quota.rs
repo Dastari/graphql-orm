@@ -137,6 +137,7 @@ async fn sparse_unsupported_expired_and_invalid_values_do_not_invent_quota() {
         ("resetsAt", json!(1)),
         ("resetsAt", json!(4.5)),
         ("resetsAt", json!("4102444800")),
+        ("resetsAt", json!(crate::MAX_AI_USAGE_TIMESTAMP_SECONDS + 1)),
         ("resetsAt", json!(4_102_444_800_000_i64)),
     ] {
         let mut info = json!({"status":"allowed","rateLimitType":"five_hour","utilization":0.5});
@@ -219,9 +220,13 @@ async fn no_observer_closed_or_full_queue_never_changes_usage_or_completion() {
     let (full, mut receiver) = mpsc::channel(1);
     for observer in [None, Some(closed), Some(full)] {
         let event = tick(json!({"status":"allowed","rateLimitType":"five_hour","utilization":0.3}));
-        let events = turn("isolated-a", vec![event.clone(), event], observer)
-            .await
-            .unwrap();
+        let events = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            turn("isolated-a", vec![event.clone(), event], observer),
+        )
+        .await
+        .expect("quota delivery must not block the turn")
+        .unwrap();
         assert!(matches!(
             events.as_slice(),
             [

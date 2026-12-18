@@ -667,20 +667,23 @@ mismatch still fails the protocol. The wire actor accepts only the
 in `0..=1` for `five_hour` or `seven_day`, with a known status. Each
 `AiHarnessQuotaUpdate` carries one window with a consumed percentage, the
 reported optional Unix reset time, and local observation time. Missing
-consumption, invalid or expired resets, model-specific windows and overage
-produce no update. No raw frame, session, account, or credential data enters
+consumption, invalid or expired resets, model-specific windows and the
+`overage` window type produce no update. No raw frame, session, account, or credential data enters
 the channel. A tick grants no authority and never changes the usage ledger.
 
 Use a private receiver per authorized instance and credential generation.
 Before forwarding to `LocalHarnessControlPlaneHost::apply_in_band_quota_update`
 in `graphql-orm-ai-harnesses`, recheck live consent and the instance binding,
-discard stale observations, and apply updates in order. The provider leaves
-`credential_fingerprint` unset. When the host tracks a fingerprint, attach
-only the trusted fingerprint bound to that process after confirming it is
-still current. Discard queued ticks on revocation or rotation. Relabelling
-them with the new fingerprint would defeat cache invalidation. The host
-continues to enforce usage access and driver identity on merge and policy
-on reads.
+confirm the original credential generation is still current, and apply
+updates in order. The provider leaves `credential_fingerprint` unset. Two
+absent fingerprints cannot prove continuity. If generation cannot be verified,
+discard the update. When the host tracks a fingerprint, attach only the trusted
+fingerprint bound to that process.
+
+Retire the receiver and discard queued and in-flight updates on revocation,
+sign-out or rotation, even if consent is granted again. Track freshness per
+window. A new weekly observation does not refresh an older five-hour window.
+The host checks usage access and driver identity on merge and policy on reads.
 
 ## Antigravity ACP adapter and strict ToS boundary
 
