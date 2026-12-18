@@ -5,6 +5,7 @@ use TryTransactionOutcome::{Committed, Contended};
 use graphql_orm::futures::FutureExt as _;
 use sqlx::Connection as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Notify;
 use tokio::time::timeout;
 
 const BUSY: Duration = Duration::from_secs(5);
@@ -114,7 +115,7 @@ async fn lost_pool_permit_race_is_bounded() {
 #[tokio::test]
 async fn closing_during_growth_is_a_pool_error() {
     let file = File::new().await;
-    let opening = Arc::new(tokio::sync::Notify::new());
+    let opening = Arc::new(Notify::new());
     let started = opening.clone();
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -365,60 +366,108 @@ async fn wal_writer_contends_without_wait_then_explicit_retry_commits_once() {
     );
 }
 
+// Own the attempt so leaving select! cancels it before the worker resumes.
+async fn cancel_at<T: std::fmt::Debug>(
+    attempt: impl Future<Output = T>,
+    signal: impl Future<Output = ()>,
+) {
+    tokio::select! {
+        result = attempt => panic!("completed before cancellation: {result:?}"),
+        () = signal => {},
+        () = tokio::time::sleep(BUSY) => panic!("never reached cancellation point"),
+    }
+}
+
+async fn cancel_during_timeout_change<T: std::fmt::Debug>(
+    db: &Database,
+    attempt: impl Future<Output = T>,
+) {
+    let mut conn = db.pool().acquire().await.unwrap();
+    // Measure the initial timeout read on this SQLite build. Pause the worker
+    // on the next statement, when the lease must discard a cancelled checkout.
+    // Counting async polls can skip that entire interval on a fast worker.
+    let steps = Arc::new(AtomicUsize::new(0));
+    let counter = steps.clone();
+    conn.lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(1, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+    assert_eq!(busy_timeout(&mut conn).await, 5000);
+    let paused = Arc::new(Notify::new());
+    let signal = paused.clone();
+    let (resume, worker) = std::sync::mpsc::channel::<()>();
+    {
+        let mut handle = conn.lock_handle().await.unwrap();
+        let mut remaining = steps.load(Ordering::Relaxed);
+        assert!(remaining > 0);
+        let mut pause = Some(worker);
+        handle.set_progress_handler(1, move || {
+            if remaining > 0 {
+                remaining -= 1;
+            } else if let Some(worker) = pause.take() {
+                signal.notify_one();
+                let _ = worker.recv_timeout(BUSY);
+            }
+            true
+        });
+    }
+    conn.return_to_pool().await;
+    cancel_at(attempt, paused.notified()).await;
+    assert_eq!(db.pool().size(), 0, "cancelled lease was not detached");
+    resume
+        .send(())
+        .expect("worker timed out before cancellation");
+    assert_clean_after_cancellation(db).await;
+}
+
+async fn assert_clean_after_cancellation(db: &Database) {
+    let mut conn = timeout(PROMPT, db.pool().acquire()).await.unwrap().unwrap();
+    assert!(!conn.is_in_transaction());
+    assert_eq!(busy_timeout(&mut conn).await, 5000);
+    conn.begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap()
+        .rollback()
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM observed_notes")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap(),
+        0
+    );
+    conn.return_to_pool().await;
+}
+
 #[tokio::test]
 async fn cancel_during_acquisition_and_callback_never_recycles_dirty_state() {
     let file = File::new().await;
     let observed = Observed::default();
     let db = Database::new(file.pool(BUSY, 1).await).with_transaction_observer(observed.observer());
-    let mut detached = false;
-    let mut cancelled_write = false;
-    // Cancel at successive worker wakeups through the PRAGMAs, BEGIN and a
-    // callback suspended after a write. Never poll as far as COMMIT.
-    for polls in 1..100 {
-        let wrote = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let entered = wrote.clone();
-        let attempt = db.try_state_machine_transaction::<(), _>(|tx| {
-            Box::pin(async move {
-                assert_eq!(busy_timeout(tx.executor()?).await, 5000);
-                tx.insert::<ObservedNote>(note("cancel")).await?;
-                entered.store(true, Ordering::SeqCst);
-                loop {
-                    tokio::task::yield_now().await;
-                }
-            })
-        });
-        let result = super::super::write_lock_start::cancel_after(polls, attempt).await;
-        assert!(result.is_none(), "{result:?}");
-        let event = observed.only();
-        assert_eq!(event.outcome, TransactionOutcome::Dropped);
-        if db.pool().size() == 0 {
-            assert!(event.hold_duration.is_none());
-            detached = true;
-        }
-        let mut conn = db.pool().acquire().await.unwrap();
-        assert!(!conn.is_in_transaction());
-        assert_eq!(busy_timeout(&mut conn).await, 5000);
-        conn.begin_with("BEGIN IMMEDIATE")
-            .await
-            .unwrap()
-            .rollback()
-            .await
-            .unwrap();
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM observed_notes")
-                .fetch_one(&mut *conn)
-                .await
-                .unwrap(),
-            0
-        );
-        conn.return_to_pool().await;
-        if wrote.load(Ordering::SeqCst) {
-            assert!(event.hold_duration.is_some());
-            cancelled_write = true;
-            break;
-        }
-    }
-    assert!(detached && cancelled_write);
+    cancel_during_timeout_change(&db, db.try_state_machine_transaction(never)).await;
+    let event = observed.only();
+    assert_eq!(event.outcome, TransactionOutcome::Dropped);
+    assert!(event.hold_duration.is_none());
+
+    let written = Arc::new(Notify::new());
+    let entered = written.clone();
+    let attempt = db.try_state_machine_transaction::<(), _>(|tx| {
+        Box::pin(async move {
+            assert_eq!(busy_timeout(tx.executor()?).await, 5000);
+            tx.insert::<ObservedNote>(note("cancel")).await?;
+            entered.notify_one();
+            std::future::pending().await
+        })
+    });
+    cancel_at(attempt, written.notified()).await;
+    let event = observed.only();
+    assert_eq!(event.outcome, TransactionOutcome::Dropped);
+    assert!(event.hold_duration.is_some());
+    assert_clean_after_cancellation(&db).await;
 }
 
 struct Hook(Arc<Mutex<Vec<MutationPhase>>>);
@@ -690,8 +739,6 @@ async fn single_slot_nowait_after_read_snapshot() {
 #[tokio::test]
 async fn cancelling_during_checkout_return_preserves_private_memory() {
     use graphql_orm::graphql::orm::{execute_with_binds, fetch_rows};
-    use tokio::sync::Notify;
-
     let returning = Arc::new(Notify::new());
     let resume = Arc::new(Notify::new());
     let pool = SqlitePoolOptions::new()
@@ -1030,7 +1077,7 @@ async fn generated_update_still_waits_by_default() {
     );
 }
 
-struct StallAfterWrite(Arc<AtomicUsize>);
+struct StallAfterWrite(Arc<Notify>);
 
 impl MutationHook for StallAfterWrite {
     fn on_mutation<'a>(
@@ -1045,10 +1092,8 @@ impl MutationHook for StallAfterWrite {
                     busy_timeout(tx.executor().map_err(OrmPublicError::from)?).await,
                     5000
                 );
-                self.0.fetch_add(1, Ordering::SeqCst);
-                loop {
-                    tokio::task::yield_now().await;
-                }
+                self.0.notify_one();
+                std::future::pending::<()>().await;
             }
             Ok(())
         })
@@ -1059,31 +1104,11 @@ impl MutationHook for StallAfterWrite {
 async fn generated_cancellation_restores_or_discards_the_owned_lease() {
     let file = File::new().await;
     let mut db = Database::new(file.pool(BUSY, 1).await);
-    let written = Arc::new(AtomicUsize::new(0));
+    let written = Arc::new(Notify::new());
     db.set_mutation_hook(StallAfterWrite(written.clone()));
     let schema = schema(&db).finish();
-    // Cancel at successive worker wakeups until the After hook has run.
-    let mut discarded = false;
-    for polls in 1..100 {
-        let attempt = schema.execute(no_wait(create("cancel")));
-        let result = super::super::write_lock_start::cancel_after(polls, attempt).await;
-        assert!(result.is_none(), "{result:?}");
-        discarded |= db.pool().size() == 0;
-        let mut conn = timeout(PROMPT, db.pool().acquire()).await.unwrap().unwrap();
-        assert!(!conn.is_in_transaction());
-        assert_eq!(busy_timeout(&mut conn).await, 5000);
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM observed_notes")
-                .fetch_one(&mut *conn)
-                .await
-                .unwrap(),
-            0
-        );
-        conn.return_to_pool().await;
-        if written.load(Ordering::SeqCst) != 0 {
-            break;
-        }
-    }
-    assert!(discarded);
-    assert_eq!(written.load(Ordering::SeqCst), 1);
+    let attempt = || schema.execute(no_wait(create("cancel")));
+    cancel_during_timeout_change(&db, attempt()).await;
+    cancel_at(attempt(), written.notified()).await;
+    assert_clean_after_cancellation(&db).await;
 }

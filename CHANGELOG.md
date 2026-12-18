@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.343.1
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.343.1.
+  [SQLite no-wait cancellation tests](MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
+  now synchronize with the SQLite worker and the completed write (#1664).
+
 ## 0.343.0
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.343.0.

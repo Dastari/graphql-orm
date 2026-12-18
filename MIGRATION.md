@@ -10,6 +10,15 @@ supersedes: []
 
 # Migration Guide
 
+## 0.343.1
+
+### SQLite no-wait cancellation tests (#1664)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.343.1.
+The state machine and generated mutation tests now cancel during the timeout
+change and after a write, even when SQLite completes several operations in
+one async poll. Runtime behavior, generated code and schemas are unchanged.
+
 ## 0.343.0
 
 ### SQLite no-wait generated mutations (#1659)
