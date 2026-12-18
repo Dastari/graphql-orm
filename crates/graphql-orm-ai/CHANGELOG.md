@@ -14,7 +14,9 @@ supersedes: []
 
 - **Added (#184)** opt-in `Changed` subscriptions for all five read-only
   summaries. Committed AI writes notify the matching projection and selected
-  parents. Delivery rechecks the current principal and visibility of both
+  parents. Use `AiProjectionPolicyConfig::new` to construct the policy.
+  The subscription builder stores the resolver in a private guarded handle.
+  Delivery rechecks the current principal and visibility of both
   source and target. Where sets share a backend, identified propagation
   requires both projections on the same handle. [Review the policy and SDL changes](MIGRATION.md#04270-to-04280-projection-subscriptions-184).
   The AI schema module remains at `0.95.0`.

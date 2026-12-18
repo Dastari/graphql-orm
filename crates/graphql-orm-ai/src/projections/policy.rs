@@ -74,6 +74,9 @@ impl Projection {
 const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
 
 /// Host authorities shared by both halves of [`AiProjectionPolicy::install_with`].
+///
+/// Start with [`Self::new`]. Use [`Self::with_changed_subscriptions`] to
+/// install a guarded resolver for subscription admission and delivery.
 #[derive(Clone)]
 pub struct AiProjectionPolicyConfig {
     /// Required for every projection, including approval summaries.
@@ -81,9 +84,8 @@ pub struct AiProjectionPolicyConfig {
     /// Additional owner-only approval read gate. When absent, approval roots
     /// and relations fail with `AUTHORIZATION_MISCONFIGURED`.
     pub approvals: Option<Arc<dyn AiApprovalAccessPolicy>>,
-    /// Presence opts into companion delivery. Absent by default, so subscription
-    /// admission fails closed and installation enables no write-side witnesses.
-    pub principal_resolver: Option<Arc<dyn CurrentPrincipalResolver>>,
+    // Both policy halves retain only the guarded handle.
+    principal_resolver: Option<AiCurrentPrincipalResolver>,
 }
 
 impl AiProjectionPolicyConfig {
@@ -115,7 +117,7 @@ impl AiProjectionPolicyConfig {
         mut self,
         resolver: Arc<dyn CurrentPrincipalResolver>,
     ) -> Self {
-        self.principal_resolver = Some(resolver);
+        self.principal_resolver = Some(resolver.into());
         self
     }
 
@@ -393,12 +395,9 @@ impl AiProjectionPolicyConfig {
             return Ok(Some(principal));
         };
         let reference = principal.reference();
-        let resolved = resolve_current_reference(
-            &AiCurrentPrincipalResolver::from(resolver.clone()),
-            &reference,
-        )
-        .await
-        .map_err(|_| forbidden())?;
+        let resolved = resolve_current_reference(resolver, &reference)
+            .await
+            .map_err(|_| forbidden())?;
         if !resolved_identity_matches(&resolved, &reference)
             || refuse_delegated_request(resolved.principal()).is_err()
         {

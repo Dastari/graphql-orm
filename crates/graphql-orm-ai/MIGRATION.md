@@ -16,8 +16,12 @@ supersedes: []
 with identical table metadata and fingerprint.
 
 **Action needed** for Rust `AiProjectionPolicyConfig` struct literals.
-Add `principal_resolver: None` to preserve query-only behaviour or construct
-the config with `new`. Review and regenerate pinned SDL and operation
+Replace literals with `AiProjectionPolicyConfig::new(access)` for query-only
+behaviour. If the literal supplied an approval policy, chain
+`.with_approvals(approvals)`. The subscription resolver is private so the
+policy can guard it at configuration time.
+
+Review and regenerate pinned SDL and operation
 catalogues for the additive `ai*SummaryChanged` roots in single sets.
 `install` and an unmodified `new` keep delivery disabled, with
 `AUTHORIZATION_MISCONFIGURED` at subscription admission.
