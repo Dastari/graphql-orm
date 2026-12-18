@@ -11,6 +11,7 @@ use graphql_orm::prelude::*;
     graphql_entity(
         backend = "sqlite",
         table = "graphql_orm_ai_messages",
+        changed_companions = [crate::projections::AiMessageSummary],
         plural = "GraphqlOrmAiMessages",
         default_sort = "sequence ASC",
         keyset = "sequence asc, id asc",
@@ -22,6 +23,7 @@ use graphql_orm::prelude::*;
     graphql_entity(
         backend = "postgres",
         table = "graphql_orm_ai_messages",
+        changed_companions = [crate::projections::AiMessageSummary],
         plural = "GraphqlOrmAiMessages",
         default_sort = "sequence ASC",
         keyset = "sequence asc, id asc",
@@ -33,6 +35,7 @@ use graphql_orm::prelude::*;
     graphql_entity(
         backend = "mssql",
         table = "graphql_orm_ai_messages",
+        changed_companions = [crate::projections::AiMessageSummary],
         plural = "GraphqlOrmAiMessages",
         default_sort = "sequence ASC",
         keyset = "sequence asc, id asc",
@@ -171,6 +174,7 @@ pub(crate) struct AiMessageBlockRecord {
     graphql_entity(
         backend = "sqlite",
         table = "graphql_orm_ai_attachments",
+        changed_companions = [crate::projections::AiAttachmentSummary],
         plural = "GraphqlOrmAiAttachments",
         default_sort = "created_at DESC",
         keyset = "created_at desc, id desc"
@@ -181,6 +185,7 @@ pub(crate) struct AiMessageBlockRecord {
     graphql_entity(
         backend = "postgres",
         table = "graphql_orm_ai_attachments",
+        changed_companions = [crate::projections::AiAttachmentSummary],
         plural = "GraphqlOrmAiAttachments",
         default_sort = "created_at DESC",
         keyset = "created_at desc, id desc"
@@ -191,6 +196,7 @@ pub(crate) struct AiMessageBlockRecord {
     graphql_entity(
         backend = "mssql",
         table = "graphql_orm_ai_attachments",
+        changed_companions = [crate::projections::AiAttachmentSummary],
         plural = "GraphqlOrmAiAttachments",
         default_sort = "created_at DESC",
         keyset = "created_at desc, id desc",

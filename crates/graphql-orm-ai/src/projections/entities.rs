@@ -25,7 +25,7 @@
 //! projection never carries owner, tenant or deletion columns.
 //!
 //! The entities declare `schema_policy = "external_read_only"`, no backup,
-//! no generated mutations and no generated `Changed` subscription. They are
+//! no generated mutations and companion-backed `Changed` subscriptions. They are
 //! not part of [`crate::AiSchemaModule`], which remains the only owner of the
 //! tables, so the AI schema module version and fingerprint are unchanged.
 
@@ -68,7 +68,8 @@ pub const AI_PROJECTION_READ_POLICY: &str = "graphql_orm_ai.projection.read";
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -82,7 +83,8 @@ pub const AI_PROJECTION_READ_POLICY: &str = "graphql_orm_ai.projection.read";
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -96,7 +98,8 @@ pub const AI_PROJECTION_READ_POLICY: &str = "graphql_orm_ai.projection.read";
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false,
         exact_string_filters = true
     )
@@ -215,7 +218,8 @@ pub struct AiSessionSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -229,7 +233,8 @@ pub struct AiSessionSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -243,7 +248,8 @@ pub struct AiSessionSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false,
         exact_string_filters = true
     )
@@ -274,6 +280,8 @@ pub struct AiRunSummary {
         target = "AiSessionSummary",
         from = "session_id",
         to = "id",
+        propagate_change = "up",
+        propagate_change_action = "updated",
         emit_fk = false
     )]
     pub session: Option<AiSessionSummary>,
@@ -316,7 +324,8 @@ pub struct AiRunSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -330,7 +339,8 @@ pub struct AiRunSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -344,7 +354,8 @@ pub struct AiRunSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false,
         exact_string_filters = true
     )
@@ -385,13 +396,22 @@ pub struct AiMessageSummary {
         target = "AiSessionSummary",
         from = "session_id",
         to = "id",
+        propagate_change = "up",
+        propagate_change_action = "updated",
         emit_fk = false
     )]
     pub session: Option<AiSessionSummary>,
     /// The linked run, when present and readable by the caller.
     #[graphql(skip)]
     #[serde(default)]
-    #[relation(target = "AiRunSummary", from = "run_id", to = "id", emit_fk = false)]
+    #[relation(
+        target = "AiRunSummary",
+        from = "run_id",
+        to = "id",
+        propagate_change = "up",
+        propagate_change_action = "updated",
+        emit_fk = false
+    )]
     pub run: Option<AiRunSummary>,
     /// Attachments linked to this message that the caller may read.
     #[graphql(skip)]
@@ -432,7 +452,8 @@ pub struct AiMessageSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -446,7 +467,8 @@ pub struct AiMessageSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -460,7 +482,8 @@ pub struct AiMessageSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false,
         exact_string_filters = true
     )
@@ -521,6 +544,8 @@ pub struct AiAttachmentSummary {
         target = "AiSessionSummary",
         from = "session_id",
         to = "id",
+        propagate_change = "up",
+        propagate_change_action = "updated",
         emit_fk = false
     )]
     pub session: Option<AiSessionSummary>,
@@ -561,7 +586,8 @@ pub struct AiAttachmentSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -575,7 +601,8 @@ pub struct AiAttachmentSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false
     )
 )]
@@ -589,7 +616,8 @@ pub struct AiAttachmentSummary {
         schema_policy = "external_read_only",
         read_policy = "graphql_orm_ai.projection.read",
         mutations = false,
-        subscriptions = false,
+        subscriptions = true,
+        changed_source = "companion",
         backup = false,
         exact_string_filters = true
     )
@@ -626,6 +654,8 @@ pub struct AiApprovalSummary {
         target = "AiSessionSummary",
         from = "session_id",
         to = "id",
+        propagate_change = "up",
+        propagate_change_action = "updated",
         emit_fk = false
     )]
     pub session: Option<AiSessionSummary>,
