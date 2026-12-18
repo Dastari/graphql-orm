@@ -14,6 +14,14 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.343.0
+
+- **Action needed** for Rust literals of `GraphqlGeneratedInputMember`
+  in `graphql-orm-operation-catalog` 0.26.0. The new optional `filter_input`
+  contains the typed filter contract for host-only `Where` members generated
+  by `graphql-orm` and `graphql-orm-macros` 0.343.0 (#1649).
+  [Migration](MIGRATION.md#host-only-filter-contracts-1649).
+
 ## 0.342.0
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.342.0.

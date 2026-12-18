@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.343.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
+(#1649, **Action needed** for Rust struct literals).
+Generated and runtime schemas now describe the operators of host-only
+`Where` members even when the corresponding output field is hidden.
+
 Version 0.342.0 adds opt-in same-table companion `Changed` witnesses
 (`ChangedCompanion`, `Database::enable_changed_companion`, `changed_companions`,
 `changed_source = "companion"`, and the companion opt-in for read-only

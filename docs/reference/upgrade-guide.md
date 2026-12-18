@@ -72,6 +72,8 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.342.0**; **`graphql-orm-macros` 0.342.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.426.0**; **`graphql-orm-ai-harnesses` 0.12.0**; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **Action needed** (`graphql-orm-operation-catalog` 0.26.0, `graphql-orm` and `graphql-orm-macros` 0.343.0, #1649). Add `filter_input` to [host-only input member literals](../../MIGRATION.md#host-only-filter-contracts-1649).
+
 - **Action needed — Breaking** (AI 0.426.0, AI Harnesses 0.12.0, #1240). Adds the
   opt-in `provider-antigravity-acp` interactive human-only ACP adapter
   (`local_harness:acp:antigravity`, `BrokerOnly`, shared internal `providers/acp`
