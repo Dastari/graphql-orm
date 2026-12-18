@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.342.1 fixes the [compile tests under PascalCase](../../MIGRATION.md#compile-tests-under-pascalcase-1650)
+(#1650, **No action**). Run `GRAPHQL_ORM_FIELD_CASE=PascalCase cargo test -p graphql-orm --locked --test compile_ui` to check this configuration.
+
 Version 0.342.0 adds opt-in same-table companion `Changed` witnesses
 (`ChangedCompanion`, `Database::enable_changed_companion`, `changed_companions`,
 `changed_source = "companion"`, and the companion opt-in for read-only

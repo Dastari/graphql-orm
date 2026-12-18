@@ -38,6 +38,7 @@ impl graphql_orm::graphql::loaders::BatchLoadEntity<graphql_orm::SqliteBackend> 
 #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[graphql_entity(backend = "sqlite", table = "ui_plain_notes", plural = "UiPlainNotes")]
 #[graphql_orm(search(index = true))]
+#[graphql(rename_fields = "camelCase")]
 struct UiPlainNote {
     #[primary_key]
     #[sortable]
@@ -51,7 +52,7 @@ struct UiPlainNote {
 
 // 2. Externally owned SimpleObject without GraphQLRelations skipping the relation field.
 #[derive(GraphQLEntity, SimpleObject, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[graphql(complex)]
+#[graphql(complex, rename_fields = "camelCase")]
 #[graphql_entity(backend = "sqlite", table = "ui_skip_notes", plural = "UiSkipNotes")]
 #[graphql_orm(search(index = true))]
 struct UiSkippedDelegatedNote {
@@ -83,7 +84,7 @@ impl UiSkippedDelegatedNote {}
     serde::Serialize,
     serde::Deserialize,
 )]
-#[graphql(complex)]
+#[graphql(complex, rename_fields = "camelCase")]
 #[graphql_orm(compose_complex_object)]
 #[graphql_entity(backend = "sqlite", table = "ui_unmounted_notes", plural = "UiUnmountedNotes")]
 #[graphql_orm(search(index = true))]
@@ -112,7 +113,7 @@ impl UiUnmountedComposedNote {}
     serde::Serialize,
     serde::Deserialize,
 )]
-#[graphql(complex)]
+#[graphql(complex, rename_fields = "camelCase")]
 #[graphql_orm(compose_complex_object)]
 #[graphql_entity(backend = "sqlite", table = "ui_guarded_composed_notes", plural = "UiGuardedComposedNotes")]
 #[graphql_orm(search(index = true))]
@@ -140,6 +141,7 @@ impl UiGuardedComposedNote {}
     schema_only = true
 )]
 #[graphql_orm(search(index = true))]
+#[graphql(rename_fields = "camelCase")]
 struct UiSchemaOnlySkippedNote {
     #[primary_key]
     #[sortable]
