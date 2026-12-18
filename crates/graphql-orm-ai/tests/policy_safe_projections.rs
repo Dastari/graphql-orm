@@ -150,6 +150,16 @@ use transition_fixture::*;
 mod projection_fixtures;
 use projection_fixtures::*;
 
+mod slice_one_schema {
+    use super::*;
+
+    graphql_orm::schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
+        entities: [Note, AiSessionSummary, AiRunSummary, AiMessageSummary, AiAttachmentSummary],
+    }
+}
+
 mod host_schema {
     use super::*;
 
@@ -199,35 +209,47 @@ mod relation_predicate_schema {
 
 /// The projections as their own `external_read_only` root set beside the
 /// host's `managed` set on the same SQLite backend (graphql-orm #1616).
+macro_rules! composed_schema_roots {
+    ($($extra:ident),*) => {
+        graphql_orm::compose_schema_roots! {
+            root_sets: {
+                host: {
+                    backend: "sqlite",
+                    source_label: "host",
+                    schema_policy: "managed",
+                    generated_mutations: "all",
+                    generated_subscriptions: "all",
+                    entities: [Note],
+                },
+                ai: {
+                    backend: "sqlite",
+                    source_label: "ai",
+                    schema_policy: "external_read_only",
+                    generated_mutations: "none",
+                    generated_subscriptions: "none",
+                    entities: [
+                        AiSessionSummary,
+                        AiRunSummary,
+                        AiMessageSummary,
+                        AiAttachmentSummary,
+                        $($extra,)*
+                    ],
+                },
+            },
+        }
+    };
+}
+
+mod slice_one_composed_schema {
+    use super::*;
+
+    composed_schema_roots!();
+}
+
 mod composed_schema {
     use super::*;
 
-    graphql_orm::compose_schema_roots! {
-        root_sets: {
-            host: {
-                backend: "sqlite",
-                source_label: "host",
-                schema_policy: "managed",
-                generated_mutations: "all",
-                generated_subscriptions: "all",
-                entities: [Note],
-            },
-            ai: {
-                backend: "sqlite",
-                source_label: "ai",
-                schema_policy: "external_read_only",
-                generated_mutations: "none",
-                generated_subscriptions: "none",
-                entities: [
-                    AiSessionSummary,
-                    AiRunSummary,
-                    AiMessageSummary,
-                    AiAttachmentSummary,
-                    AiApprovalSummary,
-                ],
-            },
-        },
-    }
+    composed_schema_roots!(AiApprovalSummary);
 }
 
 /// Columns and values that must never appear in the host schema or results.
@@ -1414,7 +1436,15 @@ async fn host_decisions_are_forwarded_with_their_authority() {
 }
 
 #[tokio::test]
-async fn same_backend_composed_schema_serves_projections_beside_a_managed_set() {
+async fn slice_one_single_set_checks_approval_authority_without_an_approval_root() {
+    let database = wired_database(Arc::new(SwitchableAccess::default())).await;
+    let schema = slice_one_schema::schema_builder(database).finish();
+    assert_approval_count_refused(&schema, "AUTHORIZATION_MISCONFIGURED").await;
+}
+
+async fn composed_handles(
+    access: Arc<SwitchableAccess>,
+) -> (Database<SqliteBackend>, Database<SqliteBackend>) {
     let database = migrated_database().await;
     SqliteBackend::execute_with_binds(database.pool(), "INSERT INTO notes (id) VALUES ('n1')", &[])
         .await
@@ -1422,12 +1452,34 @@ async fn same_backend_composed_schema_serves_projections_beside_a_managed_set() 
     // Two handles over one pool, one per root set; the wrapper is installed
     // on the projection set's handle only.
     let host = database.clone().with_source_label("host");
-    let access = Arc::new(SwitchableAccess::default());
     let mut ai = database
         .with_schema_policy(SchemaPolicy::ExternalReadOnly)
         .with_source_label("ai")
         .with_authorized_scan_config(AuthorizedScanConfig::new([3; 32], 16, 256));
-    AiProjectionPolicy::install(&mut ai, access.clone(), HostEntityPolicy, HostRowPolicy).unwrap();
+    AiProjectionPolicy::install(&mut ai, access, HostEntityPolicy, HostRowPolicy).unwrap();
+    (host, ai)
+}
+
+#[tokio::test]
+async fn slice_one_composed_schema_keeps_reads_but_refuses_unmounted_approvals() {
+    use slice_one_composed_schema::{RootSetDatabases, try_schema_builder};
+
+    let access = Arc::new(SwitchableAccess::default());
+    let (host, ai) = composed_handles(access.clone()).await;
+    let schema = try_schema_builder(RootSetDatabases { host, ai })
+        .expect("the original four projections still compose")
+        .finish();
+
+    // On a shared backend the unmounted AiApprovalSummary has no EntityDatabase
+    // binding. The resolver must refuse it before policy lookup on any handle.
+    assert_approval_count_refused(&schema, "INTERNAL_ERROR").await;
+    check_slice_one_reads(&schema, &access).await;
+}
+
+#[tokio::test]
+async fn same_backend_composed_schema_serves_projections_beside_a_managed_set() {
+    let access = Arc::new(SwitchableAccess::default());
+    let (host, ai) = composed_handles(access.clone()).await;
     let schema =
         composed_schema::try_schema_builder(composed_schema::RootSetDatabases { host, ai })
             .expect("labelled handles admit")
@@ -1437,6 +1489,27 @@ async fn same_backend_composed_schema_serves_projections_beside_a_managed_set() 
     assert!(!sdl.contains(&name("createAiSessionSummary")));
     assert!(sdl.contains(&name("createNote")));
 
+    assert_approval_count_refused(&schema, "AUTHORIZATION_MISCONFIGURED").await;
+    check_slice_one_reads(&schema, &access).await;
+}
+
+async fn assert_approval_count_refused(schema: &impl async_graphql::Executor, expected: &str) {
+    use async_graphql::PathSegment::Field;
+
+    let query = format!(
+        r#"{{ aiSessionSummary(id: "{ALICE_SESSION}") {{ approvals {{ pageInfo {{ totalCount }} }} }} }}"#
+    );
+    let response = schema.execute(as_caller(&query, "alice")).await;
+    assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
+    assert_eq!(
+        response.errors[0].path,
+        [Field(name("aiSessionSummary")), Field(name("approvals"))]
+    );
+    let codes = refused_response(response);
+    assert_eq!(codes, [async_graphql::Value::from(expected).to_string()]);
+}
+
+async fn check_slice_one_reads(schema: &impl async_graphql::Executor, access: &SwitchableAccess) {
     let query = format!(
         "{{ notes({PAGE}) {{ edges {{ node {{ id }} }} }} \
            aiSessionSummaries({PAGE}) {{ edges {{ node {{ id }} }} }} \

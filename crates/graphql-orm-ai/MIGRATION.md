@@ -13,16 +13,30 @@ supersedes: []
 ## 0.426.0 to 0.427.0 Approval summaries (#184)
 
 **No data migration is needed.** `AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`.
-Existing `AiProjectionPolicy::install` callers keep their four read policies.
-Review the new `approvals` field in schemas exposing `AiSessionSummary`.
-Rust struct literals for that type must initialize `approvals: Vec::new()`.
-Previously serialized summaries deserialize with an empty list.
+The SDL gains `AiSessionSummary.approvals` even in schemas that list only
+the four original projections.
 
-To opt in, list `AiApprovalSummary` alongside the session projection and use
+**Action needed** for composed hosts and Rust struct literals.
+
+- In `compose_schema_roots!`, add `AiApprovalSummary` to the four original
+  projections in the `ai` root set even if you keep `AiProjectionPolicy::install`.
+  This adds the approval query roots and lets the relation reach
+  `AiProjectionPolicy`. Without approval authority, both return
+  `AUTHORIZATION_MISCONFIGURED` and no approval data.
+- Initialize `approvals: Vec::new()` in `AiSessionSummary` struct literals.
+  Previously serialized summaries deserialize with an empty list.
+
+If you omit `AiApprovalSummary`, existing queries keep working. When multiple
+root sets share a backend, the missing `EntityDatabase` binding causes
+`AiSessionSummary.approvals` to fail with `INTERNAL_ERROR` before the policy
+runs. A single `schema_roots!` set with the four original projections and
+`AiProjectionPolicy::install` still returns `AUTHORIZATION_MISCONFIGURED` on
+that field. Neither error exposes approval data.
+
+To enable reads, list `AiApprovalSummary` alongside the session projection and use
 `AiProjectionPolicy::install_with` with
 `AiProjectionPolicyConfig::new(access).with_approvals(approvals)`.
-Without approval authority both roots and the session relation fail with
-`AUTHORIZATION_MISCONFIGURED`. Read the [authority and expiry rules](docs/policy-safe-projections.md#approval-authority)
+Read the [authority and expiry rules](docs/policy-safe-projections.md#approval-authority)
 before enabling this owner-only metadata view. Keep using `aiApprovals` for
 non-owner approvers or bound-resource decisions.
 

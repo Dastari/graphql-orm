@@ -72,7 +72,7 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.342.0**; **`graphql-orm-macros` 0.342.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.427.0**; **`graphql-orm-ai-harnesses` 0.12.0**; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
-- **Action needed** (graphql-orm-ai 0.427.0, #184) for `AiSessionSummary` struct literals. Initialize `approvals` and review the [owner-only approval read policy](../../crates/graphql-orm-ai/MIGRATION.md#04260-to-04270-approval-summaries-184). No data migration is needed.
+- **Action needed** (graphql-orm-ai 0.427.0, #184) for `compose_schema_roots!` hosts listing the four original projections and for Rust `AiSessionSummary` literals. Add `AiApprovalSummary` to the `ai` set even with `AiProjectionPolicy::install` and initialize `approvals` in struct literals. See [how the new SDL field resolves](../../crates/graphql-orm-ai/MIGRATION.md#04260-to-04270-approval-summaries-184). No data migration is needed.
 - **Action needed — Breaking** (AI 0.426.0, AI Harnesses 0.12.0, #1240). Adds the
   opt-in `provider-antigravity-acp` interactive human-only ACP adapter
   (`local_harness:acp:antigravity`, `BrokerOnly`, shared internal `providers/acp`

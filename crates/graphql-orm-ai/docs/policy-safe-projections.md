@@ -140,10 +140,18 @@ readable message never reveals the run or session of a hidden one. A host
 
 ### Approval authority
 
+Version 0.427.0 adds `AiSessionSummary.approvals` to the SDL. Initialize
+`approvals: Vec::new()` in Rust literals for `AiSessionSummary`. No data
+migration is needed.
+
 The existing `install` and `new` entry points keep the four original projections
-working. Approval reads, including `aiSessionSummary.approvals`, fail with
-`AUTHORIZATION_MISCONFIGURED` until the host supplies an `AiApprovalAccessPolicy`
-through `install_with`. This also applies to count-only requests.
+working. Once the resolver finds the approval database, the policy refuses
+approval reads, including count-only requests, with `AUTHORIZATION_MISCONFIGURED`
+until the host supplies an `AiApprovalAccessPolicy` through `install_with`.
+A single `schema_roots!` set with just the four original projections and
+`AiProjectionPolicy::install` gets this error on `AiSessionSummary.approvals`.
+[Composed schemas](#composed-schemas) sharing a backend need an explicit
+database binding for the relation.
 
 Approval summaries are owner-only. A principal with a tenant claim must match
 the parent session tenant in the SQL prefilter and the per-row check. The
@@ -227,6 +235,20 @@ so `graphql_orm_backup_entities()` of a schema that lists them describes no
 projection.
 
 ## Composed schemas
+
+**Action needed for 0.427.0** if your `compose_schema_roots!` schema lists
+the four original projections. Add `AiApprovalSummary` to the `ai` root set
+even if you keep `AiProjectionPolicy::install`. This binds the new
+`AiSessionSummary.approvals` SDL field to the AI database and adds the
+approval query roots. Without approval authority, `AiProjectionPolicy`
+refuses both the roots and the relation with `AUTHORIZATION_MISCONFIGURED`.
+
+If the host and AI sets share a backend and you omit `AiApprovalSummary`,
+the schema still builds, the new field appears in the SDL and existing
+queries keep working. Traversing `approvals` fails with `INTERNAL_ERROR`
+and returns no approval data. The resolver requires an `EntityDatabase`
+binding for the target before it checks policy and cannot substitute
+another source's handle.
 
 The projections declare `schema_policy = "external_read_only"`, so in
 `compose_schema_roots!` they form their own `external_read_only` root set.
@@ -316,10 +338,10 @@ refusal of delegated credentials, relation traversal, host access-policy
 revocation and field policies, that the SQL predicate keeps other callers'
 rows out of the scan budget, refusal of direct repository reads, forwarding of
 host decisions, fail-closed behaviour without authentication, with partial or
-`LegacyPermissive` wiring or without a scan configuration, and a same-backend
-`compose_schema_roots!` schema with a `managed` host set beside an
-`external_read_only` projection set. It runs in the `PascalCase` naming lane
-too.
+`LegacyPermissive` wiring or without a scan configuration. It also checks
+same-backend `compose_schema_roots!` reads and approval count errors with
+and without `AiApprovalSummary` in the `external_read_only` set beside a
+`managed` host set. It runs in the `PascalCase` naming lane too.
 
 `tests/policy_safe_projections_parity.rs` runs the shared lifecycle, relation,
 count, tenant, revocation and scan-budget checks on disposable PostgreSQL and
