@@ -3,12 +3,59 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.342.0
+
+### Same-table companion `Changed` witnesses (#184)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.342.0.
+Existing entities, `EntityMetadata`, migration fingerprints, and read-only
+`compose_schema_roots!` guards are unchanged unless you opt in.
+
+To deliver generated `Changed` subscriptions for a read-only projection over a
+writable entity's table:
+
+1. Declare `schema_policy = "external_read_only"`, `subscriptions = true`, and
+   `changed_source = "companion"` on the read-only projection (without
+   `key_only_deletes`).
+2. Declare `changed_companions = ["ProjectionType", ...]` on the writable
+   source entity over the same table and primary key, and implement
+   `ChangedCompanion<Source, Backend>` for the projection using an allowlist
+   field copy. The ordered primary-key column names and Rust component types
+   must match. A projector that changes a key value fails the write, including
+   in release builds. Keep the projector pure because relation tracking can
+   project both images more than once.
+3. Call `database.enable_changed_companion::<ProjectionType>()` during startup
+   on any handle sharing the database's event bus (applies across clones and
+   `with_schema_policy` / `with_source_label` derivations).
+4. In `compose_schema_roots!`, a read-only root set may set
+   `generated_subscriptions: "all"` when every entity in the set declares
+   `changed_source = "companion"`. External read-only sets without companion
+   markers remain refused (#208).
+
+The update filter includes automatic SQL assignments such as managed version
+increments and implicit `updated_at`. A known disjoint update skips projection
+and propagation. Unknown assignments remain eligible. **Propagation reads run
+inside the transaction and a read error can fail the originating write.**
+
+Direct and propagated companion witnesses wait for successful commit, even
+when a callback calls `emit_queued_events()`. A hard delete skips the direct
+witness but can invalidate a surviving parent. To authorize a former parent
+after a move or detach, implement `RowPolicy::can_read_relation_transition`
+for the projection types. The default denies historical edges.
+
+Companion propagation emits no raw observer snapshots at any depth. Ordinary
+writable-source observers retain their existing behaviour. Generated delivery
+re-reads through projection policies. The Rust `SubscriptionEvent` channel
+is trusted in-process infrastructure. Host code can construct a witness and
+trigger a policy-checked re-read. See the
+[companion delivery contract](docs/reference/graphql-orm/entities-and-relations.md#same-table-companion-witnesses).
 
 ## 0.341.0
 

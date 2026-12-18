@@ -110,7 +110,7 @@ impl PlannedRootSet {
 
     fn generated_subscription_is_exposed(&self, entity: &Ident) -> bool {
         if self.is_read_only {
-            return false;
+            return self.spec.generated_subscriptions == GeneratedRootExposure::All;
         }
         is_generated_exposed(
             self.spec.generated_subscriptions,
@@ -155,13 +155,18 @@ fn plan_root_sets(
                     ),
                 ));
             }
-            if spec.generated_subscriptions != GeneratedRootExposure::None {
+            if !matches!(
+                spec.generated_subscriptions,
+                GeneratedRootExposure::None | GeneratedRootExposure::All
+            ) {
                 return Err(syn::Error::new(
                     spec.generated_subscriptions_span,
                     format!(
                         "compose_schema_roots!: root set `{label_str}` is read-only ({} with \
-                         schema_policy \"{}\") and must set `generated_subscriptions: \"none\"` \
-                         (observed external Changed for read-only sets is tracked in #208)",
+                         schema_policy \"{}\") and must set `generated_subscriptions: \"none\"`, \
+                         or `generated_subscriptions: \"all\"` when every entity declares \
+                         `changed_source = \"companion\"` (observed external Changed for read-only \
+                         sets is tracked in #208)",
                         backend.name(),
                         spec.schema_policy
                     ),
@@ -600,6 +605,21 @@ fn expand_planned(args: ComposeSchemaRootsArgs) -> syn::Result<proc_macro2::Toke
                     );
                 };
             });
+
+            if set.is_read_only && subscriptions_exposed {
+                let schema_policy_str = &set.spec.schema_policy;
+                const_assertions.push(quote! {
+                    const _: () = {
+                        ::graphql_orm::graphql::orm::assert_root_set_readonly_changed_source(
+                            #label_str,
+                            #backend_name,
+                            #schema_policy_str,
+                            stringify!(#entity),
+                            #entity::__GOM_TRUSTED_CHANGED_SOURCE,
+                        );
+                    };
+                });
+            }
 
             if top.require_policies {
                 let message = format!(
@@ -1892,6 +1912,15 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "sqlite", feature = "mssql"))]
+    fn expand_ok(tokens: proc_macro2::TokenStream) -> String {
+        let parsed = syn::parse2::<ComposeSchemaRootsArgs>(tokens);
+        match parsed.and_then(expand_planned) {
+            Ok(stream) => stream.to_string(),
+            Err(err) => panic!("expected compose_schema_roots! to accept input, got: {err}"),
+        }
+    }
+
     #[test]
     fn rejects_single_root_set() {
         let err = expand_err(quote! {
@@ -2276,7 +2305,28 @@ mod tests {
             "{ro_mut}"
         );
 
-        let ro_sub = expand_err(quote! {
+        let ro_sub_allowlist = expand_err(quote! {
+            root_sets: {
+                erp: {
+                    backend: "mssql",
+                    schema_policy: "external_read_only",
+                    generated_mutations: "none",
+                    generated_subscriptions: "allowlist",
+                    generated_subscription_allowlist: [Customer],
+                    entities: [Customer],
+                },
+                picker: {
+                    backend: "sqlite",
+                    schema_policy: "managed",
+                    generated_mutations: "none",
+                    generated_subscriptions: "none",
+                    entities: [PickerOption],
+                },
+            },
+        });
+        assert!(ro_sub_allowlist.contains("#208"), "{ro_sub_allowlist}");
+
+        let ro_sub_companion = expand_ok(quote! {
             root_sets: {
                 erp: {
                     backend: "mssql",
@@ -2294,7 +2344,11 @@ mod tests {
                 },
             },
         });
-        assert!(ro_sub.contains("#208"), "{ro_sub}");
+        assert!(
+            ro_sub_companion.contains("assert_root_set_readonly_changed_source")
+                && ro_sub_companion.contains("Customer :: __GOM_TRUSTED_CHANGED_SOURCE"),
+            "{ro_sub_companion}"
+        );
 
         let ro_extra_mut = expand_err(quote! {
             root_sets: {

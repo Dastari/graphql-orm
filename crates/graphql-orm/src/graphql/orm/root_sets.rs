@@ -1047,6 +1047,88 @@ pub const fn assert_root_set_entity_schema_policy(
     }
 }
 
+/// Fail compilation when a read-only root set enables generated subscriptions
+/// (`generated_subscriptions: "all"`) while containing an entity that does not
+/// declare `changed_source = "companion"`.
+#[doc(hidden)]
+pub const fn assert_root_set_readonly_changed_source(
+    set_label: &str,
+    set_backend: &str,
+    set_schema_policy: &str,
+    entity_name: &str,
+    trusted_changed_source: bool,
+) {
+    if !trusted_changed_source {
+        const_fail!(
+            ConstMessage::new()
+                .push("compose_schema_roots!: root set `")
+                .push(set_label)
+                .push("` is read-only (")
+                .push(set_backend)
+                .push(" with schema_policy \"")
+                .push(set_schema_policy)
+                .push("\"); entity `")
+                .push(entity_name)
+                .push("` does not declare `changed_source = \"companion\"`. Set `generated_subscriptions: \"none\"` or mark every entity in the set with `changed_source = \"companion\"` (observed external Changed for read-only sets is tracked in #208)")
+        );
+    }
+}
+
+/// Fail compilation when a source entity's `changed_companions` target does not
+/// share the same table name and primary-key columns in the same order.
+#[doc(hidden)]
+pub const fn assert_changed_companion_compatible(
+    source_entity: &str,
+    source_table: &str,
+    source_primary_keys: &[&str],
+    companion_entity: &str,
+    companion_table: &str,
+    companion_primary_keys: &[&str],
+) {
+    if !same_str(source_table, companion_table) {
+        const_fail!(
+            ConstMessage::new()
+                .push("changed_companions: companion `")
+                .push(companion_entity)
+                .push("` maps table \"")
+                .push(companion_table)
+                .push("\", but source `")
+                .push(source_entity)
+                .push("` maps table \"")
+                .push(source_table)
+                .push("\"; companion projections must target the same table")
+        );
+    }
+    if source_primary_keys.len() != companion_primary_keys.len() {
+        const_fail!(
+            ConstMessage::new()
+                .push("changed_companions: companion `")
+                .push(companion_entity)
+                .push("` primary-key column count does not match source `")
+                .push(source_entity)
+                .push("`; companion projections must declare the same primary key")
+        );
+    }
+    let mut idx = 0;
+    while idx < source_primary_keys.len() {
+        if !same_str(source_primary_keys[idx], companion_primary_keys[idx]) {
+            const_fail!(
+                ConstMessage::new()
+                    .push("changed_companions: companion `")
+                    .push(companion_entity)
+                    .push("` primary-key column \"")
+                    .push(companion_primary_keys[idx])
+                    .push("\" does not match source `")
+                    .push(source_entity)
+                    .push("` primary-key column \"")
+                    .push(source_primary_keys[idx])
+                    .push("\"")
+            );
+        }
+        idx += 1;
+    }
+}
+
 /// Fail compilation when an entity declares a relation whose target entity
 /// belongs to another root set in the same `compose_schema_roots!` invocation.
 #[doc(hidden)]

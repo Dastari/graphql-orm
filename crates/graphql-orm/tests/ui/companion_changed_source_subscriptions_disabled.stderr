@@ -1,0 +1,5 @@
+error: changed_source = "companion" cannot be combined with `subscriptions = false`: companion projections require subscriptions to be enabled
+ --> tests/ui/companion_changed_source_subscriptions_disabled.rs:9:22
+  |
+9 |     changed_source = "companion"
+  |                      ^^^^^^^^^^^

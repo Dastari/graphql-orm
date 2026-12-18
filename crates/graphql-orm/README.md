@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.342.0 adds opt-in same-table companion `Changed` witnesses
+(`ChangedCompanion`, `Database::enable_changed_companion`, `changed_companions`,
+`changed_source = "companion"`, and the companion opt-in for read-only
+`compose_schema_roots!` sets) (#184, **No action**). Companion witnesses are
+disabled by default, suppress direct `Deleted` events while propagating
+delete-target hops upward, skip unmapped-column `Updated` writes, and never
+alter `EntityMetadata` or migration fingerprints.
+[Migration](../../MIGRATION.md#same-table-companion-changed-witnesses-184).
+
 Version 0.341.0 adds [no-wait SQLite state machine transactions](#sqlite-no-wait-transactions)
 for decisions that need refreshing after contention (#1651, **No action**).
 [Migration](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651).

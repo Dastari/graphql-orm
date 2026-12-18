@@ -267,7 +267,10 @@ pub(super) fn emit_queue_changed_event_method(
     has_propagation: bool,
     is_repository_entity: bool,
     changed_replay: bool,
+    changed_companions: &[(syn::Path, proc_macro2::Span)],
 ) -> proc_macro2::TokenStream {
+    let has_companions = !changed_companions.is_empty();
+    let needs_with_before = has_propagation || has_companions;
     let queue_direct = if is_repository_entity {
         quote! {
             hook_ctx.queue_event(#event_expr);
@@ -294,7 +297,7 @@ pub(super) fn emit_queue_changed_event_method(
             );
         }
     };
-    if !has_search_write_maintenance && !has_propagation {
+    if !has_search_write_maintenance && !needs_with_before {
         quote! {
             #[doc(hidden)]
             #[allow(unused_variables)]
@@ -339,6 +342,7 @@ pub(super) fn emit_queue_changed_event_method(
                     ::std::vec::Vec::new(),
                     &mut visited,
                     &[],
+                    false,
                 )
                 .await?;
                 Self::__gom_propagate_relation_transitions(
@@ -349,13 +353,34 @@ pub(super) fn emit_queue_changed_event_method(
                     #entity_name_lit,
                     &source_id,
                     &mut visited,
+                    false,
                 )
                 .await?;
             }
         } else {
             quote! {}
         };
-        let with_before = if has_propagation {
+        let companion_steps: Vec<proc_macro2::TokenStream> = changed_companions
+            .iter()
+            .map(|(companion_path, _)| {
+                quote! {
+                    ::graphql_orm::__private::repository_write::__queue_companion_changed::<
+                        Self,
+                        #companion_path,
+                        #backend_marker,
+                    >(
+                        ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                        hook_ctx,
+                        action,
+                        before,
+                        entity,
+                        changed_columns,
+                    )
+                    .await?;
+                }
+            })
+            .collect();
+        let with_before = if needs_with_before {
             quote! {
                 #[doc(hidden)]
                 #[allow(unused_variables)]
@@ -364,19 +389,28 @@ pub(super) fn emit_queue_changed_event_method(
                     action: ::graphql_orm::graphql::orm::ChangeAction,
                     before: ::std::option::Option<&Self>,
                     entity: &Self,
+                    changed_columns: ::std::option::Option<&[&'static str]>,
                 ) -> ::graphql_orm::Result<()> {
                     #search_step
                     #queue_direct
                     #propagate_step
+                    #(#companion_steps)*
                     ::std::result::Result::Ok(())
                 }
             }
         } else {
             quote! {}
         };
-        let queue_body = if has_propagation {
+        let queue_body = if needs_with_before {
             quote! {
-                Self::__gom_queue_changed_event_with_before(hook_ctx, action, ::std::option::Option::None, entity).await
+                Self::__gom_queue_changed_event_with_before(
+                    hook_ctx,
+                    action,
+                    ::std::option::Option::None,
+                    entity,
+                    ::std::option::Option::None,
+                )
+                .await
             }
         } else {
             quote! {
@@ -400,15 +434,63 @@ pub(super) fn emit_queue_changed_event_method(
     }
 }
 
+/// Emit the source-side `__ChangedCompanionSource` implementation and
+/// compile-time table/primary-key compatibility checks for declared
+/// `changed_companions`.
+pub(super) fn emit_changed_companion_source_impls(
+    struct_name: &syn::Ident,
+    changed_companions: &[(syn::Path, proc_macro2::Span)],
+    primary_key_fields: &[PrimaryKeyField],
+    managed_version: Option<&str>,
+    implicit_clock: bool,
+) -> proc_macro2::TokenStream {
+    if changed_companions.is_empty() {
+        return quote! {};
+    }
+    let pk_types = primary_key_fields.iter().map(|field| &field.field_type);
+    let automatic_columns = managed_version
+        .into_iter()
+        .chain(implicit_clock.then_some("updated_at"));
+    let assertions = changed_companions.iter().map(|(companion_path, _)| {
+        quote! {
+            const _: () = {
+                ::graphql_orm::graphql::orm::assert_changed_companion_compatible(
+                    stringify!(#struct_name),
+                    <#struct_name as ::graphql_orm::graphql::orm::DatabaseEntity>::TABLE_NAME,
+                    <#struct_name as ::graphql_orm::graphql::orm::DatabaseEntity>::PRIMARY_KEYS,
+                    stringify!(#companion_path),
+                    <#companion_path as ::graphql_orm::graphql::orm::DatabaseEntity>::TABLE_NAME,
+                    <#companion_path as ::graphql_orm::graphql::orm::DatabaseEntity>::PRIMARY_KEYS,
+                );
+            };
+        }
+    });
+    quote! {
+        impl ::graphql_orm::graphql::subscriptions::__ChangedCompanionSource for #struct_name {
+            type PrimaryKey = (#(#pk_types,)*);
+            const AUTOMATIC_COLUMNS: &'static [&'static str] = &[#(#automatic_columns),*];
+
+            fn __gom_companion_source_key_values(
+                &self,
+            ) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
+                Self::__gom_subscription_key_values(self)
+            }
+        }
+        #(#assertions)*
+    }
+}
+
 /// Override of a generated repository trait's before-image queue method, for
-/// an entity whose updates can move a propagated relation.
+/// an entity whose updates can move a propagated relation or notify same-table
+/// companion projections.
 pub(super) fn queue_change_with_before_override(
     has_propagation: bool,
+    has_companions: bool,
     backend_marker: &proc_macro2::TokenStream,
     method: proc_macro2::TokenStream,
     note_method: Option<proc_macro2::TokenStream>,
 ) -> proc_macro2::TokenStream {
-    if !has_propagation {
+    if !has_propagation && !has_companions {
         return quote! {};
     }
     let note_override = note_method.map(|note_method| {
@@ -418,8 +500,9 @@ pub(super) fn queue_change_with_before_override(
                 action: ::graphql_orm::graphql::orm::ChangeAction,
                 before: ::std::option::Option<&Self>,
                 after: ::std::option::Option<&Self>,
+                changed_columns: ::std::option::Option<&[&'static str]>,
             ) -> ::graphql_orm::Result<()> {
-                Self::__gom_record_relation_write(hook_ctx, action, before, after)
+                <Self as ::graphql_orm::graphql::orm::GeneratedWriteConfig>::__gom_note_relation_write(hook_ctx, action, before, after, changed_columns)
             }
         }
     });
@@ -431,8 +514,15 @@ pub(super) fn queue_change_with_before_override(
             action: ::graphql_orm::graphql::orm::ChangeAction,
             before: ::std::option::Option<&'a Self>,
             entity: &'a Self,
+            changed_columns: ::std::option::Option<&'a [&'static str]>,
         ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<()>> + ::std::marker::Send + 'a {
-            Self::__gom_queue_changed_event_with_before(hook_ctx, action, before, entity)
+            Self::__gom_queue_changed_event_with_before(
+                hook_ctx,
+                action,
+                before,
+                entity,
+                changed_columns,
+            )
         }
     }
 }

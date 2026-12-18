@@ -30,6 +30,7 @@ pub use crate::graphql::structural_auth::{
     StructuralAuthMetadata, StructuralAuthResolution, StructuralAuthValues,
     StructuralAuthorization, merge_filters, resolve_structural_auth,
 };
+pub use crate::graphql::subscriptions::ChangedCompanion;
 pub use crate::{
     GraphQLEntity, GraphQLOperations, GraphQLRelations, GraphQLSchemaEntity, GraphQLSemanticObject,
     RepositoryEntity, backend_selected_graphql_entity, compose_schema_roots,
