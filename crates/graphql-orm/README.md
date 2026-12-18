@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.343.1 stabilizes the [SQLite no-wait cancellation tests](../../MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
+(#1664, **No action**).
+
 Version 0.343.0 adds [SQLite no-wait generated mutations](#sqlite-no-wait-generated-mutations)
 (#1659, **No action**).
 

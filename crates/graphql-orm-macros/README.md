@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.343.1 stays aligned with the runtime for the
+[SQLite no-wait cancellation tests](../../MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
+(#1664, **No action**). Generated code is unchanged.
+
 Version 0.343.0 stays aligned with the runtime for
 [SQLite no-wait generated mutations](../../MIGRATION.md#sqlite-no-wait-generated-mutations-1659)
 (#1659, **No action**). No macro arguments change.
