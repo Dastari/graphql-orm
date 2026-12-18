@@ -36,7 +36,7 @@ const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Maximum number of distinct run keys tracked in the process-wide
-/// single-prompt consumed-run ledger.
+/// single-launch ledger.
 ///
 /// Recorded keys are shared across all [`AiAntigravityAcpProvider`] and
 /// [`AiAntigravityInteractiveGrantService`] instances in the process and are
@@ -461,7 +461,7 @@ pub trait AiAntigravityInteractiveAuthorizer: Send + Sync {
 /// Built-in host-owned one-use interactive grant registry implementing
 /// [`AiAntigravityInteractiveAuthorizer`].
 ///
-/// Shares the process-wide single-prompt consumed-run ledger with
+/// Shares the process-wide single-launch ledger with
 /// [`AiAntigravityAcpProvider`], refusing grant issuance and consumption for
 /// any active or already-consumed run binding (and failing closed when the
 /// bounded ledger is at capacity).
@@ -486,7 +486,7 @@ impl std::fmt::Debug for AiAntigravityInteractiveGrantService {
 
 impl AiAntigravityInteractiveGrantService {
     /// Creates an empty interactive grant service backed by the process-wide
-    /// single-prompt consumed-run ledger.
+    /// single-launch ledger.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -509,7 +509,7 @@ impl AiAntigravityInteractiveGrantService {
     ///
     /// Returns [`ProviderError::Rejected`] if a grant for the same run binding
     /// already exists, the run binding is already active or consumed in the
-    /// process-wide single-prompt ledger, the bounded ledger is at capacity,
+    /// process-wide single-launch ledger, the bounded ledger is at capacity,
     /// the grant is already expired, or the bound UI session is already
     /// disconnected.
     pub fn issue_grant(&self, grant: AiAntigravityInteractiveGrant) -> Result<(), ProviderError> {
@@ -634,17 +634,16 @@ enum Slot {
 }
 
 struct ConsumedRunLedgerState {
-    /// Run keys that have started or completed prompt dispatch in this process.
+    /// Run keys for which the launcher has been invoked.
     /// Entries are never silently evicted or wall-clock expired.
     consumed: BTreeSet<RunKey>,
-    /// Run keys currently reserved for an active/launching dispatch in this
-    /// process. Counted toward `max_entries` so committing a reserved run key
-    /// into `consumed` is atomic, infallible, and never evicts another entry.
+    /// Pre-launch reservations count toward `max_entries` so a launch can
+    /// consume its key without evicting another entry.
     reserved: BTreeSet<RunKey>,
     max_entries: usize,
 }
 
-/// Process-wide, fail-closed, bounded single-prompt ledger shared across all
+/// Process-wide, fail-closed, bounded single-launch ledger shared across all
 /// [`AiAntigravityAcpProvider`] and [`AiAntigravityInteractiveGrantService`]
 /// instances in the process.
 ///
@@ -681,7 +680,7 @@ impl ConsumedRunLedger {
         Ok(())
     }
 
-    fn try_reserve(&self, run_key: RunKey) -> Result<(), ProviderError> {
+    fn try_reserve(self: &Arc<Self>, run_key: RunKey) -> Result<RunReservation, ProviderError> {
         let mut state = self.state.lock().map_err(|_| ProviderError::Rejected)?;
         if state.consumed.contains(&run_key) || state.reserved.contains(&run_key) {
             return Err(ProviderError::Rejected);
@@ -690,33 +689,50 @@ impl ConsumedRunLedger {
             return Err(ProviderError::Rejected);
         }
         state.reserved.insert(run_key);
-        Ok(())
-    }
-
-    fn release_reservation(&self, run_key: &RunKey) {
-        if let Ok(mut state) = self.state.lock() {
-            state.reserved.remove(run_key);
-        }
-    }
-
-    fn commit_consumed(&self, run_key: RunKey) {
-        if let Ok(mut state) = self.state.lock() {
-            let was_reserved = state.reserved.remove(&run_key);
-            if state.consumed.contains(&run_key) {
-                return;
-            }
-            if was_reserved
-                || state.consumed.len().saturating_add(state.reserved.len()) < state.max_entries
-            {
-                state.consumed.insert(run_key);
-            }
-        }
+        Ok(RunReservation {
+            ledger: self.clone(),
+            run_key,
+            launch_attempted: false,
+        })
     }
 
     #[cfg(test)]
     pub(super) fn counts(&self) -> (usize, usize) {
         let state = self.state.lock().expect("ledger lock");
         (state.consumed.len(), state.reserved.len())
+    }
+}
+
+/// Owned by the pending slot, then transferred to the installed turn.
+/// Only this guard can release the key, independently of the run table.
+struct RunReservation {
+    ledger: Arc<ConsumedRunLedger>,
+    run_key: RunKey,
+    launch_attempted: bool,
+}
+
+impl RunReservation {
+    fn begin_launch(&mut self) -> Result<(), ProviderError> {
+        let mut state = self
+            .ledger
+            .state
+            .lock()
+            .map_err(|_| ProviderError::Rejected)?;
+        if !state.reserved.remove(&self.run_key) || !state.consumed.insert(self.run_key) {
+            return Err(ProviderError::Rejected);
+        }
+        self.launch_attempted = true;
+        Ok(())
+    }
+}
+
+impl Drop for RunReservation {
+    fn drop(&mut self) {
+        if !self.launch_attempted
+            && let Ok(mut state) = self.ledger.state.lock()
+        {
+            state.reserved.remove(&self.run_key);
+        }
     }
 }
 
@@ -733,37 +749,18 @@ struct RunTable {
     active: BTreeMap<RunKey, Slot>,
 }
 
-fn remove_exact_entry(
-    table: &SyncMutex<RunTable>,
-    ledger: &ConsumedRunLedger,
-    run_key: &RunKey,
-    entry: &Arc<ActiveRunEntry>,
-    record_consumed: bool,
-) {
-    if let Ok(mut guard) = table.lock() {
-        let removed_ours = matches!(
-            guard.active.get(run_key),
-            Some(Slot::Installed(existing)) if Arc::ptr_eq(existing, entry)
-        );
-        if removed_ours {
-            if record_consumed {
-                ledger.commit_consumed(*run_key);
-            } else {
-                ledger.release_reservation(run_key);
-            }
-            guard.active.remove(run_key);
-        } else if record_consumed {
-            ledger.commit_consumed(*run_key);
-        }
-    } else if record_consumed {
-        ledger.commit_consumed(*run_key);
+fn remove_exact_entry(table: &SyncMutex<RunTable>, run_key: &RunKey, entry: &Arc<ActiveRunEntry>) {
+    if let Ok(mut table) = table.lock()
+        && let Some(Slot::Installed(existing)) = table.active.get(run_key)
+        && Arc::ptr_eq(existing, entry)
+    {
+        table.active.remove(run_key);
     }
 }
 
 struct TurnGuard {
     table: Arc<SyncMutex<RunTable>>,
-    ledger: Arc<ConsumedRunLedger>,
-    run_key: RunKey,
+    reservation: RunReservation,
     entry: Arc<ActiveRunEntry>,
     complete: bool,
 }
@@ -774,42 +771,29 @@ impl Drop for TurnGuard {
         if !self.complete {
             self.entry.mark_interrupted();
         }
-        // Run-scoped single-prompt lifecycle: ALWAYS synchronously terminate
-        // the child process BEFORE removing the active entry or releasing the
-        // exclusive OS-user lease (even when no Tokio runtime is present), and
-        // record the run key as consumed atomically with slot removal in the
-        // process-wide ledger so a second prompt on the same run is rejected
-        // even after EOF/drop or provider replacement.
-        let record_consumed = self.complete || self.entry.session.dispatch_started();
+        // Terminate synchronously before slot removal or OS-user lease release,
+        // even without a Tokio runtime. The key was consumed before launch.
         self.entry.session.terminate_sync();
-        remove_exact_entry(
-            &self.table,
-            &self.ledger,
-            &self.run_key,
-            &self.entry,
-            record_consumed,
-        );
+        remove_exact_entry(&self.table, &self.reservation.run_key, &self.entry);
     }
 }
 
 struct PendingSlotGuard {
     table: Arc<SyncMutex<RunTable>>,
-    ledger: Arc<ConsumedRunLedger>,
-    run_key: RunKey,
+    reservation: Option<RunReservation>,
     pending: Arc<PendingLaunch>,
-    armed: bool,
 }
 
 impl Drop for PendingSlotGuard {
     fn drop(&mut self) {
-        if self.armed
+        if let Some(reservation) = &self.reservation
             && let Ok(mut table) = self.table.lock()
-            && let Some(Slot::Launching(existing)) = table.active.get(&self.run_key)
+            && let Some(Slot::Launching(existing)) = table.active.get(&reservation.run_key)
             && Arc::ptr_eq(existing, &self.pending)
         {
-            table.active.remove(&self.run_key);
-            self.ledger.release_reservation(&self.run_key);
+            table.active.remove(&reservation.run_key);
         }
+        // The reservation drops even if the table lock was poisoned.
     }
 }
 
@@ -826,11 +810,13 @@ impl Drop for PendingSlotGuard {
 ///   inode namespace).
 /// - Atomic consumption of a short-lived one-use host interactive authorization
 ///   grant at final dispatch (even on direct [`AiProvider`] calls).
-/// - Single prompt per run enforced via a process-wide consumed-run ledger
+/// - One launch attempt per binding enforced via a process-wide ledger
 ///   shared across all [`AiAntigravityAcpProvider`] and
 ///   [`AiAntigravityInteractiveGrantService`] instances in the process
-///   (covering active turns, completed runs after EOF/drop, and provider
-///   replacement). Recorded bindings do not wall-clock expire while
+///   (including after EOF/drop and provider replacement). Failures before
+///   invoking the launcher release the reservation. Invoking it consumes
+///   the binding even if launch or initialization fails, or the future is
+///   dropped before any prompt write. Recorded bindings do not expire while
 ///   in-process, and if the bounded ledger (`4,096` distinct bindings) reaches
 ///   capacity, further dispatches fail closed with [`ProviderError::Rejected`]
 ///   rather than evicting an existing key. Across full OS process restarts,
@@ -953,6 +939,41 @@ impl AiAntigravityAcpProvider {
             .is_ok()
     }
 
+    async fn cancel_run(&self, binding: &AiProviderRunBinding) -> Result<bool, ProviderError> {
+        let run_key = RunKey::from_binding(binding);
+        // Mark cancellation under the lock to fence installation, but never
+        // invoke arbitrary task wakers while holding the table lock.
+        let slot = {
+            let table = self.table.lock().map_err(|_| ProviderError::Rejected)?;
+            match table.active.get(&run_key) {
+                Some(Slot::Launching(pending)) => {
+                    if pending.owner_fingerprint != binding.owner_fingerprint() {
+                        return Err(ProviderError::Rejected);
+                    }
+                    pending.cancelled.store(true, Ordering::SeqCst);
+                    Slot::Launching(pending.clone())
+                }
+                Some(Slot::Installed(entry)) => {
+                    if entry.owner_fingerprint != binding.owner_fingerprint() {
+                        return Err(ProviderError::Rejected);
+                    }
+                    entry.interrupted.store(true, Ordering::SeqCst);
+                    Slot::Installed(entry.clone())
+                }
+                None => return Ok(false),
+            }
+        };
+        match slot {
+            Slot::Launching(pending) => pending.wake.notify_waiters(),
+            Slot::Installed(entry) => {
+                entry.interrupt_wake.notify_waiters();
+                entry.session.cancel_and_reap(self.cancel_timeout).await;
+                remove_exact_entry(&self.table, &run_key, &entry);
+            }
+        }
+        Ok(true)
+    }
+
     fn validate_context(
         &self,
         request: &ModelRequest,
@@ -1045,7 +1066,7 @@ impl AiAntigravityAcpProvider {
 
         // Single foreground owner and single active process per provider AND
         // per dedicated OS user lease across runtimes/processes. Also enforce
-        // single-prompt-per-run across already-completed/dispatched runs via
+        // one launch attempt per binding across provider instances via
         // the process-wide fail-closed consumed-run ledger.
         let (pending, mut pending_guard) = {
             let mut table = match self.table.lock() {
@@ -1084,9 +1105,10 @@ impl AiAntigravityAcpProvider {
                     ProviderError::RateLimited,
                 );
             }
-            if let Err(error) = self.ledger.try_reserve(run_key) {
-                return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
-            }
+            let reservation = match self.ledger.try_reserve(run_key) {
+                Ok(reservation) => reservation,
+                Err(error) => return AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
+            };
             let pending = Arc::new(PendingLaunch {
                 owner_fingerprint: binding.owner_fingerprint(),
                 cancelled: AtomicBool::new(false),
@@ -1097,10 +1119,8 @@ impl AiAntigravityAcpProvider {
                 .insert(run_key, Slot::Launching(pending.clone()));
             let guard = PendingSlotGuard {
                 table: self.table.clone(),
-                ledger: self.ledger.clone(),
-                run_key,
+                reservation: Some(reservation),
                 pending: pending.clone(),
-                armed: true,
             };
             (pending, guard)
         };
@@ -1137,10 +1157,13 @@ impl AiAntigravityAcpProvider {
                 biased;
                 () = &mut pending_wake => Err(ProviderError::Cancelled),
                 () = &mut disconnect_wake => Err(ProviderError::Cancelled),
-                result = tokio::time::timeout(
-                    self.startup_timeout,
-                    self.launcher.launch(&self.registration, &manifest),
-                ) => result
+                // Keep both operations inside the future so a cancellation
+                // selected before its first poll leaves the binding reusable.
+                result = tokio::time::timeout(self.startup_timeout, async {
+                    let reservation = pending_guard.reservation.as_mut().ok_or(ProviderError::Rejected)?;
+                    reservation.begin_launch()?;
+                    self.launcher.launch(&self.registration, &manifest).await
+                }) => result
                     .map_err(|_| ProviderError::Classified(crate::AiProviderFailureCategory::Timeout))
                     .and_then(|r| r),
             }
@@ -1165,7 +1188,7 @@ impl AiAntigravityAcpProvider {
 
         // Transition Launching -> Installed atomically (never holding the sync
         // mutex guard across an `.await`).
-        let install_result: Result<(), ProviderError> = {
+        let install_result = {
             match self.table.lock() {
                 Ok(mut table) => {
                     let still_ours = matches!(
@@ -1177,25 +1200,28 @@ impl AiAntigravityAcpProvider {
                         || !still_ours
                     {
                         Err(ProviderError::Cancelled)
-                    } else {
-                        pending_guard.armed = false;
+                    } else if let Some(reservation) = pending_guard.reservation.take() {
                         table.active.insert(run_key, Slot::Installed(entry.clone()));
-                        Ok(())
+                        Ok(reservation)
+                    } else {
+                        Err(ProviderError::Rejected)
                     }
                 }
                 Err(_) => Err(ProviderError::Rejected),
             }
         };
-        if let Err(error) = install_result {
-            wire_session.cancel_and_reap(self.cancel_timeout).await;
-            drop(entry);
-            return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
-        }
+        let reservation = match install_result {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                wire_session.cancel_and_reap(self.cancel_timeout).await;
+                drop(entry);
+                return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
+            }
+        };
 
         let guard = TurnGuard {
             table: self.table.clone(),
-            ledger: self.ledger.clone(),
-            run_key,
+            reservation,
             entry: entry.clone(),
             complete: false,
         };
@@ -1261,7 +1287,7 @@ impl AiAntigravityAcpProvider {
         let mut stream = match prompt_result {
             Ok(stream) => stream,
             Err(error) => {
-                let dispatched = wire_session.dispatch_started();
+                let dispatched = wire_session.prompt_write_started();
                 wire_session.cancel_and_reap(self.cancel_timeout).await;
                 drop(guard);
                 return if dispatched {
@@ -1490,37 +1516,11 @@ impl AiProvider for AiAntigravityAcpProvider {
         &self,
         binding: &AiProviderRunBinding,
     ) -> Result<AiProviderRunInterruptOutcome, ProviderError> {
-        let run_key = RunKey::from_binding(binding);
-        let entry = {
-            let table = self.table.lock().map_err(|_| ProviderError::Rejected)?;
-            match table.active.get(&run_key) {
-                Some(Slot::Launching(pending)) => {
-                    if pending.owner_fingerprint != binding.owner_fingerprint() {
-                        return Err(ProviderError::Rejected);
-                    }
-                    pending.cancelled.store(true, Ordering::SeqCst);
-                    pending.wake.notify_waiters();
-                    return Ok(AiProviderRunInterruptOutcome::Requested);
-                }
-                Some(Slot::Installed(entry)) => {
-                    if entry.owner_fingerprint != binding.owner_fingerprint() {
-                        return Err(ProviderError::Rejected);
-                    }
-                    entry.mark_interrupted();
-                    entry.clone()
-                }
-                None => return Ok(AiProviderRunInterruptOutcome::NotActive),
-            }
-        };
-        entry.session.cancel_and_reap(self.cancel_timeout).await;
-        remove_exact_entry(
-            &self.table,
-            &self.ledger,
-            &run_key,
-            &entry,
-            entry.session.dispatch_started(),
-        );
-        Ok(AiProviderRunInterruptOutcome::Requested)
+        Ok(if self.cancel_run(binding).await? {
+            AiProviderRunInterruptOutcome::Requested
+        } else {
+            AiProviderRunInterruptOutcome::NotActive
+        })
     }
 
     async fn close_run(
@@ -1528,37 +1528,11 @@ impl AiProvider for AiAntigravityAcpProvider {
         binding: &AiProviderRunBinding,
         _reason: AiProviderRunCloseReason,
     ) -> Result<AiProviderRunCloseOutcome, ProviderError> {
-        let run_key = RunKey::from_binding(binding);
-        let entry = {
-            let table = self.table.lock().map_err(|_| ProviderError::Rejected)?;
-            match table.active.get(&run_key) {
-                Some(Slot::Launching(pending)) => {
-                    if pending.owner_fingerprint != binding.owner_fingerprint() {
-                        return Err(ProviderError::Rejected);
-                    }
-                    pending.cancelled.store(true, Ordering::SeqCst);
-                    pending.wake.notify_waiters();
-                    return Ok(AiProviderRunCloseOutcome::Closed);
-                }
-                Some(Slot::Installed(entry)) => {
-                    if entry.owner_fingerprint != binding.owner_fingerprint() {
-                        return Err(ProviderError::Rejected);
-                    }
-                    entry.mark_interrupted();
-                    entry.clone()
-                }
-                None => return Ok(AiProviderRunCloseOutcome::NotActive),
-            }
-        };
-        entry.session.cancel_and_reap(self.cancel_timeout).await;
-        remove_exact_entry(
-            &self.table,
-            &self.ledger,
-            &run_key,
-            &entry,
-            entry.session.dispatch_started(),
-        );
-        Ok(AiProviderRunCloseOutcome::Closed)
+        Ok(if self.cancel_run(binding).await? {
+            AiProviderRunCloseOutcome::Closed
+        } else {
+            AiProviderRunCloseOutcome::NotActive
+        })
     }
 }
 
@@ -1645,5 +1619,63 @@ pub(crate) mod tests_support {
             Duration::from_secs(5),
         )
         .expect("synthetic antigravity provider should construct")
+    }
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+
+    #[test]
+    fn pending_cleanup_is_independent_of_run_table_poison() {
+        let ledger = Arc::new(ConsumedRunLedger::new(1));
+        let run_key = RunKey {
+            session_id: AiSessionId::new(),
+            run_id: AiRunId::new(),
+            attempt_id: uuid::Uuid::new_v4(),
+            lease_generation: 1,
+        };
+        let table = Arc::new(SyncMutex::new(RunTable::default()));
+        let pending = Arc::new(PendingLaunch {
+            owner_fingerprint: [0; 32],
+            cancelled: AtomicBool::new(false),
+            wake: Notify::new(),
+        });
+        let guard = PendingSlotGuard {
+            table: table.clone(),
+            reservation: Some(ledger.try_reserve(run_key).unwrap()),
+            pending: pending.clone(),
+        };
+        assert!(
+            std::panic::catch_unwind(|| {
+                let mut table = table.lock().unwrap();
+                table.active.insert(run_key, Slot::Launching(pending));
+                panic!("poison only the provider table");
+            })
+            .is_err()
+        );
+        assert!(table.is_poisoned());
+        drop(guard);
+        assert_eq!(ledger.counts(), (0, 0));
+        let mut retry = ledger.try_reserve(run_key).unwrap();
+        assert_eq!(ledger.counts(), (0, 1));
+
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _state = ledger.state.lock().unwrap();
+                panic!("poison the ledger");
+            })
+            .is_err()
+        );
+        assert!(matches!(retry.begin_launch(), Err(ProviderError::Rejected)));
+        drop(retry);
+        assert!(matches!(
+            ledger.check_admission(&run_key),
+            Err(ProviderError::Rejected)
+        ));
+        assert!(matches!(
+            ledger.try_reserve(run_key),
+            Err(ProviderError::Rejected)
+        ));
     }
 }

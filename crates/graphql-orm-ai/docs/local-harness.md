@@ -709,18 +709,19 @@ The opt-in `provider-antigravity-acp` feature supplies
   drops never cancel legitimate turns); process termination always completes
   synchronously before the OS-user lease is released. Generic completion,
   autonomous continuation, background workers/retries, raw inference proxies,
-  and second prompts on the same run are refused across active turns, stream
-  EOF/drop, and provider replacement via a process-wide single-prompt ledger
-  shared across all `AiAntigravityAcpProvider` and
-  `AiAntigravityInteractiveGrantService` instances. Recorded bindings do not
-  wall-clock expire while in-process, and if the bounded ledger (`4,096`
-  distinct bindings) reaches capacity, further dispatches fail closed with
-  `ProviderError::Rejected` rather than evicting an existing key; across full
-  OS process restarts, durable run-claim ownership and monotonic
-  lease-generation advancement in `OrmAiRunService` prevent reusing an old
-  claim. Rate limits, auth loss, crashes,
-  and unknown outcomes stop for manual review with zero automatic failover or
-  account rotation.
+  and second prompts on the same run are refused. All
+  `AiAntigravityAcpProvider` and `AiAntigravityInteractiveGrantService`
+  instances share a process-wide ledger. A failure before invoking the
+  launcher releases the reservation and allows a retry with a fresh grant.
+  Invoking the launcher consumes the binding even if startup fails or the
+  future is dropped before a prompt is sent. This holds across stream EOF,
+  drop, and provider replacement. The ledger rejects new bindings with
+  `ProviderError::Rejected` at `4,096` reserved or consumed bindings.
+  Consumed keys never expire or get evicted in-process. Across full OS
+  process restarts, durable run-claim ownership and monotonic lease-generation
+  advancement in `OrmAiRunService` prevent reusing an old claim. Rate limits,
+  auth loss, crashes, and unknown outcomes stop for manual review with zero
+  automatic failover or account rotation.
 - **BrokerOnly, strict ACP parsing, fencing, and authoritative usage:** Client
   filesystem and terminal capabilities are disabled; `initialize` must attest
   exclusion of built-in tools, ambient MCP, hooks, plugins, skills, subagents,

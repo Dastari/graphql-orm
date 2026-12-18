@@ -75,7 +75,8 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
 - **Action needed — Breaking** (AI 0.426.0, AI Harnesses 0.12.0, #1240). Adds the
   opt-in `provider-antigravity-acp` interactive human-only ACP adapter
   (`local_harness:acp:antigravity`, `BrokerOnly`, shared internal `providers/acp`
-  primitives, closed/empty production official-binary allowlist in Slice A,
+  primitives, one launch attempt per run binding, closed/empty production
+  official-binary allowlist in Slice A,
   `AI_SCHEMA_MODULE_VERSION` unchanged at `"0.95.0"` with no data migration),
   and enforces always-on Antigravity control-plane restrictions even when the
   feature is off: single-instance limit, disabled unverified generic `--version`

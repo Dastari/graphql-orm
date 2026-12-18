@@ -46,17 +46,17 @@ change.
     for the foreground human UI connection; calling `disconnect()` or dropping
     the host handle immediately revokes pending grants and synchronously
     terminates any bound active process, while grants and active turns hold
-    only read-only `AiAntigravityUiSessionObserver` handles. Active and
-    completed run bindings are tracked in a process-wide single-prompt ledger
-    shared across all `AiAntigravityAcpProvider` and
-    `AiAntigravityInteractiveGrantService` instances (surviving stream
-    EOF/drop and provider replacement): recorded keys do not wall-clock expire
-    while in-process, and if the bounded ledger (`4,096` distinct bindings)
-    reaches capacity, further dispatches fail closed with
-    `ProviderError::Rejected` rather than evicting an existing key. Across
-    full OS process restarts, durable run-claim ownership and monotonic
-    lease-generation advancement in `OrmAiRunService` prevent reusing an old
-    claim.
+    only read-only `AiAntigravityUiSessionObserver` handles. All
+    `AiAntigravityAcpProvider` and `AiAntigravityInteractiveGrantService`
+    instances share a process-wide ledger. A failure before invoking the
+    launcher releases the reservation and allows a retry with a fresh grant.
+    Invoking the launcher consumes the binding even if startup fails or the
+    future is dropped before a prompt is sent. This holds across stream
+    EOF, drop, and provider replacement. The ledger rejects new bindings
+    with `ProviderError::Rejected` at `4,096` reserved or consumed bindings.
+    Consumed keys never expire or get evicted in-process. Across full OS
+    process restarts, durable run-claim ownership and monotonic lease-generation
+    advancement in `OrmAiRunService` prevent reusing an old claim.
   - Production official binary admission remains **closed** in Slice A (empty
     reviewed allowlist -> `AiProviderLaunchRefusal::VersionUnsupported`) until
     an audited official `antigravity-acp` release proves binary digest, fixed

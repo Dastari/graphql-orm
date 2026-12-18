@@ -4669,10 +4669,18 @@ fn r4_r2_unix_uid_uses_effective_uid_and_rejects_foreign_owner() {
     ));
 }
 
+enum FirstLaunch {
+    Success,
+    InitializeEof,
+    Pending,
+    Error,
+    Disconnect(Arc<AiAntigravityUiSessionHandle>),
+}
+
 struct R3PerLaunchScriptedLauncher {
     manifest: AiAntigravityAcpReleaseManifestEntry,
     launches: AtomicUsize,
-    fail_handshake_on_launch: Option<usize>,
+    first: FirstLaunch,
 }
 
 impl R3PerLaunchScriptedLauncher {
@@ -4680,18 +4688,7 @@ impl R3PerLaunchScriptedLauncher {
         Self {
             manifest,
             launches: AtomicUsize::new(0),
-            fail_handshake_on_launch: None,
-        }
-    }
-
-    fn failing_handshake_on(
-        manifest: AiAntigravityAcpReleaseManifestEntry,
-        launch_index: usize,
-    ) -> Self {
-        Self {
-            manifest,
-            launches: AtomicUsize::new(0),
-            fail_handshake_on_launch: Some(launch_index),
+            first: FirstLaunch::Success,
         }
     }
 }
@@ -4716,8 +4713,15 @@ impl AntigravityLauncher for R3PerLaunchScriptedLauncher {
         _manifest: &AiAntigravityAcpReleaseManifestEntry,
     ) -> Result<LaunchedAntigravityProcess, ProviderError> {
         let n = self.launches.fetch_add(1, Ordering::AcqRel);
-        let frames = if self.fail_handshake_on_launch == Some(n) {
-            // EOF during pre-dispatch initialize handshake (before prompt write).
+        if n == 0 {
+            match &self.first {
+                FirstLaunch::Pending => return std::future::pending().await,
+                FirstLaunch::Error => return Err(ProviderError::Unavailable),
+                FirstLaunch::Disconnect(ui) => ui.disconnect(),
+                FirstLaunch::Success | FirstLaunch::InitializeEof => {}
+            }
+        }
+        let frames = if n == 0 && matches!(self.first, FirstLaunch::InitializeEof) {
             vec![]
         } else {
             let session_id = format!("sess-r3-ledger-{n}");
@@ -4922,71 +4926,234 @@ async fn r5_r3_consumed_ledger_capacity_saturation_fails_closed_without_evicting
         "original key #1 must never be evicted and must trigger zero additional launches"
     );
     assert_eq!(ledger.counts(), (4, 0));
+}
 
-    // 4. Pre-dispatch handshake failure must release its reservation and NOT
-    //    leak capacity or falsely mark the never-dispatched binding consumed.
-    let (_lock_dir2, reg2) = synthetic_registration("agy_r5_r3_cap_release");
-    let reg2 = Arc::new(reg2);
-    let launcher2 = Arc::new(R3PerLaunchScriptedLauncher::failing_handshake_on(
-        synthetic_manifest(SYNTHETIC_SHA),
-        1,
+#[tokio::test]
+async fn lease_contention_releases_reservation_for_retry_with_fresh_grant() {
+    let (_dir, reg) = synthetic_registration("agy_r4_lease");
+    let reg = Arc::new(reg);
+    let ledger = Arc::new(ConsumedRunLedger::new(1));
+    let grants = Arc::new(AiAntigravityInteractiveGrantService::with_ledger_for_test(
+        ledger.clone(),
     ));
-    let ledger2 = Arc::new(ConsumedRunLedger::new(2));
-    let grants2 = Arc::new(AiAntigravityInteractiveGrantService::with_ledger_for_test(
-        ledger2.clone(),
-    ));
-    let provider2 = AiAntigravityAcpProvider::with_launcher_and_ledger_for_test(
-        reg2.clone(),
-        grants2.clone(),
-        launcher2.clone(),
-        Duration::from_secs(30),
-        ledger2.clone(),
+    let launcher = Arc::new(R3PerLaunchScriptedLauncher::new(synthetic_manifest(
+        SYNTHETIC_SHA,
+    )));
+    let provider = AiAntigravityAcpProvider::with_launcher_and_ledger_for_test(
+        reg.clone(),
+        grants.clone(),
+        launcher.clone(),
+        Duration::from_secs(5),
+        ledger.clone(),
     )
-    .expect("provider2");
-    let b_ok_1 = synthetic_binding_for(&principal);
-    complete_one_turn_and_drop(&provider2, &grants2, &reg2, &principal, b_ok_1, &req, &ui).await;
-    assert_eq!(ledger2.counts(), (1, 0));
-
-    let b_pre_fail = synthetic_binding_for(&principal);
-    let digest2 = reg2.canonical_input_digest(&req).expect("digest2");
-    grants2
+    .unwrap();
+    let principal = synthetic_principal("lease-owner");
+    let binding = synthetic_binding_for(&principal);
+    let req = synthetic_request("retry after contention");
+    let ui = AiAntigravityUiSessionHandle::new();
+    let lease =
+        AntigravityUserLeaseGuard::try_acquire(reg.isolated_os_user(), reg.os_lock_path()).unwrap();
+    grants
         .issue_grant(synthetic_grant(
             &principal,
             synthetic_scope(),
-            b_pre_fail,
-            provider2.adapter_id(),
-            digest2,
+            binding,
+            provider.adapter_id(),
+            reg.canonical_input_digest(&req).unwrap(),
             &ui,
             Duration::from_secs(30),
         ))
-        .expect("grant issues for pre-dispatch failure");
-    let failed = provider2
-        .dispatch_with_dynamic_tools(
-            crate::ModelDispatchRequest::withholding(req.clone()),
-            synthetic_context(&req, b_pre_fail),
-            Arc::new(FakeDynamicResponder::new(false)),
-        )
-        .await;
+        .unwrap();
     assert!(matches!(
-        failed,
-        AiProviderDispatchOutcome::RejectedBeforeDispatch(_)
-    ));
-    assert_eq!(
-        ledger2.counts(),
-        (1, 0),
-        "pre-dispatch failure must release its reservation without leaking capacity"
-    );
-    // Slot #2 is still usable by the next distinct valid binding.
-    let b_ok_2 = synthetic_binding_for(&principal);
-    complete_one_turn_and_drop(&provider2, &grants2, &reg2, &principal, b_ok_2, &req, &ui).await;
-    assert_eq!(ledger2.counts(), (2, 0));
-    let b_overflow = synthetic_binding_for(&principal);
-    assert!(matches!(
-        provider2
-            .prepare_dispatch(&req, &synthetic_context(&req, b_overflow))
+        provider
+            .dispatch_with_dynamic_tools(
+                crate::ModelDispatchRequest::withholding(req.clone()),
+                synthetic_context(&req, binding),
+                Arc::new(FakeDynamicResponder::new(false)),
+            )
             .await,
-        Err(ProviderError::Rejected)
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::RateLimited)
     ));
+    assert_eq!(launcher.launches.load(Ordering::Acquire), 0);
+    assert_eq!(ledger.counts(), (0, 0));
+    drop(lease);
+    provider
+        .prepare_dispatch(&req, &synthetic_context(&req, binding))
+        .await
+        .unwrap();
+    complete_one_turn_and_drop(&provider, &grants, &reg, &principal, binding, &req, &ui).await;
+    assert_eq!(launcher.launches.load(Ordering::Acquire), 1);
+    assert_eq!(ledger.counts(), (1, 0));
+}
+
+#[tokio::test]
+async fn launch_attempt_consumes_binding_even_without_a_prompt() {
+    for first in [
+        FirstLaunch::InitializeEof,
+        FirstLaunch::Error,
+        FirstLaunch::Pending,
+        FirstLaunch::Disconnect(Arc::new(AiAntigravityUiSessionHandle::new())),
+    ] {
+        let ui = match &first {
+            FirstLaunch::Disconnect(ui) => ui.clone(),
+            _ => Arc::new(AiAntigravityUiSessionHandle::new()),
+        };
+        let (_dir, reg) = synthetic_registration("agy_r4_launch");
+        let reg = Arc::new(reg);
+        let launcher = Arc::new(R3PerLaunchScriptedLauncher {
+            first,
+            ..R3PerLaunchScriptedLauncher::new(synthetic_manifest(SYNTHETIC_SHA))
+        });
+        // Leave space for another key so saturation cannot mask a replay.
+        let ledger = Arc::new(ConsumedRunLedger::new(2));
+        let grants = AiAntigravityInteractiveGrantService::with_ledger_for_test(ledger.clone());
+        let make_provider = |ui: &AiAntigravityUiSessionHandle| {
+            AiAntigravityAcpProvider::with_launcher_and_ledger_for_test(
+                reg.clone(),
+                Arc::new(PermissiveTestAuthorizer {
+                    observer: ui.observer(),
+                }),
+                launcher.clone(),
+                Duration::from_secs(5),
+                ledger.clone(),
+            )
+            .unwrap()
+        };
+        let principal = synthetic_principal("launch-owner");
+        let binding = synthetic_binding_for(&principal);
+        let req = synthetic_request("one launch");
+        let provider = make_provider(&ui);
+        let mut dispatch = Box::pin(provider.dispatch_with_dynamic_tools(
+            crate::ModelDispatchRequest::withholding(req.clone()),
+            synthetic_context(&req, binding),
+            Arc::new(FakeDynamicResponder::new(false)),
+        ));
+        if matches!(launcher.first, FirstLaunch::Pending) {
+            assert!(futures::poll!(&mut dispatch).is_pending());
+            assert_eq!(ledger.counts(), (1, 0));
+            drop(dispatch);
+        } else {
+            let outcome = dispatch.await;
+            assert!(matches!(
+                outcome,
+                AiProviderDispatchOutcome::RejectedBeforeDispatch(_)
+            ));
+            if matches!(launcher.first, FirstLaunch::Disconnect(_)) {
+                assert!(matches!(
+                    outcome,
+                    AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Cancelled)
+                ));
+            }
+        }
+        assert_eq!(ledger.counts(), (1, 0));
+        drop(provider);
+
+        // Replace both the provider and UI to rule out stale slots, revoked
+        // observers, and missing grants as the reason for rejection.
+        let fresh_ui = AiAntigravityUiSessionHandle::new();
+        let retry = make_provider(&fresh_ui);
+        retry
+            .prepare_dispatch(
+                &req,
+                &synthetic_context(&req, synthetic_binding_for(&principal)),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            grants.issue_grant(synthetic_grant(
+                &principal,
+                synthetic_scope(),
+                binding,
+                retry.adapter_id(),
+                reg.canonical_input_digest(&req).unwrap(),
+                &fresh_ui,
+                Duration::from_secs(30),
+            )),
+            Err(ProviderError::Rejected)
+        ));
+        assert!(matches!(
+            retry
+                .prepare_dispatch(&req, &synthetic_context(&req, binding))
+                .await,
+            Err(ProviderError::Rejected)
+        ));
+        assert!(matches!(
+            retry
+                .dispatch_with_dynamic_tools(
+                    crate::ModelDispatchRequest::withholding(req.clone()),
+                    synthetic_context(&req, binding),
+                    Arc::new(FakeDynamicResponder::new(false)),
+                )
+                .await,
+            AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+        ));
+        assert_eq!(launcher.launches.load(Ordering::Acquire), 1);
+    }
+}
+
+#[tokio::test]
+async fn panicking_pending_waker_cannot_poison_run_table_on_interrupt_or_close() {
+    use futures::FutureExt;
+    use std::panic::AssertUnwindSafe;
+    use std::task::{Context, Wake, Waker};
+
+    struct PanicOnWake;
+    impl Wake for PanicOnWake {
+        fn wake(self: Arc<Self>) {
+            panic!("synthetic waker panic");
+        }
+    }
+
+    for close in [false, true] {
+        let (_dir, reg) = synthetic_registration("agy_r4_waker");
+        let ledger = Arc::new(ConsumedRunLedger::new(2));
+        let ui = AiAntigravityUiSessionHandle::new();
+        let provider = AiAntigravityAcpProvider::with_launcher_and_ledger_for_test(
+            Arc::new(reg),
+            Arc::new(PermissiveTestAuthorizer {
+                observer: ui.observer(),
+            }),
+            Arc::new(R3PerLaunchScriptedLauncher {
+                first: FirstLaunch::Pending,
+                ..R3PerLaunchScriptedLauncher::new(synthetic_manifest(SYNTHETIC_SHA))
+            }),
+            Duration::from_secs(5),
+            ledger.clone(),
+        )
+        .unwrap();
+        let req = synthetic_request("panic on wake");
+        let binding = synthetic_binding("waker-owner");
+        let mut dispatch = Box::pin(provider.dispatch_with_dynamic_tools(
+            crate::ModelDispatchRequest::withholding(req.clone()),
+            synthetic_context(&req, binding),
+            Arc::new(FakeDynamicResponder::new(false)),
+        ));
+        let waker = Waker::from(Arc::new(PanicOnWake));
+        assert!(
+            dispatch
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert_eq!(ledger.counts(), (1, 0));
+        let cancel = async {
+            if close {
+                let _ = provider
+                    .close_run(&binding, AiProviderRunCloseReason::Shutdown)
+                    .await;
+            } else {
+                let _ = provider.interrupt_run(&binding).await;
+            }
+        };
+        assert!(AssertUnwindSafe(cancel).catch_unwind().await.is_err());
+        drop(dispatch);
+        // Preflight acquires the same run table, and needs the remaining slot.
+        provider
+            .prepare_dispatch(&req, &synthetic_context(&req, synthetic_binding("other")))
+            .await
+            .unwrap();
+        assert_eq!(ledger.counts(), (1, 0));
+    }
 }
 
 #[tokio::test]

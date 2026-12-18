@@ -414,7 +414,7 @@ impl PreparedAntigravitySession {
                 dropped_informational_count: 0,
             })),
             session_id: Arc::new(SyncMutex::new(None)),
-            dispatch_started: Arc::new(AtomicBool::new(false)),
+            prompt_write_started: Arc::new(AtomicBool::new(false)),
             final_usage: Arc::new(SyncMutex::new(None)),
         }
     }
@@ -430,7 +430,7 @@ pub(crate) struct AntigravityWireSession {
     response_id: String,
     state: Arc<Mutex<WireState>>,
     session_id: Arc<SyncMutex<Option<String>>>,
-    dispatch_started: Arc<AtomicBool>,
+    prompt_write_started: Arc<AtomicBool>,
     final_usage: Arc<SyncMutex<Option<AiAntigravityAcpUsage>>>,
 }
 
@@ -469,8 +469,10 @@ impl AntigravityWireSession {
         self.kill.clone()
     }
 
-    pub(crate) fn dispatch_started(&self) -> bool {
-        self.dispatch_started.load(Ordering::Acquire)
+    /// Classifies possible prompt disclosure only. The run binding is already
+    /// consumed when the launcher is invoked, before the wire handshake.
+    pub(crate) fn prompt_write_started(&self) -> bool {
+        self.prompt_write_started.load(Ordering::Acquire)
     }
 
     pub(crate) fn take_final_usage(&self) -> Option<AiAntigravityAcpUsage> {
@@ -598,7 +600,7 @@ impl AntigravityWireSession {
         let resolved_frame = deadline.and_then(|dl| Some((encode_frame(wire_texts).ok()?, dl)));
 
         state.prompted = true;
-        self.dispatch_started.store(true, Ordering::Release);
+        self.prompt_write_started.store(true, Ordering::Release);
 
         let mut written = false;
         if let Some((frame, dl)) = resolved_frame {
