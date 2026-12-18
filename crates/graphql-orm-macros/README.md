@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.343.0 stays aligned with the runtime for
+[SQLite no-wait generated mutations](../../MIGRATION.md#sqlite-no-wait-generated-mutations-1659)
+(#1659, **No action**). No macro arguments change.
+
 Version 0.342.1 sets an explicit field naming rule in the shared query hygiene
 fixture so its federation key matches the generated resolver fixture in
 [PascalCase builds](../../MIGRATION.md#compile-tests-under-pascalcase-1650)
