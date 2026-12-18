@@ -928,11 +928,62 @@ fn generate_entity_tokens(
         &parsed_fields,
         schema_only_override || externally_owned_object,
     );
+    // An API coordinate must identify one policy, even if the colliding
+    // storage slot is skipped and would never appear in the object SDL.
+    let mut policy_names = std::collections::HashSet::new();
+    let unique_policy_names = parsed_fields.iter().all(|parsed| {
+        let name = parsed.field.ident.as_ref().unwrap().to_string();
+        policy_names.insert(crate::naming::graphql_field_name(
+            &parsed.meta,
+            &name,
+            entity_meta.graphql_rename_fields.as_deref(),
+            entity_meta.serde_rename_all.as_deref(),
+        ))
+    });
+    if !unique_policy_names
+        && parsed_fields
+            .iter()
+            .any(|f| !f.meta.relation_hidden_source_keys.is_empty())
+    {
+        return Err(syn::Error::new_spanned(
+            struct_name,
+            "hidden_source_key requires unambiguous field policy names",
+        ));
+    }
+    let propagation_columns = parsed_fields
+        .iter()
+        .filter(|f| !f.meta.is_relation && !f.meta.skip_db)
+        .flat_map(|f| {
+            let rust = f.field.ident.as_ref().unwrap().to_string();
+            let db = f.meta.db_column.as_deref().unwrap_or(&rust);
+            let name = relation_column_identity(backend, db, true);
+            let allowed = unique_policy_names
+                && !schema_only
+                && !has_repository_entity_attribute(&input.attrs)
+                && f.meta.subscribe
+                && !f.meta.graphql_skip
+                && !f.meta.subscription_custom_resolver
+                && super::visibility::graphql_output_is_statically_readable(
+                    &f.field,
+                    &f.meta,
+                    owns_graphql_output,
+                    &input.attrs,
+                    true,
+                );
+            let kind = super::visibility::exact_key_kind(f);
+            let mut entries = vec![quote! { (#name, #allowed, #kind) }];
+            if let Some(shadow) = f.meta.resolved_sort_column(db) {
+                let name = relation_column_identity(backend, &shadow, true);
+                entries.push(quote! { (#name, false, 0) });
+            }
+            entries
+        });
     let relation_server_only_columns = &relation_certified_columns.server_only;
     let relation_internal_unreadable_columns = &relation_certified_columns.internal_unreadable;
     let relation_internal_join_columns = &relation_certified_columns.internal_join;
     let relation_readability_impl = quote! {
         impl ::graphql_orm::graphql::orm::GeneratedRelationReadability for #struct_name {
+            const PROPAGATION_COLUMNS: &'static [(&'static str, bool, u8)] = &[#(#propagation_columns),*];
             const COLUMNS: &'static [(&'static str, bool)] = &[#(#relation_readability_columns),*];
             const SERVER_ONLY_COLUMNS: &'static [&'static str] = &[#(#relation_server_only_columns),*];
             const INTERNAL_UNREADABLE_COLUMNS: &'static [&'static str] = &[#(#relation_internal_unreadable_columns),*];

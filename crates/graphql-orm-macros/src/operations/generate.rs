@@ -1434,7 +1434,10 @@ fn generate_graphql_operations_unfiltered(
         &delete_many_mutation_name,
         &delete_many_scopes,
         composite_graphql_writes,
-        has_propagation,
+        has_propagation
+            && (generates_standard_write_surface
+                || composite_repository_mutations
+                || entity_meta.append_only),
         &entity_meta.changed_companions,
     );
     generated_write_config.extend(

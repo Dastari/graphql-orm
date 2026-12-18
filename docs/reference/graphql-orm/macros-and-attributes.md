@@ -731,6 +731,13 @@ target filters; `side = "target"` gives source creators an equality test against
 unreadable column); see
 [asymmetric internal relation keys](entities-and-relations.md#asymmetric-internal-relation-keys).
 
+`hidden_source_key(from = "...", to = "...")` marks one exact pair on an
+unreadable, skipped to-one relation with `propagate_change = "up"` and
+`emit_fk = false`. Repeat it for each hidden member. This also opts into
+private deleted-row retention for authorization. See
+[hidden source propagation](entities-and-relations.md#hidden-source-propagation)
+for policy requirements, disclosure and limits.
+
 An unconditional readable relation can add a correlated count to its parent
 entity's generated order input:
 

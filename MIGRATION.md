@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.344.0
+
+### Hidden source keys for upward changes (#1655)
+
+**No action** for existing users of `graphql-orm` and `graphql-orm-macros` 0.344.0.
+The default refusal and both existing internal join modes are unchanged.
+
+To opt in, review [hidden source propagation](docs/reference/graphql-orm/entities-and-relations.md#hidden-source-propagation).
+Each marked pair permits an authorized association to be inferred and opts
+the source into bounded, private deleted-row retention. Install entity, row
+and field policies for both surfaces. Implement the default-deny
+`can_read_deleted_preimage` for delete notifications. Source observer events
+lose their row snapshots and former parents receive no move history for this
+edge. No DDL or public schema change is needed.
+
 ## 0.343.1
 
 ### SQLite no-wait cancellation tests (#1664)

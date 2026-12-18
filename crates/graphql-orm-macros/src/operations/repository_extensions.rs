@@ -294,6 +294,7 @@ pub(super) fn emit_queue_changed_event_method(
                 Self::__gom_subscription_key_values(entity),
                 |event| event.entity = ::std::option::Option::None,
                 #publish_replay,
+                Self::__GOM_PRIVATE_SOURCE,
             );
         }
     };
@@ -343,6 +344,7 @@ pub(super) fn emit_queue_changed_event_method(
                     &mut visited,
                     &[],
                     false,
+                    request,
                 )
                 .await?;
                 Self::__gom_propagate_relation_transitions(
@@ -354,6 +356,7 @@ pub(super) fn emit_queue_changed_event_method(
                     &source_id,
                     &mut visited,
                     false,
+                    request,
                 )
                 .await?;
             }
@@ -390,6 +393,7 @@ pub(super) fn emit_queue_changed_event_method(
                     before: ::std::option::Option<&Self>,
                     entity: &Self,
                     changed_columns: ::std::option::Option<&[&'static str]>,
+                    request: Option<&::graphql_orm::async_graphql::Context<'_>>,
                 ) -> ::graphql_orm::Result<()> {
                     #search_step
                     #queue_direct
@@ -409,6 +413,7 @@ pub(super) fn emit_queue_changed_event_method(
                     ::std::option::Option::None,
                     entity,
                     ::std::option::Option::None,
+                    None,
                 )
                 .await
             }
@@ -522,6 +527,7 @@ pub(super) fn queue_change_with_before_override(
                 before,
                 entity,
                 changed_columns,
+                None,
             )
         }
     }

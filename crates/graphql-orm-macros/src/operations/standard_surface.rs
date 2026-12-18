@@ -603,7 +603,7 @@ pub(super) fn emit_standard_write_surface(
                 source_entity: ::std::option::Option::None,
                 source_id: ::std::option::Option::None,
                 path: ::std::vec::Vec::new(),
-                entity: ::std::option::Option::Some(entity.clone()),
+                entity: (!Self::__GOM_PRIVATE_SOURCE).then(|| entity.clone()),
             }
         },
         pk_id_for_entity.clone(),

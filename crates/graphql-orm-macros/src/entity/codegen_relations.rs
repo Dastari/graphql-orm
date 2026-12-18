@@ -253,6 +253,16 @@ pub(super) fn collect_relation_or_skipped_field(
             &source_columns,
             &target_columns,
         )?;
+        if !field_meta.relation_hidden_source_keys.is_empty()
+            && (schema_only
+                || has_repository_entity_attribute(&input.attrs)
+                || ctx.entity_meta.changed_source_companion.is_some())
+        {
+            return Err(syn::Error::new_spanned(
+                field,
+                "hidden_source_key requires a GraphQL entity with its own write source",
+            ));
+        }
         if !schema_only_override && !has_repository_entity_attribute(&input.attrs) {
             validate_graphql_relation_keys(
                 backend,
@@ -270,6 +280,7 @@ pub(super) fn collect_relation_or_skipped_field(
                 struct_name,
                 field,
                 field_meta,
+                parsed_fields,
                 &target_columns,
                 &key_disclosures,
             )?);

@@ -363,14 +363,20 @@ where
                 .saturating_mul(size_of::<super::SubscriptionEventSource<B>>()),
         );
     let bytes = event.sources.iter().fold(bytes, |sum, source| {
-        sum.saturating_add(source.id.capacity())
-            .saturating_add(source.keys.replay_heap_bytes())
-            .saturating_add(
-                source
-                    .relation_fields
-                    .capacity()
-                    .saturating_mul(size_of::<(&str, &str)>()),
-            )
+        sum.saturating_add(
+            source
+                .hidden
+                .as_ref()
+                .map_or(0, |proof| proof.retained_bytes()),
+        )
+        .saturating_add(source.id.capacity())
+        .saturating_add(source.keys.replay_heap_bytes())
+        .saturating_add(
+            source
+                .relation_fields
+                .capacity()
+                .saturating_mul(size_of::<(&str, &str)>()),
+        )
     });
     let (replay, sender) = db.changed_replay();
     replay.publish(&sender, event, bytes);

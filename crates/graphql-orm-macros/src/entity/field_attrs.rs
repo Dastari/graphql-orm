@@ -998,7 +998,8 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                                 return Err(nested.error("duplicate nested_create option"));
                             }
                             meta.relation_nested_create = true;
-                        } else if nested.path.is_ident("server_only_key") {
+                        } else if nested.path.is_ident("server_only_key") || nested.path.is_ident("hidden_source_key") {
+                            let option_name = nested.path.get_ident().unwrap().to_string();
                             let span = nested.path.span();
                             let mut from = None;
                             let mut to = None;
@@ -1009,11 +1010,11 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                                     &mut to
                                 } else {
                                     return Err(option.error(
-                                        "unsupported server_only_key option; expected from or to",
+                                        format!("unsupported {option_name} option; expected from or to"),
                                     ));
                                 };
                                 if slot.is_some() {
-                                    return Err(option.error("duplicate server_only_key option"));
+                                    return Err(option.error(format!("duplicate {option_name} option")));
                                 }
                                 let literal: syn::LitStr = option.value()?.parse()?;
                                 *slot = Some(literal.value());
@@ -1022,10 +1023,11 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             let (Some(from), Some(to)) = (from, to) else {
                                 return Err(syn::Error::new(
                                     span,
-                                    "server_only_key requires from = \"source_field\" and to = \"target_column\"",
+                                    format!("{option_name} requires from = \"source_field\" and to = \"target_column\""),
                                 ));
                             };
-                            meta.relation_server_only_keys.push(RelationServerOnlyKey { from, to, span });
+                            let keys = if nested.path.is_ident("hidden_source_key") { &mut meta.relation_hidden_source_keys } else { &mut meta.relation_server_only_keys };
+                            keys.push(RelationServerOnlyKey { from, to, span });
                         } else if nested.path.is_ident("internal_key") {
                             let span = nested.path.span();
                             let mut from = None;

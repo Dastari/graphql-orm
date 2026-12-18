@@ -156,6 +156,9 @@ pub trait EntityRelations {
     note = "derive GraphQLEntity or GraphQLSchemaEntity with current graphql-orm macros, or explicitly implement GeneratedRelationReadability for a hand-written target"
 )]
 pub trait GeneratedRelationReadability {
+    /// Physical column, static subscription eligibility, and exact comparison
+    /// class (0 unsupported, 1 integer, 2 text, 3 UUID). Missing proofs deny.
+    const PROPAGATION_COLUMNS: &'static [(&'static str, bool, u8)] = &[];
     /// Every persisted physical column and its static GraphQL readability.
     const COLUMNS: &'static [(&'static str, bool)];
     /// Persisted physical columns with no generated GraphQL surface at all: not
@@ -256,6 +259,34 @@ pub const fn generated_relation_column_is_internal_join_target(
     case_sensitive: bool,
 ) -> bool {
     generated_relation_column_in_list(columns, column, case_sensitive)
+}
+
+/// Require exactly one physical mapping. Conditions only need admission.
+#[doc(hidden)]
+pub const fn generated_propagation_column(
+    columns: &[(&str, bool, u8)],
+    column: &str,
+    case_sensitive: bool,
+    kind: Option<u8>,
+) -> bool {
+    let mut index = 0;
+    let mut found = false;
+    while index < columns.len() {
+        let (name, allowed, actual) = columns[index];
+        if generated_relation_column_name_eq(name, column, case_sensitive) {
+            if found || !allowed {
+                return false;
+            }
+            if let Some(expected) = kind
+                && (expected == 0 || actual != expected)
+            {
+                return false;
+            }
+            found = true;
+        }
+        index += 1;
+    }
+    found
 }
 
 /// Check a generated relation's physical target column at compile time.

@@ -605,7 +605,7 @@ condition column (when the relation declares `source_condition` or
 `target_condition`) and
 relationship for creates and updates, and re-prove declared `source_condition`
 and `target_condition` predicates against the current committed rows before
-release. Deletes capture the parent tuple from the
+release. Ordinary deletes capture the parent tuple from the
 child preimage inside the transaction after verifying `source_condition` and
 `target_condition`, and require the first parent's current row, `target_condition`
 predicate and field policy, source discriminator field policy (when
@@ -616,9 +616,9 @@ keys and values. Event `id`/`key` and payload describe only the authorized paren
 Later hops require current intermediate rows and authorized relationships; missing
 parents suppress delivery. Rollbacks publish nothing. Bulk writes emit one event
 per affected row and path, without coalescing, for both updates and deletes.
-Source proofs hold
-only typed keys and are limited to 16 hops; live/propagated GraphQL witnesses
-retain no row snapshot and denied subscribers do not clone one. Propagation
+Source proofs are limited to 16 hops. Ordinary propagation retains no
+source snapshot. [Hidden source propagation](#hidden-source-propagation)
+has a private exception for deleted rows. Propagation
 examines at most 256
 targets per originating change. Consumers should refresh authorized queries.
 
@@ -1036,6 +1036,68 @@ the direct path. The matrix includes a caller admitted to both rows of a
 cross-partition pair. `tests/ui/server_only_keys/` holds the compile-time
 refusals. The cross-crate fixture proves that a public alias in the target
 crate withdraws the column's certification.
+
+### Hidden source propagation
+
+Use this when an upward `Changed` notification must match a hidden source
+column to a readable parent column. A subscriber who knows the parent's
+partition can infer the child's partition from the association. Enable this
+only if that inference is authorized.
+
+```rust,ignore
+#[graphql(skip)]
+#[graphql_orm(read = false, subscribe = false, filter = "repository")]
+#[filterable(type = "string")]
+partition: String,
+
+#[graphql(skip)]
+#[graphql_orm(read = false)]
+#[relation(
+    target = "Parent", from = ["parent_id", "partition"], to = ["id", "tenant"],
+    propagate_change = "up", emit_fk = false,
+    hidden_source_key(from = "partition", to = "tenant")
+)]
+parent: Option<Parent>,
+```
+
+Mark every hidden pair explicitly, in the declared position. Use distinct
+persisted columns with matching integer, string or UUID representations and
+canonical stored values. Equality follows the database collation. No read
+transform, public input, filter, ordering, search, subscription field or
+primary key may expose the hidden source. Trusted repository predicates and
+writes remain available. The relation has no resolver, filter, aggregate
+order, nested create or search traversal. Repository-only, schema-only and
+companion sources cannot declare this opt-in. Both existing internal key
+options continue to refuse upward propagation.
+
+Install entity, row and field policies. The pinned write checks read access
+using the GraphQL mutation request or repository authority. Each live or
+replayed release checks both subscription operations, both rows, their keys,
+every join and condition field, and the relation under the subscriber's
+authority. Field policies receive real records even for internal uses.
+Nulls, mismatches, ambiguous lookups, missing authority and policy errors
+suppress the hop. Companion-origin paths and nested repository writes with
+an inherited hook request lack a complete field authority and stop at this
+edge. A move invalidates only the matching current parent.
+The edge never records a historical relation transition.
+
+The marker also opts in to a private typed copy of a deleted child, used
+only for authorization. The proof is limited to 64 KiB including inline
+storage and owned allocations. Scalar fields must implement
+`graphql_orm::graphql::subscriptions::ChangedReplaySize` and account for
+all owned capacity. Unmeasurable or oversized rows and populated relation
+slots suppress the delete. The proof is shared across subsequent hops and
+charged to each retaining replay ring. It lives with queued, in-flight
+and replay witnesses, including any held by trusted host code.
+
+Both checks require callback-only or unrestricted child visibility and
+explicit `RowPolicy::can_read_deleted_preimage` approval, including any RLS
+requirements. The current parent must match its witnessed key and the
+entire original tuple. No child lookup by a reused key, historical fallback
+or parent-only permission is used. Even with an action override, delete
+source identity stays null. The opted-in source's direct and incoming
+observer events omit the entity. Direct deletes have no public snapshot.
+Existing exact-key delete signals remain subject to their separate opt-in.
 
 ### Asymmetric internal relation keys
 

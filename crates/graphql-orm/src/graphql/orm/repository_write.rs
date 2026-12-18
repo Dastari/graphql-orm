@@ -889,14 +889,30 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        T::__gom_queue_change_with_before(
-            hook_ctx,
-            ChangeAction::Updated,
-            Some(&previous),
-            &entity,
-            Some(plan.changed_fields.as_slice()),
-        )
-        .await?;
+        let columns = Some(plan.changed_fields.as_slice());
+        let queued = if let Some(ctx) = graphql_ctx {
+            T::__gom_queue_request(
+                ctx,
+                hook_ctx,
+                ChangeAction::Updated,
+                Some(&previous),
+                &entity,
+                columns,
+            )
+            .await?
+        } else {
+            false
+        };
+        if !queued {
+            T::__gom_queue_change_with_before(
+                hook_ctx,
+                ChangeAction::Updated,
+                Some(&previous),
+                &entity,
+                columns,
+            )
+            .await?;
+        }
         if collect_committed_rows {
             committed_rows.push(entity);
         }
@@ -1401,6 +1417,12 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+        if let Some((ctx, _)) = request
+            && T::__gom_queue_request(ctx, hook_ctx, ChangeAction::Deleted, None, entity, None)
+                .await?
+        {
+            continue;
+        }
         T::__gom_queue_change(hook_ctx, ChangeAction::Deleted, entity).await?;
     }
 
@@ -4300,11 +4322,16 @@ pub fn __queue_direct_changed_event<B, E>(
     key_values: Vec<SqlValue>,
     clear_entity: fn(&mut E),
     publish_replay: Option<PublishChangedReplayFn<B, E>>,
+    commit_only: bool,
 ) where
     B: WriteBackend,
     E: Clone + Send + Sync + 'static,
 {
-    hook_ctx.queue_event(event.clone());
+    if commit_only {
+        hook_ctx.queue_changed_replay(event.clone(), Database::emit_event);
+    } else {
+        hook_ctx.queue_event(event.clone());
+    }
     if action != ChangeAction::Deleted {
         clear_entity(&mut event);
     }
@@ -4316,6 +4343,7 @@ pub fn __queue_direct_changed_event<B, E>(
     ) {
         match publish_replay {
             Some(publish) => hook_ctx.queue_changed_replay(witness, publish),
+            None if commit_only => hook_ctx.queue_changed_replay(witness, Database::emit_event),
             None => hook_ctx.queue_event(witness),
         }
     }

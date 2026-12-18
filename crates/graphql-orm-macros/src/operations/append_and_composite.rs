@@ -168,7 +168,7 @@ pub(super) fn emit_append_only_surface(
         };
         let append_propagation_body = if propagation_blocks.is_empty() {
             quote! {
-                let _ = (hook_ctx, action, entity, source_entity, source_id, path, visited, provenance);
+                let _ = (hook_ctx, action, entity, source_entity, source_id, path, visited, provenance, companion_origin, request);
                 ::std::boxed::Box::pin(::std::future::ready(::std::result::Result::Ok(())))
             }
         } else {
@@ -199,7 +199,7 @@ pub(super) fn emit_append_only_surface(
                         source_entity: ::std::option::Option::None,
                         source_id: ::std::option::Option::None,
                         path: ::std::vec::Vec::new(),
-                        entity: ::std::option::Option::Some(entity.clone()),
+                        entity: (!Self::__GOM_PRIVATE_SOURCE).then(|| entity.clone()),
                     }
                 }},
                 quote! {{
@@ -325,6 +325,8 @@ pub(super) fn emit_append_only_surface(
                     path: ::std::vec::Vec<::std::string::String>,
                     visited: &'a mut ::std::collections::HashSet<::std::string::String>,
                     provenance: &'a [::graphql_orm::graphql::subscriptions::SubscriptionEventSource<#backend_marker>],
+                    companion_origin: bool,
+                    request: Option<&'a ::graphql_orm::async_graphql::Context<'a>>,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
                     #append_propagation_body
                 }
@@ -599,7 +601,7 @@ pub(super) fn emit_composite_mutation_surface(
                         source_entity: ::std::option::Option::None,
                         source_id: ::std::option::Option::None,
                         path: ::std::vec::Vec::new(),
-                        entity: ::std::option::Option::Some(entity.clone()),
+                        entity: (!Self::__GOM_PRIVATE_SOURCE).then(|| entity.clone()),
                     }
                 }},
                 quote! {

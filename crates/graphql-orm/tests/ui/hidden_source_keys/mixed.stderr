@@ -1,0 +1,5 @@
+error: hidden_source_key cannot mix with internal_key or server_only_key
+  --> tests/ui/hidden_source_keys/mixed.rs:28:71
+   |
+28 |         internal_key(from = "target_id", to = "id", side = "source"), hidden_source_key(from = "partition", to = "tenant"))]
+   |                                                                       ^^^^^^^^^^^^^^^^^
