@@ -17,6 +17,7 @@ supersedes: []
 - [AI production readiness](active/ai-production-readiness/README.md)
 - [AI harness control plane and usage rollups](active/ai-harness-control-plane/README.md)
 - [Claude Code local harness provider (#1239)](active/claude-code-local-harness/README.md)
+- [Antigravity ACP agent and control-plane support (#1240)](active/antigravity-acp/README.md)
 - [Changed stream replay](active/changed-stream-replay/README.md)
 - [Documentation experience](active/documentation-experience/README.md)
 

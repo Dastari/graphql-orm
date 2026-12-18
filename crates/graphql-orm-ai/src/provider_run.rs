@@ -107,14 +107,17 @@ impl AiProviderRunBinding {
     #[cfg(any(
         feature = "provider-codex-app-server",
         feature = "provider-grok-acp",
-        feature = "provider-claude-code"
+        feature = "provider-claude-code",
+        feature = "provider-antigravity-acp"
     ))]
     pub(crate) const fn owner_fingerprint(self) -> [u8; 32] {
         self.owner_fingerprint
     }
 }
 
-fn provider_run_owner_fingerprint(reference: &agql_auth::PrincipalReference) -> [u8; 32] {
+pub(crate) fn provider_run_owner_fingerprint(
+    reference: &agql_auth::PrincipalReference,
+) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(b"graphql-orm-ai/provider-run-owner/v1\0");
     match &reference.kind {

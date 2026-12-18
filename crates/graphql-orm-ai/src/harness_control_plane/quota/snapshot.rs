@@ -235,6 +235,19 @@ impl AiHarnessQuotaSnapshot {
                 "AI harness quota snapshot exceeds maximum windows".to_owned(),
             ));
         }
+        if self.driver_kind == super::super::AiHarnessDriverKind::ANTIGRAVITY
+            && (self.credential_fingerprint.is_some()
+                || self.zero_spend_cap
+                || self.reset_credits.is_some()
+                || !self.windows.is_empty()
+                || (!self.needs_usage_access
+                    && self.unavailable != Some(AiQuotaUnavailableReason::Unsupported)))
+        {
+            return Err(AiError::InvalidInput(
+                "quota data and credential fingerprints are prohibited for `antigravity` harnesses"
+                    .to_owned(),
+            ));
+        }
         if (self.needs_usage_access
             || self.unavailable == Some(AiQuotaUnavailableReason::Unsupported))
             && !self.windows.is_empty()

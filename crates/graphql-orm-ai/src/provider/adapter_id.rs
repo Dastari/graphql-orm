@@ -69,7 +69,8 @@ impl ProviderAdapterId {
     #[cfg(any(
         feature = "provider-codex-app-server",
         feature = "provider-grok-acp",
-        feature = "provider-claude-code"
+        feature = "provider-claude-code",
+        feature = "provider-antigravity-acp"
     ))]
     pub(crate) fn for_registered_profile(kind: ProviderKind, profile_id: &str) -> Self {
         debug_assert!(valid_profile_id(profile_id));

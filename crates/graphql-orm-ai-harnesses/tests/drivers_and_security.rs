@@ -277,8 +277,7 @@ async fn vendor_credential_files_are_byte_identical_after_every_auth_call_and_no
                 AiHarnessDriverKind::antigravity(),
                 "Antigravity 1",
             )
-            .unwrap()
-            .with_profile_dir(&antigravity_home),
+            .unwrap(),
         )
         .with_instance(
             AiHarnessInstanceConfig::new(
@@ -459,6 +458,7 @@ async fn reviewed_cli_commands_are_verified_and_quota_probe_never_spawns_invente
         Some(&["update"][..])
     );
     assert_eq!(GROK_ACP_REVIEWED_COMMANDS.logout, Some(&["logout"][..]));
+    assert_eq!(ANTIGRAVITY_REVIEWED_COMMANDS.version, &[] as &[&str]);
     assert_eq!(ANTIGRAVITY_REVIEWED_COMMANDS.native_update, None);
     assert_eq!(ANTIGRAVITY_REVIEWED_COMMANDS.logout, None);
 
@@ -501,21 +501,24 @@ async fn reviewed_cli_commands_are_verified_and_quota_probe_never_spawns_invente
             .is_none()
     );
 
-    // Antigravity is unverified -> never builds an auto-update plan
+    // Antigravity is unverified -> never builds an auto-update plan and rejects allow_auto_update
     let agy_cfg = AiHarnessInstanceConfig::new(
         AiHarnessInstanceId::new("agy-1").unwrap(),
         AiHarnessDriverKind::antigravity(),
         "Antigravity",
     )
     .unwrap()
-    .with_executable_path(&agy_bin)
-    .with_auto_update(true);
+    .with_executable_path(&agy_bin);
     assert!(
         AntigravityHarnessDriver::new()
             .build_update_plan(&agy_cfg, AiHarnessInstallOrigin::NativeInstaller)
             .unwrap()
             .is_none()
     );
+    assert!(matches!(
+        agy_cfg.clone().with_auto_update(true).validate(),
+        Err(AiError::InvalidConfiguration(_))
+    ));
 
     // Quota probe across all 4 drivers spawns ZERO subprocesses and returns Unsupported
     let spy = Arc::new(RecordingRunner::new(vec!["1.0.0"]));
@@ -549,8 +552,7 @@ async fn reviewed_cli_commands_are_verified_and_quota_probe_never_spawns_invente
                 "Agy Q",
             )
             .unwrap()
-            .with_executable_path(&agy_bin)
-            .with_usage_access(AiHarnessUsageAccess::Allowed),
+            .with_executable_path(&agy_bin),
         )
         .with_instance(
             AiHarnessInstanceConfig::new(
@@ -569,19 +571,27 @@ async fn reviewed_cli_commands_are_verified_and_quota_probe_never_spawns_invente
     let scope = test_scope();
 
     for id in ["codex-q", "claude-q", "agy-q", "grok-q"] {
-        let snap = host
+        let quota_result = host
             .quota_snapshot(
                 &principal,
                 scope.clone(),
                 AiHarnessInstanceId::new(id).unwrap(),
             )
-            .await
-            .expect("quota snapshot");
-        assert_eq!(
-            snap.unavailable,
-            Some(AiQuotaUnavailableReason::Unsupported)
-        );
-        assert!(snap.windows.is_empty());
+            .await;
+        if id == "agy-q" {
+            // Antigravity hard-refuses quota probing completely.
+            assert!(matches!(
+                quota_result,
+                Err(AiError::InvalidConfiguration(_))
+            ));
+        } else {
+            let snap = quota_result.expect("quota snapshot");
+            assert_eq!(
+                snap.unavailable,
+                Some(AiQuotaUnavailableReason::Unsupported)
+            );
+            assert!(snap.windows.is_empty());
+        }
 
         // Built-in list_models must fail closed honestly (B4)
         assert!(matches!(
@@ -2290,4 +2300,377 @@ async fn resolve_harnesses_enforces_policy_even_on_empty_or_denied_broken_instan
     let (discovery_probes, account_probes) = driver.take_probes().await;
     assert_eq!(discovery_probes, vec!["public-healthy".to_owned()]);
     assert_eq!(account_probes, vec!["public-healthy".to_owned()]);
+}
+
+#[tokio::test]
+async fn antigravity_control_plane_enforces_single_instance_no_aliases_no_overrides_no_probing_or_quota()
+ {
+    let dir = tempdir().expect("tempdir");
+    let profile = dir.path().join("agy-profile");
+    let root = dir.path().join("agy-transcripts");
+    fs::create_dir_all(&profile).unwrap();
+    fs::create_dir_all(&root).unwrap();
+
+    let base_agy = || {
+        AiHarnessInstanceConfig::new(
+            AiHarnessInstanceId::new("agy-single").unwrap(),
+            AiHarnessDriverKind::antigravity(),
+            "Antigravity Single",
+        )
+        .unwrap()
+    };
+
+    // 1. config.validate rejects profile_dir, shared/host credentials, updater,
+    //    transcript_root, custom env allowlist, auto_update, and Allowed usage access.
+    assert!(base_agy().with_profile_dir(&profile).validate().is_err());
+    assert!(
+        base_agy()
+            .with_credential_owner(AiHarnessCredentialOwner::OsKeychain)
+            .validate()
+            .is_err()
+    );
+    assert!(
+        base_agy()
+            .with_updater_executable_path(dir.path().join("mise"))
+            .validate()
+            .is_err()
+    );
+    assert!(
+        base_agy()
+            .with_transcript_root(&root, "owner-1")
+            .validate()
+            .is_err()
+    );
+    assert!(
+        base_agy()
+            .with_environment_allowlist(["LANG"])
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    assert!(base_agy().with_auto_update(true).validate().is_err());
+    assert!(
+        base_agy()
+            .with_usage_access(AiHarnessUsageAccess::Allowed)
+            .validate()
+            .is_err()
+    );
+
+    // 2. Non-Antigravity drivers cannot alias reserved Antigravity executables or env vars.
+    for alias in [
+        "/opt/bin/antigravity",
+        "/opt/bin/antigravity-acp",
+        "/opt/bin/agy",
+        "/opt/bin/AGY.EXE",
+    ] {
+        let cfg = AiHarnessInstanceConfig::new(
+            AiHarnessInstanceId::new("codex-alias").unwrap(),
+            AiHarnessDriverKind::codex(),
+            "Codex Alias",
+        )
+        .unwrap()
+        .with_executable_path(alias);
+        assert!(
+            cfg.validate().is_err(),
+            "non-antigravity executable alias `{alias}` must be rejected"
+        );
+    }
+    let env_alias = AiHarnessInstanceConfig::new(
+        AiHarnessInstanceId::new("codex-env-alias").unwrap(),
+        AiHarnessDriverKind::codex(),
+        "Codex Env Alias",
+    )
+    .unwrap()
+    .with_environment_allowlist(["ANTIGRAVITY_HOME"])
+    .unwrap();
+    assert!(env_alias.validate().is_err());
+
+    // 3. Custom driver override for reserved `antigravity` kind is rejected.
+    let mut custom_registry = LocalHarnessDriverRegistry::new();
+    assert!(
+        custom_registry
+            .register(Arc::new(AntigravityHarnessDriver::new()))
+            .is_err()
+    );
+
+    // 4. Multiple Antigravity instances (even with distinct IDs) are rejected by builder.
+    let second_agy = AiHarnessInstanceConfig::new(
+        AiHarnessInstanceId::new("agy-second").unwrap(),
+        AiHarnessDriverKind::antigravity(),
+        "Antigravity Second",
+    )
+    .unwrap();
+    let multi_err = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(AllowAllPolicy))
+        .with_instance(base_agy())
+        .with_instance(second_agy)
+        .build();
+    assert!(matches!(multi_err, Err(AiError::InvalidConfiguration(_))));
+
+    // 5. Single valid Antigravity instance alongside Codex:
+    //    - ZERO subprocess calls on discovery, check_update, quota, account, sign_out
+    //    - Mixed quota_snapshots excludes Antigravity while returning Codex
+    //    - set_usage_access(Allowed), apply_in_band_quota_update, apply_update, and
+    //      (when compiled) scan_instance_transcripts all fail closed!
+    let spy = Arc::new(RecordingRunner::new(vec!["antigravity-acp 1.0.0"]));
+    let fake_bin = dir.path().join("antigravity-acp");
+    write_fake_elf_binary(&fake_bin, b"agy");
+    let host = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(AllowAllPolicy))
+        .with_command_runner(spy.clone())
+        .with_instance(base_agy().with_executable_path(&fake_bin))
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("codex-mix").unwrap(),
+                AiHarnessDriverKind::codex(),
+                "Codex Mix",
+            )
+            .unwrap()
+            .with_usage_access(AiHarnessUsageAccess::Allowed),
+        )
+        .build()
+        .expect("single antigravity + codex host should build");
+
+    let principal = admin_principal();
+    let scope = test_scope();
+    let agy_id = AiHarnessInstanceId::new("agy-single").unwrap();
+
+    // Discovery returns installed = false and all capabilities disabled with ZERO subprocess calls.
+    let list = host
+        .list_harnesses(&principal, scope.clone())
+        .await
+        .expect("list");
+    let agy_view = list
+        .iter()
+        .find(|v| v.instance_id == "agy-single")
+        .expect("agy view");
+    assert!(!agy_view.installed);
+    assert_eq!(agy_view.observed_version, None);
+    assert!(!agy_view.capabilities.supports_local_execution);
+    assert!(!agy_view.capabilities.supports_update_check);
+    assert!(!agy_view.capabilities.supports_auto_update);
+    assert!(!agy_view.capabilities.supports_quota_probe);
+    assert!(!agy_view.capabilities.supports_account_status);
+    assert!(
+        spy.calls.lock().await.is_empty(),
+        "unverified antigravity discovery must invoke ZERO subprocesses"
+    );
+
+    // Enabling usage access is blocked.
+    assert!(matches!(
+        host.set_usage_access(
+            &principal,
+            scope.clone(),
+            agy_id.clone(),
+            AiHarnessUsageAccess::Allowed,
+        )
+        .await,
+        Err(AiError::InvalidConfiguration(_))
+    ));
+
+    // In-band quota update is blocked.
+    assert!(matches!(
+        host.apply_in_band_quota_update(graphql_orm_ai::AiHarnessQuotaUpdate {
+            instance_id: agy_id.clone(),
+            driver_kind: AiHarnessDriverKind::antigravity(),
+            checked_at: 1_700_000_000,
+            credential_fingerprint: None,
+            needs_usage_access: Some(false),
+            zero_spend_cap: None,
+            unavailable: graphql_orm_ai::AiQuotaPatch::Clear,
+            reset_credits: graphql_orm_ai::AiQuotaPatch::Unchanged,
+            windows: Vec::new(),
+            remove_window_ids: Vec::new(),
+        })
+        .await,
+        Err(AiError::InvalidConfiguration(_))
+    ));
+
+    // Single and filtered quota reads fail closed; mixed list excludes Antigravity.
+    assert!(matches!(
+        host.quota_snapshot(&principal, scope.clone(), agy_id.clone())
+            .await,
+        Err(AiError::InvalidConfiguration(_))
+    ));
+    assert!(matches!(
+        host.quota_snapshots(
+            &principal,
+            scope.clone(),
+            Some(AiHarnessDriverKind::antigravity())
+        )
+        .await,
+        Err(AiError::InvalidConfiguration(_))
+    ));
+    let mixed_quotas = host
+        .quota_snapshots(&principal, scope.clone(), None)
+        .await
+        .expect("mixed quota list");
+    assert_eq!(mixed_quotas.len(), 1);
+    assert_eq!(mixed_quotas[0].driver_kind, AiHarnessDriverKind::CODEX);
+
+    // Auto-update, sign-out, account status all fail closed with ZERO runner calls.
+    assert!(
+        host.apply_update(&principal, scope.clone(), agy_id.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        host.sign_out(&principal, scope.clone(), agy_id.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        host.account_status(&principal, scope.clone(), agy_id.clone())
+            .await
+            .is_err()
+    );
+
+    #[cfg(feature = "local-transcript-scan")]
+    {
+        assert!(matches!(
+            host.scan_instance_transcripts(
+                &principal,
+                scope.clone(),
+                agy_id.clone(),
+                &std::collections::BTreeSet::new(),
+                &graphql_orm_ai_harnesses::TranscriptScanLimits::default(),
+            )
+            .await,
+            Err(AiError::InvalidConfiguration(_))
+        ));
+    }
+
+    assert!(
+        spy.calls.lock().await.is_empty(),
+        "antigravity control-plane paths must invoke ZERO subprocesses"
+    );
+
+    // 6. Reserved custom driver kind aliases (`agy`, `antigravity_acp`,
+    //    `antigravity-acp`) are refused in both `LocalHarnessDriverRegistry::register`
+    //    and `AiHarnessInstanceConfig::validate`.
+    struct AliasDriver(AiHarnessDriverKind);
+
+    #[async_trait::async_trait]
+    impl LocalHarnessDriver for AliasDriver {
+        fn driver_kind(&self) -> AiHarnessDriverKind {
+            self.0.clone()
+        }
+        fn default_binary_name(&self) -> &'static str {
+            "custom"
+        }
+        fn profile_env_key(&self) -> &'static str {
+            "CUSTOM_HOME"
+        }
+        fn reviewed_commands(&self) -> ReviewedCliCommands {
+            ReviewedCliCommands {
+                verified_cli_version: "unverified",
+                version: &[],
+                native_update: None,
+                auth_status: None,
+                logout: None,
+            }
+        }
+        async fn probe_discovery(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverDiscoveryProbe, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn list_models(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<Vec<graphql_orm_ai::AiHarnessModelCatalogEntry>, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        fn build_update_plan(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _install_origin: AiHarnessInstallOrigin,
+        ) -> Result<Option<graphql_orm_ai::AiHarnessUpdateArgvPlan>, AiError> {
+            Ok(None)
+        }
+        fn manual_update_command(&self, _install_origin: AiHarnessInstallOrigin) -> String {
+            String::new()
+        }
+        async fn probe_account(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverAccountProbe, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn start_auth_flow(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _flow_id: &str,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverAuthStepResult, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn submit_auth_callback(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _submission: &graphql_orm_ai::AiHarnessAuthCallbackSubmission,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverAuthStepResult, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn submit_auth_credentials(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _flow_id: &str,
+            _entries: &[graphql_orm_ai::AiHarnessAuthCredentialEntry],
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<DriverAuthStepResult, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn sign_out(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<(), AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+        async fn probe_quota(
+            &self,
+            _config: &AiHarnessInstanceConfig,
+            _account: &DriverAccountProbe,
+            _checked_at: i64,
+            _runner: &dyn AiHarnessCommandRunner,
+            _limits: &AiHarnessCommandLimits,
+        ) -> Result<graphql_orm_ai::AiHarnessQuotaSnapshot, AiError> {
+            Err(AiError::InvalidConfiguration("disabled".to_owned()))
+        }
+    }
+
+    for alias in ["agy", "antigravity_acp", "antigravity-acp"] {
+        let kind = AiHarnessDriverKind::new(alias).expect("valid identifier syntax");
+        let mut custom_registry = LocalHarnessDriverRegistry::new();
+        assert!(
+            matches!(
+                custom_registry.register(Arc::new(AliasDriver(kind.clone()))),
+                Err(AiError::InvalidConfiguration(_))
+            ),
+            "reserved alias `{alias}` must be refused in driver registry"
+        );
+        let cfg = AiHarnessInstanceConfig::new(
+            AiHarnessInstanceId::new(format!("alias-{alias}")).unwrap(),
+            kind,
+            "Reserved Alias",
+        )
+        .unwrap();
+        assert!(
+            matches!(cfg.validate(), Err(AiError::InvalidConfiguration(_))),
+            "reserved alias `{alias}` must be refused in instance config"
+        );
+    }
 }

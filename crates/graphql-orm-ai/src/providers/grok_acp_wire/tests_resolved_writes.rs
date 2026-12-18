@@ -402,3 +402,103 @@ fn human_text_cannot_become_native_commands_file_references_or_metadata() {
     assert!(AiGrokAcpWireProcess::literal_prompt(vec!["a".into()], 1).is_err());
     assert!(AiGrokAcpWireProcess::literal_prompt(vec![], 16_384).is_err());
 }
+
+#[tokio::test]
+async fn failed_or_dropped_polled_normal_write_poisons_grok_fence_and_blocks_subsequent_writes() {
+    use super::transport::{AiGrokAcpWireTransport, FencedTransport};
+
+    // 1. A normal write error after polling poisons the fence so no subsequent
+    //    frame (including session/cancel) can be appended after a partial write.
+    struct FailingWriteTransport {
+        attempts: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl AiGrokAcpWireTransport for FailingWriteTransport {
+        async fn write_frame(&self, frame: Vec<u8>) -> Result<(), ProviderError> {
+            self.attempts
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&frame).into_owned());
+            Err(ProviderError::Unavailable)
+        }
+        async fn read_frame(&self) -> Result<Vec<u8>, ProviderError> {
+            Err(ProviderError::Unavailable)
+        }
+    }
+
+    let failing = Arc::new(FailingWriteTransport {
+        attempts: std::sync::Mutex::new(Vec::new()),
+    });
+    let fence = FencedTransport::new(failing.clone());
+    assert!(
+        fence
+            .write_frame(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/prompt\"}\n".to_vec())
+            .await
+            .is_err()
+    );
+    assert!(fence.is_poisoned(), "failed normal write must poison fence");
+    assert!(
+        fence
+            .write_frame(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\"}\n".to_vec())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        failing.attempts.lock().unwrap().len(),
+        1,
+        "poisoned fence must refuse any subsequent frame"
+    );
+
+    // 2. Dropping a polled normal write mid-flight also poisons the fence.
+    struct StalledWriteTransport {
+        entered: Arc<tokio::sync::Notify>,
+        attempts: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl AiGrokAcpWireTransport for StalledWriteTransport {
+        async fn write_frame(&self, frame: Vec<u8>) -> Result<(), ProviderError> {
+            self.attempts
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&frame).into_owned());
+            self.entered.notify_waiters();
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+        async fn read_frame(&self) -> Result<Vec<u8>, ProviderError> {
+            Err(ProviderError::Unavailable)
+        }
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let stalled = Arc::new(StalledWriteTransport {
+        entered: entered.clone(),
+        attempts: std::sync::Mutex::new(Vec::new()),
+    });
+    let fence2 = Arc::new(FencedTransport::new(stalled.clone()));
+    let waiter = entered.notified();
+    let write_task = {
+        let fence2 = fence2.clone();
+        tokio::spawn(async move {
+            let _ = fence2
+                .write_frame(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/prompt\"}\n".to_vec())
+                .await;
+        })
+    };
+    waiter.await;
+    write_task.abort();
+    let _ = write_task.await;
+    assert!(
+        fence2.is_poisoned(),
+        "dropped polled normal write must poison fence"
+    );
+    assert!(
+        fence2
+            .write_frame(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\"}\n".to_vec())
+            .await
+            .is_err()
+    );
+    assert_eq!(stalled.attempts.lock().unwrap().len(), 1);
+}

@@ -3302,7 +3302,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.425.0"
+version = "0.426.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3320,9 +3320,11 @@ dependencies = [
  "image",
  "jiff",
  "jsonschema 0.47.0",
+ "libc",
  "rcgen",
  "reqwest 0.13.4",
  "rust_decimal",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "secrecy",
@@ -3341,7 +3343,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai-harnesses"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "agql-auth",
  "async-graphql",

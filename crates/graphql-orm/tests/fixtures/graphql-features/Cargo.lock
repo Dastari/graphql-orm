@@ -2764,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.425.0"
+version = "0.426.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -2781,8 +2781,10 @@ dependencies = [
  "hmac 0.12.1",
  "jiff",
  "jsonschema 0.47.0",
+ "libc",
  "reqwest 0.13.4",
  "rust_decimal",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "secrecy",

@@ -272,6 +272,7 @@ pub trait LocalHarnessDriver: Send + Sync {
 #[derive(Clone, Default)]
 pub struct LocalHarnessDriverRegistry {
     drivers: BTreeMap<AiHarnessDriverKind, Arc<dyn LocalHarnessDriver>>,
+    builtin_antigravity_registered: bool,
 }
 
 impl std::fmt::Debug for LocalHarnessDriverRegistry {
@@ -286,6 +287,16 @@ impl std::fmt::Debug for LocalHarnessDriverRegistry {
             .field("drivers", &kinds)
             .finish()
     }
+}
+
+/// Returns `true` when `kind` is the reserved built-in `antigravity` driver
+/// kind or a reserved Antigravity alias (`agy`, `antigravity_acp`,
+/// `antigravity-acp`).
+pub(crate) fn is_reserved_antigravity_driver_kind(kind: &AiHarnessDriverKind) -> bool {
+    matches!(
+        kind.as_str(),
+        AiHarnessDriverKind::ANTIGRAVITY | "agy" | "antigravity_acp" | "antigravity-acp"
+    )
 }
 
 impl LocalHarnessDriverRegistry {
@@ -308,17 +319,27 @@ impl LocalHarnessDriverRegistry {
         for driver in builtins {
             registry.drivers.insert(driver.driver_kind(), driver);
         }
+        registry.builtin_antigravity_registered = true;
         registry
     }
 
-    /// Registers a driver in this registry, refusing duplicate driver kinds.
+    /// Registers a driver in this registry, refusing duplicate driver kinds
+    /// and any custom override or alias for the reserved `antigravity` driver
+    /// kind (`antigravity`, `agy`, `antigravity_acp`, `antigravity-acp`).
     ///
     /// # Errors
     ///
-    /// Returns [`AiError::AlreadyExists`] if a driver for `driver.driver_kind()`
-    /// is already registered.
+    /// Returns [`AiError::InvalidConfiguration`] when attempting to register a
+    /// custom driver for [`AiHarnessDriverKind::ANTIGRAVITY`] or a reserved
+    /// Antigravity alias, or [`AiError::AlreadyExists`] if a driver for
+    /// `driver.driver_kind()` is already registered.
     pub fn register(&mut self, driver: Arc<dyn LocalHarnessDriver>) -> Result<(), AiError> {
         let kind = driver.driver_kind();
+        if is_reserved_antigravity_driver_kind(&kind) {
+            return Err(AiError::InvalidConfiguration(
+                "cannot override reserved `antigravity` harness driver or alias".to_owned(),
+            ));
+        }
         if self.drivers.contains_key(&kind) {
             return Err(AiError::AlreadyExists(format!(
                 "AI harness driver `{kind}` is already registered"
@@ -326,6 +347,14 @@ impl LocalHarnessDriverRegistry {
         }
         self.drivers.insert(kind, driver);
         Ok(())
+    }
+
+    /// Returns whether this registry carries the built-in Antigravity driver.
+    pub(crate) fn has_builtin_antigravity(&self) -> bool {
+        self.builtin_antigravity_registered
+            && self
+                .drivers
+                .contains_key(&AiHarnessDriverKind::antigravity())
     }
 
     /// Looks up a registered driver by [`AiHarnessDriverKind`].

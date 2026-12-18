@@ -10,6 +10,16 @@ supersedes: []
 
 # `graphql-orm-ai-harnesses`
 
+Version 0.12.0 (**Action needed** for hosts configuring `antigravity` instances;
+follows `graphql-orm-ai` `0.426.0`, #1240) enforces strict Google Antigravity
+ToS / Issue #1240 single-instance, zero-probing, zero-quota, and zero-scanning
+restrictions: disables unverified generic `--version` discovery probing for
+`antigravity`, rejects multiple `antigravity` instances, reserved executable or
+`ANTIGRAVITY_*` env aliases on other drivers, custom registry overrides for
+`antigravity`, custom `profile_dir`/updater/`transcript_root`/env allowlist/auto-update/usage-access
+settings on `antigravity`, and invalidates stale cached quota on read/update.
+[Migration guide](MIGRATION.md#0110-to-0120-strict-antigravity-single-instance-and-fail-closed-control-plane-restrictions-1240).
+
 Version 0.11.0 follows the breaking `graphql-orm-ai` `0.423.0` without an API or
 runtime change of its own (#1036).
 [Migration guide](MIGRATION.md#092-to-0110-follow-graphql-orm-ai-04230-1036).
@@ -78,7 +88,7 @@ capability is not verified or implemented rather than faking success.
 | `codex` | `codex-cli 0.174.0` | Supported | `codex update` / `mise upgrade npm:@openai/codex` (`Npm` manual-only) | Supported (`CODEX_HOME/auth.json` + `codex login status`) | `codex logout` | Unsupported (fail-closed; in-band quota ticks supported via host API) | Real Codex rollout JSONL (`session_meta`/`turn_context`/`token_count`), exact OpenAI cached-token math and `total_tokens`-derived reasoning accounting (inclusive default); hosts must pass `excluded_session_ids` |
 | `claude_code` | `2.1.336 (Claude Code)` | Supported | `claude update` / `mise upgrade npm:@anthropic-ai/claude-code` (`Npm` manual-only) | Supported (`CLAUDE_CONFIG_DIR/.credentials.json` + `claude auth status --json`) | `claude auth logout` | Unsupported (fail-closed; in-band quota ticks supported via host API) | Real Claude Code JSONL (`type: "assistant"`, `message.usage`, RFC 3339 timestamps); hosts must pass `excluded_session_ids` |
 | `grok_acp` | `grok 1.0.100` | Supported | `grok update` | Supported (`GROK_HOME/auth.json` `"<issuer>::<uuid>"` entries; signed in only with non-empty `key` or `refresh_token`, sanitized `email` label) | `grok logout` | Unsupported (fail-closed) | Unsupported (fail-closed) |
-| `antigravity` | unverified (local `agy` binary has no verified non-interactive contract) | Supported (`--version` only when configured) | Manual-only (`can_auto_update = false`) | Unsupported (unverified) | Unsupported (fail-closed) | Unsupported (fail-closed) | Unsupported (fail-closed) |
+| `antigravity` | unverified (production allowlist closed in Slice A) | Disabled (fail-closed; zero generic `--version` probing) | Prohibited (`allow_auto_update` rejected at validation) | Prohibited (zero credential-file inspection) | Unsupported (fail-closed) | Prohibited (single-instance only; quota pooling/reads/updates hard-refused) | Prohibited (hard-refused even with `local-transcript-scan`) |
 
 ### What is included
 

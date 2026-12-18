@@ -59,6 +59,7 @@ mod chat_completions;
     feature = "provider-codex-app-server",
     feature = "provider-grok-acp",
     feature = "provider-claude-code",
+    feature = "provider-antigravity-acp",
     feature = "local-harness"
 ))]
 #[cfg_attr(
@@ -134,6 +135,9 @@ pub use codex_app_server::{
     AiCodexAppServerTurnInput, AiCodexAppServerWebSearchTurnConfig, AiCodexAppServerWriter,
 };
 
+#[cfg(any(feature = "provider-grok-acp", feature = "provider-antigravity-acp"))]
+mod acp;
+
 #[cfg(feature = "provider-grok-acp")]
 mod grok_acp;
 #[cfg(feature = "provider-grok-acp")]
@@ -181,4 +185,24 @@ pub(crate) use claude_code_wire::tests::{ClaudeExecutorWireFactory, ClaudeRefere
 pub(crate) use claude_code_wire::tests_support::{
     FakeClaudeTransport, ScriptedTransport, golden_assistant_text, golden_init_response,
     golden_result_success, golden_system_init, golden_user_replay,
+};
+
+#[cfg(feature = "provider-antigravity-acp")]
+mod antigravity_acp;
+#[cfg(all(
+    test,
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code",
+    feature = "provider-antigravity-acp",
+    feature = "sqlite"
+))]
+pub(crate) use antigravity_acp::new_admitted_antigravity_provider_for_coexistence_test;
+#[cfg(feature = "provider-antigravity-acp")]
+pub use antigravity_acp::{
+    AI_ANTIGRAVITY_ACP_PROFILE_ID, AiAntigravityAcpExecutionMode, AiAntigravityAcpPlatform,
+    AiAntigravityAcpProvider, AiAntigravityAcpRegistration, AiAntigravityAcpReleaseManifestEntry,
+    AiAntigravityAcpUsage, AiAntigravityInteractiveAuthorizer, AiAntigravityInteractiveGrant,
+    AiAntigravityInteractiveGrantRequest, AiAntigravityInteractiveGrantService,
+    AiAntigravityUiSessionHandle, AiAntigravityUiSessionObserver,
 };

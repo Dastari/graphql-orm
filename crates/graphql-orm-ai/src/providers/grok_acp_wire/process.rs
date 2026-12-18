@@ -7,34 +7,20 @@ use tokio::sync::Mutex;
 
 use super::notifications::ToolNotifications;
 use super::transport::{AiGrokAcpWireTransport, FencedTransport};
+pub(super) use crate::providers::acp::{
+    ACP_MAX_FRAME_BYTES as FRAME, ACP_MAX_FRAMES, ACP_MAX_TOTAL_WIRE_BYTES as TOTAL, classified,
+    classify_protocol, encode_literal_prompt, rejected,
+};
 use crate::providers::grok_acp::{AiGrokAcpSdkBroker, AiGrokAcpSdkInbound};
 use crate::providers::grok_acp_provider::AiGrokAcpRegistration;
 use crate::providers::harness_tolerance::tolerates_unknown_fields;
 use crate::{AiProviderFailureCategory as Failure, ProviderError};
 
-pub(super) const FRAME: usize = 16 * 1024 * 1024;
-pub(super) const TOTAL: usize = 64 * 1024 * 1024;
 // Independent of successful model rounds; a one-round prompt may still retry.
 pub(super) const MAX_RETRY_NOTIFICATIONS: u32 = 1024;
 pub(super) const SERVER: &str = "graphql-orm-ai-broker";
 pub(super) const FIXED_TITLE: &str = "Authorized capability session";
 pub(super) const STATIONARITY_EXPLANATION: &str = "\n\nGrok stopped because its repeated-activity limit was reached. This response may be incomplete. You can send a follow-up to continue from the results already obtained.";
-
-pub(super) fn classified(category: Failure) -> ProviderError {
-    ProviderError::Classified(category)
-}
-
-pub(super) fn classify_protocol(error: ProviderError, category: Failure) -> ProviderError {
-    if error.safe_category() == Failure::ProtocolViolation {
-        classified(category)
-    } else {
-        error
-    }
-}
-
-pub(super) fn rejected() -> ProviderError {
-    ProviderError::Classified(crate::AiProviderFailureCategory::ProtocolViolation)
-}
 
 pub(super) struct State {
     pub(super) serial: u64,
@@ -141,7 +127,7 @@ impl AiGrokAcpWireProcess {
         let bytes = transport.read_frame().await?;
         state.bytes = state.bytes.checked_add(bytes.len()).ok_or_else(rejected)?;
         state.frames += 1;
-        if bytes.len() > FRAME || state.bytes > TOTAL || state.frames > 65_536 {
+        if bytes.len() > FRAME || state.bytes > TOTAL || state.frames > ACP_MAX_FRAMES {
             return Err(classified(Failure::ProtocolFrameLimit));
         }
         if !bytes.ends_with(b"\n") {
@@ -162,27 +148,7 @@ impl AiGrokAcpWireProcess {
         input: Vec<String>,
         maximum_bytes: u64,
     ) -> Result<Vec<Value>, ProviderError> {
-        const PREFIX: &str = "Message content as a JSON string; decode it as ordinary text:\n";
-        if input.is_empty() {
-            return Err(ProviderError::InvalidRequest);
-        }
-        let mut bytes = 0u64;
-        input
-            .into_iter()
-            .map(|text| {
-                let encoded = serde_json::to_string(&text)
-                    .map_err(|_| rejected())?
-                    .replace('@', "\\u0040");
-                let literal = format!("{PREFIX}{encoded}");
-                bytes = bytes
-                    .checked_add(literal.len() as u64)
-                    .ok_or_else(rejected)?;
-                if bytes > maximum_bytes {
-                    return Err(ProviderError::InvalidRequest);
-                }
-                Ok(json!({"type":"text","text":literal}))
-            })
-            .collect()
+        encode_literal_prompt(input, maximum_bytes)
     }
 
     pub(super) fn next_id(state: &mut State) -> Result<u64, ProviderError> {

@@ -70,8 +70,24 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.342.0**; **`graphql-orm-macros` 0.342.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.425.0; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.342.0**; **`graphql-orm-macros` 0.342.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.426.0**; **`graphql-orm-ai-harnesses` 0.12.0**; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **Action needed — Breaking** (AI 0.426.0, AI Harnesses 0.12.0, #1240). Adds the
+  opt-in `provider-antigravity-acp` interactive human-only ACP adapter
+  (`local_harness:acp:antigravity`, `BrokerOnly`, shared internal `providers/acp`
+  primitives, one launch attempt per run binding, closed/empty production
+  official-binary allowlist in Slice A,
+  `AI_SCHEMA_MODULE_VERSION` unchanged at `"0.95.0"` with no data migration),
+  and enforces always-on Antigravity control-plane restrictions even when the
+  feature is off: single-instance limit, disabled unverified generic `--version`
+  probing, blocked custom `antigravity` driver overrides and reserved
+  executable/env aliases, and hard refusals for `antigravity` quota pooling,
+  quota reads/updates, forged snapshots, usage-access consent, auto-updates,
+  and local transcript scanning.
+  [AI Migration](../../crates/graphql-orm-ai/MIGRATION.md#04250-to-04260-antigravity-acp-provider-slice-a-and-control-plane-restrictions-1240) ·
+  [Harnesses Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#0110-to-0120-strict-antigravity-single-instance-and-fail-closed-control-plane-restrictions-1240) ·
+  [AI Changelog](../../crates/graphql-orm-ai/CHANGELOG.md#unreleased---04260) ·
+  [Harnesses Changelog](../../crates/graphql-orm-ai-harnesses/CHANGELOG.md#unreleased---0120)
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.342.0, #184). Adds opt-in [same-table companion `Changed` witnesses](../../MIGRATION.md#same-table-companion-changed-witnesses-184) (`ChangedCompanion`, `Database::enable_changed_companion`, `changed_companions`, `changed_source = "companion"`, and the companion opt-in for read-only `compose_schema_roots!` sets).
 
 ### workspace-2026.12.17.4

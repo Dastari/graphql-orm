@@ -10,6 +10,35 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.12.0
+
+- **Breaking (Action needed for `antigravity` configurations, #1240):** Tightens
+  control-plane and configuration validation for `antigravity` alongside
+  `graphql-orm-ai` `0.426.0` (no data migration):
+  - Disables unverified generic `--version` discovery probing in
+    `AntigravityHarnessDriver::probe_discovery` (reports `installed = false`
+    and all capabilities disabled with zero subprocess invocations until an
+    official `antigravity-acp` release is reviewed).
+  - Enforces single-instance Antigravity admission in
+    `LocalHarnessControlPlaneHostBuilder::build` (rejects multiple instances
+    with duplicate or distinct IDs) and blocks custom
+    `LocalHarnessDriverRegistry::register` overrides and instance configs for
+    reserved `antigravity` and its aliases (`agy`, `antigravity_acp`,
+    `antigravity-acp`).
+  - Rejects `profile_dir`, `credential_owner != None`, `updater_executable_path`,
+    `transcript_root` / `transcript_owner_subject`, non-empty
+    `environment_allowlist`, `allow_auto_update = true`, and
+    `initial_usage_access = Allowed` on `antigravity` configs, and rejects
+    non-`antigravity` configs aliasing reserved Antigravity executables
+    (`antigravity`, `antigravity-acp`, `agy`) or `ANTIGRAVITY_*` env variables.
+  - Hard-refuses `antigravity` in `set_usage_access(Allowed)`,
+    `apply_in_band_quota_update`, `quota_snapshot`,
+    `quota_snapshots(Some(antigravity))`, `apply_update`, and
+    `scan_instance_transcripts` (invalidating any stale cached quota and
+    excluding `antigravity` from mixed `quota_snapshots(None)` lists with zero
+    runner, account, probe, or scan calls).
+  [Migration](MIGRATION.md#0110-to-0120-strict-antigravity-single-instance-and-fail-closed-control-plane-restrictions-1240)
+
 ## Unreleased - 0.11.0
 
 - **No action (#1036):** Follows the breaking `graphql-orm-ai` `0.423.0`. No API or

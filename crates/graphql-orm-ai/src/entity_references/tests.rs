@@ -20,6 +20,7 @@ use super::{
     feature = "local-harness",
     feature = "provider-grok-acp",
     feature = "provider-claude-code",
+    feature = "provider-antigravity-acp",
     feature = "provider-codex-app-server"
 ))]
 use super::{DELAY_BEFORE_RESOLVED_WRITE, ResolvedWrite, write_resolved_before};
@@ -29,6 +30,7 @@ use crate::{AiError, AiScope, ModelInputBlock, ModelRequest};
     feature = "local-harness",
     feature = "provider-grok-acp",
     feature = "provider-claude-code",
+    feature = "provider-antigravity-acp",
     feature = "provider-codex-app-server"
 ))]
 #[tokio::test]

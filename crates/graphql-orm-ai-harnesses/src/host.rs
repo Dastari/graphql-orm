@@ -131,10 +131,24 @@ impl LocalHarnessControlPlaneHostBuilder {
         let mut map = BTreeMap::new();
         let mut seen_profiles: BTreeSet<PathBuf> = BTreeSet::new();
         let mut seen_transcript_roots: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut antigravity_count = 0_usize;
         let now = now_unix_secs();
 
         for config in self.instances {
             config.validate()?;
+            if config.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+                if !self.registry.has_builtin_antigravity() {
+                    return Err(AiError::InvalidConfiguration(
+                        "antigravity instances require the built-in Antigravity driver".to_owned(),
+                    ));
+                }
+                antigravity_count += 1;
+                if antigravity_count > 1 {
+                    return Err(AiError::InvalidConfiguration(
+                        "antigravity supports at most one isolated instance per host".to_owned(),
+                    ));
+                }
+            }
             if self.registry.get(&config.driver_kind).is_none() {
                 return Err(AiError::InvalidConfiguration(format!(
                     "no local harness driver registered for `{}`",
@@ -280,10 +294,25 @@ impl LocalHarnessControlPlaneHost {
         &self,
         update: AiHarnessQuotaUpdate,
     ) -> Result<AiHarnessQuotaSnapshot, AiError> {
+        if update.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+            let mut guard = self.instances.write().await;
+            if let Some(entry) = guard.get_mut(&update.instance_id) {
+                entry.cached_quota = None;
+            }
+            return Err(AiError::InvalidConfiguration(
+                "in-band quota updates are prohibited for `antigravity` harnesses".to_owned(),
+            ));
+        }
         let mut guard = self.instances.write().await;
         let entry = guard
             .get_mut(&update.instance_id)
             .ok_or(AiError::NotFound)?;
+        if entry.config.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+            entry.cached_quota = None;
+            return Err(AiError::InvalidConfiguration(
+                "in-band quota updates are prohibited for `antigravity` harnesses".to_owned(),
+            ));
+        }
         if entry.config.driver_kind != update.driver_kind {
             return Err(AiError::InvalidInput(
                 "in-band quota update driver_kind does not match instance".to_owned(),
@@ -359,6 +388,11 @@ impl LocalHarnessControlPlaneHost {
             let entry = guard.get(&instance_id).ok_or(AiError::NotFound)?;
             (entry.config.clone(), entry.usage_access)
         };
+        if config.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+            return Err(AiError::InvalidConfiguration(
+                "local transcript scanning is prohibited for `antigravity` harnesses".to_owned(),
+            ));
+        }
         if !usage_access.is_allowed() {
             return Err(AiError::Forbidden);
         }
@@ -459,6 +493,15 @@ impl LocalHarnessControlPlaneHost {
         instance_id: &AiHarnessInstanceId,
     ) -> Result<AiHarnessQuotaSnapshot, AiError> {
         let (config, usage_access, driver) = self.lookup_config_and_driver(instance_id).await?;
+        if config.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+            let mut guard = self.instances.write().await;
+            if let Some(entry) = guard.get_mut(instance_id) {
+                entry.cached_quota = None;
+            }
+            return Err(AiError::InvalidConfiguration(
+                "quota probing is prohibited for `antigravity` harnesses".to_owned(),
+            ));
+        }
         let now = now_unix_secs();
 
         if !usage_access.is_allowed() {
@@ -680,6 +723,15 @@ impl AiHarnessDiscoveryService for LocalHarnessControlPlaneHost {
         let (config, driver) = {
             let mut guard = self.instances.write().await;
             let entry = guard.get_mut(&instance_id).ok_or(AiError::NotFound)?;
+            if entry.config.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+                entry.cached_quota = None;
+                if usage_access.is_allowed() {
+                    return Err(AiError::InvalidConfiguration(
+                        "usage-access probing and transcript scanning are prohibited for `antigravity` harnesses"
+                            .to_owned(),
+                    ));
+                }
+            }
             entry.usage_access = usage_access;
             if !usage_access.is_allowed() {
                 entry.cached_quota = None;
@@ -789,6 +841,11 @@ impl AiHarnessMaintenanceService for LocalHarnessControlPlaneHost {
         let _lease = self.locks.try_acquire(&instance_id)?;
 
         let (config, _usage_access, driver) = self.lookup_config_and_driver(&instance_id).await?;
+        if config.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+            return Err(AiError::InvalidConfiguration(
+                "automated updates are prohibited for `antigravity` harnesses".to_owned(),
+            ));
+        }
         if !config.enabled {
             return Err(AiError::InvalidConfiguration(
                 "cannot update a disabled AI harness instance".to_owned(),
@@ -1245,10 +1302,29 @@ impl AiHarnessQuotaService for LocalHarnessControlPlaneHost {
         )
         .await?;
 
+        if driver_kind
+            .as_ref()
+            .is_some_and(|kind| kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY)
+        {
+            let mut guard = self.instances.write().await;
+            for entry in guard.values_mut() {
+                if entry.config.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+                    entry.cached_quota = None;
+                }
+            }
+            return Err(AiError::InvalidConfiguration(
+                "quota probing is prohibited for `antigravity` harnesses".to_owned(),
+            ));
+        }
+
         let permitted_ids: Vec<AiHarnessInstanceId> = {
-            let guard = self.instances.read().await;
+            let mut guard = self.instances.write().await;
             let mut ids = Vec::new();
-            for (instance_id, entry) in guard.iter() {
+            for (instance_id, entry) in guard.iter_mut() {
+                if entry.config.driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+                    entry.cached_quota = None;
+                    continue;
+                }
                 if let Some(filter) = &driver_kind
                     && &entry.config.driver_kind != filter
                 {
@@ -1275,5 +1351,73 @@ impl AiHarnessQuotaService for LocalHarnessControlPlaneHost {
             snapshots.push(self.resolve_instance_quota(&instance_id).await?);
         }
         Ok(snapshots)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agql_auth::AuthUser;
+
+    struct AllowAll;
+
+    #[async_trait]
+    impl AiHarnessControlPlaneAccessPolicy for AllowAll {
+        async fn can_access_harness(
+            &self,
+            _: &AuthPrincipal,
+            _: &AiScope,
+            _: Option<&AiHarnessInstanceId>,
+            _: AiHarnessControlPlaneAction,
+        ) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_stale_cached_quota_is_invalidated_and_never_returned() {
+        let agy_id = AiHarnessInstanceId::new("agy-stale-cache").unwrap();
+        let host = LocalHarnessControlPlaneHost::builder()
+            .with_access_policy(Arc::new(AllowAll))
+            .with_instance(
+                AiHarnessInstanceConfig::new(
+                    agy_id.clone(),
+                    AiHarnessDriverKind::antigravity(),
+                    "Antigravity",
+                )
+                .unwrap(),
+            )
+            .build()
+            .expect("host builds");
+
+        // Seed a synthetic stale cached quota entry directly to verify invalidation.
+        {
+            let mut guard = host.instances.write().await;
+            let entry = guard.get_mut(&agy_id).unwrap();
+            entry.cached_quota = Some(AiHarnessQuotaSnapshot {
+                instance_id: agy_id.as_str().to_owned(),
+                driver_kind: AiHarnessDriverKind::ANTIGRAVITY.to_owned(),
+                checked_at: 1_700_000_000,
+                credential_fingerprint: None,
+                needs_usage_access: false,
+                zero_spend_cap: false,
+                unavailable: Some(AiQuotaUnavailableReason::Unsupported),
+                reset_credits: None,
+                windows: Vec::new(),
+            });
+        }
+
+        let principal = AuthPrincipal::from(AuthUser::new("admin", uuid::Uuid::new_v4()));
+        let scope = AiScope::new("org", "tenant");
+        assert!(matches!(
+            host.quota_snapshot(&principal, scope, agy_id.clone()).await,
+            Err(AiError::InvalidConfiguration(_))
+        ));
+
+        let guard = host.instances.read().await;
+        assert!(
+            guard.get(&agy_id).unwrap().cached_quota.is_none(),
+            "stale cached quota must be invalidated immediately on read"
+        );
     }
 }

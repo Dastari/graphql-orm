@@ -90,13 +90,20 @@ pub struct AiHarnessPooledQuotaView {
 ///
 /// # Errors
 ///
-/// Returns [`AiError::InvalidInput`] if any snapshot is invalid, exceeds
+/// Returns [`AiError::InvalidInput`] if `driver_kind` is
+/// [`AiHarnessDriverKind::ANTIGRAVITY`] (pooling is prohibited even for empty
+/// or single-instance inputs), if any snapshot is invalid, exceeds
 /// [`MAX_AI_HARNESS_INSTANCES`], duplicates an `instance_id`, or belongs to a
 /// different `driver_kind`.
 pub fn pool_harness_quotas(
     driver_kind: AiHarnessDriverKind,
     snapshots: &[AiHarnessQuotaSnapshot],
 ) -> Result<AiHarnessPooledQuotaView, AiError> {
+    if driver_kind.as_str() == AiHarnessDriverKind::ANTIGRAVITY {
+        return Err(AiError::InvalidInput(
+            "quota pooling is prohibited for `antigravity` harnesses".to_owned(),
+        ));
+    }
     if snapshots.len() > MAX_AI_HARNESS_INSTANCES {
         return Err(AiError::InvalidInput(
             "too many harness quota snapshots to pool".to_owned(),

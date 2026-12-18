@@ -565,6 +565,14 @@ pub use provider_session::{
 };
 pub(crate) use provider_session::{parse_provider_kind, provider_kind_value};
 pub use providers::MockProvider;
+#[cfg(feature = "provider-antigravity-acp")]
+pub use providers::{
+    AI_ANTIGRAVITY_ACP_PROFILE_ID, AiAntigravityAcpExecutionMode, AiAntigravityAcpPlatform,
+    AiAntigravityAcpProvider, AiAntigravityAcpRegistration, AiAntigravityAcpReleaseManifestEntry,
+    AiAntigravityAcpUsage, AiAntigravityInteractiveAuthorizer, AiAntigravityInteractiveGrant,
+    AiAntigravityInteractiveGrantRequest, AiAntigravityInteractiveGrantService,
+    AiAntigravityUiSessionHandle, AiAntigravityUiSessionObserver,
+};
 #[cfg(feature = "provider-codex-app-server")]
 pub use providers::{
     AI_CODEX_APP_SERVER_PROTOCOL_V2, AiCodexAppServerBootstrapInstructions,

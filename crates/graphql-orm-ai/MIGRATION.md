@@ -10,6 +10,67 @@ supersedes: []
 
 # Migration Guide
 
+## 0.425.0 to 0.426.0: Antigravity ACP provider Slice A and control-plane restrictions (#1240)
+
+**Action needed** only if your host calls `pool_harness_quotas`,
+`apply_quota_update`, `resolve_quota_after_probe`, or the GraphQL quota queries
+(`aiHarnessPooledQuota`, `aiHarnessQuotas`, `aiHarnessQuota`) for
+`AiHarnessDriverKind::ANTIGRAVITY`. **No data migration is needed**
+(`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`), and there is no GraphQL SDL
+change.
+
+- **Always-on Antigravity quota and pooling blocks (even with feature OFF):**
+  - `pool_harness_quotas(AiHarnessDriverKind::antigravity(), ...)` now returns
+    `Err(AiError::InvalidInput)` for all inputs (including empty and
+    single-element slices).
+  - GraphQL `aiHarnessPooledQuota` and `aiHarnessQuotas(driverKind: "antigravity")`
+    fail closed immediately after authorization and before `AiHarnessQuotaService`
+    lookup; mixed `aiHarnessQuotas` lists exclude `antigravity` while keeping
+    Codex, Claude Code, and Grok ACP intact.
+  - `apply_quota_update` and `resolve_quota_after_probe` reject `antigravity`,
+    and `AiHarnessQuotaSnapshot::validate` rejects forged `antigravity` windows,
+    reset credits, spend caps, credential fingerprints, or `ProbeFailed` states.
+- **Opt-in `provider-antigravity-acp` feature (off by default):**
+  - Exposes `AiAntigravityAcpProvider` bound to `local_harness:acp:antigravity`
+    with a narrow constructor requiring validated `AiAntigravityAcpRegistration`
+    (exact 3 canonical Fixed Broker tools, `BrokerOnly`, mandatory trusted
+    non-world-writable `os_lock_dir` for cross-process `O_NOFOLLOW` `flock`
+    leasing — **deployment prerequisite:** all host processes for an isolated
+    OS user must share the same canonical `os_lock_dir` and inode namespace
+    for cross-process exclusion) and a trusted host
+    `AiAntigravityInteractiveAuthorizer` (with public pre-issuance via
+    non-`Clone` one-shot `AiAntigravityInteractiveGrant::new` /
+    `for_run_lease` bound to a `UserSession` principal, `AiScope`, and
+    borrowed host `&AiAntigravityUiSessionHandle`).
+  - Hosts retain ownership of the non-`Clone` `AiAntigravityUiSessionHandle`
+    for the foreground human UI connection; calling `disconnect()` or dropping
+    the host handle immediately revokes pending grants and synchronously
+    terminates any bound active process, while grants and active turns hold
+    only read-only `AiAntigravityUiSessionObserver` handles. All
+    `AiAntigravityAcpProvider` and `AiAntigravityInteractiveGrantService`
+    instances share a process-wide ledger. A failure before invoking the
+    launcher releases the reservation and allows a retry with a fresh grant.
+    Invoking the launcher consumes the binding even if startup fails or the
+    future is dropped before a prompt is sent. This holds across stream
+    EOF, drop, and provider replacement. The ledger rejects new bindings
+    with `ProviderError::Rejected` at `4,096` reserved or consumed bindings.
+    Consumed keys never expire or get evicted in-process. Across full OS
+    process restarts, durable run-claim ownership and monotonic lease-generation
+    advancement in `OrmAiRunService` prevent reusing an old claim.
+  - Production official binary admission remains **closed** in Slice A (empty
+    reviewed allowlist -> `AiProviderLaunchRefusal::VersionUnsupported`) until
+    an audited official `antigravity-acp` release proves binary digest, fixed
+    argv, native isolation, personal OAuth, and authoritative usage, and the
+    Slice B pre-enablement launch gates are closed.
+  - Rate limits, auth loss, crashes, and unknown outcomes stop for manual
+    review; never configure automatic retries, failover, or account rotation.
+- **Grok ACP write-fence hardening (No action):**
+  - `provider-grok-acp` shares the internal `providers/acp::FencedTransport`,
+    which now also poisons the write fence when a normal (non-resolved) frame
+    write errors or is dropped after polling so no subsequent frame can trail
+    partial bytes. Existing Grok public APIs and normal turn behavior are
+    unchanged.
+
 ## 0.424.1 to 0.425.0: Claude Code local harness provider Slice A (#1239)
 
 **No action.** No data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains

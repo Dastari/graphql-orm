@@ -2412,3 +2412,241 @@ fn n2_status_message_contract_rejects_urls_and_active_signin_material() {
         "expected N2 contract in GraphQL SDL description:\n{sdl}"
     );
 }
+
+#[tokio::test]
+async fn antigravity_quota_pooling_updates_forged_snapshots_and_graphql_queries_are_blocked() {
+    // 1. Direct helper `pool_harness_quotas` rejects Antigravity even for empty or 1-element inputs.
+    assert!(matches!(
+        pool_harness_quotas(AiHarnessDriverKind::antigravity(), &[]),
+        Err(AiError::InvalidInput(_))
+    ));
+    let unsupported_agy = AiHarnessQuotaSnapshot {
+        instance_id: "agy-1".to_owned(),
+        driver_kind: AiHarnessDriverKind::ANTIGRAVITY.to_owned(),
+        checked_at: 1_700_000_000,
+        credential_fingerprint: None,
+        needs_usage_access: false,
+        zero_spend_cap: false,
+        unavailable: Some(AiQuotaUnavailableReason::Unsupported),
+        reset_credits: None,
+        windows: Vec::new(),
+    };
+    assert!(unsupported_agy.validate().is_ok());
+    assert!(matches!(
+        pool_harness_quotas(
+            AiHarnessDriverKind::antigravity(),
+            std::slice::from_ref(&unsupported_agy)
+        ),
+        Err(AiError::InvalidInput(_))
+    ));
+
+    // 2. Forged Antigravity quota snapshots (windows, fingerprint, reset_credits, ProbeFailed) fail validation.
+    let forged_window = AiHarnessQuotaSnapshot {
+        unavailable: None,
+        windows: vec![
+            AiQuotaWindow::new(
+                "session-5h",
+                AiQuotaWindowKind::Session,
+                "5h",
+                None,
+                25.0,
+                Some(1_700_005_000),
+                Some(300),
+            )
+            .unwrap(),
+        ],
+        ..unsupported_agy.clone()
+    };
+    assert!(forged_window.validate().is_err());
+
+    let forged_fingerprint = AiHarnessQuotaSnapshot {
+        credential_fingerprint: Some("a".repeat(64)),
+        ..unsupported_agy.clone()
+    };
+    assert!(forged_fingerprint.validate().is_err());
+
+    let forged_probe_failed = AiHarnessQuotaSnapshot {
+        unavailable: Some(AiQuotaUnavailableReason::ProbeFailed),
+        ..unsupported_agy.clone()
+    };
+    assert!(forged_probe_failed.validate().is_err());
+
+    // 3. `apply_quota_update` and `resolve_quota_after_probe` refuse Antigravity.
+    let update = AiHarnessQuotaUpdate {
+        instance_id: AiHarnessInstanceId::new("agy-1").unwrap(),
+        driver_kind: AiHarnessDriverKind::antigravity(),
+        checked_at: 1_700_000_010,
+        credential_fingerprint: None,
+        needs_usage_access: Some(false),
+        zero_spend_cap: None,
+        unavailable: AiQuotaPatch::Clear,
+        reset_credits: AiQuotaPatch::Unchanged,
+        windows: Vec::new(),
+        remove_window_ids: Vec::new(),
+    };
+    assert!(matches!(
+        apply_quota_update(None, update),
+        Err(AiError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        resolve_quota_after_probe(None, unsupported_agy.clone()),
+        Err(AiError::InvalidInput(_))
+    ));
+
+    // 4. GraphQL `aiHarnessPooledQuota` and `aiHarnessQuotas(driverKind: "antigravity")`:
+    //    - Denied caller receives FORBIDDEN first (authorization runs before refusal).
+    //    - Authorized caller is rejected BEFORE `quota_service` is even invoked!
+    struct PanicQuotaService;
+
+    #[async_trait]
+    impl AiHarnessQuotaService for PanicQuotaService {
+        async fn quota_snapshot(
+            &self,
+            _: &AuthPrincipal,
+            _: AiScope,
+            _: AiHarnessInstanceId,
+        ) -> Result<AiHarnessQuotaSnapshot, AiError> {
+            Ok(AiHarnessQuotaSnapshot {
+                instance_id: "agy-1".to_owned(),
+                driver_kind: AiHarnessDriverKind::ANTIGRAVITY.to_owned(),
+                checked_at: 1_700_000_000,
+                credential_fingerprint: None,
+                needs_usage_access: false,
+                zero_spend_cap: false,
+                unavailable: Some(AiQuotaUnavailableReason::Unsupported),
+                reset_credits: None,
+                windows: Vec::new(),
+            })
+        }
+
+        async fn quota_snapshots(
+            &self,
+            _: &AuthPrincipal,
+            _: AiScope,
+            driver_kind: Option<AiHarnessDriverKind>,
+        ) -> Result<Vec<AiHarnessQuotaSnapshot>, AiError> {
+            assert_ne!(
+                driver_kind.as_ref().map(AiHarnessDriverKind::as_str),
+                Some(AiHarnessDriverKind::ANTIGRAVITY),
+                "quota_service must never be called for antigravity"
+            );
+            let mut snapshots = vec![AiHarnessQuotaSnapshot {
+                instance_id: "codex-1".to_owned(),
+                driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
+                checked_at: 1_700_000_000,
+                credential_fingerprint: None,
+                needs_usage_access: false,
+                zero_spend_cap: false,
+                unavailable: None,
+                reset_credits: None,
+                windows: vec![
+                    AiQuotaWindow::new(
+                        "session-5h",
+                        AiQuotaWindowKind::Session,
+                        "5h",
+                        None,
+                        20.0,
+                        Some(1_700_005_000),
+                        Some(300),
+                    )
+                    .unwrap(),
+                ],
+            }];
+            if driver_kind.is_none() {
+                snapshots.push(AiHarnessQuotaSnapshot {
+                    instance_id: "agy-1".to_owned(),
+                    driver_kind: AiHarnessDriverKind::ANTIGRAVITY.to_owned(),
+                    checked_at: 1_700_000_000,
+                    credential_fingerprint: None,
+                    needs_usage_access: false,
+                    zero_spend_cap: false,
+                    unavailable: Some(AiQuotaUnavailableReason::Unsupported),
+                    reset_credits: None,
+                    windows: Vec::new(),
+                });
+            }
+            Ok(snapshots)
+        }
+    }
+
+    struct AllowAllPolicy;
+
+    #[async_trait]
+    impl AiHarnessControlPlaneAccessPolicy for AllowAllPolicy {
+        async fn can_access_harness(
+            &self,
+            _: &AuthPrincipal,
+            _: &AiScope,
+            _: Option<&AiHarnessInstanceId>,
+            _: AiHarnessControlPlaneAction,
+        ) -> bool {
+            true
+        }
+    }
+
+    let denied_schema = Schema::build(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription)
+        .data(Arc::new(DenyAllAiHarnessControlPlaneAccessPolicy)
+            as Arc<dyn AiHarnessControlPlaneAccessPolicy>)
+        .data(Arc::new(PanicQuotaService) as Arc<dyn AiHarnessQuotaService>)
+        .finish();
+    let allowed_schema =
+        Schema::build(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription)
+            .data(Arc::new(AllowAllPolicy) as Arc<dyn AiHarnessControlPlaneAccessPolicy>)
+            .data(Arc::new(PanicQuotaService) as Arc<dyn AiHarnessQuotaService>)
+            .finish();
+
+    let pooled_query = r#"{ aiHarnessPooledQuota(scope: { kind: "org", id: "t1" }, driverKind: "antigravity") { driverKind } }"#;
+    let denied_resp = denied_schema
+        .execute(Request::new(pooled_query).data(principal("user-1", &[])))
+        .await;
+    assert_eq!(denied_resp.errors.len(), 1);
+    assert_eq!(
+        denied_resp.errors[0]
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get("code")),
+        Some(&async_graphql::Value::String("AI_FORBIDDEN".to_owned()))
+    );
+
+    let allowed_resp = allowed_schema
+        .execute(Request::new(pooled_query).data(principal("admin-1", &["admin"])))
+        .await;
+    assert_eq!(allowed_resp.errors.len(), 1);
+
+    // Filtered list for antigravity rejected BEFORE PanicQuotaService is called.
+    let list_agy_query = r#"{ aiHarnessQuotas(scope: { kind: "org", id: "t1" }, driverKind: "antigravity") { instanceId } }"#;
+    let list_agy_resp = allowed_schema
+        .execute(Request::new(list_agy_query).data(principal("admin-1", &["admin"])))
+        .await;
+    assert_eq!(list_agy_resp.errors.len(), 1);
+
+    // Single read returning Antigravity is rejected.
+    let single_agy_query = r#"{ aiHarnessQuota(scope: { kind: "org", id: "t1" }, instanceId: "agy-1") { instanceId } }"#;
+    let single_agy_resp = allowed_schema
+        .execute(Request::new(single_agy_query).data(principal("admin-1", &["admin"])))
+        .await;
+    assert_eq!(single_agy_resp.errors.len(), 1);
+
+    // Mixed list excludes Antigravity while retaining Codex.
+    let mixed_query =
+        r#"{ aiHarnessQuotas(scope: { kind: "org", id: "t1" }) { instanceId driverKind } }"#;
+    let mixed_resp = allowed_schema
+        .execute(Request::new(mixed_query).data(principal("admin-1", &["admin"])))
+        .await;
+    assert!(mixed_resp.errors.is_empty(), "{:?}", mixed_resp.errors);
+    let data = mixed_resp.data.into_json().unwrap();
+    let rows = data["aiHarnessQuotas"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["driverKind"], "codex");
+
+    // Codex pooling continues working unaffected.
+    let codex_pooled_query = r#"{ aiHarnessPooledQuota(scope: { kind: "org", id: "t1" }, driverKind: "codex") { driverKind contributingInstanceCount } }"#;
+    let codex_pooled_resp = allowed_schema
+        .execute(Request::new(codex_pooled_query).data(principal("admin-1", &["admin"])))
+        .await;
+    assert!(
+        codex_pooled_resp.errors.is_empty(),
+        "{:?}",
+        codex_pooled_resp.errors
+    );
+}
