@@ -4348,10 +4348,12 @@ fn companion_columns_may_match(dialect: DatabaseBackend, assigned: &str, mapped:
     ) else {
         return true;
     };
-    if dialect == DatabaseBackend::Postgres {
-        assigned == mapped
-    } else {
-        assigned.eq_ignore_ascii_case(&mapped)
+    match dialect {
+        DatabaseBackend::Postgres => assigned == mapped,
+        DatabaseBackend::Mssql => assigned
+            .trim_end_matches(' ')
+            .eq_ignore_ascii_case(mapped.trim_end_matches(' ')),
+        _ => assigned.eq_ignore_ascii_case(&mapped),
     }
 }
 
@@ -4520,6 +4522,9 @@ mod tests {
             (Mssql, "\"FOLDER_ID\"", "folder_id"),
             (Mssql, "[a]]b]", "\"A]B\""),
             (Mssql, "\"a\"\"b\"", "[A\"B]"),
+            (Mssql, "[folder_id ]", "folder_id"),
+            (Mssql, "\"revision  \"", "revision"),
+            (Mssql, "[a]]b ]", "\"a]b\""),
         ] {
             assert!(companion_columns_may_match(dialect, left, right));
             assert!(companion_columns_may_match(dialect, right, left));
@@ -4535,6 +4540,21 @@ mod tests {
             "\"a\"\"b\""
         ));
         assert!(!companion_columns_may_match(Mssql, "[a]]b]", "[ab]"));
+        assert!(!companion_columns_may_match(
+            Mssql,
+            "[ folder_id]",
+            "folder_id"
+        ));
+        assert!(!companion_columns_may_match(
+            Sqlite,
+            "\"folder_id \"",
+            "folder_id"
+        ));
+        assert!(!companion_columns_may_match(
+            Postgres,
+            "\"folder_id \"",
+            "folder_id"
+        ));
     }
 
     #[test]
