@@ -14,9 +14,8 @@ This crate's current version is in its
 [`Cargo.toml`](../Cargo.toml), like every workspace package's. Released
 versions and their locked dependencies are recorded in the release manifest;
 see the [release process](../../../docs/operations/release/process.md).
-The AI schema module is `0.67.0`, including protected native approval candidates
-and optional trusted tool-call provenance. External `agql-auth` uses the published
-`v0.19.1` tag with its full resolved commit retained in `Cargo.lock`.
+The AI schema module remains at `0.95.0`. The workspace lockfile records
+the resolved external authentication dependency.
 
 Completed stateless local-provider turns can carry a proof-bearing contained
 native-item refusal after authoritative usage settlement. Those runs close as
@@ -30,9 +29,11 @@ verification evidence belongs in the focused guides.
 
 ## Current capability boundary
 
-- SQLite is the default implementation profile. PostgreSQL has an owned,
-  disposable-container parity harness. MSSQL remains a compile/schema profile,
-  not a production-support claim.
+- SQLite is the default implementation profile. Disposable PostgreSQL and
+  SQL Server tests cover [policy-safe reads](policy-safe-projections.md) of
+  sessions, runs, messages, attachments and owner-only approval lifecycles.
+  Approval summaries require an explicit approval read policy. Deployment
+  acceptance remains with the host.
 - The crate supplies bounded provider adapters, protected persistence,
   budgets, egress, current-principal rehydration, fencing, session lifecycle,
   and the implemented OpenAI background-reconciliation path.

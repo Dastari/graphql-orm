@@ -305,7 +305,7 @@ run_mssql() {
 
 run_ai_sqlite() {
   cargo test -p graphql-orm-ai --locked --no-default-features \
-    --features sqlite,provider-openai --test schema_module -- --test-threads=1
+    --features sqlite,provider-openai --test schema_module --test policy_safe_projections -- --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --locked --no-default-features \
     --features sqlite,provider-openai --lib database_parity_ -- --test-threads=1
 }
@@ -323,6 +323,8 @@ run_ai_parity() {
     --features "${backend},provider-openai" --test schema_module -- --test-threads=1
   cargo test -p graphql-orm-ai --locked --no-default-features \
     --features "${backend},provider-openai" --test durable_parity -- --test-threads=1
+  cargo test -p graphql-orm-ai --locked --no-default-features \
+    --features "${backend},provider-openai" --test policy_safe_projections_parity -- --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --locked --no-default-features \
     --features "${backend},provider-openai" --lib backup_identity::tests:: -- --test-threads=1
   scripts/run-filtered-cargo-test.sh -p graphql-orm-ai --locked --no-default-features \

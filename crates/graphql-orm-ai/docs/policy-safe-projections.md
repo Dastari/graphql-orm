@@ -10,15 +10,16 @@ supersedes: []
 
 # Policy-safe AI projections
 
-Since 0.424.0 the crate exports four read-only generated entities that a host
-can list in its own `schema_roots!` beside its application entities:
+Hosts can list these five read-only entities in `schema_roots!` alongside
+application entities. Approval summaries are available since 0.427.0.
 
 | Entity | Table | Relations |
 | --- | --- | --- |
-| `AiSessionSummary` | `graphql_orm_ai_sessions` | `runs`, `messages`, `attachments` |
+| `AiSessionSummary` | `graphql_orm_ai_sessions` | `runs`, `messages`, `attachments`, `approvals` |
 | `AiRunSummary` | `graphql_orm_ai_runs` | `session`, `messages` |
 | `AiMessageSummary` | `graphql_orm_ai_messages` | `session`, `run`, `attachments` |
 | `AiAttachmentSummary` | `graphql_orm_ai_attachments` | `session`, `message` |
+| `AiApprovalSummary` | `graphql_orm_ai_approvals` | `session` |
 
 They are projections, not the persistence records. The persistence records
 stay crate-private custody records; these entities map an explicit allowlist of
@@ -36,6 +37,10 @@ safe columns over the same AI-owned tables and nothing else.
 - **Attachments:** `id`, `sessionId`, `messageId`, `safeFilename`,
   `declaredMime`, `detectedMime`, `expectedByteCount`, `byteCount`,
   `quarantineState`, `scanState`, `rejectionCode`, `createdAt`, `finalizedAt`.
+- Approval fields are `id`, `sessionId`, `toolCallId`, `state`, `createdAt`,
+  `expiresAt`, `decidedAt`, `consumedAt` and `payloadPurgedAt`. Filter by
+  `id`, `sessionId` or `state` and sort by `createdAt` (ascending by default).
+  `toolCallId` is a scalar only.
 
 Owner and tenant columns and deletion timestamps are mapped as `private`
 fields: the row policy compares them in SQL, and they never appear in output,
@@ -65,7 +70,8 @@ let access: Arc<dyn AiAccessPolicy> = Arc::new(HostAccessPolicy::new());
 let mut database = database.with_authorized_scan_config(
     AuthorizedScanConfig::new(scan_key, 64, 2_048),
 );
-AiProjectionPolicy::install(&mut database, access, HostEntityPolicy, HostRowPolicy)?;
+let config = AiProjectionPolicyConfig::new(access).with_approvals(approvals);
+AiProjectionPolicy::install_with(&mut database, config, HostEntityPolicy, HostRowPolicy)?;
 
 graphql_orm::schema_roots! {
     backend: "sqlite",
@@ -76,6 +82,7 @@ graphql_orm::schema_roots! {
         AiRunSummary,
         AiMessageSummary,
         AiAttachmentSummary,
+        AiApprovalSummary,
     ],
 }
 ```
@@ -91,7 +98,7 @@ graphql_orm::schema_roots! {
 > own `external_read_only` root set (see
 > [Composed schemas](#composed-schemas)).
 
-`install` sets both slots of the handle and returns
+Each installer fills both policy slots and returns
 `AiProjectionPolicyError::LegacyPermissive`, leaving the handle unchanged,
 when the handle uses `AuthorizationMode::LegacyPermissive`. Call it after
 any other change to the entity or row policy, because a later
@@ -99,7 +106,7 @@ any other change to the entity or row policy, because a later
 `AiProjectionPolicy::new` remains for hosts that compose their own policy
 stack; each half must then still be installed in its own slot.
 
-The wrapper decides the four projections itself and forwards every other
+The wrapper decides the five projections itself and forwards every other
 decision, with its `PolicyAuthority`, to the wrapped host policy unchanged.
 That includes `RowPolicy::relation_read_predicate` and
 `RowPolicy::can_read_relation_transition` for host entities (since 0.424.1);
@@ -117,10 +124,11 @@ For the projections it enforces:
    with the same subject are different owners.
 2. **Rows in SQL** (`ReadVisibility::Prefilter`): a session must be owned by
    the caller's principal class and subject, not deleted, and `active` or
-   `archived`. Runs and messages must belong to such a session. Attachments
-   must be owned by the caller, not deleted, and belong to such a session. The
-   predicate applies before paging and counts on roots and relations alike, so
-   other callers' rows never reach the scan.
+   `archived`. Runs, messages and approvals must belong to such a session.
+   Attachments must also be owned by the caller and have no deletion timestamp.
+   The predicate applies before paging and counts on roots and relations.
+   Under case-insensitive collation, case variants may enter the scan.
+   The exact per-row ownership check excludes them from results and counts.
 3. **Rows per row** (`can_read_row`): the same ownership again, then the host
    `AiAccessPolicy` must allow `AiSessionAction::Read` on both the session and
    its stored scope (kind, ID and tenant), for the current request principal.
@@ -129,6 +137,40 @@ A denied row is absent, exactly like a missing one: point reads return `null`
 and lists omit it. Relation traversal checks the target's own row policy, so a
 readable message never reveals the run or session of a hidden one. A host
 `FieldPolicy` still applies to projection fields like to any other entity.
+
+### Approval authority
+
+Version 0.427.0 adds `AiSessionSummary.approvals` to the SDL. Initialize
+`approvals: Vec::new()` in Rust literals for `AiSessionSummary`. No data
+migration is needed.
+
+The existing `install` and `new` entry points keep the four original projections
+working. Once the resolver finds the approval database, the policy refuses
+approval reads, including count-only requests, with `AUTHORIZATION_MISCONFIGURED`
+until the host supplies an `AiApprovalAccessPolicy` through `install_with`.
+A single `schema_roots!` set with just the four original projections and
+`AiProjectionPolicy::install` gets this error on `AiSessionSummary.approvals`.
+[Composed schemas](#composed-schemas) sharing a backend need an explicit
+database binding for the relation.
+
+Approval summaries are owner-only. A principal with a tenant claim must match
+the parent session tenant in the SQL prefilter and the per-row check. The
+policy reloads that session, checks ownership, lifecycle and both host read
+decisions, then requires `can_access_approval` with `AiApprovalAction::Read`
+on its stored scope and ID. Connection counts use the same decisions.
+
+Enable this projection only if that gate suffices for lifecycle metadata.
+The policy never opens protected previews or resource bindings and never calls
+`can_access_bound_approval`. Hosts requiring bound-resource checks for these
+reads should leave approval summaries disabled. Use `aiApprovals` for those
+checks and for non-owner approvers. Approval decisions and revocations stay
+on their separate commands.
+
+Compare `expiresAt` (Unix seconds) with the current time. The stored `state`
+can remain `pending`, `approved` or `resume_claimed` after expiry, even when
+`AiApprovalView` reports `expired`. The stored recent-MFA flag is omitted
+because the service also considers high-impact evidence when deriving the
+effective requirement. A summary cannot establish permission to execute.
 
 ### Fail-closed wiring
 
@@ -152,7 +194,7 @@ that mode.
 
 ### Parent-session lookups and scan budgets
 
-The per-row decision for a run, message or attachment reads its parent
+The per-row decision for a run, message, attachment or approval reads its parent
 session through the host database handle, like the AI services do, and asks
 `AiAccessPolicy` about it. The host's own entity and row policies must
 therefore admit the crate's internal records, as they already must for every
@@ -194,6 +236,20 @@ projection.
 
 ## Composed schemas
 
+**Action needed for 0.427.0** if your `compose_schema_roots!` schema lists
+the four original projections. Add `AiApprovalSummary` to the `ai` root set
+even if you keep `AiProjectionPolicy::install`. This binds the new
+`AiSessionSummary.approvals` SDL field to the AI database and adds the
+approval query roots. Without approval authority, `AiProjectionPolicy`
+refuses both the roots and the relation with `AUTHORIZATION_MISCONFIGURED`.
+
+If the host and AI sets share a backend and you omit `AiApprovalSummary`,
+the schema still builds, the new field appears in the SDL and existing
+queries keep working. Traversing `approvals` fails with `INTERNAL_ERROR`
+and returns no approval data. The resolver requires an `EntityDatabase`
+binding for the target before it checks policy and cannot substitute
+another source's handle.
+
 The projections declare `schema_policy = "external_read_only"`, so in
 `compose_schema_roots!` they form their own `external_read_only` root set.
 Since graphql-orm 0.335.0 that set may share a backend with the host's
@@ -224,6 +280,7 @@ pub mod schema {
                     AiRunSummary,
                     AiMessageSummary,
                     AiAttachmentSummary,
+                    AiApprovalSummary,
                 ],
             },
         },
@@ -236,7 +293,8 @@ let mut ai = database
     .with_schema_policy(SchemaPolicy::ExternalReadOnly)
     .with_source_label("ai")
     .with_authorized_scan_config(AuthorizedScanConfig::new(scan_key, 64, 2_048));
-AiProjectionPolicy::install(&mut ai, access, HostEntityPolicy, HostRowPolicy)?;
+let config = AiProjectionPolicyConfig::new(access).with_approvals(approvals);
+AiProjectionPolicy::install_with(&mut ai, config, HostEntityPolicy, HostRowPolicy)?;
 
 let schema = schema::try_schema_builder(schema::RootSetDatabases { host, ai })?.finish();
 ```
@@ -248,6 +306,13 @@ and a host entity are cross-set relations, which `compose_schema_roots!`
 rejects. Migration targets come from `AiSchemaModule` and the host set, never
 from the `ai` set's `graphql_orm_schema_target()`.
 
+On SQL Server, a single `schema_roots!` set with an `external_writable`
+service handle can read these entities. The projections still generate no
+writes. A composed `external_read_only` set also verifies the SQL Server
+pool's access mode. Build its handle from a read-only pool such as
+`MssqlPool::connect_ado`. Changing only the schema policy on a writable pool
+fails composition with `DatabaseAccessModeMismatch`.
+
 ## Not included
 
 - **`Changed` subscriptions.** The AI services write through their own
@@ -255,12 +320,14 @@ from the `ai` set's `graphql_orm_schema_target()`.
   notified, and child-to-parent propagation with denied-source suppression
   needs its own design. Use the existing durable `aiSessionEvents` and inbox
   streams for live updates.
-- **Tool policies, approvals and other records.** Only sessions, runs,
-  messages and attachments have projections.
+- **Tool policies.** The crate has no reader or writer for
+  `graphql_orm_ai_tool_policies` (`AiToolPolicyRecord`). The host's
+  `AiToolAuthorizationPolicy` and `AiToolPolicySet` supply live authority.
+  Projecting a stored enabled flag would falsely imply authorization.
+  Storage stays intact, with no projection or scope relation. See the
+  [durable tool-enablement lifecycle](control-plane-production.md#durable-tool-enablement-lifecycle).
 - **Keyset roots and aggregates.** Per-row decisions are incompatible with
   them; the policy declares `ReadVisibilityCapability::ResidualOnly`.
-- **PostgreSQL and SQL Server runtime coverage.** The projections compile for
-  every backend; runtime tests use SQLite.
 
 ## Tests
 
@@ -271,7 +338,13 @@ refusal of delegated credentials, relation traversal, host access-policy
 revocation and field policies, that the SQL predicate keeps other callers'
 rows out of the scan budget, refusal of direct repository reads, forwarding of
 host decisions, fail-closed behaviour without authentication, with partial or
-`LegacyPermissive` wiring or without a scan configuration, and a same-backend
-`compose_schema_roots!` schema with a `managed` host set beside an
-`external_read_only` projection set. It runs in the `PascalCase` naming lane
-too.
+`LegacyPermissive` wiring or without a scan configuration. It also checks
+same-backend `compose_schema_roots!` reads and approval count errors with
+and without `AiApprovalSummary` in the `external_read_only` set beside a
+`managed` host set. It runs in the `PascalCase` naming lane too.
+
+`tests/policy_safe_projections_parity.rs` runs the shared lifecycle, relation,
+count, tenant, revocation and scan-budget checks on disposable PostgreSQL and
+SQL Server databases through a composed `external_read_only` handle labelled
+`ai`. Case-distinct owners remain isolated even under case-insensitive SQL
+Server collation. These tests use the same bound fixtures as SQLite.

@@ -1,5 +1,5 @@
-//! Policy-safe read-only projections of AI sessions, runs, messages and
-//! attachments for host GraphQL schema composition (#184).
+//! Policy-safe read-only projections of AI sessions, runs, messages,
+//! attachments and approvals for host GraphQL schema composition (#184).
 //!
 //! The persistence records stay crate-private custody records. These
 //! projections are separate generated entities over the same AI-owned tables
@@ -12,4 +12,4 @@ mod entities;
 mod policy;
 
 pub use entities::*;
-pub use policy::{AiProjectionPolicy, AiProjectionPolicyError};
+pub use policy::{AiProjectionPolicy, AiProjectionPolicyConfig, AiProjectionPolicyError};
