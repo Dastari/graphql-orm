@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.426.0 to 0.427.0 Approval summaries (#184)
+
+**No data migration is needed.** `AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`.
+Existing `AiProjectionPolicy::install` callers keep their four read policies.
+Review the new `approvals` field in schemas exposing `AiSessionSummary`.
+Rust struct literals for that type must initialize `approvals: Vec::new()`.
+Previously serialized summaries deserialize with an empty list.
+
+To opt in, list `AiApprovalSummary` alongside the session projection and use
+`AiProjectionPolicy::install_with` with
+`AiProjectionPolicyConfig::new(access).with_approvals(approvals)`.
+Without approval authority both roots and the session relation fail with
+`AUTHORIZATION_MISCONFIGURED`. Read the [authority and expiry rules](docs/policy-safe-projections.md#approval-authority)
+before enabling this owner-only metadata view. Keep using `aiApprovals` for
+non-owner approvers or bound-resource decisions.
+
 ## 0.425.0 to 0.426.0: Antigravity ACP provider Slice A and control-plane restrictions (#1240)
 
 **Action needed** only if your host calls `pool_harness_quotas`,

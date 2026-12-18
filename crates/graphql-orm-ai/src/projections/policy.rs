@@ -15,9 +15,14 @@ use graphql_orm::graphql::orm::{
 };
 use graphql_orm::uuid::Uuid;
 
-use super::entities::{AiAttachmentSummary, AiMessageSummary, AiRunSummary, AiSessionSummary};
+use super::entities::{
+    AiApprovalSummary, AiAttachmentSummary, AiMessageSummary, AiRunSummary, AiSessionSummary,
+};
 use crate::persistence::AiSessionRecord;
-use crate::{AiAccessPolicy, AiOrmBackend, AiSessionAction, AiSessionId};
+use crate::{
+    AiAccessPolicy, AiApprovalAccessPolicy, AiApprovalAction, AiOrmBackend, AiSessionAction,
+    AiSessionId,
+};
 
 type Backend = AiOrmBackend;
 
@@ -28,6 +33,7 @@ enum Projection {
     Run,
     Message,
     Attachment,
+    Approval,
 }
 
 impl Projection {
@@ -36,6 +42,7 @@ impl Projection {
             "AiSessionSummary" => Some(Self::Session),
             "AiRunSummary" => Some(Self::Run),
             "AiMessageSummary" => Some(Self::Message),
+            "AiApprovalSummary" => Some(Self::Approval),
             "AiAttachmentSummary" => Some(Self::Attachment),
             _ => None,
         }
@@ -46,14 +53,54 @@ impl Projection {
 /// sessions are hidden, as on the existing session roots.
 const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
 
+/// Host authorities shared by both halves of [`AiProjectionPolicy::install_with`].
+#[derive(Clone)]
+pub struct AiProjectionPolicyConfig {
+    /// Required for every projection, including approval summaries.
+    pub access: Arc<dyn AiAccessPolicy>,
+    /// Additional owner-only approval read gate. When absent, approval roots
+    /// and relations fail with `AUTHORIZATION_MISCONFIGURED`.
+    pub approvals: Option<Arc<dyn AiApprovalAccessPolicy>>,
+}
+
+impl AiProjectionPolicyConfig {
+    /// Enables session, run, message and attachment reads under `access`.
+    pub fn new(access: Arc<dyn AiAccessPolicy>) -> Self {
+        Self {
+            access,
+            approvals: None,
+        }
+    }
+
+    /// Enables owner-only lifecycle reads using [`AiApprovalAction::Read`].
+    ///
+    /// Summaries never open protected previews or bindings and never call
+    /// [`AiApprovalAccessPolicy::can_access_bound_approval`]. Leave this unset
+    /// and use `aiApprovals` for bound-resource checks or non-owner approvers.
+    /// Decision and revocation commands remain separate.
+    #[must_use]
+    pub fn with_approvals(mut self, approvals: Arc<dyn AiApprovalAccessPolicy>) -> Self {
+        self.approvals = Some(approvals);
+        self
+    }
+
+    fn check_configured(&self, projection: Projection) -> async_graphql::Result<()> {
+        if projection == Projection::Approval && self.approvals.is_none() {
+            return Err(misconfigured());
+        }
+        Ok(())
+    }
+}
+
 /// Entity and row policy for the policy-safe AI projection entities
 /// ([`crate::AiSessionSummary`], [`crate::AiRunSummary`],
-/// [`crate::AiMessageSummary`] and [`crate::AiAttachmentSummary`]), wrapped
+/// [`crate::AiMessageSummary`], [`crate::AiAttachmentSummary`] and
+/// [`crate::AiApprovalSummary`]), wrapped
 /// around the host's own policy.
 ///
 /// A `Database` holds one entity policy and one row policy. Install this
 /// wrapper in both positions, each around the host's policy of that kind:
-/// it answers every decision about the four projection entities itself and
+/// it answers every decision about the projection entities itself and
 /// forwards every other decision, with its authority, to `inner` unchanged.
 ///
 /// For the projection entities it proves, on every request:
@@ -64,7 +111,7 @@ const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
 ///   without a request are refused.
 /// - **Rows, in SQL** (`ReadVisibility::Prefilter`): a session row must be
 ///   owned by the caller's principal class and subject, not deleted, and
-///   `active` or `archived`. A run or message row must belong to such a
+///   `active` or `archived`. A run, message or approval row must belong to such a
 ///   session. An attachment row must be owned by the caller, not deleted,
 ///   and belong to such a session. The predicate is applied before paging
 ///   and counts, on root reads and relation traversal alike, so a parent
@@ -72,7 +119,9 @@ const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
 /// - **Rows, per row** (`can_read_row`): the same ownership again, then the
 ///   host [`AiAccessPolicy`] must allow both [`AiSessionAction::Read`] on the
 ///   session and on its stored scope (including its tenant), evaluated
-///   against the current request principal. A denied row is absent, exactly
+///   against the current request principal. Approval reads also require a
+///   matching tenant when claimed and [`AiApprovalAction::Read`] on the
+///   stored scope and session. A denied row is absent, exactly
 ///   like a missing one.
 ///
 /// It does not prove that the principal in the request is current: hosts
@@ -85,7 +134,8 @@ const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
 ///
 /// # Wiring
 ///
-/// Prefer [`AiProjectionPolicy::install`], which fills both slots in one
+/// Use [`AiProjectionPolicy::install_with`] for approval reads or
+/// [`AiProjectionPolicy::install`] without them. Both fill both slots in one
 /// call. Each half also checks, on every projection decision, that it is not
 /// running alone, and fails closed with `AUTHORIZATION_MISCONFIGURED`
 /// otherwise:
@@ -103,7 +153,7 @@ const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
 /// crate runs for the projections, so never list them in a schema whose
 /// handle uses that mode.
 pub struct AiProjectionPolicy<H> {
-    access_policy: Arc<dyn AiAccessPolicy>,
+    config: AiProjectionPolicyConfig,
     inner: H,
 }
 
@@ -112,7 +162,7 @@ impl<H> AiProjectionPolicy<H> {
     /// projection entities with `access_policy`.
     pub fn new(access_policy: Arc<dyn AiAccessPolicy>, inner: H) -> Self {
         Self {
-            access_policy,
+            config: AiProjectionPolicyConfig::new(access_policy),
             inner,
         }
     }
@@ -159,14 +209,44 @@ impl AiProjectionPolicy<()> {
         E: EntityPolicy<Backend> + 'static,
         R: RowPolicy<Backend> + 'static,
     {
+        Self::install_with(
+            database,
+            AiProjectionPolicyConfig::new(access_policy),
+            host_entity_policy,
+            host_row_policy,
+        )
+    }
+
+    /// Installs both policy halves with the selected host authorities.
+    ///
+    /// Use [`AiProjectionPolicyConfig::with_approvals`] only when the coarse
+    /// approval read gate suffices for owner-only lifecycle metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiProjectionPolicyError::LegacyPermissive`] without changing
+    /// a handle using `AuthorizationMode::LegacyPermissive`.
+    pub fn install_with<E, R>(
+        database: &mut Database<Backend>,
+        config: AiProjectionPolicyConfig,
+        host_entity_policy: E,
+        host_row_policy: R,
+    ) -> Result<(), AiProjectionPolicyError>
+    where
+        E: EntityPolicy<Backend> + 'static,
+        R: RowPolicy<Backend> + 'static,
+    {
         if permissive(database) {
             return Err(AiProjectionPolicyError::LegacyPermissive);
         }
-        database.set_entity_policy(AiProjectionPolicy::new(
-            Arc::clone(&access_policy),
-            host_entity_policy,
-        ));
-        database.set_row_policy(AiProjectionPolicy::new(access_policy, host_row_policy));
+        database.set_entity_policy(AiProjectionPolicy {
+            config: config.clone(),
+            inner: host_entity_policy,
+        });
+        database.set_row_policy(AiProjectionPolicy {
+            config,
+            inner: host_row_policy,
+        });
         Ok(())
     }
 }
@@ -174,7 +254,7 @@ impl AiProjectionPolicy<()> {
 impl<H: Clone> Clone for AiProjectionPolicy<H> {
     fn clone(&self) -> Self {
         Self {
-            access_policy: Arc::clone(&self.access_policy),
+            config: self.config.clone(),
             inner: self.inner.clone(),
         }
     }
@@ -297,6 +377,21 @@ fn prefilter(
     let sessions = owned_sessions(&kind, subject)?;
     match projection {
         Projection::Session => Ok(sessions),
+        Projection::Approval => {
+            let sessions = if let Some(tenant) = principal.tenant_id() {
+                sessions.and(ReadPredicate::column::<Backend, AiSessionSummary>(
+                    "tenant_id",
+                    ReadPredicateOp::Eq,
+                    text(tenant),
+                )?)?
+            } else {
+                sessions
+            };
+            ReadPredicate::related::<Backend, AiApprovalSummary, AiSessionSummary>(
+                &[("session_id", "id")],
+                sessions,
+            )
+        }
         Projection::Run => ReadPredicate::related::<Backend, AiRunSummary, AiSessionSummary>(
             &[("session_id", "id")],
             sessions,
@@ -377,7 +472,12 @@ fn owns(principal: &AuthPrincipal, kind: &str, subject: &str) -> bool {
 
 impl<H> AiProjectionPolicy<H> {
     /// Ownership, lifecycle and current host access to one session.
-    async fn session_readable(&self, principal: &AuthPrincipal, session: SessionFacts<'_>) -> bool {
+    async fn session_readable(
+        &self,
+        principal: &AuthPrincipal,
+        session: SessionFacts<'_>,
+        projection: Projection,
+    ) -> bool {
         if session.deleted
             || !VISIBLE_SESSION_STATES.contains(&session.state)
             || !owns(
@@ -393,15 +493,36 @@ impl<H> AiProjectionPolicy<H> {
             session.scope_id,
             session.tenant_id,
         );
-        self.access_policy
-            .can_access_session(principal, AiSessionId(session.id), AiSessionAction::Read)
+        if projection == Projection::Approval
+            && !crate::orm_approvals::principal_tenant_permits(principal, &scope)
+        {
+            return false;
+        }
+        let session_id = AiSessionId(session.id);
+        if !self
+            .config
+            .access
+            .can_access_session(principal, session_id, AiSessionAction::Read)
             .await
             .is_allowed()
-            && self
-                .access_policy
+            || !self
+                .config
+                .access
                 .can_access_scope(principal, &scope, AiSessionAction::Read)
                 .await
                 .is_allowed()
+        {
+            return false;
+        }
+        if projection == Projection::Approval {
+            let Some(policy) = &self.config.approvals else {
+                return false;
+            };
+            return policy
+                .can_access_approval(principal, &scope, session_id, AiApprovalAction::Read)
+                .await;
+        }
+        true
     }
 
     /// Looks up the parent session through the crate's custody handle.
@@ -410,6 +531,7 @@ impl<H> AiProjectionPolicy<H> {
         db: &Database<Backend>,
         principal: &AuthPrincipal,
         session_id: Uuid,
+        projection: Projection,
     ) -> async_graphql::Result<bool> {
         let database = crate::custody_field_policy::custody_database(db.clone());
         let Some(session) = AiSessionRecord::find_by_id(&database, &session_id)
@@ -419,7 +541,7 @@ impl<H> AiProjectionPolicy<H> {
             return Ok(false);
         };
         Ok(self
-            .session_readable(principal, SessionFacts::from(&session))
+            .session_readable(principal, SessionFacts::from(&session), projection)
             .await)
     }
 
@@ -432,6 +554,7 @@ impl<H> AiProjectionPolicy<H> {
         row: &(dyn Any + Send + Sync),
     ) -> async_graphql::Result<bool> {
         row_half_wired(db)?;
+        self.config.check_configured(projection)?;
         if !admits_entity(ctx, EntityAccessKind::Read, surface) {
             return Ok(false);
         }
@@ -441,20 +564,27 @@ impl<H> AiProjectionPolicy<H> {
         match projection {
             Projection::Session => match row.downcast_ref::<AiSessionSummary>() {
                 Some(session) => Ok(self
-                    .session_readable(&principal, SessionFacts::from(session))
+                    .session_readable(&principal, SessionFacts::from(session), projection)
                     .await),
+                None => Ok(false),
+            },
+            Projection::Approval => match row.downcast_ref::<AiApprovalSummary>() {
+                Some(approval) => {
+                    self.parent_session_readable(db, &principal, approval.session_id, projection)
+                        .await
+                }
                 None => Ok(false),
             },
             Projection::Run => match row.downcast_ref::<AiRunSummary>() {
                 Some(run) => {
-                    self.parent_session_readable(db, &principal, run.session_id)
+                    self.parent_session_readable(db, &principal, run.session_id, projection)
                         .await
                 }
                 None => Ok(false),
             },
             Projection::Message => match row.downcast_ref::<AiMessageSummary>() {
                 Some(message) => {
-                    self.parent_session_readable(db, &principal, message.session_id)
+                    self.parent_session_readable(db, &principal, message.session_id, projection)
                         .await
                 }
                 None => Ok(false),
@@ -468,7 +598,7 @@ impl<H> AiProjectionPolicy<H> {
                             &attachment.owner_subject,
                         ) =>
                 {
-                    self.parent_session_readable(db, &principal, attachment.session_id)
+                    self.parent_session_readable(db, &principal, attachment.session_id, projection)
                         .await
                 }
                 _ => Ok(false),
@@ -487,9 +617,10 @@ impl<H: EntityPolicy<Backend>> EntityPolicy<Backend> for AiProjectionPolicy<H> {
         kind: EntityAccessKind,
         surface: EntityAccessSurface,
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
-        if Projection::of(entity_name).is_some() {
+        if let Some(projection) = Projection::of(entity_name) {
             return Box::pin(async move {
                 entity_half_wired(db, entity_name, policy_key)?;
+                self.config.check_configured(projection)?;
                 Ok(admits_entity(ctx, kind, surface))
             });
         }
@@ -507,9 +638,10 @@ impl<H: EntityPolicy<Backend>> EntityPolicy<Backend> for AiProjectionPolicy<H> {
         kind: EntityAccessKind,
         surface: EntityAccessSurface,
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
-        if Projection::of(entity_name).is_some() {
+        if let Some(projection) = Projection::of(entity_name) {
             return Box::pin(async move {
                 entity_half_wired(db, entity_name, policy_key)?;
+                self.config.check_configured(projection)?;
                 Ok(admits_entity(ctx, kind, surface))
             });
         }
@@ -552,6 +684,7 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         if let Some(projection) = Projection::of(entity_name) {
             return Box::pin(async move {
                 row_half_wired(db)?;
+                self.config.check_configured(projection)?;
                 projection_visibility(projection, ctx, surface)
             });
         }
@@ -571,6 +704,7 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         if let Some(projection) = Projection::of(entity_name) {
             return Box::pin(async move {
                 row_half_wired(db)?;
+                self.config.check_configured(projection)?;
                 projection_visibility(projection, ctx, surface)
             });
         }
@@ -757,11 +891,16 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         // Never leak host relation-predicate logic onto AI projection entities;
         // verify wrapper wiring and leave the projection's own read_visibility
         // and can_read_row authoritative.
-        if Projection::of(scope.parent_entity()).is_some()
-            || Projection::of(scope.target_entity()).is_some()
-        {
+        let projections = [
+            Projection::of(scope.parent_entity()),
+            Projection::of(scope.target_entity()),
+        ];
+        if projections.iter().any(Option::is_some) {
             return Box::pin(async move {
                 row_half_wired(db)?;
+                for projection in projections.into_iter().flatten() {
+                    self.config.check_configured(projection)?;
+                }
                 Ok(None)
             });
         }
@@ -797,6 +936,10 @@ mod tests {
             ),
             (AiRunSummary::metadata().entity_name, Projection::Run),
             (
+                AiApprovalSummary::metadata().entity_name,
+                Projection::Approval,
+            ),
+            (
                 AiMessageSummary::metadata().entity_name,
                 Projection::Message,
             ),
@@ -817,6 +960,7 @@ mod tests {
             AiRunSummary::metadata(),
             AiMessageSummary::metadata(),
             AiAttachmentSummary::metadata(),
+            AiApprovalSummary::metadata(),
         ] {
             assert_eq!(
                 metadata.read_policy,
