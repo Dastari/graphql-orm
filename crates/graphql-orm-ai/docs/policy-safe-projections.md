@@ -43,8 +43,10 @@ safe columns over the same AI-owned tables and nothing else.
   `toolCallId` is a scalar only.
 
 Owner and tenant columns and deletion timestamps are mapped as `private`
-fields: the row policy compares them in SQL, and they never appear in output,
-`where`, `orderBy`, aggregates, catalogues or client metadata. Protected
+fields. The row policy compares them in SQL. They are absent from output,
+`where`, `orderBy`, aggregates and client-facing operation descriptors.
+The Rust diagnostic `generated().schema_signature()` can include private
+column names for fingerprinting. It contains no row values. Protected
 content and previews, content and upload-token hashes, storage and quarantine
 references, principal snapshots and references, client idempotency keys,
 provider identities, and claim, lease, fencing, checkpoint, recovery and
@@ -216,13 +218,13 @@ decided. To keep this bounded:
   expected to own. A scan that reaches `max_scanned_rows` fails closed with
   `AUTHORIZATION_MISCONFIGURED` after deciding that many rows, rather than
   returning a partial page or count.
-- Keep `AiAccessPolicy` cheap, or memoize inside the host's own policy per
-  request only; never across requests or principals.
+- Keep `AiAccessPolicy` cheap. For finite queries, limit any memoization to
+  one request and principal. A subscription can outlive a grant. Recheck
+  access on each decision, including repeated checks within one frame.
 
-The principal in the request is the authority: rehydrate it from the
-authentication layer before execution, as for every other AI root. The policy
-re-evaluates `AiAccessPolicy` on every request, so a revoked session or scope
-hides the rows on the next request.
+For queries, rehydrate the principal from the authentication layer before
+execution. The policy re-evaluates `AiAccessPolicy` on every request, so a
+revoked session or scope hides the rows on the next request.
 
 ## Schema ownership
 
@@ -336,11 +338,17 @@ separate read-only pool required by a composed set cannot receive the
 writer's witnesses.
 
 The resolver implements `agql_auth::CurrentPrincipalResolver`. Without it
-admission fails with `AUTHORIZATION_MISCONFIGURED`. Omit `with_approvals`
-to keep approval reads, witnesses and upward propagation disabled. Enabling
-witnesses lasts for the lifetime of the shared bus. On an unconfigured bus
-writes skip projection construction and propagation reads. A run update
-limited to lease heartbeat and expiry also skips them.
+admission fails with `AUTHORIZATION_MISCONFIGURED`. Omitting `with_approvals`
+disables approval reads on that handle. Another clone can enable approval
+witnesses for the lifetime of the shared bus. An authorized session subscriber
+can then receive an anonymous parent invalidation on hard deletion. On an
+unconfigured bus writes skip projection construction and propagation reads.
+A run update limited to lease heartbeat and expiry also skips them.
+
+When several sets share a backend, identified propagation requires the source
+and target projections to be bound to the same handle. For example, omitting
+`AiApprovalSummary` from the set suppresses identified approval updates on
+`aiSessionSummaryChanged` even with approval authority configured.
 
 Admission, periodic authority checks, SQL visibility and individual row
 checks each resolve the request reference anew. A delegated credential,

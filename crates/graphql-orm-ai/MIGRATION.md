@@ -25,7 +25,8 @@ catalogues for the additive `ai*SummaryChanged` roots in single sets.
 To opt in, use `install_with` and `with_changed_subscriptions(resolver)`.
 Composed hosts must also select `generated_subscriptions: "all"` on the
 `ai` set and share the writer's event bus. Approval delivery additionally
-requires `with_approvals`. See [wiring and delivery](docs/policy-safe-projections.md#changed-subscriptions)
+requires `with_approvals`. When sets share a backend, mount each source
+projection alongside its parent to receive identified child updates. See [wiring and delivery](docs/policy-safe-projections.md#changed-subscriptions)
 for the SQL Server pool constraint and authority requirements.
 
 Child changes increase parent event volume. Refetch after lag or disconnect.

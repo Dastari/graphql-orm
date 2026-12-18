@@ -257,3 +257,51 @@ async fn deferred_commit_failure_discards_direct_and_propagated_witnesses() {
     assert!(session.try_recv().is_err() && child.try_recv().is_err());
     quiet(&mut stream).await;
 }
+
+mod projection_roots;
+mod four_projections {
+    use super::projection_roots::*;
+    use super::*;
+
+    composed_schema_roots!();
+}
+
+#[tokio::test]
+async fn composed_session_stream_only_identifies_mounted_sources() {
+    use four_projections::{RootSetDatabases, try_schema_builder};
+    use graphql_orm::graphql::orm::SchemaPolicy;
+
+    let (db, _server) = crate::migrated_test_database::migrated_test_database().await;
+    seed(&db).await;
+    let host = db.clone().with_source_label("host");
+    let mut ai = db
+        .clone()
+        .with_source_label("ai")
+        .with_schema_policy(SchemaPolicy::ExternalReadOnly);
+    let resolver = Arc::new(Resolver::default());
+    let owner = principal("alice");
+    resolver.callers.lock().unwrap().push(owner.clone());
+    enable(&mut ai, Arc::new(SwitchableAccess::default()), resolver);
+    let schema = try_schema_builder(RootSetDatabases { host, ai })
+        .unwrap()
+        .finish();
+    let mut stream = subscribe(&schema, owner, "aiSessionSummary", Some(ALICE_SESSION)).await;
+
+    AiApprovalRecord::update_by_id(
+        &db,
+        &ALICE_APPROVAL,
+        UpdateAiApprovalRecordInput {
+            state: Some("approved".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // The next allowed event also proves that the stream remained open.
+    rename(&db, ALICE_ATTACHMENT).await;
+    let event = next(&mut stream).await;
+    assert_eq!(event["sourceEntity"], "AiAttachmentSummary");
+    assert_eq!(event["sourceId"], ALICE_ATTACHMENT.to_string());
+    quiet(&mut stream).await;
+}

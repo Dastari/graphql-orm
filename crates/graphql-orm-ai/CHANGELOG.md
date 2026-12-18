@@ -15,7 +15,8 @@ supersedes: []
 - **Added (#184)** opt-in `Changed` subscriptions for all five read-only
   summaries. Committed AI writes notify the matching projection and selected
   parents. Delivery rechecks the current principal and visibility of both
-  source and target. [Review the policy and SDL changes](MIGRATION.md#04270-to-04280-projection-subscriptions-184).
+  source and target. Where sets share a backend, identified propagation
+  requires both projections on the same handle. [Review the policy and SDL changes](MIGRATION.md#04270-to-04280-projection-subscriptions-184).
   The AI schema module remains at `0.95.0`.
 
 ## Unreleased - 0.427.0

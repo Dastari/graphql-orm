@@ -41,6 +41,22 @@ enum Projection {
 }
 
 impl Projection {
+    // A propagated event checks its source through the target's handle. In a
+    // composed schema, authorization on that handle alone does not establish
+    // that the source belongs to the same set (or was mounted at all).
+    fn bound_to(self, ctx: &async_graphql::Context<'_>, db: &Database<Backend>) -> bool {
+        use graphql_orm::db::request_entity_database_opt;
+
+        let bound = match self {
+            Self::Session => request_entity_database_opt::<AiSessionSummary, Backend>(ctx),
+            Self::Run => request_entity_database_opt::<AiRunSummary, Backend>(ctx),
+            Self::Message => request_entity_database_opt::<AiMessageSummary, Backend>(ctx),
+            Self::Attachment => request_entity_database_opt::<AiAttachmentSummary, Backend>(ctx),
+            Self::Approval => request_entity_database_opt::<AiApprovalSummary, Backend>(ctx),
+        };
+        bound.is_some_and(|handle| std::ptr::eq(handle, db))
+    }
+
     fn of(entity_name: &str) -> Option<Self> {
         match entity_name {
             "AiSessionSummary" => Some(Self::Session),
@@ -353,11 +369,15 @@ impl AiProjectionPolicyConfig {
         &self,
         projection: Projection,
         ctx: Option<&async_graphql::Context<'_>>,
+        db: &Database<Backend>,
         surface: EntityAccessSurface,
     ) -> async_graphql::Result<Option<AuthPrincipal>> {
         self.check_configured(projection)?;
         let resolver = match surface {
             EntityAccessSurface::GraphqlSubscription => {
+                if !ctx.is_some_and(|ctx| projection.bound_to(ctx, db)) {
+                    return Ok(None);
+                }
                 Some(self.principal_resolver.as_ref().ok_or_else(misconfigured)?)
             }
             EntityAccessSurface::GraphqlQuery | EntityAccessSurface::GraphqlRelation => None,
@@ -606,7 +626,11 @@ impl<H> AiProjectionPolicy<H> {
         row: &(dyn Any + Send + Sync),
     ) -> async_graphql::Result<bool> {
         row_half_wired(db)?;
-        let Some(principal) = self.config.read_principal(projection, ctx, surface).await? else {
+        let Some(principal) = self
+            .config
+            .read_principal(projection, ctx, db, surface)
+            .await?
+        else {
             return Ok(false);
         };
         match projection {
@@ -671,7 +695,7 @@ impl<H: EntityPolicy<Backend>> EntityPolicy<Backend> for AiProjectionPolicy<H> {
                 Ok(kind == EntityAccessKind::Read
                     && self
                         .config
-                        .read_principal(projection, ctx, surface)
+                        .read_principal(projection, ctx, db, surface)
                         .await?
                         .is_some())
             });
@@ -696,7 +720,7 @@ impl<H: EntityPolicy<Backend>> EntityPolicy<Backend> for AiProjectionPolicy<H> {
                 Ok(kind == EntityAccessKind::Read
                     && self
                         .config
-                        .read_principal(projection, ctx, surface)
+                        .read_principal(projection, ctx, db, surface)
                         .await?
                         .is_some())
             });
@@ -742,7 +766,7 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
                 row_half_wired(db)?;
                 let principal = self
                     .config
-                    .read_principal(projection, ctx, surface)
+                    .read_principal(projection, ctx, db, surface)
                     .await?
                     .ok_or_else(forbidden)?;
                 prefilter(projection, &principal).map(ReadVisibility::Prefilter)
@@ -766,7 +790,7 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
                 row_half_wired(db)?;
                 let principal = self
                     .config
-                    .read_principal(projection, ctx, surface)
+                    .read_principal(projection, ctx, db, surface)
                     .await?
                     .ok_or_else(forbidden)?;
                 prefilter(projection, &principal).map(ReadVisibility::Prefilter)

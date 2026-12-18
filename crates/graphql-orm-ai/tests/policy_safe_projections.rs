@@ -30,23 +30,9 @@ use graphql_orm_ai::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-mod host_fixture {
-    use graphql_orm::prelude::*;
-
-    /// One ordinary host entity composed beside the AI projections.
-    #[derive(
-        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
-    )]
-    #[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
-    pub struct Note {
-        #[primary_key]
-        #[graphql_orm(auto_generated = false)]
-        #[sortable]
-        pub id: String,
-    }
-}
-
-use host_fixture::*;
+#[path = "support/projection_roots.rs"]
+mod projection_roots;
+use projection_roots::*;
 
 /// Host entities with a static collection relation for `relation_read_predicate` forwarding (#248).
 mod relation_predicate_fixture {
@@ -207,39 +193,6 @@ mod relation_predicate_schema {
             AiApprovalSummary,
         ],
     }
-}
-
-/// The projections as their own `external_read_only` root set beside the
-/// host's `managed` set on the same SQLite backend (graphql-orm #1616).
-macro_rules! composed_schema_roots {
-    ($($extra:ident),*) => {
-        graphql_orm::compose_schema_roots! {
-            root_sets: {
-                host: {
-                    backend: "sqlite",
-                    source_label: "host",
-                    schema_policy: "managed",
-                    generated_mutations: "all",
-                    generated_subscriptions: "all",
-                    entities: [Note],
-                },
-                ai: {
-                    backend: "sqlite",
-                    source_label: "ai",
-                    schema_policy: "external_read_only",
-                    generated_mutations: "none",
-                    generated_subscriptions: "all",
-                    entities: [
-                        AiSessionSummary,
-                        AiRunSummary,
-                        AiMessageSummary,
-                        AiAttachmentSummary,
-                        $($extra,)*
-                    ],
-                },
-            },
-        }
-    };
 }
 
 mod slice_one_composed_schema {
