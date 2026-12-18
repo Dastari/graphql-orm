@@ -347,6 +347,14 @@ pub trait WriteBackend: OrmBackend {
         None
     }
 
+    /// Try admission before any transaction hooks for opted-in SQLite fields.
+    #[doc(hidden)]
+    fn try_begin_sqlite_mutation(
+        _pool: &Self::Pool,
+    ) -> Option<BoxFuture<'_, crate::Result<super::sqlite_write_lease::BackendOwnedWrite>>> {
+        None
+    }
+
     /// Fetch rows through a transaction from [`Self::begin_leased_write`].
     #[doc(hidden)]
     fn fetch_rows_on_leased_write<'a>(
@@ -923,6 +931,16 @@ impl WriteBackend for SqliteBackend {
             let immediate = mode == super::core::TransactionMode::StateMachine;
             let sqlite =
                 super::sqlite_write_lease::SqliteOwnedWrite::begin(pool, immediate).await?;
+            Ok(super::sqlite_write_lease::BackendOwnedWrite { sqlite })
+        }))
+    }
+
+    fn try_begin_sqlite_mutation(
+        pool: &Self::Pool,
+    ) -> Option<BoxFuture<'_, crate::Result<super::sqlite_write_lease::BackendOwnedWrite>>> {
+        Some(Box::pin(async move {
+            super::ensure_sql_write_allowed()?;
+            let sqlite = super::sqlite_write_lease::SqliteOwnedWrite::try_begin(pool).await?;
             Ok(super::sqlite_write_lease::BackendOwnedWrite { sqlite })
         }))
     }

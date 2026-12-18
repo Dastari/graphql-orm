@@ -8,6 +8,7 @@ use graphql_orm::prelude::*;
 #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[graphql_entity(backend = "sqlite", table = "records", plural = "Records")]
 #[graphql_orm(object_fields)]
+#[graphql(rename_fields = "camelCase")]
 struct Record {
     #[primary_key]
     #[sortable]

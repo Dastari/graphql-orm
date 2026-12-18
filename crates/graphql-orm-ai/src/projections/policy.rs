@@ -3,7 +3,11 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use agql_auth::AuthPrincipal;
+use crate::principal_projection::{
+    AiCurrentPrincipalResolver, refuse_delegated_request, resolve_current_reference,
+    resolved_identity_matches,
+};
+use agql_auth::{AuthPrincipal, CurrentPrincipalResolver};
 use graphql_orm::db::Database;
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::graphql::auth::{AuthorizationMode, PolicyAuthority};
@@ -37,6 +41,22 @@ enum Projection {
 }
 
 impl Projection {
+    // A propagated event checks its source through the target's handle. In a
+    // composed schema, authorization on that handle alone does not establish
+    // that the source belongs to the same set (or was mounted at all).
+    fn bound_to(self, ctx: &async_graphql::Context<'_>, db: &Database<Backend>) -> bool {
+        use graphql_orm::db::request_entity_database_opt;
+
+        let bound = match self {
+            Self::Session => request_entity_database_opt::<AiSessionSummary, Backend>(ctx),
+            Self::Run => request_entity_database_opt::<AiRunSummary, Backend>(ctx),
+            Self::Message => request_entity_database_opt::<AiMessageSummary, Backend>(ctx),
+            Self::Attachment => request_entity_database_opt::<AiAttachmentSummary, Backend>(ctx),
+            Self::Approval => request_entity_database_opt::<AiApprovalSummary, Backend>(ctx),
+        };
+        bound.is_some_and(|handle| std::ptr::eq(handle, db))
+    }
+
     fn of(entity_name: &str) -> Option<Self> {
         match entity_name {
             "AiSessionSummary" => Some(Self::Session),
@@ -54,6 +74,9 @@ impl Projection {
 const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
 
 /// Host authorities shared by both halves of [`AiProjectionPolicy::install_with`].
+///
+/// Start with [`Self::new`]. Use [`Self::with_changed_subscriptions`] to
+/// install a guarded resolver for subscription admission and delivery.
 #[derive(Clone)]
 pub struct AiProjectionPolicyConfig {
     /// Required for every projection, including approval summaries.
@@ -61,6 +84,8 @@ pub struct AiProjectionPolicyConfig {
     /// Additional owner-only approval read gate. When absent, approval roots
     /// and relations fail with `AUTHORIZATION_MISCONFIGURED`.
     pub approvals: Option<Arc<dyn AiApprovalAccessPolicy>>,
+    // Both policy halves retain only the guarded handle.
+    principal_resolver: Option<AiCurrentPrincipalResolver>,
 }
 
 impl AiProjectionPolicyConfig {
@@ -69,6 +94,7 @@ impl AiProjectionPolicyConfig {
         Self {
             access,
             approvals: None,
+            principal_resolver: None,
         }
     }
 
@@ -81,6 +107,17 @@ impl AiProjectionPolicyConfig {
     #[must_use]
     pub fn with_approvals(mut self, approvals: Arc<dyn AiApprovalAccessPolicy>) -> Self {
         self.approvals = Some(approvals);
+        self
+    }
+
+    /// Enables `Changed` for the configured projections. Subscription decisions
+    /// resolve the original request reference afresh, with no outage grace period.
+    #[must_use]
+    pub fn with_changed_subscriptions(
+        mut self,
+        resolver: Arc<dyn CurrentPrincipalResolver>,
+    ) -> Self {
+        self.principal_resolver = Some(resolver.into());
         self
     }
 
@@ -107,7 +144,7 @@ impl AiProjectionPolicyConfig {
 ///
 /// - **Entity:** only reads by an authenticated, non-delegated
 ///   [`AuthPrincipal`] in the GraphQL request data, on a generated query root
-///   or relation field. Writes, subscriptions, repository reads and calls
+///   or relation field, or a configured subscription. Writes, repository reads and calls
 ///   without a request are refused.
 /// - **Rows, in SQL** (`ReadVisibility::Prefilter`): a session row must be
 ///   owned by the caller's principal class and subject, not deleted, and
@@ -124,9 +161,8 @@ impl AiProjectionPolicyConfig {
 ///   stored scope and session. A denied row is absent, exactly
 ///   like a missing one.
 ///
-/// It does not prove that the principal in the request is current: hosts
-/// rehydrate it from the authentication layer before execution, as for every
-/// other AI root. Because rows are decided per row, generated list roots and
+/// Hosts supply a current principal for queries and relations. Subscriptions
+/// also rehydrate at every authority, visibility and row check. Because rows are decided per row, generated list roots and
 /// to-many relations need the host's `AuthorizedScanConfig`; without it they
 /// fail closed with `AUTHORIZATION_MISCONFIGURED`. Generated Keyset roots are
 /// not declared, and the policy declares
@@ -222,6 +258,11 @@ impl AiProjectionPolicy<()> {
     /// Use [`AiProjectionPolicyConfig::with_approvals`] only when the coarse
     /// approval read gate suffices for owner-only lifecycle metadata.
     ///
+    /// For [subscriptions](AiProjectionPolicyConfig::with_changed_subscriptions),
+    /// derive the host, custody writer and composed `ai` handles from the same
+    /// `Database::connect` so they share `EventSenders`. Install before serving.
+    /// Enabling a companion lasts for the lifetime of the shared bus.
+    ///
     /// # Errors
     ///
     /// Returns [`AiProjectionPolicyError::LegacyPermissive`] without changing
@@ -238,6 +279,15 @@ impl AiProjectionPolicy<()> {
     {
         if permissive(database) {
             return Err(AiProjectionPolicyError::LegacyPermissive);
+        }
+        if config.principal_resolver.is_some() {
+            database.enable_changed_companion::<AiSessionSummary>();
+            database.enable_changed_companion::<AiRunSummary>();
+            database.enable_changed_companion::<AiMessageSummary>();
+            database.enable_changed_companion::<AiAttachmentSummary>();
+            if config.approvals.is_some() {
+                database.enable_changed_companion::<AiApprovalSummary>();
+            }
         }
         database.set_entity_policy(AiProjectionPolicy {
             config: config.clone(),
@@ -315,25 +365,46 @@ fn row_half_wired(db: &Database<Backend>) -> async_graphql::Result<()> {
     Ok(())
 }
 
-/// The admitted request principal, or `None` without a request, without a
-/// principal, or for a delegated credential.
-fn admitted_principal(ctx: Option<&async_graphql::Context<'_>>) -> Option<AuthPrincipal> {
-    let principal = agql_auth::principal_from_ctx_opt(ctx?)?;
-    crate::principal_projection::refuse_delegated_request(&principal).ok()?;
-    Some(principal)
-}
-
-fn admits_entity(
-    ctx: Option<&async_graphql::Context<'_>>,
-    kind: EntityAccessKind,
-    surface: EntityAccessSurface,
-) -> bool {
-    kind == EntityAccessKind::Read
-        && matches!(
-            surface,
-            EntityAccessSurface::GraphqlQuery | EntityAccessSurface::GraphqlRelation
-        )
-        && admitted_principal(ctx).is_some()
+impl AiProjectionPolicyConfig {
+    // Never cache a resolved principal across decisions, even within one frame.
+    async fn read_principal(
+        &self,
+        projection: Projection,
+        ctx: Option<&async_graphql::Context<'_>>,
+        db: &Database<Backend>,
+        surface: EntityAccessSurface,
+    ) -> async_graphql::Result<Option<AuthPrincipal>> {
+        self.check_configured(projection)?;
+        let resolver = match surface {
+            EntityAccessSurface::GraphqlSubscription => {
+                if !ctx.is_some_and(|ctx| projection.bound_to(ctx, db)) {
+                    return Ok(None);
+                }
+                Some(self.principal_resolver.as_ref().ok_or_else(misconfigured)?)
+            }
+            EntityAccessSurface::GraphqlQuery | EntityAccessSurface::GraphqlRelation => None,
+            _ => return Ok(None),
+        };
+        let Some(principal) = ctx.and_then(agql_auth::principal_from_ctx_opt) else {
+            return Ok(None);
+        };
+        if refuse_delegated_request(&principal).is_err() {
+            return Ok(None);
+        }
+        let Some(resolver) = resolver else {
+            return Ok(Some(principal));
+        };
+        let reference = principal.reference();
+        let resolved = resolve_current_reference(resolver, &reference)
+            .await
+            .map_err(|_| forbidden())?;
+        if !resolved_identity_matches(&resolved, &reference)
+            || refuse_delegated_request(resolved.principal()).is_err()
+        {
+            return Err(forbidden());
+        }
+        Ok(Some(resolved.principal().clone()))
+    }
 }
 
 fn text(value: &str) -> SqlValue {
@@ -554,11 +625,11 @@ impl<H> AiProjectionPolicy<H> {
         row: &(dyn Any + Send + Sync),
     ) -> async_graphql::Result<bool> {
         row_half_wired(db)?;
-        self.config.check_configured(projection)?;
-        if !admits_entity(ctx, EntityAccessKind::Read, surface) {
-            return Ok(false);
-        }
-        let Some(principal) = admitted_principal(ctx) else {
+        let Some(principal) = self
+            .config
+            .read_principal(projection, ctx, db, surface)
+            .await?
+        else {
             return Ok(false);
         };
         match projection {
@@ -620,8 +691,12 @@ impl<H: EntityPolicy<Backend>> EntityPolicy<Backend> for AiProjectionPolicy<H> {
         if let Some(projection) = Projection::of(entity_name) {
             return Box::pin(async move {
                 entity_half_wired(db, entity_name, policy_key)?;
-                self.config.check_configured(projection)?;
-                Ok(admits_entity(ctx, kind, surface))
+                Ok(kind == EntityAccessKind::Read
+                    && self
+                        .config
+                        .read_principal(projection, ctx, db, surface)
+                        .await?
+                        .is_some())
             });
         }
         self.inner
@@ -641,8 +716,12 @@ impl<H: EntityPolicy<Backend>> EntityPolicy<Backend> for AiProjectionPolicy<H> {
         if let Some(projection) = Projection::of(entity_name) {
             return Box::pin(async move {
                 entity_half_wired(db, entity_name, policy_key)?;
-                self.config.check_configured(projection)?;
-                Ok(admits_entity(ctx, kind, surface))
+                Ok(kind == EntityAccessKind::Read
+                    && self
+                        .config
+                        .read_principal(projection, ctx, db, surface)
+                        .await?
+                        .is_some())
             });
         }
         self.inner.can_access_entity_with_authority(
@@ -684,8 +763,12 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         if let Some(projection) = Projection::of(entity_name) {
             return Box::pin(async move {
                 row_half_wired(db)?;
-                self.config.check_configured(projection)?;
-                projection_visibility(projection, ctx, surface)
+                let principal = self
+                    .config
+                    .read_principal(projection, ctx, db, surface)
+                    .await?
+                    .ok_or_else(forbidden)?;
+                prefilter(projection, &principal).map(ReadVisibility::Prefilter)
             });
         }
         self.inner
@@ -704,8 +787,12 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         if let Some(projection) = Projection::of(entity_name) {
             return Box::pin(async move {
                 row_half_wired(db)?;
-                self.config.check_configured(projection)?;
-                projection_visibility(projection, ctx, surface)
+                let principal = self
+                    .config
+                    .read_principal(projection, ctx, db, surface)
+                    .await?
+                    .ok_or_else(forbidden)?;
+                prefilter(projection, &principal).map(ReadVisibility::Prefilter)
             });
         }
         self.inner.read_visibility_with_authority(
@@ -783,8 +870,7 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         source_row: &'a (dyn Any + Send + Sync),
         former_target_row: &'a (dyn Any + Send + Sync),
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
-        // The projections generate no `Changed` subscription; never disclose
-        // a historical edge that names one.
+        // Current visibility never authorizes disclosure of a historical edge.
         if Projection::of(transition.source_entity()).is_some()
             || Projection::of(transition.target_entity()).is_some()
         {
@@ -907,18 +993,6 @@ impl<H: RowPolicy<Backend>> RowPolicy<Backend> for AiProjectionPolicy<H> {
         self.inner
             .relation_read_predicate(authority, ctx, db, scope)
     }
-}
-
-fn projection_visibility(
-    projection: Projection,
-    ctx: Option<&async_graphql::Context<'_>>,
-    surface: EntityAccessSurface,
-) -> async_graphql::Result<ReadVisibility> {
-    if !admits_entity(ctx, EntityAccessKind::Read, surface) {
-        return Err(forbidden());
-    }
-    let principal = admitted_principal(ctx).ok_or_else(forbidden)?;
-    prefilter(projection, &principal).map(ReadVisibility::Prefilter)
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use graphql_orm::prelude::*;
     federation_key,
     federation_key(fields = ["id"])
 )]
+#[graphql(rename_fields = "camelCase")]
 struct Zone {
     #[primary_key]
     id: String,

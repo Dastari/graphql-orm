@@ -10,10 +10,19 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.343.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
+Version 0.344.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
 (#1649, **Action needed** for Rust struct literals).
 Generated and runtime schemas now describe the operators of host-only
 `Where` members even when the corresponding output field is hidden.
+
+Version 0.343.1 stabilizes the [SQLite no-wait cancellation tests](../../MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
+(#1664, **No action**).
+
+Version 0.343.0 adds [SQLite no-wait generated mutations](#sqlite-no-wait-generated-mutations)
+(#1659, **No action**).
+
+Version 0.342.1 fixes the [compile tests under PascalCase](../../MIGRATION.md#compile-tests-under-pascalcase-1650)
+(#1650, **No action**). Run `GRAPHQL_ORM_FIELD_CASE=PascalCase cargo test -p graphql-orm --locked --test compile_ui` to check this configuration.
 
 Version 0.342.0 adds opt-in same-table companion `Changed` witnesses
 (`ChangedCompanion`, `Database::enable_changed_companion`, `changed_companions`,
@@ -2000,6 +2009,49 @@ The usual mutation hooks, rollback, change journal and post-commit actions
 apply. A `TransactionObserver` sees contention as `BeginFailed` with
 `PoolTimeout` or `LockTimeout` and no hold duration. Ordinary
 `transaction(TransactionMode::StateMachine, ...)` still waits.
+
+### SQLite no-wait generated mutations
+
+For short-lived admission decisions, put `SqliteMutationNoWait` in request
+data. Use a document with exactly one top-level mutation field, including
+after fragment expansion. Keep the original response in process.
+
+```rust,ignore
+use graphql_orm::prelude::{SqliteMutationContention, SqliteMutationNoWait};
+
+let request = async_graphql::Request::new(single_field_document)
+    .data(current_authority)
+    .data(SqliteMutationNoWait);
+let response = schema.execute(request).await;
+if let [error] = response.errors.as_slice() {
+    match SqliteMutationContention::from_error(error) {
+        Some(SqliteMutationContention::Pool) => report_pool_pressure(),
+        Some(SqliteMutationContention::Writer) => report_writer_pressure(),
+        None => handle_execution_error(error),
+    }
+}
+```
+
+Each generated SQLite field that owns its transaction tries to check out
+a connection and take the writer with `BEGIN IMMEDIATE`. This includes bulk
+updates and deletes. The [checkout budget and pool caveats](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651)
+apply. The original timeout is restored before transaction hooks. Ordinary
+policy, journal, rollback, observer and post-commit behavior still applies.
+Repository writes, other backends and requests without the marker are unchanged.
+
+Contention produces a field error with `SERVICE_UNAVAILABLE` and
+`extensions.sqliteMutationContention` set to `pool` or `writer`. With outcome
+reporting enabled the outcome is `refused`. Only the typed server result
+above identifies this boundary. A code, extension or message alone can also
+come from a callback. Closed pools, errors after entry, cancellation and
+uncertain commits give no such assurance.
+
+The field ran no transaction hooks and made no transaction writes on
+contention. Authentication, entity admission and input callbacks may already
+have run. Make those steps repeatable or deduplicate their side effects
+before attempting a fresh request. Refresh the principal and decision
+outside the writer. Never replay sibling fields or an entire batch. The
+ORM performs no automatic retry.
 
 ### Host timestamps with `time`
 

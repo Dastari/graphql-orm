@@ -10,13 +10,13 @@ supersedes: []
 
 # Migration Guide
 
-## 0.343.0 (Breaking)
+## Breaking release (unreleased)
 
 ### Host-only filter contracts (#1649)
 
 **Action needed** for hosts constructing or exhaustively matching
 `GraphqlGeneratedInputMember` from `graphql-orm-operation-catalog` 0.26.0.
-Update `graphql-orm` and `graphql-orm-macros` together to 0.343.0.
+Update `graphql-orm` and `graphql-orm-macros` together to 0.344.0.
 Add `filter_input: None` to existing literals and include the field or
 `..` in patterns. A generated `Where` member can supply `Some(contract)`
 when the producer knows the operator grammar. The contract must match
@@ -28,6 +28,42 @@ readable field uses the filter. Hosts comparing an SDL with a live semantic
 catalogue can inspect both `entity.fields` and `entity.generated_input_members`.
 The latter remains host-only. Serialization, public fingerprints, model
 access and the GraphQL schema are unchanged. No data migration is needed.
+
+## 0.343.1
+
+### SQLite no-wait cancellation tests (#1664)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.343.1.
+The state machine and generated mutation tests now cancel during the timeout
+change and after a write, even when SQLite completes several operations in
+one async poll. Runtime behavior, generated code and schemas are unchanged.
+
+## 0.343.0
+
+### SQLite no-wait generated mutations (#1659)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.343.0.
+Existing requests still wait. No schema or data migration is required.
+
+Add `SqliteMutationNoWait` to a single-field request to take the SQLite
+writer before transaction hooks, including on creates. Hooks that write
+through another connection can then block on their own writer. Use the
+transaction executor for that work. The [checkout rules](#sqlite-no-wait-state-machine-transactions-1651)
+also apply here, including the growth budget, skipped SQLx idle checkout
+hooks, busy handler replacement and connection loss on cancellation.
+
+Use [the typed result](crates/graphql-orm/README.md#sqlite-no-wait-generated-mutations)
+to distinguish a missed checkout or writer lock from a failure after entry.
+Rebuild admission for the isolated field only when safe. The ORM never
+replays a mutation.
+
+## 0.342.1
+
+### Compile tests under PascalCase (#1650)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.342.1.
+Only compile-test fixtures changed. Generated names, schemas and stored data
+are unchanged. Keep your existing `GRAPHQL_ORM_FIELD_CASE` setting.
 
 ## 0.342.0
 
