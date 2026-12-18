@@ -15,6 +15,7 @@ supersedes: []
 - [Generator and authorization pipeline split](active/generator-split/README.md)
 - [Security property and fuzz testing scope](active/security-property-testing/README.md)
 - [AI production readiness](active/ai-production-readiness/README.md)
+- [Read-only AI budget, usage and profile projections (#1657)](active/ai-read-projections/README.md)
 - [AI harness control plane and usage rollups](active/ai-harness-control-plane/README.md)
 - [Claude Code local harness provider (#1239)](active/claude-code-local-harness/README.md)
 - [Antigravity ACP agent and control-plane support (#1240)](active/antigravity-acp/README.md)
