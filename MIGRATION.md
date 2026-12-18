@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.343.0
+
+### SQLite no-wait generated mutations (#1659)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.343.0.
+Existing requests still wait. No schema or data migration is required.
+
+Add `SqliteMutationNoWait` to a single-field request to take the SQLite
+writer before transaction hooks, including on creates. Hooks that write
+through another connection can then block on their own writer. Use the
+transaction executor for that work. The [checkout rules](#sqlite-no-wait-state-machine-transactions-1651)
+also apply here, including the growth budget, skipped SQLx idle checkout
+hooks, busy handler replacement and connection loss on cancellation.
+
+Use [the typed result](crates/graphql-orm/README.md#sqlite-no-wait-generated-mutations)
+to distinguish a missed checkout or writer lock from a failure after entry.
+Rebuild admission for the isolated field only when safe. The ORM never
+replays a mutation.
+
 ## 0.342.1
 
 ### Compile tests under PascalCase (#1650)

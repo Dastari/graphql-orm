@@ -3435,6 +3435,9 @@ pub(crate) fn classify_read_snapshot_error<B: TransactionBackend>(
     crate::graphql::orm::ReadSnapshotError::Transaction(classify_transaction_error::<B>(error))
 }
 
+#[cfg(feature = "sqlite")]
+pub use crate::graphql::errors::{SqliteMutationContention, SqliteMutationNoWait};
+
 /// Result of a SQLite [no-wait transaction](Database::try_state_machine_transaction).
 #[cfg(feature = "sqlite")]
 #[must_use = "a contended transaction did not run"]
