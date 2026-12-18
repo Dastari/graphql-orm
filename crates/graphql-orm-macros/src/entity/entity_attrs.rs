@@ -651,6 +651,47 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         ));
                     }
                     metadata.key_only_deletes = Some(meta.path.span());
+                } else if meta.path.is_ident("changed_companions") {
+                    if metadata.changed_companions_span.is_some() {
+                        return Err(meta.error("changed_companions may only be declared once per entity"));
+                    }
+                    let companions = parse_type_path_array_expr(
+                        meta.value()?,
+                        "changed_companions must be an array of Rust type paths or string literals naming companion projection types",
+                    )?;
+                    if companions.is_empty() {
+                        return Err(meta.error("changed_companions must name at least one companion projection type"));
+                    }
+                    let mut seen = std::collections::BTreeSet::new();
+                    for (path, span) in &companions {
+                        let key = quote::quote!(#path).to_string();
+                        if !seen.insert(key) {
+                            return Err(syn::Error::new(
+                                *span,
+                                "changed_companions must not repeat a companion projection type",
+                            ));
+                        }
+                    }
+                    metadata.changed_companions_span = Some(meta.path.span());
+                    metadata.changed_companions = companions;
+                } else if meta.path.is_ident("changed_source") {
+                    if attribute_name == "repository_entity" {
+                        return Err(syn::Error::new(
+                            meta.path.span(),
+                            "changed_source requires a GraphQL entity; repository-only entities have no Changed subscription",
+                        ));
+                    }
+                    if metadata.changed_source_companion.is_some() {
+                        return Err(meta.error("changed_source may only be declared once per entity"));
+                    }
+                    let lit: syn::LitStr = meta.value()?.parse()?;
+                    if lit.value() != "companion" {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            "changed_source accepts only \"companion\"",
+                        ));
+                    }
+                    metadata.changed_source_companion = Some(lit.span());
                 } else if meta.path.is_ident("node_id") {
                     if attribute_name == "repository_entity" {
                         return Err(syn::Error::new(
@@ -1333,6 +1374,36 @@ pub(super) fn parse_string_array_expr(
                     lit: syn::Lit::Str(lit),
                     ..
                 }) => Ok(lit.value()),
+                other => Err(syn::Error::new_spanned(other, message)),
+            })
+            .collect(),
+        other => Err(syn::Error::new_spanned(other, message)),
+    }
+}
+
+fn parse_type_path_array_expr(
+    input: ParseStream<'_>,
+    message: &str,
+) -> syn::Result<Vec<(syn::Path, proc_macro2::Span)>> {
+    let expr: syn::Expr = input.parse()?;
+    match expr {
+        syn::Expr::Array(array) => array
+            .elems
+            .into_iter()
+            .map(|expr| match expr {
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(lit),
+                    ..
+                }) => {
+                    let path: syn::Path = lit
+                        .parse()
+                        .map_err(|_| syn::Error::new(lit.span(), message))?;
+                    Ok((path, lit.span()))
+                }
+                syn::Expr::Path(expr_path) if expr_path.qself.is_none() => {
+                    let span = expr_path.span();
+                    Ok((expr_path.path, span))
+                }
                 other => Err(syn::Error::new_spanned(other, message)),
             })
             .collect(),

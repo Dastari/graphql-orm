@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.341.0**; **`graphql-orm-macros` 0.341.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.425.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.342.0**; **`graphql-orm-macros` 0.342.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.426.0**; **`graphql-orm-ai-harnesses` 0.12.0**; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
 - **Action needed — Breaking** (AI 0.426.0, AI Harnesses 0.12.0, #1240). Adds the
   opt-in `provider-antigravity-acp` interactive human-only ACP adapter
@@ -88,6 +88,14 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   [Harnesses Migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#0110-to-0120-strict-antigravity-single-instance-and-fail-closed-control-plane-restrictions-1240) ·
   [AI Changelog](../../crates/graphql-orm-ai/CHANGELOG.md#unreleased---04260) ·
   [Harnesses Changelog](../../crates/graphql-orm-ai-harnesses/CHANGELOG.md#unreleased---0120)
+- **No action** (`graphql-orm` and `graphql-orm-macros` 0.342.0, #184). Adds opt-in [same-table companion `Changed` witnesses](../../MIGRATION.md#same-table-companion-changed-witnesses-184) (`ChangedCompanion`, `Database::enable_changed_companion`, `changed_companions`, `changed_source = "companion"`, and the companion opt-in for read-only `compose_schema_roots!` sets).
+
+### workspace-2026.12.17.4
+
+Commit `56c2971c7515` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.17.4)
+
+Packages (changed in bold): **`graphql-orm` 0.341.0**; **`graphql-orm-macros` 0.341.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.425.0**; `graphql-orm-ai-harnesses` 0.11.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.341.0, #1651). [SQLite no-wait state machine transactions](../../MIGRATION.md#sqlite-no-wait-state-machine-transactions-1651) report contention before callback entry.
 - **No action** (ORM/macros 0.340.1, #1647). Handwritten `#[graphql_object_fields]` methods accept supported `#[graphql(...)]` options without an explicit field name. [Migration](../../MIGRATION.md#03401)
 - **No action** (AI 0.425.0, #1239). Adds the opt-in `provider-claude-code`

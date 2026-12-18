@@ -456,6 +456,7 @@ pub(super) struct StandardWriteSurfaceInput<'a> {
     pub(super) has_propagation: bool,
     pub(super) is_repository_entity: bool,
     pub(super) changed_replay: bool,
+    pub(super) changed_companions: &'a [(syn::Path, proc_macro2::Span)],
     pub(super) pk_id_for_entity: &'a proc_macro2::TokenStream,
     pub(super) entity_name_lit: &'a str,
     pub(super) pk_type_ty: &'a syn::Type,
@@ -545,6 +546,7 @@ pub(super) fn emit_standard_write_surface(
         has_propagation,
         is_repository_entity,
         changed_replay,
+        changed_companions,
         pk_id_for_entity,
         entity_name_lit,
         pk_type_ty,
@@ -586,7 +588,9 @@ pub(super) fn emit_standard_write_surface(
         managed_version_helper_methods,
         dependent_deletes_impl,
     } = args;
-    let queue_changed_event_is_async = has_search_write_maintenance || has_propagation;
+    let has_companions = !changed_companions.is_empty();
+    let queue_changed_event_is_async =
+        has_search_write_maintenance || has_propagation || has_companions;
     let queue_changed_event_method = super::repository_extensions::emit_queue_changed_event_method(
         backend_marker,
         changed_event,
@@ -607,7 +611,9 @@ pub(super) fn emit_standard_write_surface(
         has_propagation,
         is_repository_entity,
         changed_replay,
+        changed_companions,
     );
+
     let queue_change_future = super::repository_extensions::queue_changed_event_future_expr(
         queue_changed_event_is_async,
         quote! { hook_ctx },
@@ -616,6 +622,7 @@ pub(super) fn emit_standard_write_surface(
     );
     let queue_change_with_before = super::repository_extensions::queue_change_with_before_override(
         has_propagation,
+        has_companions,
         backend_marker,
         quote! { __gom_queue_change_with_before },
         None,

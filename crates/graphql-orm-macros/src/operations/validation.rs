@@ -68,6 +68,14 @@ pub(super) fn validate_operation_disable_flags(
             "subscriptions = false conflicts with changed_started or subscription operation authorization",
         ));
     }
+    if let Some(span) = entity_meta.changed_source_companion
+        && subscriptions_disabled.is_some()
+    {
+        return Err(syn::Error::new(
+            span,
+            "changed_source = \"companion\" cannot be combined with `subscriptions = false`: companion projections require subscriptions to be enabled",
+        ));
+    }
 
     if let Some(span) = entity_meta.changed_replay
         && (!entity_meta.changed_started
@@ -201,6 +209,25 @@ pub(super) fn validate_entity_write_modes(
             return Err(error);
         }
     }
+    if let Some(span) = entity_meta.changed_source_companion {
+        if !schema_policy_read_only {
+            return Err(syn::Error::new(
+                span,
+                "changed_source = \"companion\" requires `schema_policy = \"external_read_only\"`",
+            ));
+        }
+        if let Some(key_only_span) = entity_meta.key_only_deletes {
+            let mut error = syn::Error::new(
+                span,
+                "changed_source = \"companion\" cannot be combined with `key_only_deletes`: companion projections suppress direct delete events to avoid existence oracles",
+            );
+            error.combine(syn::Error::new(
+                key_only_span,
+                "remove `key_only_deletes` from companion projections",
+            ));
+            return Err(error);
+        }
+    }
     if entity_meta.append_only && schema_policy_read_only {
         return Err(syn::Error::new_spanned(
             struct_name,
@@ -227,6 +254,21 @@ pub(super) fn validate_entity_write_modes(
     // machinery, so they carry its key requirements and generate its writes.
     let composite_repository_mutations =
         has_composite_primary_key && (entity_meta.repository_mutations || composite_graphql_writes);
+    if let Some(span) = entity_meta.changed_companions_span {
+        if schema_policy_read_only || !backend_writable {
+            return Err(syn::Error::new(
+                span,
+                "changed_companions requires a writable entity; read-only entities have no generated write paths",
+            ));
+        }
+        if has_composite_primary_key && !entity_meta.append_only && !composite_repository_mutations
+        {
+            return Err(syn::Error::new(
+                span,
+                "changed_companions on a composite-key entity requires append_only = true, repository_mutations = true, or composite mutation_shapes",
+            ));
+        }
+    }
     let key_requirement_label = if entity_meta.repository_mutations {
         "repository mutation"
     } else {

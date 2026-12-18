@@ -3,7 +3,7 @@ title: "Entities And Relations"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-18
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -656,11 +656,41 @@ unrestricted ORM visibility, plus current entity/row/selected-field policies.
 The callback must independently enforce tenant/owner and database-session rules;
 ordinary read permission, no RowPolicy, or `Unrestricted` cannot prove deleted
 snapshot visibility under RLS. Complete/prefilter SQL visibility drops deletes
-regardless because its predicate cannot authorize a missing row. Raw public event-channel emissions remain Rust observer notifications
-and cannot inject generated GraphQL delivery. Action filters are enforced; the
+regardless because its predicate cannot authorize a missing row. Emitting a raw `<Entity>ChangedEvent` reaches Rust observers only.
+Generated delivery uses a separate, trusted `SubscriptionEvent` channel. Action filters are enforced; the
 unsupported `dummy` filter is rejected. See the
 [0.45 migration](../../../MIGRATION.md#0441-to-0450-subscriptions-authorize-each-release)
 for host policy and prior-owner snapshot responsibilities.
+
+#### Same-table companion witnesses
+
+A writable entity can name read-only projections in `changed_companions`.
+Each projection declares `changed_source = "companion"` and implements
+`ChangedCompanion<Source, Backend>`. The derive checks the table and the
+ordered primary-key names and Rust component types. The projector must copy
+only mapped fields and preserve key values. A mismatch fails the write in
+every build. See the [setup steps](../../../MIGRATION.md#same-table-companion-changed-witnesses-184).
+
+Once enabled on the shared database bus, a projection receives key-only
+create and update witnesses from generated writes. Filtering considers all
+assigned SQL columns, including automatic version increments and timestamp
+expressions. A known disjoint update skips projection and parent queries.
+An unknown assignment set stays eligible. A child hard delete skips direct
+delivery and can invalidate a surviving parent without exposing child IDs.
+Propagation reads use the write transaction, so a read error can fail the
+originating write.
+
+All companion witnesses wait for successful commit, including across
+`emit_queued_events()`. Rollback and failed commit discard them. Companion
+hops suppress raw observer snapshots even on unmarked ancestors. Ordinary
+writable-source observer events are unchanged. Rust host code that constructs
+and emits a `SubscriptionEvent` can trigger a policy-checked re-read. Treat
+access to that channel as trusted. The witness itself grants no GraphQL read
+authority.
+
+The committed transition rules below apply to the projection's own relations.
+The ORM tracks projected tuples before `After` hooks and passes projection
+rows to the former-parent policy.
 
 #### Committed relation transitions
 

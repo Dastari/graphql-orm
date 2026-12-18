@@ -27,9 +27,10 @@ use crate::graphql::errors::{
     MutationOutcomeTracker, OrmErrorCode, OrmPublicError, sqlx_error_from_graphql,
     sqlx_error_from_public,
 };
-use crate::graphql::subscriptions::SubscriptionEvent;
+use crate::graphql::subscriptions::{
+    __ChangedCompanionSource, __ChangedCompanionTarget, ChangedCompanion, SubscriptionEvent,
+};
 use std::any::Any;
-#[cfg(test)]
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::future::Future;
@@ -240,16 +241,19 @@ where
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
 
     /// [`Self::__gom_queue_change`] for a write that knows the row's
-    /// before-image. An update that moves a propagated relation also queues
-    /// the commit-witnessed invalidation of its former target. The default
-    /// ignores `before`.
+    /// before-image and, for updates, the changed SQL columns. An update that
+    /// moves a propagated relation also queues the commit-witnessed
+    /// invalidation of its former target, and same-table companions use
+    /// `changed_columns` to skip unmapped updates. The default ignores
+    /// `before` and `changed_columns`.
     fn __gom_queue_change_with_before<'a>(
         hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
         action: ChangeAction,
         before: Option<&'a Self>,
         entity: &'a Self,
+        changed_columns: Option<&'a [&'static str]>,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a {
-        let _ = before;
+        let _ = (before, changed_columns);
         Self::__gom_queue_change(hook_ctx, action, entity)
     }
 }
@@ -400,6 +404,7 @@ where
             ChangeAction::Created,
             None,
             Some(&entity),
+            None,
         )?;
         let after_state = Some(entity.__gom_capture_state()?);
 
@@ -642,6 +647,7 @@ where
         ChangeAction::Updated,
         Some(&current_entity),
         Some(&entity),
+        Some(&changed_fields),
     )?;
     let after_state = Some(entity.__gom_capture_state()?);
 
@@ -668,6 +674,7 @@ where
         ChangeAction::Updated,
         Some(&current_entity),
         &entity,
+        Some(changed_fields.as_slice()),
     )
     .await?;
     Ok(Some(entity))
@@ -747,9 +754,14 @@ where
         .await
 }
 
-fn build_bulk_update_plan<T, B>(
-    input: &T::UpdateInput,
-) -> crate::Result<(String, Vec<SqlValue>, Vec<MutationFieldValue>)>
+struct BulkUpdateRowPlan {
+    sql: String,
+    values: Vec<SqlValue>,
+    changed_fields: Vec<&'static str>,
+    changes: Vec<MutationFieldValue>,
+}
+
+fn build_bulk_update_plan<T, B>(input: &T::UpdateInput) -> crate::Result<BulkUpdateRowPlan>
 where
     B: WriteBackend,
     T: GeneratedSingleKeyRepository<RepoBackend = B>,
@@ -766,7 +778,12 @@ where
         T::__GOM_UPDATE_WHERE_SQL,
     );
     let sql = B::DIALECT.normalize_sql_cow(&raw_sql, 1).into_owned();
-    Ok((sql, values, changes))
+    Ok(BulkUpdateRowPlan {
+        sql,
+        values,
+        changed_fields,
+        changes,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -777,7 +794,7 @@ async fn execute_bulk_update_rows<T, B>(
     access_surface: EntityAccessSurface,
     outcome: Option<&MutationOutcomeTracker>,
     matched_entities: Vec<T>,
-    row_plans: Vec<(String, Vec<SqlValue>, Vec<MutationFieldValue>)>,
+    row_plans: Vec<BulkUpdateRowPlan>,
     collect_committed_rows: bool,
 ) -> crate::Result<(i64, Vec<T>)>
 where
@@ -788,7 +805,7 @@ where
     for entity in &matched_entities {
         entity.__gom_require_version_headroom()?;
     }
-    for (entity, (_, _, changes)) in matched_entities.iter().zip(&row_plans) {
+    for (entity, plan) in matched_entities.iter().zip(&row_plans) {
         hook_ctx
             .__run_generated_write_hook(
                 write_entity,
@@ -796,7 +813,7 @@ where
                 MutationPhase::Before,
                 ChangeAction::Updated,
                 T::__gom_id_string(entity.__gom_pk_ref()),
-                changes.clone(),
+                plan.changes.clone(),
                 Some(entity.__gom_capture_state()?),
                 None,
             )
@@ -808,10 +825,10 @@ where
         outcome.write_attempted();
     }
     let mut affected = 0_i64;
-    for (entity, (sql, values, _)) in matched_entities.iter().zip(&row_plans) {
-        let mut row_values = values.clone();
+    for (entity, plan) in matched_entities.iter().zip(&row_plans) {
+        let mut row_values = plan.values.clone();
         row_values.push(T::__gom_bind_id(entity.__gom_pk_ref()));
-        let result = hook_ctx.execute(sql, &row_values).await?;
+        let result = hook_ctx.execute(&plan.sql, &row_values).await?;
         if B::rows_affected(&result) != 1 {
             return Err(runtime_error(
                 "authorized bulk update did not affect an exact locked row",
@@ -824,16 +841,17 @@ where
 
     // Record every row's origin before any `After` hook can write another
     // matched row.
-    for previous in &matched_entities {
+    for (previous, plan) in matched_entities.iter().zip(&row_plans) {
         <T as GeneratedWriteConfig>::__gom_note_relation_write(
             hook_ctx,
             ChangeAction::Updated,
             Some(previous),
             None,
+            Some(&plan.changed_fields),
         )?;
     }
     let mut committed_rows = Vec::new();
-    for (previous, (_, _, changes)) in matched_entities.into_iter().zip(row_plans) {
+    for (previous, plan) in matched_entities.into_iter().zip(row_plans) {
         let entity = fetch_by_bound_id::<T, B>(
             hook_ctx,
             T::__gom_bind_id(previous.__gom_pk_ref()),
@@ -856,6 +874,7 @@ where
             ChangeAction::Updated,
             Some(&previous),
             Some(&entity),
+            Some(&plan.changed_fields),
         )?;
         hook_ctx
             .__run_generated_write_hook(
@@ -864,7 +883,7 @@ where
                 MutationPhase::After,
                 ChangeAction::Updated,
                 T::__gom_id_string(entity.__gom_pk_ref()),
-                changes,
+                plan.changes,
                 Some(previous.__gom_capture_state()?),
                 Some(entity.__gom_capture_state()?),
             )
@@ -875,6 +894,7 @@ where
             ChangeAction::Updated,
             Some(&previous),
             &entity,
+            Some(plan.changed_fields.as_slice()),
         )
         .await?;
         if collect_committed_rows {
@@ -1216,6 +1236,7 @@ where
         ChangeAction::Deleted,
         Some(&entity),
         None,
+        None,
     )?;
 
     hook_ctx
@@ -1357,6 +1378,7 @@ where
             hook_ctx,
             ChangeAction::Deleted,
             Some(entity),
+            None,
             None,
         )?;
     }
@@ -1609,6 +1631,7 @@ where
                     &mut hook_ctx,
                     ChangeAction::Deleted,
                     Some(entity),
+                    None,
                     None,
                 )?;
             }
@@ -1929,6 +1952,8 @@ where
     const __GOM_UPSERT_CONFLICT_COLUMNS: &'static [&'static str];
     /// Conflict columns that SQL Server compares with the bind itself.
     const __GOM_UPSERT_BOUND_COLUMNS: &'static [&'static str] = &[];
+    /// Unquoted SQL assignment names, independent of hook value bindings.
+    const __GOM_UPSERT_EXPLICIT_COLUMNS: &'static [&'static str];
     const __GOM_UPSERT_UPDATE_COLUMNS: &'static [&'static str];
     const __GOM_UPSERT_MANAGED_VERSION_COLUMN: Option<&'static str>;
     const __GOM_CREATE_FIELDS: &'static [GeneratedCreateField<Self::CreateInput>];
@@ -1967,15 +1992,16 @@ where
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
 
     /// [`Self::__gom_upsert_queue_change`] with the existing row's
-    /// before-image, when the upsert updated one. The default ignores
-    /// `before`.
+    /// before-image and, for updates, the changed SQL columns. The default
+    /// ignores `before` and `changed_columns`.
     fn __gom_upsert_queue_change_with_before<'a>(
         hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
         action: ChangeAction,
         before: Option<&'a Self>,
         entity: &'a Self,
+        changed_columns: Option<&'a [&'static str]>,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a {
-        let _ = before;
+        let _ = (before, changed_columns);
         Self::__gom_upsert_queue_change(hook_ctx, action, entity)
     }
 
@@ -1986,8 +2012,9 @@ where
         action: ChangeAction,
         before: Option<&Self>,
         after: Option<&Self>,
+        changed_columns: Option<&[&'static str]>,
     ) -> crate::Result<()> {
-        let _ = (hook_ctx, action, before, after);
+        let _ = (hook_ctx, action, before, after, changed_columns);
         Ok(())
     }
 }
@@ -2189,6 +2216,7 @@ where
             action,
             current_entity.as_ref(),
             Some(&entity),
+            Some(T::__GOM_UPSERT_EXPLICIT_COLUMNS),
         )?;
         let after_state = Some(entity.__gom_upsert_capture_state()?);
 
@@ -2215,6 +2243,7 @@ where
             action,
             current_entity.as_ref(),
             &entity,
+            (action == ChangeAction::Updated).then_some(T::__GOM_UPSERT_EXPLICIT_COLUMNS),
         )
         .await?;
         Ok(UpsertOutcome { action, entity })
@@ -2601,6 +2630,7 @@ where
                 ChangeAction::Updated,
                 current_entity.as_ref(),
                 Some(&entity),
+                Some(&changed_fields),
             )?;
             let entity_id = T::__gom_id_string(entity.__gom_pk_ref());
             hook_ctx
@@ -2642,7 +2672,9 @@ where
                 ChangeAction::Updated,
                 current_entity.as_ref(),
                 &entity,
-            ).await?;
+                Some(changed_fields.as_slice()),
+            )
+            .await?;
             cas_release_savepoint(hook_ctx).await?;
             Ok(ConditionalUpdateOutcome::Updated(entity))
         }
@@ -2978,16 +3010,19 @@ where
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
 
     /// [`Self::__gom_queue_change`] for a write that knows the row's
-    /// before-image. An update that moves a propagated relation also queues
-    /// the commit-witnessed invalidation of its former target. The default
-    /// ignores `before`.
+    /// before-image and, for updates, the changed SQL columns. An update that
+    /// moves a propagated relation also queues the commit-witnessed
+    /// invalidation of its former target, and same-table companions use
+    /// `changed_columns` to skip unmapped updates. The default ignores
+    /// `before` and `changed_columns`.
     fn __gom_queue_change_with_before<'a>(
         hook_ctx: &'a mut MutationContext<'_, Self::RepoBackend>,
         action: ChangeAction,
         before: Option<&'a Self>,
         entity: &'a Self,
+        changed_columns: Option<&'a [&'static str]>,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a {
-        let _ = before;
+        let _ = (before, changed_columns);
         Self::__gom_queue_change(hook_ctx, action, entity)
     }
 
@@ -2998,8 +3033,9 @@ where
         action: ChangeAction,
         before: Option<&Self>,
         after: Option<&Self>,
+        changed_columns: Option<&[&'static str]>,
     ) -> crate::Result<()> {
-        let _ = (hook_ctx, action, before, after);
+        let _ = (hook_ctx, action, before, after, changed_columns);
         Ok(())
     }
 }
@@ -3180,6 +3216,7 @@ where
             ChangeAction::Created,
             None,
             Some(&entity),
+            None,
         )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -3311,6 +3348,7 @@ where
             ChangeAction::Created,
             None,
             Some(&entity),
+            None,
         )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -3466,6 +3504,7 @@ where
             ChangeAction::Updated,
             Some(&current_entity),
             Some(&entity),
+            Some(&changed_fields),
         )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -3489,6 +3528,7 @@ where
             ChangeAction::Updated,
             Some(&current_entity),
             &entity,
+            Some(changed_fields.as_slice()),
         )
         .await?;
         Ok(Some(entity))
@@ -3577,6 +3617,7 @@ where
             hook_ctx,
             ChangeAction::Deleted,
             Some(&entity),
+            None,
             None,
         )?;
         hook_ctx
@@ -3895,6 +3936,7 @@ where
             ChangeAction::Updated,
             Some(&current_entity),
             Some(&entity),
+            Some(&changed_fields),
         )?;
         hook_ctx
             .__run_entity_mutation_hook::<T>(
@@ -3918,6 +3960,7 @@ where
             ChangeAction::Updated,
             Some(&current_entity),
             &entity,
+            Some(changed_fields.as_slice()),
         )
         .await?;
         Ok(PredicateUpdateOutcome::Updated(entity))
@@ -4270,6 +4313,182 @@ pub fn __queue_direct_changed_event<B, E>(
     }
 }
 
+// Only skip a notification when we can prove that the columns are distinct.
+// A path, malformed delimiter or other uncertain spelling stays eligible.
+fn companion_column_name(dialect: DatabaseBackend, column: &str) -> Option<Cow<'_, str>> {
+    let mut bytes = column.bytes();
+    let name = if matches!(bytes.next()?, b'a'..=b'z' | b'A'..=b'Z' | b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+    {
+        if dialect == DatabaseBackend::Postgres {
+            Cow::Owned(super::dialect::postgres_resolved_identifier(column))
+        } else {
+            Cow::Borrowed(column)
+        }
+    } else {
+        Cow::Owned(dialect.delimited_column_name(column)?)
+    };
+    // PostgreSQL can truncate names and SQL Server catalogue collations can
+    // equate non-ASCII names beyond the ASCII case folding used below.
+    match dialect {
+        DatabaseBackend::Postgres if name.len() > 63 => None,
+        DatabaseBackend::Mssql if !name.is_ascii() => None,
+        DatabaseBackend::Mysql => None,
+        _ => Some(name),
+    }
+}
+
+fn companion_columns_may_match(dialect: DatabaseBackend, assigned: &str, mapped: &str) -> bool {
+    if assigned == mapped {
+        return true;
+    }
+    let (Some(assigned), Some(mapped)) = (
+        companion_column_name(dialect, assigned),
+        companion_column_name(dialect, mapped),
+    ) else {
+        return true;
+    };
+    match dialect {
+        DatabaseBackend::Postgres => assigned == mapped,
+        DatabaseBackend::Mssql => assigned
+            .trim_end_matches(' ')
+            .eq_ignore_ascii_case(mapped.trim_end_matches(' ')),
+        _ => assigned.eq_ignore_ascii_case(&mapped),
+    }
+}
+
+// The explicit columns include bound fields (and CAS's version). Chain in
+// generated expressions separately so hook field/value pairs stay aligned.
+// An unknown assignment set cannot safely rule out any projection.
+fn companion_applies<S: __ChangedCompanionSource, P: Entity + 'static, B: WriteBackend>(
+    hook_ctx: &MutationContext<'_, B>,
+    action: ChangeAction,
+    explicit: Option<&[&str]>,
+) -> crate::Result<bool> {
+    if !hook_ctx.database()?.is_changed_companion_enabled::<P>() {
+        return Ok(false);
+    }
+    Ok(action != ChangeAction::Updated
+        || explicit.is_none_or(|columns| {
+            columns.iter().chain(S::AUTOMATIC_COLUMNS).any(|assigned| {
+                P::columns()
+                    .iter()
+                    .any(|column| companion_columns_may_match(B::DIALECT, assigned, column.name))
+            })
+        }))
+}
+
+fn checked_projection<S, P, B>(source: &S) -> crate::Result<P>
+where
+    B: WriteBackend,
+    S: __ChangedCompanionSource,
+    P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
+{
+    let projected = P::project(source);
+    if projected.__gom_companion_key_values() != source.__gom_companion_source_key_values() {
+        return Err(runtime_error(format!(
+            "ChangedCompanion<{}>::project for {} must preserve primary-key values",
+            S::entity_name(),
+            P::entity_name(),
+        )));
+    }
+    Ok(projected)
+}
+
+/// Capture projected relation tuples before an After hook can supersede them.
+#[doc(hidden)]
+pub fn __record_companion_write<S, P, B>(
+    hook_ctx: &mut MutationContext<'_, B>,
+    action: ChangeAction,
+    before: Option<&S>,
+    after: Option<&S>,
+    changed_columns: Option<&[&str]>,
+) -> crate::Result<()>
+where
+    B: WriteBackend,
+    S: __ChangedCompanionSource,
+    P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
+{
+    if !P::HAS_RELATIONS || !companion_applies::<S, P, B>(hook_ctx, action, changed_columns)? {
+        return Ok(());
+    }
+    let project = checked_projection::<S, P, B>;
+    P::__gom_record_companion_write(
+        hook_ctx,
+        action,
+        before.map(project).transpose()?.as_ref(),
+        after.map(project).transpose()?.as_ref(),
+    )
+}
+
+/// Queue a same-table companion's key-only witness and upward propagation.
+#[doc(hidden)]
+pub async fn __queue_companion_changed<S, P, B>(
+    token: GeneratedCallToken,
+    hook_ctx: &mut MutationContext<'_, B>,
+    action: ChangeAction,
+    before: Option<&S>,
+    source: &S,
+    changed_columns: Option<&[&str]>,
+) -> crate::Result<()>
+where
+    B: WriteBackend,
+    S: __ChangedCompanionSource + Send + Sync + 'static,
+    P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
+{
+    if !companion_applies::<S, P, B>(hook_ctx, action, changed_columns)? {
+        return Ok(());
+    }
+    queue_companion_changed_boxed::<S, P, B>(token, hook_ctx, action, before, source).await
+}
+
+fn queue_companion_changed_boxed<'a, S, P, B>(
+    token: GeneratedCallToken,
+    hook_ctx: &'a mut MutationContext<'_, B>,
+    action: ChangeAction,
+    before: Option<&'a S>,
+    source: &'a S,
+) -> futures::future::BoxFuture<'a, crate::Result<()>>
+where
+    B: WriteBackend,
+    S: __ChangedCompanionSource + Send + Sync + 'static,
+    P: ChangedCompanion<S, B> + __ChangedCompanionTarget<B, PrimaryKey = S::PrimaryKey>,
+{
+    Box::pin(async move {
+        let projected = checked_projection::<S, P, B>(source)?;
+        let keys = projected.__gom_companion_key_values();
+        let previous = before
+            .filter(|_| P::HAS_RELATIONS)
+            .map(checked_projection::<S, P, B>)
+            .transpose()?;
+        if action != ChangeAction::Deleted {
+            let event = projected.__gom_companion_direct_event(action);
+            if let Some(witness) =
+                SubscriptionEvent::<P::ChangedEvent, B>::new(event, keys.clone(), false, Vec::new())
+            {
+                match P::__gom_companion_publish_replay() {
+                    Some(publish) => hook_ctx.queue_changed_replay(witness, publish),
+                    None => hook_ctx.queue_companion_witness(witness),
+                }
+            }
+        }
+        if !P::HAS_RELATIONS {
+            return Ok(());
+        }
+        let source_id = projected.__gom_companion_source_id();
+        let mut visited = __origin_propagation_visited(token, P::entity_name(), &keys, &source_id)?;
+        P::__gom_propagate_companion(
+            hook_ctx,
+            action,
+            previous.as_ref(),
+            &projected,
+            &source_id,
+            &mut visited,
+        )
+        .await
+    })
+}
+
 /// Seed the visited dedupe set before propagating a direct changed event.
 #[doc(hidden)]
 pub fn __origin_propagation_visited(
@@ -4288,6 +4507,84 @@ pub fn __origin_propagation_visited(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn companion_columns_follow_backend_identifier_rules() {
+        use DatabaseBackend::{Mssql, Postgres, Sqlite};
+
+        for (dialect, left, right) in [
+            (Sqlite, "\"Revision\"", "revision"),
+            (Sqlite, "[folder_id]", "`FOLDER_ID`"),
+            (Sqlite, "`a``b`", "\"a`b\""),
+            (Postgres, "\"revision\"", "revision"),
+            (Postgres, "Revision", "revision"),
+            (Mssql, "[folder_id]", "folder_id"),
+            (Mssql, "\"FOLDER_ID\"", "folder_id"),
+            (Mssql, "[a]]b]", "\"A]B\""),
+            (Mssql, "\"a\"\"b\"", "[A\"B]"),
+            (Mssql, "[folder_id ]", "folder_id"),
+            (Mssql, "\"revision  \"", "revision"),
+            (Mssql, "[a]]b ]", "\"a]b\""),
+        ] {
+            assert!(companion_columns_may_match(dialect, left, right));
+            assert!(companion_columns_may_match(dialect, right, left));
+        }
+        assert!(!companion_columns_may_match(
+            Postgres,
+            "\"Revision\"",
+            "revision"
+        ));
+        assert!(!companion_columns_may_match(
+            Postgres,
+            "\"a\"\"B\"",
+            "\"a\"\"b\""
+        ));
+        assert!(!companion_columns_may_match(Mssql, "[a]]b]", "[ab]"));
+        assert!(!companion_columns_may_match(
+            Mssql,
+            "[ folder_id]",
+            "folder_id"
+        ));
+        assert!(!companion_columns_may_match(
+            Sqlite,
+            "\"folder_id \"",
+            "folder_id"
+        ));
+        assert!(!companion_columns_may_match(
+            Postgres,
+            "\"folder_id \"",
+            "folder_id"
+        ));
+    }
+
+    #[test]
+    fn companion_columns_skip_only_known_disjoint_assignments() {
+        use DatabaseBackend::{Mssql, Postgres, Sqlite};
+
+        for dialect in [Sqlite, Postgres, Mssql] {
+            for uncertain in ["", "\"broken", "\"a\"b\"", "t.title", "a\0b"] {
+                assert!(companion_columns_may_match(dialect, uncertain, "title"));
+                assert!(companion_columns_may_match(dialect, "title", uncertain));
+            }
+            assert!(!companion_columns_may_match(
+                dialect,
+                "lease_heartbeat_at",
+                "title"
+            ));
+            assert!(!companion_columns_may_match(
+                dialect,
+                "\"heartbeat_at\"",
+                "title"
+            ));
+        }
+        assert!(companion_columns_may_match(Sqlite, "[a]]b]", "title"));
+        assert!(companion_columns_may_match(Mssql, "[broken", "title"));
+        assert!(companion_columns_may_match(
+            Postgres,
+            &"a".repeat(64),
+            "title"
+        ));
+    }
 
     #[test]
     fn row_lock_mode_renders_closed_clauses_per_backend() {

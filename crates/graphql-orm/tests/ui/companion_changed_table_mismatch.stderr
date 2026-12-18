@@ -1,0 +1,23 @@
+error[E0080]: evaluation panicked: changed_companions: companion `OtherTableView` maps table "other_items", but source `SourceRecord` maps table "items"; companion projections must target the same table
+  --> tests/ui/companion_changed_table_mismatch.rs:17:25
+   |
+17 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |                         ^^^^^^^^^^^^^^^^^ evaluation of `_` failed inside this call
+   |
+note: inside `graphql_orm::prelude::assert_changed_companion_compatible`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_display(&$arg);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/graphql/orm/root_sets.rs
+   |
+   | /         const_fail!(
+   | |             ConstMessage::new()
+   | |                 .push("changed_companions: companion `")
+   | |                 .push(companion_entity)
+...  |
+   | |                 .push("\"; companion projections must target the same table")
+   | |         );
+   | |_________- in this macro invocation
+   = note: this error originates in the derive macro `GraphQLOperations` which comes from the expansion of the macro `const_fail` (in Nightly builds, run with -Z macro-backtrace for more info)

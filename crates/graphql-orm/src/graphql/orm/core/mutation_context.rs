@@ -1232,6 +1232,13 @@ where
         }
     }
 
+    /// Companion witnesses must survive public drains, retain transition
+    /// supersession, and publish only after a successful commit.
+    #[doc(hidden)]
+    pub fn queue_companion_witness<T: Clone + Send + Sync + 'static>(&mut self, event: T) {
+        self.queue_changed_replay(event, crate::db::Database::emit_event);
+    }
+
     /// Queue an opted-in Changed witness for publication only after commit.
     #[doc(hidden)]
     pub fn queue_changed_replay<T>(&mut self, event: T, publish: fn(&crate::db::Database<B>, T))
@@ -1530,8 +1537,8 @@ where
 
     /// Emit the queued events now, before the transaction commits.
     ///
-    /// Events that must wait for the commit, which generated code queues for `Changed`
-    /// replay witnesses, stay queued. When the transaction has been told to hold events until
+    /// Commit-only events, including replay and companion `Changed` witnesses,
+    /// stay queued. When the transaction has been told to hold events until
     /// commit, nothing is emitted. An emitted event cannot be recalled, so a later
     /// rollback does not undo it: call this only for events that are safe to publish
     /// without the commit.

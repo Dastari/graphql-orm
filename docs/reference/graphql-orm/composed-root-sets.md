@@ -138,10 +138,12 @@ Each root set emits a child module named after its `snake_case` label:
 - missing `backend`, `schema_policy`, `generated_mutations`,
   `generated_subscriptions`, or an empty `entities` list;
 - a read-only root set (`external_read_only`, or MSSQL without
-  `external_writable`) setting `generated_mutations` or
-  `generated_subscriptions` to anything other than `"none"`, or declaring
-  mutation/subscription custom root types (observed external `Changed` for
-  read-only sets is tracked separately in #208);
+  `external_writable`) setting `generated_mutations` to anything other than
+  `"none"`, declaring mutation/subscription custom root types, or setting
+  `generated_subscriptions` to anything other than `"none"` — except
+  `generated_subscriptions: "all"` when every entity in the set declares
+  `changed_source = "companion"` (observed external `Changed` for non-companion
+  read-only sets remains tracked separately in #208);
 - an entity or custom root listed in more than one set (or repeated in one set);
 - an entity whose derived `backend` or `schema_policy` disagrees with its root
   set (entities without an explicit `schema_policy` are admitted only into a

@@ -370,6 +370,9 @@ where
         let rows = context
             .fetch_read_rows(&rendered.sql, &rendered.values)
             .await?;
+        context
+            .policy_database()
+            .observe_read(&rendered.sql, rows.len());
         self.apply_in_memory_filtering(rows, pagination, false)
     }
 

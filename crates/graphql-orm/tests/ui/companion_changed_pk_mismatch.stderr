@@ -1,0 +1,23 @@
+error[E0080]: evaluation panicked: changed_companions: companion `MismatchedPkView` primary-key column "alt_id" does not match source `SourceRecord` primary-key column "id"
+  --> tests/ui/companion_changed_pk_mismatch.rs:17:25
+   |
+17 | #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |                         ^^^^^^^^^^^^^^^^^ evaluation of `_` failed inside this call
+   |
+note: inside `graphql_orm::prelude::assert_changed_companion_compatible`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_display(&$arg);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/graphql/orm/root_sets.rs
+   |
+   | /             const_fail!(
+   | |                 ConstMessage::new()
+   | |                     .push("changed_companions: companion `")
+   | |                     .push(companion_entity)
+...  |
+   | |                     .push("\"")
+   | |             );
+   | |_____________- in this macro invocation
+   = note: this error originates in the derive macro `GraphQLOperations` which comes from the expansion of the macro `const_fail` (in Nightly builds, run with -Z macro-backtrace for more info)

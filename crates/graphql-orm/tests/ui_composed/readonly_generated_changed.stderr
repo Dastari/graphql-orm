@@ -1,5 +1,29 @@
-error: compose_schema_roots!: root set `erp` is read-only (mssql with schema_policy "external_read_only") and must set `generated_subscriptions: "none"` (observed external Changed for read-only sets is tracked in #208)
-  --> tests/ui_composed/readonly_generated_changed.rs:25:13
+error[E0080]: evaluation panicked: compose_schema_roots!: root set `erp` is read-only (mssql with schema_policy "external_read_only"); entity `Account` does not declare `changed_source = "companion"`. Set `generated_subscriptions: "none"` or mark every entity in the set with `changed_source = "companion"` (observed external Changed for read-only sets is tracked in #208)
+  --> tests/ui_composed/readonly_generated_changed.rs:19:1
    |
-25 |             generated_subscriptions: "all",
-   |             ^^^^^^^^^^^^^^^^^^^^^^^
+19 | / compose_schema_roots! {
+20 | |     root_sets: {
+21 | |         erp: {
+22 | |             backend: "mssql",
+...  |
+35 | |     },
+36 | | }
+   | |_^ evaluation of `_` failed inside this call
+   |
+note: inside `graphql_orm::prelude::assert_root_set_readonly_changed_source`
+  --> $RUST/core/src/panic.rs
+   |
+   |           $crate::panicking::panic_display(&$arg);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/graphql/orm/root_sets.rs
+   |
+   | / ...   const_fail!(
+   | | ...       ConstMessage::new()
+   | | ...           .push("compose_schema_roots!: root set `")
+   | | ...           .push(set_label)
+...  |
+   | | ...           .push("` does not declare `changed_source = \"companion\"`. Set `generated_subscriptions: \"none\"` or mark every ...
+   | | ...   );
+   | |_______- in this macro invocation
+   = note: this error originates in the macro `compose_schema_roots` which comes from the expansion of the macro `const_fail` (in Nightly builds, run with -Z macro-backtrace for more info)
