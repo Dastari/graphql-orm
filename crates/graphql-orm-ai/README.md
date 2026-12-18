@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.427.0 adds [owner-only approval summaries](docs/policy-safe-projections.md#approval-authority)
+and the `AiSessionSummary.approvals` relation. Enable lifecycle reads with
+`AiProjectionPolicy::install_with` and an approval policy. The existing
+installer leaves approval reads closed. No data migration is needed.
+See the [migration guide](MIGRATION.md#04260-to-04270-approval-summaries-184)
+for the new field in Rust struct literals.
+
 AI 0.426.0 (**Action needed** only if calling `pool_harness_quotas`,
 `apply_quota_update`, `resolve_quota_after_probe`, or GraphQL quota queries for
 `antigravity`; `AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`) adds the opt-in
