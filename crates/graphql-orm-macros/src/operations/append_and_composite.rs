@@ -326,7 +326,7 @@ pub(super) fn emit_append_only_surface(
                     visited: &'a mut ::std::collections::HashSet<::std::string::String>,
                     provenance: &'a [::graphql_orm::graphql::subscriptions::SubscriptionEventSource<#backend_marker>],
                     companion_origin: bool,
-                    request: Option<&'a ::graphql_orm::async_graphql::Context<'a>>,
+                    request: ::std::option::Option<&'a ::graphql_orm::async_graphql::Context<'a>>,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
                     #append_propagation_body
                 }

@@ -1079,27 +1079,27 @@ pub(crate) fn graphql_relation_target_checks(
             );
             if disclosures.get(index) != Some(&RelationKeyDisclosure::HiddenSource) {
                 propagation_checks.push(quote! {
-                    const _: () = assert!(::graphql_orm::graphql::orm::generated_propagation_column(
+                    const _: () = ::std::assert!(::graphql_orm::graphql::orm::generated_propagation_column(
                         <#entity as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_COLUMNS,
-                        #name, #case_sensitive, None), "hidden_source_key requires readable, subscribable public source fields");
+                        #name, #case_sensitive, ::std::option::Option::None), "hidden_source_key requires readable, subscribable public source fields");
                 });
             }
             if let Some(target_column) = target_columns.get(index) {
                 let target_name = relation_column_identity(backend, target_column, true);
                 let kind = exact_key_kind(parsed);
                 propagation_checks.push(quote! {
-                    const _: () = assert!(::graphql_orm::graphql::orm::generated_propagation_column(
+                    const _: () = ::std::assert!(::graphql_orm::graphql::orm::generated_propagation_column(
                         <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_COLUMNS,
-                        #target_name, #case_sensitive, Some(#kind)), "hidden_source_key requires unique, readable and subscribable target columns of matching exact stored types");
+                        #target_name, #case_sensitive, ::std::option::Option::Some(#kind)), "hidden_source_key requires unique, readable and subscribable target columns of matching exact stored types");
                 });
             }
         }
         if let Some(condition) = &metadata.relation_target_condition {
             let name = relation_column_identity(backend, &condition.member, true);
             propagation_checks.push(quote!{
-                const _: () = assert!(::graphql_orm::graphql::orm::generated_propagation_column(
+                const _: () = ::std::assert!(::graphql_orm::graphql::orm::generated_propagation_column(
                     <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_COLUMNS,
-                    #name, #case_sensitive, None), "hidden_source_key requires a unique, readable and subscribable target condition");
+                    #name, #case_sensitive, ::std::option::Option::None), "hidden_source_key requires a unique, readable and subscribable target condition");
             });
         }
     }

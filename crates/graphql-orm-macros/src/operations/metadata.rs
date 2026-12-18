@@ -306,13 +306,13 @@ pub(super) fn emit_generated_write_config(
                 request: &'a ::graphql_orm::async_graphql::Context<'_>,
                 hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 action: ::graphql_orm::graphql::orm::ChangeAction,
-                before: Option<&'a Self>,
+                before: ::std::option::Option<&'a Self>,
                 entity: &'a Self,
-                columns: Option<&'a [&'static str]>,
+                columns: ::std::option::Option<&'a [&'static str]>,
             ) -> impl ::std::future::Future<Output = ::graphql_orm::Result<bool>> + Send + 'a {
                 async move {
-                    Self::__gom_queue_changed_event_with_before(hook_ctx, action, before, entity, columns, Some(request)).await?;
-                    Ok(true)
+                    Self::__gom_queue_changed_event_with_before(hook_ctx, action, before, entity, columns, ::std::option::Option::Some(request)).await?;
+                    ::std::result::Result::Ok(true)
                 }
             }
         });

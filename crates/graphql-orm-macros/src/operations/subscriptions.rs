@@ -470,14 +470,14 @@ pub(super) fn emit_subscription_propagation_helpers(
             let name = &field.ident;
             // Hydrated relation slots must be empty. Never retain an object graph.
             costs.push(if meta.is_relation && is_option_type(&field.ty) {
-                quote! { if row.#name.is_some() { return usize::MAX; } }
+                quote! { if row.#name.is_some() { return ::std::primitive::usize::MAX; } }
             } else if meta.is_relation && meta.relation_multiple {
-                quote! { if row.#name.capacity() != 0 { return usize::MAX; } }
+                quote! { if row.#name.capacity() != 0 { return ::std::primitive::usize::MAX; } }
             } else {
                 quote! { bytes = bytes.saturating_add(::graphql_orm::graphql::subscriptions::ChangedReplaySize::replay_heap_bytes(&row.#name)); }
             });
         }
-        quote! { fn __gom_private_heap(row: &Self) -> usize { let mut bytes = 0usize; #(#costs)* bytes } }
+        quote! { fn __gom_private_heap(row: &Self) -> ::std::primitive::usize { let mut bytes = 0usize; #(#costs)* bytes } }
     } else {
         quote! {}
     };
@@ -764,17 +764,20 @@ pub(super) fn emit_subscription_propagation_helpers(
                 }
             };
             let hidden = if relation.hidden.is_empty() {
-                quote! { None }
+                quote! { ::std::option::Option::None }
             } else {
                 let marked = &relation.hidden;
                 let rust_name = &relation.rust_name;
-                let policy = relation.policy.as_ref().map_or_else(|| quote!{None},|v| quote!{Some(#v)});
+                let policy = relation.policy.as_ref().map_or_else(
+                    || quote! { ::std::option::Option::None },
+                    |v| quote! { ::std::option::Option::Some(#v) },
+                );
                 quote! {
-                    Some(::graphql_orm::graphql::subscriptions::HiddenSource::<Self> {
+                    ::std::option::Option::Some(::graphql_orm::graphql::subscriptions::HiddenSource::<Self> {
                         marked: &[#(#marked),*],
                         relation_rust_name: #rust_name,
                         relation_policy: #policy,
-                        tuple: |entity| Ok(#bind_values_expr),
+                        tuple: |entity| ::std::result::Result::Ok(#bind_values_expr),
                         condition: |entity| { let _ = entity; #source_condition_value },
                         heap_bytes: Self::__gom_private_heap,
                     })
@@ -1033,7 +1036,7 @@ pub(super) fn emit_subscription_propagation_helpers(
                 source_id: &'a str,
                 visited: &'a mut ::std::collections::HashSet<::std::string::String>,
                 companion_origin: bool,
-                request: Option<&'a ::graphql_orm::async_graphql::Context<'a>>,
+                request: ::std::option::Option<&'a ::graphql_orm::async_graphql::Context<'a>>,
             ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
                 ::std::boxed::Box::pin(async move {
                     // Writes record their tuples before `After` hooks run; this
@@ -1649,7 +1652,7 @@ pub(super) fn emit_propagation_and_readonly_changed(
                 visited: &'a mut ::std::collections::HashSet<::std::string::String>,
                 provenance: &'a [::graphql_orm::graphql::subscriptions::SubscriptionEventSource<#backend_marker>],
                 companion_origin: bool,
-                request: Option<&'a ::graphql_orm::async_graphql::Context<'a>>,
+                request: ::std::option::Option<&'a ::graphql_orm::async_graphql::Context<'a>>,
             ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
                 #propagation_body
             }
@@ -1690,7 +1693,7 @@ pub(super) fn emit_propagation_and_readonly_changed(
             let transitions = has_relations.then(|| {
                 quote! {
                     Self::__gom_propagate_relation_transitions(
-                        hook_ctx, action, before, entity, source_entity, source_id, visited, true, None,
+                        hook_ctx, action, before, entity, source_entity, source_id, visited, true, ::std::option::Option::None,
                     ).await?;
                 }
             });
@@ -1781,7 +1784,7 @@ pub(super) fn emit_propagation_and_readonly_changed(
                             let source_entity = <Self as ::graphql_orm::graphql::orm::Entity>::entity_name();
                             Self::__gom_propagate_changed_event(
                                 hook_ctx, action, entity, source_entity, source_id,
-                                ::std::vec::Vec::new(), visited, &[], true, None,
+                                ::std::vec::Vec::new(), visited, &[], true, ::std::option::Option::None,
                             ).await?;
                             #transitions
                             ::std::result::Result::Ok(())

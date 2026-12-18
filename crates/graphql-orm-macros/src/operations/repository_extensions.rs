@@ -393,7 +393,7 @@ pub(super) fn emit_queue_changed_event_method(
                     before: ::std::option::Option<&Self>,
                     entity: &Self,
                     changed_columns: ::std::option::Option<&[&'static str]>,
-                    request: Option<&::graphql_orm::async_graphql::Context<'_>>,
+                    request: ::std::option::Option<&::graphql_orm::async_graphql::Context<'_>>,
                 ) -> ::graphql_orm::Result<()> {
                     #search_step
                     #queue_direct
@@ -413,7 +413,7 @@ pub(super) fn emit_queue_changed_event_method(
                     ::std::option::Option::None,
                     entity,
                     ::std::option::Option::None,
-                    None,
+                    ::std::option::Option::None,
                 )
                 .await
             }
@@ -527,7 +527,7 @@ pub(super) fn queue_change_with_before_override(
                 before,
                 entity,
                 changed_columns,
-                None,
+                ::std::option::Option::None,
             )
         }
     }
