@@ -3,11 +3,85 @@
 import importlib.util
 from datetime import date
 from pathlib import Path
+import os
+import signal
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('audit', Path(__file__).with_name('check-dependency-audit.py'))
 audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
+
+
+class DatabaseFetchTests(unittest.TestCase):
+    def setUp(self):
+        delay = patch.object(audit.time, 'sleep')
+        delay.start()
+        self.addCleanup(delay.stop)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.output = self.folder / 'reports'
+        self.output.mkdir()
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process groups')
+    def test_deadline_stops_the_clone_with_its_transport_helpers(self):
+        with patch.object(audit.subprocess, 'Popen') as popen, patch.object(os, 'killpg') as kill:
+            git = popen.return_value.__enter__.return_value
+            git.communicate.side_effect = subprocess.TimeoutExpired('git', 90)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                audit.clone_database(self.folder / 'database')
+        self.assertTrue(popen.call_args.kwargs['start_new_session'])
+        git.communicate.assert_called_once_with(timeout=90)
+        kill.assert_called_once_with(git.pid, signal.SIGKILL)
+
+    def test_reported_connection_timeout_retries_once(self):
+        error = subprocess.CalledProcessError(
+            128, 'git', stderr=b'fatal: Connection timed out after 300018 milliseconds')
+        with patch.object(audit, 'clone_database', side_effect=[error, None]) as clone:
+            database = audit.fetch_database(self.folder, self.output)
+        self.assertEqual(clone.call_count, 2)
+        self.assertEqual(database, clone.call_args.args[0])
+        report = (self.output / 'database-fetch.txt').read_text()
+        self.assertIn('connection timed out', report)
+        self.assertIn('attempt 2 succeeded', report)
+
+    def test_timeout_retries_into_a_fresh_directory(self):
+        attempts = []
+
+        def clone(destination):
+            destination.mkdir()
+            attempts.append(destination)
+            if len(attempts) == 1:
+                (destination / 'partial').touch()
+                raise subprocess.TimeoutExpired('git', 90)
+
+        with patch.object(audit, 'clone_database', side_effect=clone):
+            database = audit.fetch_database(self.folder, self.output)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(database, attempts[1])
+        self.assertFalse((database / 'partial').exists())
+
+    def test_transport_failure_stays_fatal_and_leaves_a_safe_diagnostic(self):
+        failure = subprocess.CalledProcessError(
+            128, 'git', stderr=b'fatal: private-sentinel: Connection reset by peer')
+        with patch.object(audit, 'clone_database', side_effect=failure) as clone:
+            with self.assertRaises(subprocess.CalledProcessError):
+                audit.fetch_database(self.folder, self.output)
+        self.assertEqual(clone.call_count, 2)
+        report = (self.output / 'database-fetch.txt').read_text()
+        self.assertIn('attempt 2', report)
+        self.assertNotIn('private-sentinel', report)
+        self.assertFalse((self.output / 'database-provenance.json').exists())
+
+    def test_permanent_failure_does_not_retry(self):
+        failure = subprocess.CalledProcessError(128, 'git', stderr=b'fatal: repository not found')
+        with patch.object(audit, 'clone_database', side_effect=failure) as clone:
+            with self.assertRaises(subprocess.CalledProcessError):
+                audit.fetch_database(self.folder, self.output)
+        clone.assert_called_once()
 
 
 class AuditTests(unittest.TestCase):

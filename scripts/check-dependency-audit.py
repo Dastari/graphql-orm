@@ -9,7 +9,9 @@ import sys
 import os
 import hashlib
 import re
+import signal
 import tempfile
+import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +75,56 @@ def check_policy(dispositions, findings, today):
     return warnings
 
 
+def clone_database(destination):
+    # Git can leave an HTTPS helper running when the parent times out.
+    command = ['git', 'clone', '--quiet', '--depth', '1',
+               'https://github.com/RustSec/advisory-db.git', str(destination)]
+    with subprocess.Popen(command, stderr=subprocess.PIPE, start_new_session=os.name == 'posix',
+                          env={**os.environ, 'LC_ALL': 'C', 'GIT_TERMINAL_PROMPT': '0'}) as git:
+        try:
+            _, stderr = git.communicate(timeout=90)
+        except subprocess.TimeoutExpired:
+            if os.name == 'posix':
+                try:
+                    os.killpg(git.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                git.kill()
+            raise
+        if git.returncode:
+            raise subprocess.CalledProcessError(git.returncode, command, stderr=stderr)
+
+
+def fetch_database(folder, output):
+    # Only acquisition can retry. Never reuse a partial checkout or rerun a scan.
+    transient = (b'connection timed out', b'connection reset by peer', b'could not resolve host',
+                 b'the requested url returned error: 502', b'the requested url returned error: 503',
+                 b'the requested url returned error: 504')
+    with (output / 'database-fetch.txt').open('w') as report:
+        for attempt in (1, 2):
+            destination = folder / f'advisory-db-{attempt}'
+            try:
+                clone_database(destination)
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+                # Log only fixed categories. Git diagnostics can contain proxy details.
+                if isinstance(error, subprocess.TimeoutExpired):
+                    reason = 'timed out'
+                else:
+                    stderr = (error.stderr or b'').lower()
+                    reason = next((text.decode() for text in transient if text in stderr), None)
+                detail = reason or f'git exited with status {error.returncode}'
+                message = f'RustSec clone attempt {attempt}: {detail}'
+                print(message, file=report, flush=True)
+                print(message, file=sys.stderr)
+                if attempt == 2 or reason is None:
+                    raise
+                time.sleep(2)
+            else:
+                print(f'RustSec clone attempt {attempt} succeeded', file=report)
+                return destination
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / 'target/dependency-audit')
@@ -90,9 +142,7 @@ def main():
     with urllib.request.urlopen('https://index.crates.io/config.json', timeout=30) as response:
         json.load(response)
     with tempfile.TemporaryDirectory(prefix='dependency-audit-db-') as folder:
-        database = Path(folder) / 'advisory-db'
-        subprocess.run(['git', 'clone', '--quiet', '--depth', '1',
-                        'https://github.com/RustSec/advisory-db.git', str(database)], check=True)
+        database = fetch_database(Path(folder), args.output)
         preflight = subprocess.run(['cargo', 'audit', '--db', str(database), '--file', locks[0]],
                                    cwd=ROOT, capture_output=True, text=True)
         (args.output / 'index-preflight.txt').write_text(preflight.stdout + preflight.stderr)

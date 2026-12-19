@@ -3,7 +3,7 @@ title: "Testing and verification"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-19
 review_by: 2027-03-11
 supersedes: []
 ---
@@ -481,6 +481,12 @@ Run package-local tests and their required feature matrices whenever a change
 crosses the package boundary.
 
 ## Dependency security review
+
+Run `python3 scripts/check-dependency-audit.py` to audit all tracked lockfiles.
+The initial RustSec clone has a 90-second deadline and one retry in a fresh
+directory for transient network failures. Check `database-fetch.txt` in the
+audit artifact for the outcome. A failed checkout stops the audit. The
+freshness checks and scans run once against the successful checkout.
 
 Run `cargo audit --json` against the committed root lockfile and retain the
 advisory database revision and output with verification evidence. A nonzero
