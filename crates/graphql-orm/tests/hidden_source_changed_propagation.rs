@@ -3,6 +3,14 @@
     all(feature = "sqlite", feature = "_mssql"),
     all(feature = "postgres", feature = "_mssql"),
 )))]
+#[cfg(feature = "_mssql")]
+#[path = "support/owned_mssql.rs"]
+mod owned_mssql;
+#[cfg(feature = "postgres")]
+#[allow(dead_code)]
+#[path = "support/owned_postgres.rs"]
+mod owned_postgres;
+
 macro_rules! entities {
     ($($propagation:tt)*) => {
         use graphql_orm::prelude::*;
@@ -144,7 +152,6 @@ mod baseline {
     entities!();
 }
 
-#[cfg(feature = "sqlite")]
 mod tests {
     use super::*;
     use graphql_orm::async_graphql::{Context, Request, Response};
@@ -214,22 +221,24 @@ mod tests {
             Box::pin(async move {
                 let mode = *self.0.lock().unwrap();
                 Ok(match (mode, entity) {
-                    ("source sql", "BoundChild") => ReadVisibility::Prefilter(
-                        ReadPredicate::column::<SqliteBackend, BoundChild>(
-                            "id",
-                            ReadPredicateOp::Eq,
-                            SqlValue::Int(-1),
-                        )?,
-                    ),
-                    ("target sql", "BoundParent") => ReadVisibility::Complete(
-                        ReadPredicate::column::<SqliteBackend, BoundParent>(
-                            "id",
-                            ReadPredicateOp::Eq,
-                            SqlValue::Int(-1),
-                        )?,
-                    ),
+                    ("source sql", "BoundChild") => {
+                        ReadVisibility::Prefilter(ReadPredicate::column::<
+                            DefaultBackend,
+                            BoundChild,
+                        >(
+                            "id", ReadPredicateOp::Eq, SqlValue::Int(-1)
+                        )?)
+                    }
+                    ("target sql", "BoundParent") => {
+                        ReadVisibility::Complete(ReadPredicate::column::<
+                            DefaultBackend,
+                            BoundParent,
+                        >(
+                            "id", ReadPredicateOp::Eq, SqlValue::Int(-1)
+                        )?)
+                    }
                     ("missing sql", "BoundChild") => ReadVisibility::Complete(
-                        ReadPredicate::column::<SqliteBackend, BoundChild>(
+                        ReadPredicate::column::<DefaultBackend, BoundChild>(
                             "id",
                             ReadPredicateOp::Ne,
                             SqlValue::Int(-1),
@@ -350,25 +359,30 @@ mod tests {
     }
 
     async fn execute(db: &Database, sql: &str) {
-        sqlx::query(sql).execute(db.pool()).await.unwrap();
+        <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), sql, &[])
+            .await
+            .unwrap();
     }
+    #[cfg(feature = "sqlite")]
     async fn setup() -> (Database, Policy) {
         setup_without("").await
     }
+    #[cfg(feature = "sqlite")]
     async fn setup_without(missing: &str) -> (Database, Policy) {
-        let mut db = Database::connect_sqlite("sqlite::memory:")
-            .await
-            .unwrap()
-            .with_subscription_authority_recheck_interval(Duration::from_secs(1));
+        let db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+        prepare(db, missing).await
+    }
+    async fn prepare(db: Database, missing: &str) -> (Database, Policy) {
+        let mut db = db.with_subscription_authority_recheck_interval(Duration::from_secs(1));
         execute(
             &db,
-            "CREATE TABLE bound_parents(id INTEGER PRIMARY KEY,tenant TEXT,active INTEGER)",
+            "CREATE TABLE bound_parents(id INTEGER PRIMARY KEY,tenant VARCHAR(64),active INTEGER)",
         )
         .await;
         execute(
             &db,
             "CREATE TABLE bound_children(id INTEGER PRIMARY KEY, parent_id INTEGER,
-             kind INTEGER, label TEXT, partition TEXT)",
+             kind INTEGER, label VARCHAR(256), \"partition\" VARCHAR(64))",
         )
         .await;
         execute(
@@ -442,8 +456,39 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(feature = "sqlite"),
+        ignore = "requires a test-owned database container"
+    )]
     async fn full_tuple_and_deleted_preimage_survive_replay_and_key_reuse() {
-        let (db, policy) = setup().await;
+        #[cfg(feature = "sqlite")]
+        let db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+        #[cfg(feature = "postgres")]
+        let db = Database::new(
+            owned_postgres::OwnedPostgres::pool("hidden-changed", 4)
+                .await
+                .unwrap(),
+        );
+        #[cfg(feature = "_mssql")]
+        let mut owner = owned_mssql::OwnedSqlServer::start().await.unwrap();
+        #[cfg(feature = "_mssql")]
+        let db = {
+            let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
+                &owner.connection_string,
+            )
+            .await
+            .unwrap();
+            Database::builder(pool)
+                .schema_policy(SchemaPolicy::ExternalWritable)
+                .build()
+        };
+        let (db, policy) = prepare(db, "").await;
+        exercise_delete_and_replay(db, policy).await;
+        #[cfg(feature = "_mssql")]
+        owner.cleanup().unwrap();
+    }
+
+    async fn exercise_delete_and_replay(db: Database, policy: Policy) {
         let mut observer = db
             .ensure_event_sender::<BoundChildChangedEvent>()
             .subscribe();
@@ -530,6 +575,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn admission_before_observers_and_again_after_commit() {
         let (db, policy) = setup().await;
@@ -600,6 +646,7 @@ mod tests {
         silent(&mut events).await;
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn missing_read_providers_never_authorize_an_edge() {
         for missing in ["entity", "row", "field"] {
@@ -613,6 +660,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn no_delete_without_explicit_bounded_private_authority() {
         let (db, policy) = setup().await;
@@ -663,6 +711,7 @@ mod tests {
         assert!(raw.try_recv().is_err() && witnesses.try_recv().is_err());
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn revocation_after_the_first_proof_suppresses_the_prepared_payload() {
         let (db, policy) = setup().await;
@@ -679,6 +728,7 @@ mod tests {
         assert!(!policy.allows("partition"));
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn replay_charges_the_private_heap_even_if_only_the_parent_opts_into_replay() {
         let (db, _) = setup().await;
@@ -708,6 +758,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn graphql_enqueue_uses_writer_context_and_subscriber_needs_both_operations() {
         let (db, _) = setup().await;
@@ -743,6 +794,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn hidden_hop_is_rechecked_for_ancestors_and_ordinary_moves_still_work() {
         let (db, policy) = setup().await;
@@ -798,6 +850,7 @@ mod tests {
         assert!(nested);
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn public_contract_is_unchanged_and_catalogues_omit_the_source_key() {
         let (db, _) = setup().await;

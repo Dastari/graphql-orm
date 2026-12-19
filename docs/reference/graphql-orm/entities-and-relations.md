@@ -596,8 +596,10 @@ mark is required by the resolver; absence or a missing field name fails closed
 with `SUBSCRIPTION_ADMISSION_REQUIRED` before authority calls or receiver creation.
 
 The `scripts/run-owned-database-lanes.sh changed-subscriptions` lane checks
-admission, direct/propagated revocation and silent event filtering on SQLite and
-disposable PostgreSQL/MSSQL databases.
+admission, direct and propagated revocation, and silent event filtering on
+SQLite and disposable PostgreSQL and SQL Server databases. It also verifies
+that a hidden-source delete still authorizes the original child during replay
+after another row takes the same primary key.
 
 Propagated events
 also require current authorization of each source primary key, foreign key,
