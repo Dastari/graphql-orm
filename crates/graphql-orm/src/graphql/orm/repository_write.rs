@@ -1049,9 +1049,13 @@ where
     let access_surface = write_entity.__admit_bulk(db, request).await?;
     T::__gom_validate_update_input(&input)?;
 
-    let mut hook_ctx =
-        MutationContext::<B>::begin_with_auth(db, TransactionMode::StateMachine, auth_context)
-            .await?;
+    let mut hook_ctx = MutationContext::<B>::begin_generated(
+        db,
+        TransactionMode::StateMachine,
+        auth_context,
+        super::write_pipeline::sqlite_no_wait(graphql_ctx),
+    )
+    .await?;
     let written = async {
         let matched_entities = Box::pin(bulk_write_targets::<T, B>(
             db,
@@ -1511,9 +1515,13 @@ where
     let write_entity = GeneratedWriteEntity::of::<T>();
     let graphql_ctx = request.map(|(ctx, _)| ctx);
     write_entity.__admit_bulk(db, request).await?;
-    let mut hook_ctx =
-        MutationContext::<B>::begin_with_auth(db, TransactionMode::StateMachine, auth_context)
-            .await?;
+    let mut hook_ctx = MutationContext::<B>::begin_generated(
+        db,
+        TransactionMode::StateMachine,
+        auth_context,
+        super::write_pipeline::sqlite_no_wait(graphql_ctx),
+    )
+    .await?;
     let written = async {
         let matched_entities = Box::pin(bulk_write_targets::<T, B>(
             db,

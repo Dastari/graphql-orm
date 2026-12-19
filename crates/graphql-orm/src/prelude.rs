@@ -1,6 +1,6 @@
 pub use crate::db::Database;
 #[cfg(feature = "sqlite")]
-pub use crate::db::TryTransactionOutcome;
+pub use crate::db::{SqliteMutationContention, SqliteMutationNoWait, TryTransactionOutcome};
 pub use crate::graphql::assurance::{
     ASSURANCE_DIRECTIVE_DEFINITIONS, AssuranceActorClass, AssuranceCheck, AssuranceEnforcement,
     AssuranceRegistryError, AssuranceRequirementEvaluator, AssuranceSchemaConfig,

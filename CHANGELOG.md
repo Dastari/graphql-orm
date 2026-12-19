@@ -14,13 +14,33 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## 0.343.0
+## 0.344.0
 
 - **Action needed** for Rust literals of `GraphqlGeneratedInputMember`
   in `graphql-orm-operation-catalog` 0.26.0. The new optional `filter_input`
   contains the typed filter contract for host-only `Where` members generated
-  by `graphql-orm` and `graphql-orm-macros` 0.343.0 (#1649).
+  by `graphql-orm` and `graphql-orm-macros` 0.344.0 (#1649).
   [Migration](MIGRATION.md#host-only-filter-contracts-1649).
+
+## 0.343.1
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.343.1.
+  [SQLite no-wait cancellation tests](MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
+  now synchronize with the SQLite worker and the completed write (#1664).
+
+## 0.343.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.343.0.
+  [SQLite generated mutations](MIGRATION.md#sqlite-no-wait-generated-mutations-1659)
+  can opt in to typed pool or writer contention before transaction hooks
+  (#1659). Ordinary writes retain their existing wait behavior.
+
+## 0.342.1
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.342.1.
+  The compile tests for federation keys, query hygiene, conditional propagation,
+  handwritten fields and search relations now declare the field casing their
+  assertions require. PascalCase builds exercise the same diagnostics (#1650).
 
 ## 0.342.0
 

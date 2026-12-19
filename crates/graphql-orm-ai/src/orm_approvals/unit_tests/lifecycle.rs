@@ -346,3 +346,31 @@ async fn approval_is_preview_bound_recent_mfa_gated_and_consumed_once() {
     assert_eq!(record.consumed_uses, 1);
     assert!(record.consumed_at.is_some());
 }
+
+#[tokio::test]
+async fn projections_receive_approval_request_witnesses() {
+    use crate::{
+        AiApprovalSummary, AiApprovalSummaryChangedEvent, AiOrmBackend, AiSessionSummary,
+        AiSessionSummaryChangedEvent,
+    };
+    use graphql_orm::graphql::subscriptions::SubscriptionEvent;
+    let fixture = fixture().await;
+    let db = &fixture.database;
+    db.enable_changed_companion::<AiApprovalSummary>();
+    db.enable_changed_companion::<AiSessionSummary>();
+    let mut direct = db
+        .ensure_event_sender::<SubscriptionEvent<AiApprovalSummaryChangedEvent, AiOrmBackend>>()
+        .subscribe();
+    let mut parent = db
+        .ensure_event_sender::<SubscriptionEvent<AiSessionSummaryChangedEvent, AiOrmBackend>>()
+        .subscribe();
+    let (requested, _) =
+        super::support::request_wait(&fixture, fixture.now + Duration::minutes(30)).await;
+    let approval = direct.try_recv().unwrap();
+    assert_eq!(approval.event.id, requested.approval_id().0);
+    assert!(approval.event.entity.is_none());
+    assert!(std::iter::from_fn(|| parent.try_recv().ok()).any(
+        |w| w.event.source_entity.as_deref() == Some("AiApprovalSummary")
+            && w.event.id == requested.lease().session_id().0
+    ));
+}

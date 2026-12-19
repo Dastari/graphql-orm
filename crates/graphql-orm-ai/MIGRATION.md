@@ -10,6 +10,33 @@ supersedes: []
 
 # Migration Guide
 
+## 0.427.0 to 0.428.0 Projection subscriptions (#184)
+
+**No data migration is needed.** The AI schema module remains at `0.95.0`
+with identical table metadata and fingerprint.
+
+**Action needed** for Rust `AiProjectionPolicyConfig` struct literals.
+Replace literals with `AiProjectionPolicyConfig::new(access)` for query-only
+behaviour. If the literal supplied an approval policy, chain
+`.with_approvals(approvals)`. The subscription resolver is private so the
+policy can guard it at configuration time.
+
+Review and regenerate pinned SDL and operation
+catalogues for the additive `ai*SummaryChanged` roots in single sets.
+`install` and an unmodified `new` keep delivery disabled, with
+`AUTHORIZATION_MISCONFIGURED` at subscription admission.
+
+To opt in, use `install_with` and `with_changed_subscriptions(resolver)`.
+Composed hosts must also select `generated_subscriptions: "all"` on the
+`ai` set and share the writer's event bus. Approval delivery additionally
+requires `with_approvals`. When sets share a backend, mount each source
+projection alongside its parent to receive identified child updates. See [wiring and delivery](docs/policy-safe-projections.md#changed-subscriptions)
+for the SQL Server pool constraint and authority requirements.
+
+Child changes increase parent event volume. Refetch after lag or disconnect.
+Visibility loss is silent and there are no direct delete frames. Keep
+`aiSessionEvents` for durable history.
+
 ## 0.426.0 to 0.427.0 Approval summaries (#184)
 
 **No data migration is needed.** `AI_SCHEMA_MODULE_VERSION` stays `"0.95.0"`.

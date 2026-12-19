@@ -10,10 +10,23 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.343.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
+Version 0.344.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
 (#1649, **Action needed** for Rust struct literals).
 The entity derive uses the same typed filter contract for readable fields
 and host-only `Where` members.
+
+Version 0.343.1 stays aligned with the runtime for the
+[SQLite no-wait cancellation tests](../../MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
+(#1664, **No action**). Generated code is unchanged.
+
+Version 0.343.0 stays aligned with the runtime for
+[SQLite no-wait generated mutations](../../MIGRATION.md#sqlite-no-wait-generated-mutations-1659)
+(#1659, **No action**). No macro arguments change.
+
+Version 0.342.1 sets an explicit field naming rule in the shared query hygiene
+fixture so its federation key matches the generated resolver fixture in
+[PascalCase builds](../../MIGRATION.md#compile-tests-under-pascalcase-1650)
+(#1650, **No action**).
 
 Version 0.342.0 adds the codegen-only entity attributes
 `changed_companions = ["ProjectionType", ...]` (source side, with compile-time

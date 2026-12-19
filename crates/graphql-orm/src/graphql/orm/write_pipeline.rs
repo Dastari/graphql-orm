@@ -432,6 +432,26 @@ pub enum GeneratedBulkWriteOutcome<'ctx, T, B: OrmBackend> {
     },
 }
 
+// Most bulk refusals belong in the payload. Contention must reach the
+// field error with its typed source intact, even without outcome reporting.
+fn bulk_error<'ctx, T, B: OrmBackend>(
+    db: &'ctx Database<B>,
+    outcome: &MutationOutcomeTracker,
+    error: sqlx::Error,
+) -> async_graphql::Result<GeneratedBulkWriteOutcome<'ctx, T, B>> {
+    let error = graphql_error_from_sqlx(error);
+    #[cfg(feature = "sqlite")]
+    if crate::db::SqliteMutationContention::is_refusal(&error) {
+        return Err(error);
+    }
+    if outcome.outcome() == crate::graphql::errors::MutationOutcome::Unknown
+        && db.mutation_error_outcome_enabled()
+    {
+        return Err(error);
+    }
+    Ok(GeneratedBulkWriteOutcome::Refused(error))
+}
+
 /// Run a generated GraphQL `updateMany` mutation through commit.
 #[doc(hidden)]
 pub async fn __run_generated_bulk_update<'ctx, T, B>(
@@ -483,15 +503,7 @@ where
     .await
     {
         Ok(count) => Ok(GeneratedBulkWriteOutcome::Committed { count, rows, db }),
-        Err(error) => {
-            let error = graphql_error_from_sqlx(error);
-            if outcome.outcome() == crate::graphql::errors::MutationOutcome::Unknown
-                && db.mutation_error_outcome_enabled()
-            {
-                return Err(error);
-            }
-            Ok(GeneratedBulkWriteOutcome::Refused(error))
-        }
+        Err(error) => bulk_error(db, outcome, error),
     }
 }
 
@@ -551,15 +563,7 @@ where
     .await
     {
         Ok(count) => Ok(GeneratedBulkWriteOutcome::Committed { count, rows, db }),
-        Err(error) => {
-            let error = graphql_error_from_sqlx(error);
-            if outcome.outcome() == crate::graphql::errors::MutationOutcome::Unknown
-                && db.mutation_error_outcome_enabled()
-            {
-                return Err(error);
-            }
-            Ok(GeneratedBulkWriteOutcome::Refused(error))
-        }
+        Err(error) => bulk_error(db, outcome, error),
     }
 }
 
@@ -4633,6 +4637,7 @@ impl<B: OrmBackend> GeneratedWriteRequest<B> {
         Ok(GeneratedWriteAdmission {
             db,
             auth_context,
+            sqlite_no_wait: sqlite_no_wait(Some(ctx)),
             authority: GeneratedWriteAuthority {
                 entity,
                 kind,
@@ -4697,6 +4702,16 @@ impl<B: OrmBackend> GeneratedWriteRequest<B> {
     }
 }
 
+pub(super) fn sqlite_no_wait(ctx: Option<&async_graphql::Context<'_>>) -> bool {
+    #[cfg(feature = "sqlite")]
+    return ctx.is_some_and(|ctx| ctx.data_opt::<crate::db::SqliteMutationNoWait>().is_some());
+    #[cfg(not(feature = "sqlite"))]
+    {
+        let _ = ctx;
+        false
+    }
+}
+
 /// A request admitted to write one entity: its `Database`, the database auth
 /// context of the request, and the authority its hooks may present once it
 /// is issued.
@@ -4705,6 +4720,7 @@ pub struct GeneratedWriteAdmission<'a, B: OrmBackend> {
     db: &'a Database<B>,
     auth_context: Option<DbAuthContext>,
     authority: GeneratedWriteAuthority,
+    sqlite_no_wait: bool,
 }
 
 impl<'a, B: OrmBackend> GeneratedWriteAdmission<'a, B> {
@@ -4756,10 +4772,14 @@ impl<'a, B: OrmBackend> GeneratedWriteAdmission<'a, B> {
         if invocation.begun.swap(true, Ordering::AcqRel) {
             return Err(mismatch());
         }
-        let mut transaction =
-            MutationContext::begin_with_auth(self.db, mode, self.auth_context.as_ref())
-                .await
-                .map_err(graphql_error_from_sqlx)?;
+        let mut transaction = MutationContext::begin_generated(
+            self.db,
+            mode,
+            self.auth_context.as_ref(),
+            self.sqlite_no_wait,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?;
         transaction.__carry_write_invocation(invocation.clone());
         Ok(transaction)
     }

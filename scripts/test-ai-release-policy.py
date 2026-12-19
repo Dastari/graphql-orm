@@ -85,6 +85,22 @@ class AiReleasePolicy(unittest.TestCase):
             text=True,
         )
 
+    def test_only_companion_declarations_are_schema_neutral(self):
+        self.init_post_split_baseline()
+        path = 'crates/graphql-orm-ai/src/persistence/sessions.rs'
+        table = '        table = "graphql_orm_ai_sessions",\n'
+        self.write(path, table)
+        base = self.commit()
+        self.write_crate_metadata('0.244.0', 'companion')
+        companion = '        changed_companions = [crate::projections::AiSessionSummary],\n'
+        self.write(path, table + companion)
+        result = self.policy(base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.write(path, table + companion + '    pub new_column: i64,\n')
+        result = self.policy(base)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('persistence changes require a new schema-module version', result.stderr)
+
     def test_post_split_submodule_edit_without_schema_bump_fails(self):
         base = self.init_post_split_baseline('0.90.0')
         self.write_crate_metadata('0.244.0', 'updated')

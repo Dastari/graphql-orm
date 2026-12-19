@@ -219,6 +219,7 @@ impl std::fmt::Debug for AiNativeApprovalCandidateRecord {
     graphql_entity(
         backend = "sqlite",
         table = "graphql_orm_ai_approvals",
+        changed_companions = [crate::projections::AiApprovalSummary],
         plural = "GraphqlOrmAiApprovals",
         default_sort = "created_at ASC",
         keyset = "created_at asc, id asc",
@@ -231,6 +232,7 @@ impl std::fmt::Debug for AiNativeApprovalCandidateRecord {
     graphql_entity(
         backend = "postgres",
         table = "graphql_orm_ai_approvals",
+        changed_companions = [crate::projections::AiApprovalSummary],
         plural = "GraphqlOrmAiApprovals",
         default_sort = "created_at ASC",
         keyset = "created_at asc, id asc",
@@ -243,6 +245,7 @@ impl std::fmt::Debug for AiNativeApprovalCandidateRecord {
     graphql_entity(
         backend = "mssql",
         table = "graphql_orm_ai_approvals",
+        changed_companions = [crate::projections::AiApprovalSummary],
         plural = "GraphqlOrmAiApprovals",
         default_sort = "created_at ASC",
         keyset = "created_at asc, id asc",

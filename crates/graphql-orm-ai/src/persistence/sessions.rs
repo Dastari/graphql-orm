@@ -11,6 +11,7 @@ use graphql_orm::prelude::*;
     graphql_entity(
         backend = "sqlite",
         table = "graphql_orm_ai_sessions",
+        changed_companions = [crate::projections::AiSessionSummary],
         plural = "GraphqlOrmAiSessions",
         default_sort = "last_activity_at DESC",
         keyset = "last_activity_at desc, id desc"
@@ -21,6 +22,7 @@ use graphql_orm::prelude::*;
     graphql_entity(
         backend = "postgres",
         table = "graphql_orm_ai_sessions",
+        changed_companions = [crate::projections::AiSessionSummary],
         plural = "GraphqlOrmAiSessions",
         default_sort = "last_activity_at DESC",
         keyset = "last_activity_at desc, id desc"
@@ -31,6 +33,7 @@ use graphql_orm::prelude::*;
     graphql_entity(
         backend = "mssql",
         table = "graphql_orm_ai_sessions",
+        changed_companions = [crate::projections::AiSessionSummary],
         plural = "GraphqlOrmAiSessions",
         default_sort = "last_activity_at DESC",
         keyset = "last_activity_at desc, id desc",
