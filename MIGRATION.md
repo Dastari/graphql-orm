@@ -10,6 +10,17 @@ supersedes: []
 
 # Migration Guide
 
+## 0.344.0
+
+### Unbound ordering (#677)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.344.0.
+Generated order inputs for stored columns and SQL expressions without
+parameters now use the existing `DatabaseOrderBy` defaults to wrap the SQL
+clause with an empty bind list. Inputs with parameter providers, derived
+sorts or relation counts retain their specialized renderers. Ordering
+precedence, field policy checks and GraphQL schemas are unchanged.
+
 ## 0.343.2
 
 ### Compile test lockfiles (#1666)

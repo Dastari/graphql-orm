@@ -70,8 +70,9 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.343.2**; **`graphql-orm-macros` 0.343.2**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.429.0**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.344.0**; **`graphql-orm-macros` 0.344.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.429.0**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.38.4.
 
+- **No action** (`graphql-orm` and `graphql-orm-macros` 0.344.0, #677). [Unbound ordering](../../MIGRATION.md#unbound-ordering-677) generates less Rust with the same SQL and schema.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.343.2, #1666). [Compile tests](../../MIGRATION.md#compile-test-lockfiles-1666) now use a fresh generated lockfile for each group.
 - **No action** (`graphql-orm-ai` 0.429.0, #1239). Factories can opt in to [Claude Code quota observations](../../crates/graphql-orm-ai/MIGRATION.md#04280-to-04290-claude-code-quota-observations-1239) for a registered instance.
 

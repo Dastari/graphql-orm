@@ -20,8 +20,53 @@ use syn::{DeriveInput, Field};
 #[cfg(test)]
 mod order_expression_tests {
     use super::{
-        rewrite_named_order_parameters, validate_graphql_order_name, validate_order_expression,
+        DeriveInput, generate_graphql_entity, rewrite_named_order_parameters,
+        validate_graphql_order_name, validate_order_expression,
     };
+
+    #[test]
+    fn unbound_orders_emit_one_sql_renderer() {
+        for backend in crate::backend::enabled_backends() {
+            let backend = backend.name();
+            let mut input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(table = "items", plural = "Items", backend = "{backend}")]
+                #[graphql_orm(order_expression(name = "Rank", expression = "score + 1"))]
+                struct Item {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[sortable]
+                    score: i32,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_entity(&input).unwrap().to_string();
+            assert!(generated.contains("fn to_sql_order"));
+            assert!(generated.contains("fn referenced_fields"));
+            assert!(
+                !generated.contains("fn to_sort_expression"),
+                "unbound sorts should inherit all three DatabaseOrderBy renderers on {backend}"
+            );
+
+            // No derived scalar or relation count can mask a missing provider guard.
+            input.attrs.push(syn::parse_quote! {
+                #[graphql_orm(order_expression(
+                    name = "Distance",
+                    expression = "score - :target",
+                    parameters = "rank_parameters"
+                ))]
+            });
+            let bound = generate_graphql_entity(&input).unwrap().to_string();
+            assert_eq!(
+                bound.matches("fn to_sort_expression").count(),
+                3,
+                "{backend}"
+            );
+            assert!(bound.contains("rank_parameters (ctx)"), "{backend}");
+        }
+    }
 
     #[test]
     fn accepts_one_server_defined_expression() {
