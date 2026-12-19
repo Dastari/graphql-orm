@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeSet,
     sync::{Arc, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use futures::stream::BoxStream;
@@ -33,7 +33,7 @@ use hive_router::{
         plugin_context::{PluginContext, PluginRequestState},
     },
     query_planner::planner::plan_nodes::{PlanNode, QueryPlan},
-    tokio,
+    tokio::{self, time::Instant},
 };
 use sha2::{Digest, Sha256};
 
@@ -254,14 +254,14 @@ struct TimedFetch {
 }
 
 async fn execute_until<T>(
-    end: tokio::time::Instant,
+    end: Instant,
     fetch: impl Future<Output = T>,
 ) -> Result<T, tokio::time::error::Elapsed> {
     // Tokio polls the inner future before the timer, even on a late wake.
     // Check every poll so an expired slot waiter cannot proceed to dispatch.
     let mut fetch = std::pin::pin!(fetch);
     let guarded = std::future::poll_fn(|cx| {
-        if tokio::time::Instant::now() >= end {
+        if Instant::now() >= end {
             return std::task::Poll::Pending;
         }
         fetch.as_mut().poll(cx)
@@ -289,11 +289,7 @@ impl SubgraphExecutor for TimedFetch {
         let timeout = end.saturating_duration_since(now);
         // The transport's timeout starts after its request hooks. Include
         // those hooks and the slot wait in our absolute budget as well.
-        execute_until(
-            end.into(),
-            self.inner.execute(request, Some(timeout), state),
-        )
-        .await?
+        execute_until(end, self.inner.execute(request, Some(timeout), state)).await?
     }
 
     async fn subscribe<'a>(
@@ -362,25 +358,43 @@ where
         }
         let mode = request.negotiate(false).unwrap_or_default();
         let req = WebRequest::from_parts(request, body, state);
-        let mut handler = std::pin::pin!(ctx.call(&self.service, req));
-        let mut end = clock.ordinary_end;
-        loop {
-            tokio::select! {
-                biased;
-                _ = tokio::time::sleep_until(end.into()) => {
-                    if let Some(&index) = clock.active.get() {
-                        let extended = clock.started + Duration::from_millis(clock.rules[index].public_request_timeout_ms);
-                        if extended > end {
-                            end = extended;
-                            continue;
-                        }
-                    }
-                    self.layer.metrics.graphql_error();
-                    return Err(WebError::from_err(Expired(mode)));
-                }
-                result = &mut handler => return result,
+        clock
+            .run(&self.layer.metrics, mode, ctx.call(&self.service, req))
+            .await
+            .map_err(WebError::from_err)?
+    }
+}
+
+impl RequestClock {
+    async fn run<T>(
+        &self,
+        metrics: &RouterMetrics,
+        mode: ResponseMode,
+        handler: impl Future<Output = T>,
+    ) -> Result<T, Expired> {
+        let mut handler = std::pin::pin!(handler);
+        let mut timer = std::pin::pin!(tokio::time::sleep_until(self.ordinary_end));
+        std::future::poll_fn(|cx| {
+            // Authorization can extend the deadline during a handler poll.
+            // Keep the original start even if that poll crossed the ordinary limit.
+            let end = self.active.get().map_or(self.ordinary_end, |&index| {
+                self.started + Duration::from_millis(self.rules[index].public_request_timeout_ms)
+            });
+            if timer.deadline() != end {
+                timer.as_mut().reset(end);
             }
-        }
+            // Sleep wakes a parked handler. A ready handler can wake before
+            // the timer driver processes expiry, so also check the clock.
+            if timer.as_mut().poll(cx).is_ready() || Instant::now() >= end {
+                return std::task::Poll::Ready(None);
+            }
+            handler.as_mut().poll(cx).map(Some)
+        })
+        .await
+        .ok_or_else(|| {
+            metrics.graphql_error();
+            Expired(mode)
+        })
     }
 }
 
@@ -425,6 +439,76 @@ mod tests {
     use crate::RouterFileConfig;
     use serde_json::{Value, json};
 
+    fn check_http_resume(authorized: bool, resume_ms: u64, expired: bool) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let started = Instant::now();
+                let clock = RequestClock {
+                    started,
+                    ordinary_end: started + Duration::from_secs(1),
+                    rules: Arc::new([OperationDeadline::new(
+                        "a".repeat(64),
+                        "Read",
+                        ["products"],
+                        2000,
+                        1500,
+                        200,
+                    )]),
+                    candidate: OnceLock::new(),
+                    active: OnceLock::new(),
+                };
+                let metrics = RouterMetrics::default();
+                let resumed = std::cell::Cell::new(false);
+                let (release, wait) = tokio::sync::oneshot::channel();
+                let handler = async {
+                    if authorized {
+                        clock.active.set(0).unwrap();
+                    }
+                    wait.await.unwrap();
+                    resumed.set(true);
+                };
+                let mut request =
+                    std::pin::pin!(clock.run(&metrics, ResponseMode::default(), handler));
+                assert!(futures::poll!(&mut request).is_pending());
+                // Poll the clock advance once to move time without giving the
+                // runtime a chance to process its timer queue.
+                let mut advance =
+                    std::pin::pin!(tokio::time::advance(Duration::from_millis(resume_ms)));
+                assert!(futures::poll!(&mut advance).is_pending());
+                release.send(()).unwrap();
+                let result = futures::poll!(&mut request);
+                assert_eq!(resumed.get(), !expired);
+                assert_eq!(
+                    metrics.snapshot().graphql_errors_total(),
+                    u64::from(expired)
+                );
+                assert!(result.is_ready());
+                assert_eq!(
+                    matches!(result, std::task::Poll::Ready(Err(Expired(_)))),
+                    expired
+                );
+            });
+    }
+
+    #[test]
+    fn ordinary_http_deadline_precedes_a_late_handler_wake() {
+        check_http_resume(false, 1100, true);
+    }
+
+    #[test]
+    fn extended_http_deadline_precedes_a_late_handler_wake() {
+        check_http_resume(true, 2100, true);
+    }
+
+    #[test]
+    fn authorized_http_handler_can_resume_during_its_extension() {
+        check_http_resume(true, 1100, false);
+    }
+
     #[test]
     fn queued_mutation_cannot_dispatch_during_the_return_reserve() {
         tokio::runtime::Builder::new_current_thread()
@@ -433,7 +517,7 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let start = tokio::time::Instant::now();
+                let start = Instant::now();
                 let cutoff = start + Duration::from_secs(2);
                 let public_end = cutoff + Duration::from_secs(1);
                 let (release, slot) = tokio::sync::oneshot::channel();
@@ -452,7 +536,7 @@ mod tests {
                     result,
                     Err(SubgraphExecutorError::RequestTimeout(_))
                 ));
-                assert!(tokio::time::Instant::now() < public_end);
+                assert!(Instant::now() < public_end);
             });
     }
 

@@ -146,11 +146,14 @@ that order to `RouterConfig::with_operation_deadline`. Restart to change rules.
   Invalid settings fail during preparation.
 - The ordinary timer runs while the router reads the body, validates and plans.
   Once the authorized plan matches, the public deadline extends from the same
-  start time. Every sequential or parallel fetch gets at most its own timeout
-  and ends by the shared public deadline minus the reserve. In the example,
+  start time. Each sequential or parallel fetch uses the earlier of its own
+  deadline and the shared public deadline minus the reserve. In the example,
   a fetch starting 60 seconds in has at most 25 seconds left. The reserve
   leaves time to return a result and cannot guarantee delivery to a slow client.
-- A timeout after dispatch can leave a mutation's outcome unknown. The router
+- Cancellation is cooperative. At expiry the router stops polling the handler
+  or fetch. It cannot interrupt synchronous work already running or guarantee
+  cancellation or rollback of a write the subgraph has accepted.
+  A timeout after dispatch can leave a mutation's outcome unknown. The router
   never automatically retries the mutation or adds a refusal marker on timeout.
   See [Refusal outcome](#refusal-outcome).
 
