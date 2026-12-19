@@ -4,7 +4,9 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(feature = "sqlite")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -12,10 +14,15 @@ use tokio::sync::Mutex;
 
 use crate::providers::claude_code::broker_tool_name;
 use crate::providers::claude_code_provider::{
-    AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
-    AiClaudeCodeRegistration, AiClaudeCodeSupportedVersions, AiClaudeCodeVersionObservation,
+    AiClaudeCodeLaunchProfile, AiClaudeCodeRegistration, AiClaudeCodeSupportedVersions,
 };
-use crate::providers::claude_code_wire::{AiClaudeCodeWireProcess, AiClaudeCodeWireTransport};
+#[cfg(feature = "sqlite")]
+use crate::providers::claude_code_provider::{
+    AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory, AiClaudeCodeVersionObservation,
+};
+#[cfg(feature = "sqlite")]
+use crate::providers::claude_code_wire::AiClaudeCodeWireProcess;
+use crate::providers::claude_code_wire::AiClaudeCodeWireTransport;
 use crate::{
     AiHarnessInstanceId, ModelReasoningEffort, ModelReasoningEffortProfile, ModelToolDefinition,
     ProviderError,
@@ -54,6 +61,16 @@ pub(crate) fn golden_registration(
     tools: Vec<ModelToolDefinition>,
     include_partial_messages: bool,
 ) -> AiClaudeCodeRegistration {
+    unbound_registration(profile_id, tools, include_partial_messages).with_provider_instance_id(
+        AiHarnessInstanceId::new("claude-svc-01").expect("instance id should validate"),
+    )
+}
+
+pub(crate) fn unbound_registration(
+    profile_id: &str,
+    tools: Vec<ModelToolDefinition>,
+    include_partial_messages: bool,
+) -> AiClaudeCodeRegistration {
     let profile = AiClaudeCodeLaunchProfile::broker_only_v1()
         .with_include_partial_messages(include_partial_messages);
     AiClaudeCodeRegistration::new(
@@ -83,9 +100,6 @@ pub(crate) fn golden_registration(
             .expect("supported versions should validate"),
     )
     .expect("supported versions should match registration")
-    .with_provider_instance_id(
-        AiHarnessInstanceId::new("claude-svc-01").expect("instance id should validate"),
-    )
 }
 
 pub(crate) fn ndjson(value: &Value) -> Vec<u8> {

@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.429.0
+
+- **Added (#1239)** an opt-in, instance-bound quota observer on
+  `AiClaudeCodeWireProcess`. A full or closed channel drops the observation
+  without changing provider events, usage accounting, or turn completion.
+  See the [migration guide](MIGRATION.md#04280-to-04290-claude-code-quota-observations-1239).
+
 ## Unreleased - 0.428.0
 
 - **Added (#184)** opt-in `Changed` subscriptions for all five read-only

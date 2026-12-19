@@ -648,8 +648,42 @@ admission proof for resolved entity data.
 - **Slice A scope:** `capabilities().provider_retained_continuation` is `false`
   and `AiProviderCallExecutor` enforces that capability before any session
   claim, budget reservation, or process launch, returning a typed pre-transport
-  refusal; retained sessions, deletion, and quota observation arrive in Slice B,
-  and `SandboxedWorkspace` remains a separate follow-up.
+  refusal. Retained sessions and deletion remain pending in Slice B.
+  `SandboxedWorkspace` remains a separate follow-up.
+
+### Claude Code quota observations
+
+Under `provider-claude-code`, the trusted process factory can opt in to
+`rate_limit_event` observations for an isolated instance. Create a bounded
+`tokio::sync::mpsc::channel` and pass its sender and the expected instance ID
+to `AiClaudeCodeWireProcess::with_quota_observer`. The ID must match the
+registration's `with_provider_instance_id`. A full or closed channel drops
+the tick without delaying or failing the turn.
+
+Only a verified `system/init` followed by the expected user replay enables
+observation on that process. A tick can omit the session ID. An explicit
+mismatch still fails the protocol. The wire actor accepts only the
+[documented utilization fraction](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/types.py)
+in `0..=1` for `five_hour` or `seven_day`, with a known status. Each
+`AiHarnessQuotaUpdate` carries one window with a consumed percentage, the
+reported optional Unix reset time, and local observation time. Missing
+consumption, invalid or expired resets, model-specific windows and the
+`overage` window type produce no update. No raw frame, session, account, or credential data enters
+the channel. A tick grants no authority and never changes the usage ledger.
+
+Use a private receiver per authorized instance and credential generation.
+Before forwarding to `LocalHarnessControlPlaneHost::apply_in_band_quota_update`
+in `graphql-orm-ai-harnesses`, recheck live consent and the instance binding,
+confirm the original credential generation is still current, and apply
+updates in order. The provider leaves `credential_fingerprint` unset. Two
+absent fingerprints cannot prove continuity. If generation cannot be verified,
+discard the update. When the host tracks a fingerprint, attach only the trusted
+fingerprint bound to that process.
+
+Retire the receiver and discard queued and in-flight updates on revocation,
+sign-out or rotation, even if consent is granted again. Track freshness per
+window. A new weekly observation does not refresh an older five-hour window.
+The host checks usage access and driver identity on merge and policy on reads.
 
 ## Antigravity ACP adapter and strict ToS boundary
 

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
 
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, mpsc};
 
 use super::transport::{AiClaudeCodeWireTransport, FencedTransport};
 use crate::providers::claude_code::{
@@ -13,7 +13,7 @@ use crate::providers::claude_code::{
     MAX_SDK_CALLS, MAX_TOTAL_BYTES, classified, rejected,
 };
 use crate::providers::claude_code_provider::AiClaudeCodeRegistration;
-use crate::{AiProviderFailureCategory as Failure, ProviderError};
+use crate::{AiHarnessQuotaUpdate, AiProviderFailureCategory as Failure, ProviderError};
 
 pub(super) struct State {
     pub(super) serial: u64,
@@ -44,6 +44,7 @@ pub struct AiClaudeCodeWireProcess {
     pub(super) accepted_by_provider: Arc<AtomicBool>,
     pub(super) interrupted: Arc<AtomicBool>,
     pub(super) interrupt_wake: Arc<Notify>,
+    pub(super) quota_observer: Option<mpsc::Sender<AiHarnessQuotaUpdate>>,
     pub(super) last_usage: Arc<SyncMutex<Option<AiClaudeCodeUsage>>>,
 }
 
@@ -92,6 +93,7 @@ impl AiClaudeCodeWireProcess {
             accepted_by_provider: Arc::new(AtomicBool::new(false)),
             interrupted: Arc::new(AtomicBool::new(false)),
             interrupt_wake: Arc::new(Notify::new()),
+            quota_observer: None,
             last_usage: Arc::new(SyncMutex::new(None)),
         })
     }
