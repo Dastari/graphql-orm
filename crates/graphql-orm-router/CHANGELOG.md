@@ -16,8 +16,12 @@ supersedes: []
   authenticated, single-fetch queries to one static subgraph. It verifies a
   complete page and a 32-byte revision together, outside GraphQL. It checks
   the page against the pinned operation and schema and shares the per-origin
-  request limit with ordinary GraphQL HTTP fetches. See the
+  request limit with public GraphQL HTTP fetches. See the
   [private transport contract](README.md#private-continuation-queries).
+- **No action (#1678).** `operationDeadlines` and
+  `RouterConfig::with_operation_deadline` let operators extend HTTP request
+  and fetch budgets for a named operation in an exact document, restricted to
+  approved static subgraphs. The default is an empty list.
 
 ## Unreleased - 0.38.4
 

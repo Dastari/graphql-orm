@@ -17,6 +17,7 @@ mod cache_memory;
 mod config;
 mod containment;
 mod continuation;
+mod deadlines;
 mod document_limits;
 mod federation;
 mod file_config;
@@ -52,6 +53,7 @@ pub use config::{
     StaticSubgraph, SubscriptionConfig, TrustedSubgraph,
 };
 pub use continuation::{ContinuationClient, ContinuationError, ContinuationPage};
+pub use deadlines::OperationDeadline;
 pub use file_config::RouterFileConfig;
 pub use server::{ActiveGraphIdentity, PreparedRouter, run, run_with_listener};
 pub use subgraph_errors::{SubgraphErrorLogConfig, SubgraphErrorLogMessage, SubgraphErrorMasking};

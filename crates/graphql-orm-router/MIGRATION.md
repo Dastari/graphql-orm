@@ -18,6 +18,16 @@ update the router pin and lockfile to 0.39.0, implement the
 static endpoint and issue a client from the prepared router before serving.
 The protocol descriptor and public GraphQL schema stay unchanged.
 
+## 0.38.4 to 0.39.0: operation deadlines (#1678)
+
+**No action.** Existing configurations keep their deadlines. To opt in,
+upgrade the executable or refresh the consumer lockfile to `graphql-orm-router`
+`0.39.0` and configure [operation deadlines](docs/configuration.md#operation-deadlines).
+The same operation through an embedded continuation client keeps both
+ordinary timeouts. Keep upstream proxy and client timeouts above the chosen
+public deadline.
+After a mutation timeout, check the write's outcome before considering a retry.
+
 ## 0.38.3 to 0.38.4: count comparing returned type lists (#1608)
 
 **No action.** No API, configuration or message-format change. Refresh the

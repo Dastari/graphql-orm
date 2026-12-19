@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::deadlines::DeadlineLayer;
 use crate::{AuthenticatedPrincipal, RouterConfig, containment::contain, http_body::fetch_bounded};
 
 mod admission;
@@ -49,6 +50,7 @@ const MAX_REPLY: usize = 16 * 1024 * 1024;
 pub struct ContinuationClient {
     app: Weak<OnceLock<RouterAppState>>,
     path: String,
+    deadlines: DeadlineLayer,
     target: Arc<Target>,
 }
 
@@ -87,6 +89,7 @@ impl ContinuationClient {
         config: &RouterConfig,
         subgraph: &str,
         app: Weak<OnceLock<RouterAppState>>,
+        deadlines: DeadlineLayer,
     ) -> Result<Self, ContinuationError> {
         config.authentication.as_ref().ok_or(ContinuationError)?;
         let selected = config
@@ -107,6 +110,7 @@ impl ContinuationClient {
         Ok(Self {
             app,
             path: config.graphql_path.clone(),
+            deadlines,
             target: Arc::new(Target {
                 subgraph: subgraph.to_owned(),
                 endpoint,
@@ -154,7 +158,8 @@ impl ContinuationClient {
             dispatched: OnceLock::new(),
             page: OnceLock::new(),
         });
-        let result = contain("private query", self.execute(state, bearer, call.clone()))
+        let request = self.boxed_request(state, bearer, call.clone());
+        let result = contain("private query", request)
             .await
             .ok_or(ContinuationError)??;
         let page = call.page.get().ok_or(ContinuationError)?;
@@ -169,6 +174,18 @@ impl ContinuationClient {
         })
     }
 
+    // As in OutermostLayer, release the stack frame used to construct the
+    // Ntex pipeline future before polling it. Hosts can join several queries.
+    #[inline(never)]
+    fn boxed_request<'a>(
+        &'a self,
+        state: RouterAppState,
+        bearer: &'a str,
+        call: Arc<Invocation>,
+    ) -> futures::future::LocalBoxFuture<'a, Result<Value, ContinuationError>> {
+        Box::pin(self.execute(state, bearer, call))
+    }
+
     async fn execute(
         &self,
         state: RouterAppState,
@@ -181,6 +198,7 @@ impl ContinuationClient {
         let app = web::App::<RouterAppState>::new()
             .middleware(RequestIdentifiersService)
             .middleware(PluginService::new(paths.clone(), None))
+            .middleware(self.deadlines.clone())
             .configure(move |routes| hive_router::configure_ntex_app(routes, &paths, None))
             .into_factory()
             .pipeline(state)

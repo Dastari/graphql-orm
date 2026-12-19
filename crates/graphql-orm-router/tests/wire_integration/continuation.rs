@@ -2,6 +2,8 @@
 use super::*;
 use sha2::Sha256;
 
+mod budgets;
+
 const PAGE: &str = "query Page($id: ID!) { product(id: $id) { id } }";
 const NESTED: &str = r#"
     query Page($id: ID!, $details: Boolean!) {
@@ -58,7 +60,25 @@ fn ordinary_fetch_shares_one_deadline_across_queue_and_body() {
     );
 }
 
+#[test]
+fn private_pages_keep_the_ordinary_outer_deadline() {
+    isolated(
+        "private_pages_keep_the_ordinary_outer_deadline",
+        Case::Outer,
+    );
+}
+
+#[test]
+fn scoped_fetches_include_shared_admission_in_both_budgets() {
+    isolated(
+        "scoped_fetches_include_shared_admission_in_both_budgets",
+        Case::Budgets,
+    );
+}
+
 enum Case {
+    Outer,
+    Budgets,
     Pages,
     SharedSlot,
     Deadline,
@@ -115,9 +135,14 @@ async fn exercise(case: Case) {
         sdl.endpoint(),
         operations,
     ));
+    let reviews_endpoint = if matches!(case, Case::Budgets) {
+        format!("http://{}/reviews", products.local_addr().unwrap())
+    } else {
+        reviews.endpoint()
+    };
     let other_protocol = LoopbackProtocol::start(protocol_descriptor(
         "reviews",
-        reviews.endpoint(),
+        reviews_endpoint.clone(),
         other.endpoint(),
         vec![],
     ));
@@ -125,6 +150,7 @@ async fn exercise(case: Case) {
     let address = listener.local_addr().unwrap();
     let config = RouterConfig::new(address);
     let config = match case {
+        Case::Outer | Case::Budgets => budgets::configure(config, &case),
         Case::Pages => config.with_max_subgraph_connections_per_host(100),
         Case::SharedSlot => config.with_max_subgraph_connections_per_host(1),
         Case::Deadline => config
@@ -141,13 +167,17 @@ async fn exercise(case: Case) {
                 .with_schema_header("authorization", "Bearer schema-secret"),
         )
         .with_subgraph(
-            StaticSubgraph::new("reviews", reviews.endpoint(), other.endpoint())
+            StaticSubgraph::new("reviews", reviews_endpoint, other.endpoint())
                 .with_protocol_url(other_protocol.endpoint())
                 .with_schema_header("authorization", "Bearer schema-secret"),
         )
         .prepare()
         .await
         .unwrap();
+    if matches!(case, Case::Outer | Case::Budgets) {
+        budgets::exercise(case, prepared, listener, products, address).await;
+        return;
+    }
     if matches!(case, Case::Deadline) {
         exercise_deadline(prepared, listener, products, address).await;
         return;
@@ -320,11 +350,20 @@ async fn exercise(case: Case) {
 }
 
 async fn ordinary_query(http: &reqwest::Client, address: SocketAddr, id: &str) -> Value {
+    public_query(http, address, PAGE, id).await
+}
+
+async fn public_query(
+    http: &reqwest::Client,
+    address: SocketAddr,
+    document: &str,
+    id: &str,
+) -> Value {
     let bytes = http
         .post(format!("http://{address}/graphql"))
         .bearer_auth("product-admin")
         .header("content-type", "application/json")
-        .body(json!({"query":PAGE,"variables":{"id":id}}).to_string())
+        .body(json!({"query":document,"variables":{"id":id}}).to_string())
         .send()
         .await
         .unwrap()

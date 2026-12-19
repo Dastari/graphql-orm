@@ -44,6 +44,7 @@ use graphql_orm_router::{
 
 mod byte_routes;
 mod continuation;
+mod deadlines;
 mod early_answers;
 mod engine_contract;
 
@@ -269,7 +270,14 @@ fn router_child_entrypoint() {
                     env::var(REVIEWS_SDL_ENDPOINT_ENV).expect("reviews SDL endpoint"),
                 )
                 .with_schema_header("authorization", "Bearer schema-secret");
-                let config = RouterConfig::new(public_address)
+                let config = if let Ok(file) = env::var(deadlines::CONFIG) {
+                    let mut config: Value = serde_json::from_str(&file).unwrap();
+                    config["listener"] = json!(public_address);
+                    RouterFileConfig::from_json(&config.to_string()).unwrap().into_router_config().unwrap()
+                } else {
+                    RouterConfig::new(public_address)
+                };
+                let config = config
                     .with_graphql_path("/api/graphql")
                     .forward_header("x-approved")
                     .with_subgraph(if authenticated {
@@ -7165,6 +7173,7 @@ impl Drop for QuietSubscription {
 struct LoopbackSubgraph {
     address: SocketAddr,
     opens: Arc<AtomicUsize>,
+    delay_ms: Arc<AtomicUsize>,
     review_body_len: Arc<AtomicUsize>,
     saw_approved_header: Arc<AtomicBool>,
     saw_blocked_header: Arc<AtomicBool>,
@@ -7179,6 +7188,7 @@ struct LoopbackSubgraph {
 #[derive(Clone)]
 struct SubgraphHandlerState {
     opens: Arc<AtomicUsize>,
+    delay_ms: Arc<AtomicUsize>,
     review_body_len: Arc<AtomicUsize>,
     saw_approved_header: Arc<AtomicBool>,
     saw_blocked_header: Arc<AtomicBool>,
@@ -7194,6 +7204,7 @@ impl LoopbackSubgraph {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("loopback subgraph bind");
         let address = listener.local_addr().expect("subgraph address");
         let opens = Arc::new(AtomicUsize::new(0));
+        let delay_ms = Arc::new(AtomicUsize::new(0));
         let review_body_len = Arc::new(AtomicUsize::new(0));
         let saw_approved_header = Arc::new(AtomicBool::new(false));
         let saw_blocked_header = Arc::new(AtomicBool::new(false));
@@ -7204,6 +7215,7 @@ impl LoopbackSubgraph {
         let stopping = Arc::new(AtomicBool::new(false));
         let thread_state = SubgraphHandlerState {
             opens: opens.clone(),
+            delay_ms: delay_ms.clone(),
             review_body_len: review_body_len.clone(),
             saw_approved_header: saw_approved_header.clone(),
             saw_blocked_header: saw_blocked_header.clone(),
@@ -7226,6 +7238,7 @@ impl LoopbackSubgraph {
         Self {
             address,
             opens,
+            delay_ms,
             review_body_len,
             saw_approved_header,
             saw_blocked_header,
@@ -7752,6 +7765,13 @@ fn handle_subgraph(stream: TcpStream, kind: SubgraphKind, state: SubgraphHandler
         return;
     };
     let query = payload["query"].as_str().unwrap_or_default();
+
+    let delay = state.delay_ms.load(Ordering::Acquire);
+    if delay != 0 {
+        // Two serial waits inside a single upstream fetch.
+        thread::sleep(Duration::from_millis(delay as u64 / 2));
+        thread::sleep(Duration::from_millis(delay as u64 / 2));
+    }
 
     if matches!(kind, SubgraphKind::Products) && query.contains("slow") {
         state.slow_gate.hold_until_released();

@@ -11,8 +11,9 @@ supersedes: []
 # graphql-orm-router
 
 Version 0.39.0 adds [private continuation queries](#private-continuation-queries)
-for trusted embedded clients (#1673, **No action**). Ordinary GraphQL calls
-and the standalone binary keep their existing behaviour.
+for trusted embedded clients (#1673) and [operation deadlines](docs/configuration.md#operation-deadlines)
+for selected public HTTP queries and mutations (#1678). Both are opt-in.
+**No action** is needed to keep the ordinary request and fetch timeouts.
 
 Version 0.38.4 counts how Hive compares the list of object types or enum values
 that a field returns with the other lists of the same length, so graphs where
@@ -594,10 +595,13 @@ cannot select it. Each call checks its own reply before returning a
 `ContinuationPage`. No revision is cached, deduplicated or carried over to
 a later call. A revision confers no authority.
 
-The router shares the configured per-host limit across private clients
-and ordinary GraphQL HTTP fetches to the same origin (scheme, host and
-effective port). Waiting for a slot reduces the subgraph request timeout
-for both kinds of fetch. A private exchange uses one deadline through
+Private clients and public GraphQL HTTP fetches share the configured
+per-host limit for the same origin (scheme, host and effective port).
+Waiting for a slot counts against the applicable fetch timeout, including
+any [operation deadline](docs/configuration.md#operation-deadlines) on a
+public request. Embedded queries always keep the ordinary public and
+subgraph timeouts, even for an identical document and operation name.
+A private exchange uses one deadline through
 dispatch, body retrieval and page verification. An expired wait cannot
 start a private request, and a late reply yields no page or revision.
 For ordinary requests, Hive applies the remaining timeout to sending the
