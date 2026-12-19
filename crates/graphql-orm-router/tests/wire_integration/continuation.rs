@@ -41,7 +41,7 @@ fn private_pages_are_bound_to_one_authenticated_fetch() {
 }
 
 async fn exercise() {
-    let products = TcpListener::bind("127.0.0.1:0").unwrap();
+    let products = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = format!("http://{}/graphql", products.local_addr().unwrap());
     let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
     let sdl = LoopbackSdl::start(PRODUCTS_V1);
