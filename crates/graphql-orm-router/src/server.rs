@@ -583,6 +583,8 @@ impl PreparedRouter {
             None,
         );
         let plugin_paths = paths.clone();
+        let deadlines =
+            crate::deadlines::DeadlineLayer::new(&self.config, self.lifecycle.metrics());
         let app_state = RouterAppState {
             shared: shared_state.clone(),
             schema: schema_state,
@@ -644,6 +646,7 @@ impl PreparedRouter {
                     .middleware(ByteRouteMiddleware(byte_routes.clone()))
                     .middleware(RequestIdentifiersService)
                     .middleware(PluginService::new(plugin_paths.clone(), None))
+                    .middleware(deadlines.clone())
                     .configure(move |routes| {
                         if let Some(gateway) = subscription_gateway.clone() {
                             routes.service(
@@ -796,7 +799,7 @@ fn selected_connection_continuity(
 }
 
 #[derive(Clone, Copy)]
-struct TrustedInternalSubscription;
+pub(crate) struct TrustedInternalSubscription;
 
 /// Set once an operation of this request reaches the execute stage or sends
 /// a subgraph request. Hive raises every error it hands the error hook after
@@ -1489,6 +1492,7 @@ impl RouterPlugin for StaticGraphPlugin {
         payload: &mut OnGraphqlAnalysisHookPayload<'execution>,
     ) -> OnGraphqlAnalysisHookResult {
         self.runtime.cache_memory.operation_normalized();
+        crate::deadlines::identify(payload.context, &payload.client_request_details.operation);
         // Backstop for the parse-stage refusal: Hive's selected operation is
         // authoritative here, and this still precedes planning and execution.
         if payload.client_request_details.operation.kind == "subscription" {
@@ -1658,6 +1662,7 @@ impl RouterPlugin for StaticGraphPlugin {
         let early_refusal_bytes = self.runtime.websocket_early_refusal_bytes;
         let proceed = move |payload: OnExecuteStartHookPayload<'execution>| {
             if !trusted_internal {
+                crate::deadlines::activate(payload.context, payload.query_plan);
                 return payload.proceed();
             }
             payload.on_end(move |end_payload| {
@@ -1746,12 +1751,13 @@ impl RouterPlugin for StaticGraphPlugin {
 
     async fn on_subgraph_execute<'execution>(
         &'execution self,
-        payload: OnSubgraphExecuteStartHookPayload<'execution>,
+        mut payload: OnSubgraphExecuteStartHookPayload<'execution>,
     ) -> OnSubgraphExecuteStartHookResult<'execution> {
         let subgraph = payload.subgraph_name;
         if subgraph == crate::node_lookup::NODE_SUBGRAPH_NAME {
             return payload.proceed();
         }
+        crate::deadlines::apply_fetch(&mut payload);
         payload.on_end(move |mut payload| {
             if let Some(errors) = &mut payload.execution_result.errors {
                 for error in errors {
@@ -2354,7 +2360,7 @@ fn build_hive_config(
             },
             "max_connections_per_host": config.max_subgraph_connections_per_host,
             "router": {
-                "request_timeout": format!("{}ms", config.public_request_timeout.as_millis()),
+                "request_timeout": format!("{}ms", crate::deadlines::ceiling_ms(config)),
                 // Hive 0.3 adds a separate ten-second body deadline. Keep the
                 // whole request, including its body, under the one timeout
                 // the host configured.

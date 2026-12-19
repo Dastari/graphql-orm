@@ -3,12 +3,16 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-19
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.39.0 adds [operation deadlines](docs/configuration.md#operation-deadlines)
+for selected HTTP queries and mutations (#1678). **No action** is needed to keep
+the ordinary request and fetch timeouts.
 
 Version 0.38.4 counts how Hive compares the list of object types or enum values
 that a field returns with the other lists of the same length, so graphs where

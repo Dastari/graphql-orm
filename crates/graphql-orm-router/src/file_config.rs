@@ -70,6 +70,8 @@ pub struct RouterFileConfig {
     admin: Option<FileAdmin>,
     telemetry: Option<FileTelemetry>,
     graceful_shutdown_timeout_seconds: Option<u64>,
+    #[serde(default)]
+    operation_deadlines: Vec<crate::OperationDeadline>,
     public_request_timeout_ms: Option<u64>,
     subgraph_request_timeout_ms: Option<u64>,
     max_subgraph_connections_per_host: Option<usize>,
@@ -226,6 +228,9 @@ impl RouterFileConfig {
         }
         if let Some(seconds) = self.graceful_shutdown_timeout_seconds {
             config = config.with_graceful_shutdown_timeout(Duration::from_secs(seconds));
+        }
+        for deadline in self.operation_deadlines {
+            config = config.with_operation_deadline(deadline);
         }
         if let Some(milliseconds) = self.public_request_timeout_ms {
             config = config.with_public_request_timeout(Duration::from_millis(milliseconds));

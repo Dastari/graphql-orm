@@ -89,6 +89,7 @@ pub struct RouterConfig {
     pub(crate) admin: Option<AdminConfig>,
     pub(crate) telemetry: RouterTelemetryConfig,
     pub(crate) graceful_shutdown_timeout: Duration,
+    pub(crate) operation_deadlines: Vec<crate::OperationDeadline>,
     pub(crate) public_request_timeout: Duration,
     pub(crate) subgraph_request_timeout: Duration,
     pub(crate) max_subgraph_connections_per_host: usize,
@@ -134,6 +135,7 @@ impl RouterConfig {
             admin: None,
             telemetry: RouterTelemetryConfig::default(),
             graceful_shutdown_timeout: DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT,
+            operation_deadlines: Vec::new(),
             public_request_timeout: DEFAULT_PUBLIC_REQUEST_TIMEOUT,
             subgraph_request_timeout: DEFAULT_SUBGRAPH_REQUEST_TIMEOUT,
             max_subgraph_connections_per_host: 100,
@@ -378,6 +380,14 @@ impl RouterConfig {
     #[must_use]
     pub fn with_subgraph_request_timeout(mut self, timeout: Duration) -> Self {
         self.subgraph_request_timeout = timeout;
+        self
+    }
+
+    /// Gives one exact HTTP operation a bounded deadline on approved subgraphs.
+    /// See [`crate::OperationDeadline`] for matching and validation.
+    #[must_use]
+    pub fn with_operation_deadline(mut self, deadline: crate::OperationDeadline) -> Self {
+        self.operation_deadlines.push(deadline);
         self
     }
 
@@ -660,6 +670,7 @@ impl RouterConfig {
             }
         }
 
+        crate::deadlines::validate(&self, &names)?;
         let mut normalized = BTreeSet::new();
         for name in self.forwarded_headers {
             let parsed = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
@@ -731,6 +742,7 @@ impl fmt::Debug for RouterConfig {
             .field("subgraph_error_masking", &self.subgraph_error_masking)
             .field("subgraph_error_logging", &self.subgraph_error_logging)
             .field("graceful_shutdown_timeout", &self.graceful_shutdown_timeout)
+            .field("operation_deadlines", &self.operation_deadlines.len())
             .field("public_request_timeout", &self.public_request_timeout)
             .field("subgraph_request_timeout", &self.subgraph_request_timeout)
             .field(

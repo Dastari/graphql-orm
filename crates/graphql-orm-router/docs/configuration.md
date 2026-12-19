@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-19
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -90,6 +90,7 @@ an unbounded value.
 | `schemaRefreshRetryDelayMs` | 100 and no greater than the poll interval. |
 | `publicRequestTimeoutMs` | 60000; valid through 300000. |
 | `subgraphRequestTimeoutMs` | 30000; valid through 300000. |
+| `operationDeadlines` | Empty. See [Operation deadlines](#operation-deadlines) for bounded HTTP query and mutation overrides. |
 | `maxSubgraphConnectionsPerHost` | 100; valid range 1–10000. |
 | `gracefulShutdownTimeoutSeconds` | 10 whole seconds; valid range 1–60. |
 | `requestLimits` | Production-bounded defaults described below. |
@@ -101,6 +102,57 @@ an unbounded value.
 
 Durations must be nonzero. Values over their hard safety ceilings fail before
 binding.
+
+## Operation deadlines
+
+A slow operation may need more time for a single subgraph response and for the
+request as a whole. Keep the ordinary limits and add a rule for that operation.
+For example, this fragment allows a 75-second fetch and 90 seconds overall for
+`mutation Rename($id: ID!, $name: String!) { renameProduct(id: $id, name: $name) { id } }`
+(without a trailing newline).
+
+```json
+{
+  "publicRequestTimeoutMs": 60000,
+  "subgraphRequestTimeoutMs": 30000,
+  "operationDeadlines": [{
+    "documentSha256": "26293b1108783a5c213b094034ba8b405daf54230f6b4f87531820312922bc35",
+    "operationName": "Rename",
+    "subgraphs": ["products"],
+    "publicRequestTimeoutMs": 90000,
+    "subgraphRequestTimeoutMs": 75000,
+    "returnTransportMs": 5000
+  }]
+}
+```
+
+Library hosts can pass `OperationDeadline::new` with the same six values in
+that order to `RouterConfig::with_operation_deadline`. Restart to change rules.
+
+- Hash the reviewed document's exact UTF-8 bytes with SHA-256. Use 64 lowercase
+  hex digits. Even whitespace changes the digest. The router hashes the text
+  it will execute after persisted-document resolution and checks the selected
+  GraphQL operation name. Client-supplied IDs or names alone cannot qualify.
+  Variables may vary, so choose a budget suitable for all authorized inputs.
+- Each document and operation pair may appear once. List one or more distinct
+  static subgraph names. Every fetch in the authorized plan must be covered,
+  including joins and conditional branches. An unlisted destination, a changed
+  document, or another operation in that document keeps both ordinary limits.
+  Authentication, authorization, request limits and network checks still apply.
+  WebSocket operations, subscriptions and byte routes do not use these rules.
+- Use whole milliseconds. Each deadline must be at least its ordinary value and
+  at most 300000. Reserve a positive `returnTransportMs` for response processing.
+  The fetch timeout plus this reserve must fit within the public timeout.
+  Invalid settings fail during preparation.
+- The ordinary timer runs while the router reads the body, validates and plans.
+  Once the authorized plan matches, the public deadline extends from the same
+  start time. Every sequential or parallel fetch gets at most its own timeout
+  and ends by the shared public deadline minus the reserve. In the example,
+  a fetch starting 60 seconds in has at most 25 seconds left. The reserve
+  leaves time to return a result and cannot guarantee delivery to a slow client.
+- A timeout after dispatch can leave a mutation's outcome unknown. The router
+  never automatically retries the mutation or adds a refusal marker on timeout.
+  See [Refusal outcome](#refusal-outcome).
 
 ## Refusal outcome
 
