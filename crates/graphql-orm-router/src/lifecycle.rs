@@ -400,6 +400,12 @@ impl ExecutionTarget {
 pub(crate) struct ExecutionTargets(BTreeMap<String, Option<ExecutionTarget>>);
 
 impl ExecutionTargets {
+    /// A later dynamic registration cannot inherit a removed static target's
+    /// private transport, even if it advertises the same URL.
+    pub(crate) fn is_static(&self, name: &str) -> bool {
+        matches!(self.0.get(name), Some(None))
+    }
+
     pub(crate) async fn validate(&self, name: &str, endpoint: &str) -> Result<(), RouterError> {
         let Some(target) = self.0.get(name) else {
             return Err(RouterError::new(
@@ -2938,6 +2944,7 @@ mod tests {
         );
 
         let targets = ExecutionTargets(BTreeMap::from([
+            ("static_svc".to_owned(), None),
             (
                 "ip_svc".to_owned(),
                 Some(ExecutionTarget::new(
@@ -2961,6 +2968,9 @@ mod tests {
             ),
         ]));
 
+        assert!(targets.is_static("static_svc"));
+        assert!(!targets.is_static("missing"));
+        assert!(!targets.is_static("ip_svc"));
         // Validated IP literal passes without DNS resolution.
         targets
             .validate("ip_svc", "http://127.0.0.1:41000/graphql")
