@@ -43,6 +43,7 @@ use graphql_orm_router::{
 };
 
 mod byte_routes;
+mod continuation;
 mod early_answers;
 mod engine_contract;
 
