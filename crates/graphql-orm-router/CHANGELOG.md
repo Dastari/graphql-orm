@@ -3,12 +3,19 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-19
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.39.0
+
+- **No action (#1673).** Added `PreparedRouter::continuation_client` for
+  authenticated, single-fetch queries to one static subgraph. It verifies a
+  complete page and a 32-byte revision together, outside GraphQL. See the
+  [private transport contract](README.md#private-continuation-queries).
 
 ## Unreleased - 0.38.4
 

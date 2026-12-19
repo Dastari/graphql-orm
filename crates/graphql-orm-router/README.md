@@ -3,12 +3,16 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-19
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.39.0 adds [private continuation queries](#private-continuation-queries)
+for trusted embedded clients (#1673, **No action**). Ordinary GraphQL calls
+and the standalone binary keep their existing behaviour.
 
 Version 0.38.4 counts how Hive compares the list of object types or enum values
 that a field returns with the other lists of the same length, so graphs where
@@ -558,6 +562,77 @@ graphql_orm_router::run(config)?;
 The router fetches and composes every source before opening the listener.
 `prepare()` is available to inspect the process-local graph identity and
 composition warnings before serving.
+
+## Private continuation queries
+
+Header forwarding is one-way. A trusted embedding host can instead call
+`prepared.continuation_client("items")?` before starting the router and
+give that client only to the component that owns the delegated query.
+On the running router's Ntex runtime, supply a fresh, narrowly delegated
+bearer and the expected authenticated subject for **each** page.
+
+```rust,no_run
+# use graphql_orm_router::{ContinuationClient, ContinuationError};
+# async fn pages(client: ContinuationClient, first_token: &str, next_token: &str, subject: &str) -> Result<(), ContinuationError> {
+let query = "query Page($after: Int!) { items(after: $after) { id } }";
+let first = client.query(first_token, subject, query, "Page",
+    serde_json::json!({"after": 0}), None).await?;
+let second = client.query(next_token, subject, query, "Page",
+    serde_json::json!({"after": 10}), Some(*first.revision())).await?;
+let page = second.response();
+# Ok(())
+# }
+```
+
+The client uses the running router's authentication, persisted-document
+policy, validation, authorization and query planner. It accepts one named
+query with one fetch to the chosen static target. A query requiring a join,
+a mutation, a subscription or introspection fails. A deployment requiring
+document IDs cannot use this document-only API. The private capability
+travels in process memory. Public headers, extensions and WebSocket frames
+cannot select it. Each call checks its own reply before returning a
+`ContinuationPage`. No revision is cached, deduplicated or carried over to
+a later call. A revision confers no authority.
+
+### Subgraph exchange version 1
+
+Use a trusted endpoint with HTTPS (HTTP is allowed on loopback). Restrict
+access to the private handler to trusted router traffic. The subgraph must
+authenticate the delegated bearer itself, check the subject and operation
+against its delegation policy, apply resolver and data guards, and verify
+that the revision describes the page read. Keep the envelope out of logs,
+traces, caches, errors and GraphQL results on both sides. The digest below
+detects mismatched replies. Peer identity and confidentiality depend on
+the protected transport.
+
+The router POSTs to the configured GraphQL URL with the delegated
+Authorization value and content type
+`application/vnd.graphql-orm.continuation.v1+json`. It uses no environment
+proxy, redirects, retries, schema credentials or custom forwarded headers.
+The UTF-8 JSON request object has exactly these members.
+
+| Member | Meaning |
+| --- | --- |
+| `invocation` | Fresh random array of 32 byte values |
+| `subject`, `subgraph` | Authenticated subject and selected static name |
+| `operation` | String containing the original query, operationName and variables as a JSON object |
+| `delegated` | String containing the planner's actual GraphQL JSON request to execute |
+| `previous` | JSON null on the first page, otherwise the expected 32-byte array |
+
+Reply with HTTP 200, the same single content type and a UTF-8 JSON object
+of at most 16 MiB. Supply each member exactly once, with no extra members.
+
+| Member | Meaning |
+| --- | --- |
+| `revision` | Array of 32 byte values, equal to `previous` when supplied |
+| `response` | String containing the complete GraphQL JSON response |
+| `evidence` | Array of 32 bytes from SHA-256 over the exact request body bytes followed by the 32 raw revision bytes and then the UTF-8 bytes of the decoded response string |
+
+Hash the received request bytes directly, preserving their original encoding.
+Only a nonempty `data` object with non-null root values is accepted. Errors,
+extensions, incremental results and any change to the page during router
+projection fail the whole call with a generic `ContinuationError`. The
+caller receives neither a partial page nor an unverified revision.
 
 ## Configuration, limits, and features
 
