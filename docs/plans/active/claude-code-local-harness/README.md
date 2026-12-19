@@ -157,6 +157,7 @@ Verified observations across all four profiles:
 
 ## Current checkpoint
 
-- **2026-12-17:** Slice A implemented in `graphql-orm-ai` `0.425.0` behind
-  `provider-claude-code` (`AI_SCHEMA_MODULE_VERSION` remains `"0.95.0"`). Slice
-  B remains pending as the follow-up PR.
+- **2026-12-18:** Slice A and the optional [Slice B quota observer](../../../../crates/graphql-orm-ai/docs/local-harness.md#claude-code-quota-observations)
+  are implemented behind `provider-claude-code`. Retained sessions, approval
+  park/resume, deletion, transcript exclusions and harness CLI re-verification
+  remain open under #1239.

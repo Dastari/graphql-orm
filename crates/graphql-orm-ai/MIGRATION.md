@@ -10,6 +10,16 @@ supersedes: []
 
 # Migration Guide
 
+## 0.428.0 to 0.429.0 Claude Code quota observations (#1239)
+
+**No action** and no data migration needed. The AI schema module stays at
+`0.95.0`. Existing factories continue to validate and discard quota events.
+
+To opt in under `provider-claude-code`, set the registration's
+`with_provider_instance_id` and use `AiClaudeCodeWireProcess::with_quota_observer`
+in the trusted factory. Follow the [host consent, identity and freshness rules](docs/local-harness.md#claude-code-quota-observations)
+before merging an observation.
+
 ## 0.427.0 to 0.428.0 Projection subscriptions (#184)
 
 **No data migration is needed.** The AI schema module remains at `0.95.0`
