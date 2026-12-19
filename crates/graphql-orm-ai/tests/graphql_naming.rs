@@ -5,10 +5,11 @@ use async_graphql_parser::types::{TypeKind, TypeSystemDefinition};
 use graphql_orm::graphql::orm::GraphqlRootFieldNames;
 use graphql_orm_ai::{
     AiApprovalMutationRoot, AiApprovalQueryRoot, AiAttachmentMutationRoot, AiAttachmentQueryRoot,
-    AiConfigurationMutationRoot, AiConfigurationQueryRoot, AiHarnessMutationRoot,
-    AiHarnessQueryRoot, AiMutationRoot, AiProposalMutationRoot, AiProposalQueryRoot, AiQueryRoot,
-    AiRuleMutationRoot, AiRuleQueryRoot, AiSkillMutationRoot, AiSkillQueryRoot, AiSubscriptionRoot,
-    AiUsageQueryRoot, AiUsageRollupQueryRoot,
+    AiBudgetPolicySummaryQuery, AiConfigurationMutationRoot, AiConfigurationQueryRoot,
+    AiHarnessMutationRoot, AiHarnessQueryRoot, AiMutationRoot, AiProposalMutationRoot,
+    AiProposalQueryRoot, AiProviderProfileSummaryQuery, AiQueryRoot, AiRuleMutationRoot,
+    AiRuleQueryRoot, AiSkillMutationRoot, AiSkillQueryRoot, AiSubscriptionRoot, AiUsageQueryRoot,
+    AiUsageRollupQueryRoot,
 };
 
 fn assert_sdl_fields<T: GraphqlRootFieldNames>(sdl: &str, type_name: &str) {
@@ -81,6 +82,18 @@ fn declared_root_field_names_equal_sdl() {
         .finish()
         .sdl();
     assert_sdl_fields::<AiUsageRollupQueryRoot>(&sdl, "AiUsageRollupQueryRoot");
+    let sdl = Schema::build(AiBudgetPolicySummaryQuery, EmptyMutation, EmptySubscription)
+        .finish()
+        .sdl();
+    assert_sdl_fields::<AiBudgetPolicySummaryQuery>(&sdl, "AiBudgetPolicySummaryQuery");
+    let sdl = Schema::build(
+        AiProviderProfileSummaryQuery,
+        EmptyMutation,
+        EmptySubscription,
+    )
+    .finish()
+    .sdl();
+    assert_sdl_fields::<AiProviderProfileSummaryQuery>(&sdl, "AiProviderProfileSummaryQuery");
 }
 
 #[test]
@@ -110,6 +123,17 @@ fn configured_graphql_case_is_coherent_without_aliases() {
     let usage_rollup_sdl = Schema::build(AiUsageRollupQueryRoot, EmptyMutation, EmptySubscription)
         .finish()
         .sdl();
+    let budget_summary_sdl =
+        Schema::build(AiBudgetPolicySummaryQuery, EmptyMutation, EmptySubscription)
+            .finish()
+            .sdl();
+    let provider_summary_sdl = Schema::build(
+        AiProviderProfileSummaryQuery,
+        EmptyMutation,
+        EmptySubscription,
+    )
+    .finish()
+    .sdl();
 
     #[cfg(not(graphql_case_pascal))]
     {
@@ -184,6 +208,13 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(!usage_rollup_sdl.contains("AiUsageRollup("));
         assert!(!harness_sdl.contains("AiHarnesses("));
         assert!(!sdl.contains("AiSessions("));
+        assert!(budget_summary_sdl.contains("aiBudgetPolicySummaries("));
+        assert!(budget_summary_sdl.contains("intervalKind: String!"));
+        assert!(budget_summary_sdl.contains("maximumInputTokens: Int"));
+        assert!(!budget_summary_sdl.contains("AiBudgetPolicySummaries("));
+        assert!(provider_summary_sdl.contains("aiProviderProfileSummaries("));
+        assert!(provider_summary_sdl.contains("providerKind: String!"));
+        assert!(!provider_summary_sdl.contains("AiProviderProfileSummaries("));
     }
 
     #[cfg(graphql_case_pascal)]
@@ -264,5 +295,12 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(!rule_sdl.contains("aiRulePolicy("));
         assert!(!configuration_sdl.contains("LOCAL_HARNESS"));
         assert!(!sdl.contains("aiSessions("));
+        assert!(budget_summary_sdl.contains("AiBudgetPolicySummaries("));
+        assert!(budget_summary_sdl.contains("IntervalKind: String!"));
+        assert!(budget_summary_sdl.contains("MaximumInputTokens: Int"));
+        assert!(!budget_summary_sdl.contains("aiBudgetPolicySummaries("));
+        assert!(provider_summary_sdl.contains("AiProviderProfileSummaries("));
+        assert!(provider_summary_sdl.contains("ProviderKind: String!"));
+        assert!(!provider_summary_sdl.contains("aiProviderProfileSummaries("));
     }
 }

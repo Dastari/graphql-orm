@@ -318,11 +318,11 @@ impl<H> std::fmt::Debug for AiProjectionPolicy<H> {
     }
 }
 
-fn forbidden() -> async_graphql::Error {
+pub(super) fn forbidden() -> async_graphql::Error {
     OrmPublicError::new(OrmErrorCode::Forbidden).into_graphql_error()
 }
 
-fn misconfigured() -> async_graphql::Error {
+pub(super) fn misconfigured() -> async_graphql::Error {
     OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured).into_graphql_error()
 }
 
@@ -333,7 +333,7 @@ fn misconfigured() -> async_graphql::Error {
 /// unwrapped.
 const ROW_HALF_PROBE: &str = "graphql_orm_ai::AiProjectionPolicy::row_half";
 
-fn permissive(db: &Database<Backend>) -> bool {
+pub(super) fn permissive(db: &Database<Backend>) -> bool {
     db.authorization_mode() == AuthorizationMode::LegacyPermissive
 }
 

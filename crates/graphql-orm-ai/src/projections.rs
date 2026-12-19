@@ -8,10 +8,15 @@
 //! decided by [`AiProjectionPolicy`]. Hosts list them in `schema_roots!` and
 //! install the policy around their own entity and row policies.
 
+mod admin;
 mod companions;
 mod entities;
 mod policy;
 
+pub use admin::{
+    AiAdminProjection, AiAdminProjectionScope, AiBudgetPolicySummaryQuery,
+    AiProviderProfileSummaryQuery,
+};
 pub use entities::*;
 pub use policy::{AiProjectionPolicy, AiProjectionPolicyConfig, AiProjectionPolicyError};
 

@@ -3,7 +3,7 @@ title: "Read-only AI budget, usage and profile projections (#1657)"
 kind: plan
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 review_by: 2027-06-18
 supersedes: []
 ---
@@ -16,10 +16,10 @@ supersedes: []
 additional AI reads a host could compose with its own generated schema. This
 proposal extends the [five existing summaries](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md)
 only where a durable row, a bounded query and an explicit read authority agree.
-The names and field lists below are proposals for review. They confer no access
-in the current release.
+The two administrative lists below are approved as separate opt-ins.
+Both remain off by default.
 
-## Proposed scope
+## Approved scope
 
 Start with two independently enabled administrative lists. Each request must
 carry one exact scope validated by the host. Bind that scope to the AI handle
@@ -27,7 +27,7 @@ and current principal before any lookup, including by ID. A client-supplied
 filter cannot establish authority. If a composed host cannot supply a trusted
 scope, keep the existing service read.
 
-| Candidate | Proposed output | Additional read authority |
+| List | Approved output | Additional read authority |
 | --- | --- | --- |
 | `AiBudgetPolicySummary` | ID, interval, enabled flag, update time and configured ceilings for input tokens, output tokens, tool units, image units, cost microunits and runs | `ReadBudgetPolicies` for the exact scope |
 | `AiProviderProfileSummary` | ID, provider kind, enabled flag and update time | `ReadProviderProfiles` for the exact scope |
@@ -119,7 +119,9 @@ revocation and replay before enabling any events.
 
 ## Current checkpoint
 
-The next decision is whether consumers need exact-scope budget ceilings,
-provider availability, or both. Confirm the proposed fields and the host's
-scope binding before implementing either list. Keep usage separate until its
-audience is confirmed. Existing service reads remain available throughout.
+On 2026-12-19 the maintainer approved both administrative lists as independent
+opt-ins. The 0.430.0 implementation uses [bounded query roots](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md#administrative-lists)
+and private read-only mappings. Generated detail, aggregate and event roots
+would expand the approved surface and are excluded. Review the shared
+authorization, schema and backend checks before integration. Keep #1657 open
+for usage audience review, capacity, quota and deferred tool-call work.

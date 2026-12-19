@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.430.0 adds [optional administrative lists](docs/policy-safe-projections.md#administrative-lists)
+for scope-wide budget ceilings and provider availability. Hosts can mount
+either list independently.
+
 AI 0.429.0 adds [optional Claude Code quota observations](docs/local-harness.md#claude-code-quota-observations).
 The trusted factory can forward numeric five-hour and weekly windows to a
 bounded channel. Existing hosts need no changes.

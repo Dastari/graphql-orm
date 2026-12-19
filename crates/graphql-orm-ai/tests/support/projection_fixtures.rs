@@ -327,7 +327,11 @@ fn text(value: &str) -> SqlValue {
 
 /// Omit unspecified nullable fields and bind all other values using the
 /// destination type. Identifiers come only from the schema module.
-async fn insert(database: &Database<AiOrmBackend>, table: &str, values: &[(&str, SqlValue)]) {
+pub(super) async fn insert(
+    database: &Database<AiOrmBackend>,
+    table: &str,
+    values: &[(&str, SqlValue)],
+) {
     // SQL Server metadata may include a schema and bracket-quoted names.
     let expected = AiOrmBackend::DIALECT.quote_identifier(table);
     let entity = AiSchemaModule

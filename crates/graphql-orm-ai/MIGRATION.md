@@ -10,6 +10,18 @@ supersedes: []
 
 # Migration Guide
 
+## 0.429.0 to 0.430.0 Administrative lists (#1657)
+
+**No action** and no data migration needed. The AI schema module remains at
+`0.95.0`. Existing schemas, grants and service reads are unchanged.
+
+To opt in, follow the [host wiring](docs/policy-safe-projections.md#administrative-lists).
+Mount only the required query roots, use `AiAdminProjection::install` in
+place of `AiProjectionPolicy::install_with`, and register each list's
+configuration policy separately. Pass a fresh binding for the authenticated
+principal and host-verified scope on every request. Composed schemas must
+select the AI root set. No usage, quota or subscription access is implied.
+
 ## 0.428.0 to 0.429.0 Claude Code quota observations (#1239)
 
 **No action** and no data migration needed. The AI schema module stays at
