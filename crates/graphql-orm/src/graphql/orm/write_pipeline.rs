@@ -3854,6 +3854,13 @@ pub(crate) mod dependent_delete {
                     std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_ID_SQL))
                 };
                 let values = [key];
+                let image = super::super::repository_write::private_delete_image::<T, B>(
+                    tx,
+                    T::__GOM_SELECT_BY_ID_FOR_UPDATE_SQL,
+                    &values,
+                )
+                .await
+                .map_err(graphql_error_from_sqlx)?;
                 match tx.execute(&sql, &values).await {
                     Ok(result) if B::rows_affected(&result) == 1 => {}
                     Ok(_) => {
@@ -3893,7 +3900,7 @@ pub(crate) mod dependent_delete {
                     ctx,
                     tx,
                     ChangeAction::Deleted,
-                    Some(&locked),
+                    image.as_ref(),
                     &locked,
                     None,
                 )

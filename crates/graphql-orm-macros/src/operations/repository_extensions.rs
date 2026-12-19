@@ -596,7 +596,7 @@ pub(super) fn emit_retention_surface(
     // A mutable hook can change the filter result without changing its count.
     let retention_queue_future = if has_propagation {
         quote! { async move {
-            let image = (Self::__GOM_PRIVATE_SOURCE && hook_ctx.database()?.mutation_hook().is_none()).then_some(entity);
+            let image = (_exact && Self::__GOM_PRIVATE_SOURCE && hook_ctx.database()?.mutation_hook().is_none()).then_some(entity);
             Self::__gom_queue_changed_event_with_before(
                 hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Deleted,
                 image, entity, ::std::option::Option::None, ::std::option::Option::None,
@@ -622,6 +622,13 @@ pub(super) fn emit_retention_surface(
                 fn retention_queue_changed_event<'a>(
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     entity: &'a Self,
+                ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
+                    <Self as ::graphql_orm::graphql::orm::RetentionPurge<#backend_marker>>::retention_queue_verified(hook_ctx, entity, false)
+                }
+                fn retention_queue_verified<'a>(
+                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    entity: &'a Self,
+                    _exact: bool,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
                     ::std::boxed::Box::pin(#retention_queue_future)
                 }
@@ -657,7 +664,7 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
     // Set delete revalidated the selected rows after all mutable hooks.
     let set_delete_queue_future = if has_propagation {
         quote! { async move {
-            let image = ::std::option::Option::Some(self);
+            let image = _exact.then_some(self);
             Self::__gom_queue_changed_event_with_before(
                 hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Deleted,
                 image, self, ::std::option::Option::None, ::std::option::Option::None,
@@ -701,6 +708,13 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
                 fn set_delete_queue_change<'a>(
                     &'a self,
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
+                    <Self as ::graphql_orm::graphql::orm::SetDeleteModel<#backend_marker>>::set_delete_queue_verified(self, hook_ctx, false)
+                }
+                fn set_delete_queue_verified<'a>(
+                    &'a self,
+                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    _exact: bool,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
                     ::std::boxed::Box::pin(#set_delete_queue_future)
                 }

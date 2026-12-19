@@ -1205,7 +1205,10 @@ where
     }
     let rows = tx.fetch_rows(locking_sql, values).await?;
     match rows.as_slice() {
-        [row] => T::from_row(row).map(Some),
+        [row] => {
+            let image = T::from_row(row)?;
+            Ok(image.__gom_delete_storage_matches(row).then_some(image))
+        }
         _ => Ok(None),
     }
 }

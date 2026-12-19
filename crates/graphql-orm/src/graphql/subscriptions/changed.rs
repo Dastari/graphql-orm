@@ -474,7 +474,7 @@ where
     E: ChangedSubscriptionAdapter<B>,
 {
     let authorize_provenance = || {
-        witness.authorize_provenance(
+        witness.admitted_parent(
             db,
             ctx,
             view.source_entity,
@@ -484,7 +484,7 @@ where
         )
     };
     E::authorize_resolver(ctx)?;
-    authorize_provenance().await?;
+    let parent = authorize_provenance().await?;
     // A snapshot-free direct delete must never release a replacement row.
     if witness.trusted_delete && view.entity.is_none() {
         return Err(OrmPublicError::forbidden().into_graphql_error());
@@ -501,9 +501,20 @@ where
     } else {
         None
     };
-    let row = authorize_subscription_row::<E::Row, B>(db, ctx, &witness.keys, preimage)
+    // Keep the global PK visibility and uniqueness guard, even when
+    // a relation predicate would hide another row at that key.
+    let global = authorize_subscription_row::<E::Row, B>(db, ctx, &witness.keys, preimage)
         .await?
         .ok_or_else(|| OrmPublicError::forbidden().into_graphql_error())?;
+    // The final hidden hop applied global AND relation visibility, the
+    // whole tuple, conditions and both callbacks to this exact image.
+    // Use it for selection, Where and serialization on both passes.
+    let row = match parent {
+        Some(parent) => *parent
+            .downcast::<E::Row>()
+            .map_err(|_| OrmPublicError::forbidden().into_graphql_error())?,
+        None => global,
+    };
     if exact_key {
         authorize_subscription_keys::<E::Row, B>(db, ctx, &row).await?;
     }

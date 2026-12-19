@@ -5,7 +5,9 @@ use crate::graphql::orm::{
     DbAuthContext, EntityQuery, MutationContext, PageInput, PaginationConfig, PolicyView,
     ReadVisibility, RelationReadScope, WriteBackend,
 };
-use crate::graphql::subscriptions::{ChangedReplaySize, HiddenCheck, SubscriptionEventSource};
+use crate::graphql::subscriptions::{
+    AdmittedParent, ChangedReplaySize, HiddenCheck, SubscriptionEventSource,
+};
 
 /// Generated, pair-specific proof. Only the indicated slots and the relation
 /// itself may be used internally despite having no public subscription field.
@@ -349,22 +351,20 @@ where
         ctx: &'a Context<'_>,
         keys: &'a [SqlValue],
         target_keys: &'a [SqlValue],
-    ) -> BoxFuture<'a, Result<()>> {
+    ) -> BoxFuture<'a, Result<AdmittedParent>> {
         Box::pin(async move {
             let reader = Reader {
                 view: PolicyView::of(db),
                 ctx: Some(ctx),
                 surface: EntityAccessSurface::GraphqlSubscription,
             };
-            if matches!(
-                self.authorize(reader, None, keys, target_keys, self.deleted.as_deref())
-                    .await,
-                Ok(Some(_))
-            ) {
-                Ok(())
-            } else {
-                Err(OrmPublicError::forbidden().into_graphql_error())
-            }
+            let parent = self
+                .authorize(reader, None, keys, target_keys, self.deleted.as_deref())
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(|| OrmPublicError::forbidden().into_graphql_error())?;
+            Ok(Box::new(parent) as AdmittedParent)
         })
     }
 }

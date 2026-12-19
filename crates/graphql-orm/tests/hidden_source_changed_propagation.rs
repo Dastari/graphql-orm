@@ -81,6 +81,8 @@ macro_rules! entities {
             #[graphql_orm(read_policy = "audience")]
             tenant: String,
             active: i32,
+            #[filterable(type = "number")]
+            #[subscription_filterable]
             group_id: i32,
             #[graphql(skip)]
             #[relation(
@@ -195,6 +197,15 @@ mod tests {
             if matches!(field, "parent" | "partition") {
                 assert!(row.is_some_and(|r| r.is::<BoundChild>()));
             }
+            if field == "groupId"
+                && !self.allows("alternate")
+                && let Some(parent) = row.and_then(|value| value.downcast_ref::<BoundParent>())
+            {
+                assert_eq!(
+                    parent.group_id, 1,
+                    "selection and Where require the admitted image"
+                );
+            }
             self.allows(field)
         }
     }
@@ -226,6 +237,7 @@ mod tests {
             Box::pin(async move {
                 let mode = *self.0.lock().unwrap();
                 Ok(match (mode, entity) {
+                    ("alternate", "BoundParent") => ReadVisibility::Unrestricted,
                     ("source sql", "BoundChild") => {
                         ReadVisibility::Prefilter(ReadPredicate::column::<
                             DefaultBackend,
@@ -253,6 +265,24 @@ mod tests {
                 })
             })
         }
+        fn relation_read_predicate<'a>(
+            &'a self,
+            _: graphql_orm::graphql::auth::PolicyAuthority<'a>,
+            _: Option<&'a Context<'_>>,
+            _: &'a Database,
+            scope: graphql_orm::graphql::orm::RelationReadScope,
+        ) -> BoxFuture<'a, async_graphql::Result<Option<ReadPredicate>>> {
+            Box::pin(async move {
+                if scope.target_entity() == "BoundParent" && !self.allows("relation sql") {
+                    return Ok(Some(ReadPredicate::column::<DefaultBackend, BoundParent>(
+                        "id",
+                        ReadPredicateOp::Eq,
+                        SqlValue::Int(-1),
+                    )?));
+                }
+                Ok(None)
+            })
+        }
         fn can_read_row<'a>(
             &'a self,
             ctx: Option<&'a Context<'_>>,
@@ -265,6 +295,10 @@ mod tests {
             Box::pin(async move {
                 assert_eq!(ctx.is_some(), surface != EntityAccessSurface::Repository);
                 Ok(self.allows(entity)
+                    && (self.allows("alternate")
+                        || !row
+                            .downcast_ref::<BoundParent>()
+                            .is_some_and(|p| p.group_id == 2))
                     && !row
                         .downcast_ref::<BoundChild>()
                         .is_some_and(|child| child.label == "replacement"))
@@ -292,7 +326,11 @@ mod tests {
         ) -> Decision<'a> {
             Box::pin(async move {
                 #[cfg(feature = "sqlite")]
-                if row.is::<other_deletes::BoundPart>() || row.is::<other_deletes::BoundLog>() {
+                if row.is::<stored::BoolChild>()
+                    || row.is::<stored::FloatChild>()
+                    || row.is::<other_deletes::BoundPart>()
+                    || row.is::<other_deletes::BoundLog>()
+                {
                     return Ok(true);
                 }
                 Ok(self.allows("preimage")
@@ -436,9 +474,20 @@ mod tests {
         }
     }
     async fn subscribe(db: &Database, after: Option<&str>) -> Events {
-        let args = after.map_or(String::new(), |cursor| format!("(after: \"{cursor}\")"));
+        subscribe_parent(db, after, None).await
+    }
+    async fn subscribe_parent(db: &Database, after: Option<&str>, group: Option<i32>) -> Events {
+        let cursor = after.map_or(String::new(), |c| format!("after: \"{c}\""));
+        let filter = group.map_or(String::new(), |g| {
+            format!("where: {{groupId: {{eq: {g}}}}}")
+        });
+        let args = if cursor.is_empty() && filter.is_empty() {
+            String::new()
+        } else {
+            format!("({cursor} {filter})")
+        };
         let query = format!(
-            "subscription {{ boundParentChanged{args} {{ cursor started id action sourceEntity sourceId path boundParent {{ id }} }} }}"
+            "subscription {{ boundParentChanged{args} {{ cursor started id action sourceEntity sourceId path boundParent {{ id groupId }} }} }}"
         );
         let mut reader = AuthSubject::new("reader");
         reader.scopes.push("children.events".into());
@@ -607,6 +656,7 @@ mod tests {
         for (i, revoked) in [
             "source sql",
             "target sql",
+            "relation sql",
             "BoundParent",
             "BoundChild",
             "read BoundChild",
@@ -1085,6 +1135,192 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    async fn stored_parent_image_is_admitted_for_live_and_replay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let options = graphql_orm::sqlx::sqlite::SqliteConnectOptions::new()
+            .in_memory(true)
+            .collation("image", move |_, _| {
+                // Only the second read sees the denied group. A PK-only
+                // payload read used to fall between two successful proofs.
+                if counter.fetch_add(1, Ordering::SeqCst) % 3 == 1 {
+                    std::cmp::Ordering::Equal
+                } else {
+                    std::cmp::Ordering::Less
+                }
+            });
+        let pool = graphql_orm::sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let (db, policy) = prepare(Database::new(pool), "").await;
+        execute(&db, "UPDATE bound_parents SET group_id=2 WHERE id=1").await;
+        let mut live = subscribe(&db, None).await;
+        let mut filtered = subscribe_parent(&db, None, Some(2)).await;
+        BoundChild::insert(&db, child(10)).await.unwrap();
+        let checkpoint = next(&mut live).await;
+        let filtered_checkpoint = next(&mut filtered).await;
+        BoundChild::insert(&db, child(11)).await.unwrap();
+        execute(&db, "ALTER TABLE bound_parents RENAME TO stored_parents").await;
+        execute(&db, "CREATE VIEW bound_parents AS SELECT id, tenant, active,
+            CASE WHEN tenant COLLATE image = 'denied' THEN 2 ELSE 1 END AS group_id FROM stored_parents").await;
+        policy.deny("alternate");
+        let mut replay = subscribe(&db, checkpoint["cursor"].as_str()).await;
+        let mut filtered_replay =
+            subscribe_parent(&db, filtered_checkpoint["cursor"].as_str(), Some(2)).await;
+        for stream in [&mut live, &mut replay] {
+            reads.store(0, Ordering::SeqCst);
+            let event = next(stream).await;
+            assert_eq!(event["boundParent"]["groupId"], 1);
+            assert!(reads.load(Ordering::SeqCst) >= 2);
+        }
+        reads.store(0, Ordering::SeqCst);
+        silent(&mut filtered).await;
+        reads.store(0, Ordering::SeqCst);
+        assert_eq!(next(&mut filtered_replay).await["started"], true);
+    }
+
+    #[cfg(feature = "sqlite")]
+    mod stored {
+        use super::*;
+        use uuid::Uuid;
+
+        #[derive(
+            GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+        )]
+        #[graphql_entity(
+            table = "stored_targets",
+            plural = "StoredTargets",
+            changed_started = true,
+            changed_replay = true
+        )]
+        struct StoredTarget {
+            #[primary_key]
+            #[graphql_orm(auto_generated = false)]
+            #[sortable]
+            id: i32,
+            code: Uuid,
+        }
+
+        macro_rules! source {
+            ($name:ident, $table:literal, $plural:literal, $ty:ident, $expected:literal) => {
+                #[derive(
+                    GraphQLEntity,
+                    GraphQLOperations,
+                    Clone,
+                    Debug,
+                    serde::Serialize,
+                    serde::Deserialize,
+                )]
+                #[graphql_entity(table = $table, plural = $plural)]
+                pub(super) struct $name {
+                    #[primary_key]
+                    #[graphql_orm(auto_generated = false)]
+                    #[sortable]
+                    id: i32,
+                    flag: $ty,
+                    #[graphql(skip)]
+                    #[graphql_orm(read = false, subscribe = false)]
+                    owner: Uuid,
+                    #[graphql(skip)]
+                    #[graphql_orm(read = false)]
+                    #[relation(
+                                        target = "StoredTarget", from = "owner", to = "code",
+                                        source_condition(field = "flag", equals = $expected),
+                                        emit_fk = false, propagate_change = "up",
+                                        hidden_source_key(from = "owner", to = "code")
+                                    )]
+                    account: Option<StoredTarget>,
+                }
+                impl SetDeleteEntity for $name {}
+            };
+        }
+        source!(BoolChild, "bool_children", "BoolChildren", bool, true);
+        source!(FloatChild, "float_children", "FloatChildren", f32, 1.0);
+        schema_roots! { query_custom_ops: [], entities: [StoredTarget, BoolChild, FloatChild] }
+
+        async fn stream(db: &Database, after: Option<&str>) -> Events {
+            let args = after.map_or(String::new(), |c| format!("(after: \"{c}\")"));
+            let query = format!(
+                "subscription {{ storedTargetChanged{args} {{ cursor started id action }} }}"
+            );
+            let mut events: Events = Box::pin(
+                schema_builder(db.clone())
+                    .finish()
+                    .execute_stream(Request::new(query).data(AuthSubject::new("reader"))),
+            );
+            if after.is_none() {
+                silent(&mut events).await;
+            }
+            events
+        }
+        async fn take(events: &mut Events) -> serde_json::Value {
+            let response = timeout(Duration::from_secs(3), events.next())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            response.data.into_json().unwrap()["storedTargetChanged"].clone()
+        }
+
+        #[tokio::test]
+        async fn stored_delete_comparisons_survive_decoding() {
+            let (db, _) = setup().await;
+            let code = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+            execute(
+                &db,
+                "CREATE TABLE stored_targets(id INTEGER PRIMARY KEY, code TEXT)",
+            )
+            .await;
+            execute(
+                &db,
+                &format!("INSERT INTO stored_targets VALUES(1,'{code}')"),
+            )
+            .await;
+            for (table, ty, valid, invalid) in [
+                ("bool_children", "INTEGER", "1", "2"),
+                ("float_children", "REAL", "1.0", "1.00000001"),
+            ] {
+                execute(
+                    &db,
+                    &format!("CREATE TABLE {table}(id INTEGER PRIMARY KEY, flag {ty}, owner TEXT)"),
+                )
+                .await;
+                execute(&db, &format!("INSERT INTO {table} VALUES(1,{valid},'{code}'),(2,{invalid},'{code}'),(3,{valid},'{}'),(4,{valid},'{code}')",code.to_uppercase())).await;
+            }
+            let mut live = stream(&db, None).await;
+            assert!(BoolChild::delete_by_id(&db, &1).await.unwrap());
+            let checkpoint = take(&mut live).await;
+            let mut observer = db
+                .ensure_event_sender::<StoredTargetChangedEvent>()
+                .subscribe();
+            for id in [2, 3] {
+                assert!(BoolChild::delete_by_id(&db, &id).await.unwrap());
+                db.transaction(TransactionMode::StateMachine, |tx| {
+                    Box::pin(async move {
+                        tx.delete_keys_set_bounded::<FloatChild>(&[id], MutationLimit::new(1)?)
+                            .await
+                            .map_err(OrmPublicError::from)
+                    })
+                })
+                .await
+                .unwrap();
+            }
+            assert!(observer.is_empty(), "unexpected events: {}", observer.len());
+            silent(&mut live).await;
+            assert!(FloatChild::delete_by_id(&db, &4).await.unwrap());
+            assert_eq!(observer.try_recv().unwrap().id, 1);
+            assert_eq!(take(&mut live).await["action"], "DELETED");
+            let mut replay = stream(&db, checkpoint["cursor"].as_str()).await;
+            assert_eq!(take(&mut replay).await["action"], "DELETED");
+            assert_eq!(take(&mut replay).await["started"], true);
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
     async fn observer_and_recursion_use_the_admitted_parent() {
         // A view produces a different outgoing FK after the initial lookup,
         // simulating two READ COMMITTED reads without a timing-dependent race.
@@ -1252,6 +1488,7 @@ mod tests {
             id: String,
             #[filterable(type = "string")]
             label: String,
+            eligible: bool,
             #[graphql(skip)]
             #[graphql_orm(read = false, subscribe = false)]
             owner: i32,
@@ -1261,6 +1498,7 @@ mod tests {
                 target = "BoundParent",
                 from = "owner",
                 to = "id",
+                source_condition(field = "eligible", equals = true),
                 emit_fk = false,
                 propagate_change = "up",
                 hidden_source_key(from = "owner", to = "id")
@@ -1328,8 +1566,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn retention_with_mutable_hooks_has_no_private_proof() {
-            for hooks in [false, true] {
+        async fn retention_requires_exact_storage_and_no_mutable_hooks() {
+            for (hooks, eligible) in [(false, 1), (true, 1), (false, 2)] {
                 let (mut db, _) = setup().await;
                 execute(
                     &db,
@@ -1338,10 +1576,14 @@ mod tests {
                 .await;
                 execute(
                     &db,
-                    "CREATE TABLE bound_logs(id TEXT PRIMARY KEY, label TEXT, owner INTEGER)",
+                    "CREATE TABLE bound_logs(id TEXT PRIMARY KEY, label TEXT, eligible INTEGER, owner INTEGER)",
                 )
                 .await;
-                execute(&db, "INSERT INTO bound_logs VALUES(1,'expired',1)").await;
+                execute(
+                    &db,
+                    &format!("INSERT INTO bound_logs VALUES(1,'expired',{eligible},1)"),
+                )
+                .await;
                 if hooks {
                     db.set_mutation_hook(Move);
                 }
@@ -1370,7 +1612,10 @@ mod tests {
                     .unwrap();
                 assert_eq!(result, RetentionPurgeOutcome::Purged { affected: 1 });
                 assert!(direct.try_recv().unwrap().entity.is_none());
-                assert_eq!(raw.try_recv().ok().map(|e| e.id), (!hooks).then_some(1));
+                assert_eq!(
+                    raw.try_recv().ok().map(|e| e.id),
+                    (!hooks && eligible == 1).then_some(1)
+                );
             }
         }
     }

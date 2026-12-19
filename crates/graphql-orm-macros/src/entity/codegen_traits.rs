@@ -298,6 +298,7 @@ pub(super) fn emit_full_entity_traits(
     let struct_name = ctx.struct_name;
     let backend_marker = &ctx.backend_marker;
     let row_type = &ctx.row_type;
+    let private_delete_check = &ctx.private_delete_check;
     let helper_import = &ctx.helper_import;
     let placeholder_body = &ctx.placeholder_body;
     let ci_like_body = &ctx.ci_like_body;
@@ -1498,6 +1499,7 @@ pub(super) fn emit_full_entity_traits(
         #sort_keyed_entity_impl
 
         impl ::graphql_orm::graphql::orm::FromSqlRow<#backend_marker> for #struct_name {
+            #private_delete_check
             fn from_row(row: &#row_type) -> ::graphql_orm::Result<Self> {
                 #helper_import
 

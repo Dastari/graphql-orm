@@ -477,6 +477,13 @@ pub trait DatabaseRls {
 pub trait FromSqlRow<B: OrmBackend = DefaultBackend>: Sized {
     /// Decodes `row`. Errors when a column is missing or has an unexpected type.
     fn from_row(row: &B::Row) -> crate::Result<Self>;
+
+    /// Only a generated private delete decoder can attest to the exact
+    /// storage of its identity, join columns and source discriminators.
+    #[doc(hidden)]
+    fn __gom_delete_storage_matches(&self, _row: &B::Row) -> bool {
+        false
+    }
 }
 
 /// A filter input that renders into SQL predicates, with an optional in-memory residual check.

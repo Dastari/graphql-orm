@@ -86,6 +86,7 @@ pub(super) struct EntityCodegenContext<'a> {
     pub(super) relation_certified_columns: RelationCertifiedColumns,
     pub(super) relation_readability_impl: TokenStream,
     pub(super) private_delete: bool,
+    pub(super) private_delete_check: TokenStream,
     pub(super) aggregate_field_name: syn::Ident,
     pub(super) mssql_key_fields: std::collections::BTreeSet<String>,
     pub(super) resolved_type_checks: Vec<TokenStream>,
@@ -955,6 +956,11 @@ fn generate_entity_tokens(
     let explicit_pk = parsed_fields
         .iter()
         .any(|f| !f.meta.is_relation && !f.meta.skip_db && f.meta.is_primary_key);
+    let private_delete_check = if private_delete {
+        super::row_decode::private_delete_check(backend, &parsed_fields, explicit_pk)
+    } else {
+        quote! {}
+    };
     let case_sensitive = backend == BackendKind::Postgres;
     let mut identity_checks = Vec::new();
     let propagation_columns = parsed_fields
@@ -1062,6 +1068,7 @@ fn generate_entity_tokens(
         relation_certified_columns,
         relation_readability_impl,
         private_delete,
+        private_delete_check,
         aggregate_field_name,
         mssql_key_fields,
         resolved_type_checks,

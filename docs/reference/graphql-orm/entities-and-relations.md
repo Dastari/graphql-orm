@@ -3,7 +3,7 @@ title: "Entities And Relations"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -1082,7 +1082,11 @@ replayed release checks both subscription operations, both rows, their keys,
 every join and condition field, and the relation under the subscriber's
 authority. Field policies receive real records even for internal uses.
 The observer snapshot, when present, and the next hop use the same parent
-row that passed the pinned checks.
+row that passed the pinned checks. When the final hop uses a hidden key,
+live delivery and replay use the parent admitted under both global and
+relation visibility for selected fields, `where` and the payload. The
+separate primary-key read checks global visibility and uniqueness. The
+subscriber checks run again after payload preparation.
 Nulls, mismatches, ambiguous lookups, missing authority and policy errors
 suppress the hop. Companion-origin paths and nested repository writes with
 an inherited hook request lack a complete field authority and stop at this
@@ -1098,7 +1102,15 @@ slots suppress the delete. The proof is shared across subsequent hops and
 charged to each retaining replay ring. It lives with queued, in-flight
 and replay witnesses, including any held by trusted host code.
 
-Keyed deletes use the final locked child after all `Before` hooks.
+Keyed and dependent deletes use the final locked child after all `Before`
+hooks. Set deletes check the final selection. Before deletion the ORM checks
+that the decoded child keys, join columns and source discriminators compare
+as stored. If any of these checks fails, the child supplies no private
+delete image for its hidden edges. The write and ordinary sibling events
+can still proceed. For SQLite, store booleans as 0 or 1, UUIDs as lowercase
+hyphenated text, and `f32` values at their actual Rust precision. A stored
+2 decoded as true, a differently spelled UUID or a REAL rounded to a
+matching `f32` cannot establish a delete match.
 A retention purge with an installed mutation hook suppresses the hidden
 hop because the hook can change the rows that match the purge filter.
 Ordinary sibling relations keep their existing propagation behavior.

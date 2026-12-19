@@ -152,6 +152,10 @@ type RelationTransitionCheck<B> = for<'a, 'ctx> fn(
     Option<PropagationCondition>,
 ) -> BoxFuture<'a, async_graphql::Result<()>>;
 
+// A heterogeneous path erases each hop's target type. Only a final
+// hidden hop can supply a row to the generated payload adapter.
+type AdmittedParent = Box<dyn std::any::Any + Send + Sync>;
+
 trait HiddenCheck<B: OrmBackend>: Send + Sync {
     fn retained_bytes(&self) -> usize;
     fn target_authority(&self, ctx: &Context<'_>) -> async_graphql::Result<()>;
@@ -161,7 +165,7 @@ trait HiddenCheck<B: OrmBackend>: Send + Sync {
         ctx: &'a Context<'_>,
         keys: &'a [SqlValue],
         target_keys: &'a [SqlValue],
-    ) -> BoxFuture<'a, async_graphql::Result<()>>;
+    ) -> BoxFuture<'a, async_graphql::Result<AdmittedParent>>;
 }
 
 /// Server-only source identity. Only explicit hidden-source deletes retain
@@ -437,6 +441,20 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
         path: &[String],
         propagated: bool,
     ) -> async_graphql::Result<()> {
+        self.admitted_parent(db, ctx, source_entity, source_id, path, propagated)
+            .await
+            .map(drop)
+    }
+
+    async fn admitted_parent(
+        &self,
+        db: &Database<B>,
+        ctx: &Context<'_>,
+        source_entity: Option<&str>,
+        source_id: Option<&str>,
+        path: &[String],
+        propagated: bool,
+    ) -> async_graphql::Result<Option<AdmittedParent>> {
         if propagated == self.sources.is_empty() {
             return Err(OrmPublicError::forbidden().into_graphql_error());
         }
@@ -444,7 +462,7 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
             if source_entity.is_some() || source_id.is_some() || !path.is_empty() {
                 return Err(OrmPublicError::forbidden().into_graphql_error());
             }
-            return Ok(());
+            return Ok(None);
         }
         if self.sources.len() != path.len()
             || self.sources.len() > MAX_SUBSCRIPTION_PROVENANCE_HOPS
@@ -457,6 +475,7 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
         {
             return Err(OrmPublicError::forbidden().into_graphql_error());
         }
+        let mut parent = None;
         for (index, (source, relation)) in self.sources.iter().zip(path).enumerate() {
             if source.relation != relation {
                 return Err(OrmPublicError::forbidden().into_graphql_error());
@@ -471,7 +490,10 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
                     return Err(OrmPublicError::forbidden().into_graphql_error());
                 }
                 proof.target_authority(ctx)?;
-                proof.check(db, ctx, &source.keys, target_keys).await?;
+                let row = proof.check(db, ctx, &source.keys, target_keys).await?;
+                if index + 1 == self.sources.len() {
+                    parent = Some(row);
+                }
             } else if let Some((transition, check)) = &source.transition {
                 // A transition witnesses only the first hop of a former
                 // target's invalidation.
@@ -522,7 +544,7 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
                 proof.target_authority(ctx)?;
             }
         }
-        Ok(())
+        Ok(parent)
     }
 }
 
