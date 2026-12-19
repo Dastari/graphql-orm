@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.344.0
+
+### SQLite create preparation (#1675)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.344.0.
+Existing creates keep their transaction timing. No schema or data migration
+is required.
+
+To prepare a standalone SQLite create, add `prepare_create = "path"` to
+its `transient_input` declaration. The async callback runs after request
+and entity admission, before checkout. Opting in moves writer acquisition
+ahead of the input transform and hooks. Keep those callbacks short and
+avoid taking the same guard twice. Check the prepared decision against
+the final write and its current validity in the `Before` hook. Each retry
+prepares anew, including after a no-wait refusal. See the
+[callback and guard lifetime](crates/graphql-orm/README.md#sqlite-create-preparation).
+
 ## 0.343.1
 
 ### SQLite no-wait cancellation tests (#1664)

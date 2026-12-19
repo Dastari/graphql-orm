@@ -628,6 +628,16 @@ pub(super) fn validate_mutation_shapes_and_policies(
             }
         }
         if let Some(transient) = &entity_meta.transient_input {
+            if let Some(path) = &transient.prepare_create
+                && (!transient.on.create
+                    || supports_nested_create
+                    || entity_meta.nested_create_keys.is_some())
+            {
+                return Err(syn::Error::new_spanned(
+                    path,
+                    "prepare_create requires transient_input on a standalone create",
+                ));
+            }
             if transient.on.upsert && !public_upsert {
                 return Err(syn::Error::new(
                     transient.span,

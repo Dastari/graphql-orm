@@ -179,6 +179,8 @@ pub(crate) struct TransientInputMetadata {
     /// Generated mutations that carry this transient input argument.
     pub(crate) on: TransientInputOperations,
     pub(crate) on_span: proc_macro2::Span,
+    /// Async preparation for an ordinary SQLite create before writer acquisition.
+    pub(crate) prepare_create: Option<syn::Path>,
     pub(crate) required: bool,
     /// Largest accepted request value, in bytes.
     pub(crate) max_bytes: usize,

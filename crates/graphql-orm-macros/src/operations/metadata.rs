@@ -145,6 +145,9 @@ pub(super) fn generated_resolver_schema_signature(
         signature.push_str(&format!("upsert_bound_key={:?}\n", key.field));
     }
     if let Some(transient) = &entity_meta.transient_input {
+        if transient.prepare_create.is_some() {
+            signature.push_str("prepare_create=true\n");
+        }
         let ty = &transient.ty;
         if transient.on.is_upsert_only() {
             signature.push_str(&format!(

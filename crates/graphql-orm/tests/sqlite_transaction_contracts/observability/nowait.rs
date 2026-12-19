@@ -378,9 +378,10 @@ async fn cancel_at<T: std::fmt::Debug>(
     }
 }
 
-async fn cancel_during_timeout_change<T: std::fmt::Debug>(
+pub(super) async fn cancel_during_timeout_change<T: std::fmt::Debug>(
     db: &Database,
     attempt: impl Future<Output = T>,
+    after_cancel: impl FnOnce(),
 ) {
     let mut conn = db.pool().acquire().await.unwrap();
     // Measure the initial timeout read on this SQLite build. Pause the worker
@@ -417,6 +418,7 @@ async fn cancel_during_timeout_change<T: std::fmt::Debug>(
     conn.return_to_pool().await;
     cancel_at(attempt, paused.notified()).await;
     assert_eq!(db.pool().size(), 0, "cancelled lease was not detached");
+    after_cancel();
     resume
         .send(())
         .expect("worker timed out before cancellation");
@@ -448,7 +450,7 @@ async fn cancel_during_acquisition_and_callback_never_recycles_dirty_state() {
     let file = File::new().await;
     let observed = Observed::default();
     let db = Database::new(file.pool(BUSY, 1).await).with_transaction_observer(observed.observer());
-    cancel_during_timeout_change(&db, db.try_state_machine_transaction(never)).await;
+    cancel_during_timeout_change(&db, db.try_state_machine_transaction(never), || {}).await;
     let event = observed.only();
     assert_eq!(event.outcome, TransactionOutcome::Dropped);
     assert!(event.hold_duration.is_none());
@@ -1108,7 +1110,7 @@ async fn generated_cancellation_restores_or_discards_the_owned_lease() {
     db.set_mutation_hook(StallAfterWrite(written.clone()));
     let schema = schema(&db).finish();
     let attempt = || schema.execute(no_wait(create("cancel")));
-    cancel_during_timeout_change(&db, attempt()).await;
+    cancel_during_timeout_change(&db, attempt(), || {}).await;
     cancel_at(attempt(), written.notified()).await;
     assert_clean_after_cancellation(&db).await;
 }

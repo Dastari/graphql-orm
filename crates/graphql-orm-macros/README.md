@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.344.0 adds `prepare_create = "path"` inside `transient_input`
+for [standalone SQLite creates](../graphql-orm/README.md#sqlite-create-preparation)
+(#1675, **No action**). The generated resolver passes typed references
+to the callback. The GraphQL arguments and result shape stay the same.
+
 Version 0.343.1 stays aligned with the runtime for the
 [SQLite no-wait cancellation tests](../../MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
 (#1664, **No action**). Generated code is unchanged.

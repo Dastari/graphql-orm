@@ -8,6 +8,7 @@
 #![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 mod nowait;
+mod prepared_create;
 
 use graphql_orm::db::{
     TransactionObservation, TransactionOperationLabels, TransactionOutcome,
