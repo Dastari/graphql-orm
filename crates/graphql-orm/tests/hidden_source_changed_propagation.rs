@@ -1021,6 +1021,70 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    async fn ambiguous_hidden_parent_leaves_the_last_slot_for_a_sibling() {
+        use graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS;
+
+        let (db, _) = setup().await;
+        execute(&db, "ALTER TABLE bound_parents RENAME TO stored_parents").await;
+        execute(
+            &db,
+            "CREATE VIEW bound_parents AS SELECT * FROM stored_parents
+            UNION ALL SELECT * FROM stored_parents WHERE id = 1",
+        )
+        .await;
+        let parents = db
+            .ensure_event_sender::<BoundParentChangedEvent>()
+            .subscribe();
+        let mut groups = db
+            .ensure_event_sender::<BoundGroupChangedEvent>()
+            .subscribe();
+        db.transaction(TransactionMode::Default, |tx| {
+            Box::pin(async move {
+                tx.execute(
+                    "INSERT INTO bound_children VALUES (10,1,1,'saved','north')",
+                    &[],
+                )
+                .await?;
+                let row = BoundChild {
+                    id: 10,
+                    parent_id: Some(1),
+                    kind: 1,
+                    label: "saved".into(),
+                    partition: "north".into(),
+                    parent: None,
+                    sibling: None,
+                };
+                // Enter the generated traversal with a single event left.
+                let mut visited = (1..MAX_SUBSCRIPTION_PROPAGATION_EVENTS)
+                    .map(|i| i.to_string())
+                    .collect();
+                BoundChild::__gom_propagate_changed_event(
+                    tx,
+                    ChangeAction::Created,
+                    &row,
+                    None,
+                    "BoundChild",
+                    "10",
+                    Vec::new(),
+                    &mut visited,
+                    &[],
+                    false,
+                    None,
+                )
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+        assert!(parents.is_empty());
+        assert_eq!(groups.try_recv().unwrap().id, 1);
+        assert!(groups.is_empty());
+        assert!(BoundChild::find_by_id(&db, &10).await.unwrap().is_some());
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
     async fn observer_and_recursion_use_the_admitted_parent() {
         // A view produces a different outgoing FK after the initial lookup,
         // simulating two READ COMMITTED reads without a timing-dependent race.

@@ -1118,7 +1118,7 @@ where
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 async fn propagation_targets_for_edge<T, B>(
-    physical: bool,
+    hidden: bool,
     context: &mut crate::graphql::orm::MutationContext<'_, B>,
     fields: &[&str],
     values: &[SqlValue],
@@ -1140,7 +1140,7 @@ where
     }
     let mut query = crate::graphql::orm::EntityQuery::<T, B>::new();
     for (field, value) in fields.iter().zip(values) {
-        let column = if physical {
+        let column = if hidden {
             find_target_condition_column::<T, B>(field)
         } else {
             find_target_join_column::<T, B>(field)
@@ -1165,15 +1165,18 @@ where
             condition.value.to_sql_value_for_column::<T, B>(column),
         );
     }
-    // One lookahead detects a fanout that cannot be represented completely.
+    // A hidden hop needs only a uniqueness check. A second match suppresses
+    // this hop without consuming an event or failing the originating write.
+    // Ordinary edges still need one lookahead beyond the remaining budget.
+    let limit = if hidden { 2 } else { remaining + 1 };
     let rows = query
         .paginate(&crate::graphql::orm::PageInput {
-            limit: Some(remaining.min(super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS) as i64 + 1),
+            limit: Some(limit as i64),
             offset: Some(0),
         })
         .fetch_all_in_transaction(context)
         .await?;
-    if rows.len() > remaining {
+    if !hidden && rows.len() > remaining {
         return Err(sqlx::Error::Protocol(
             "generated propagation target budget exceeded".into(),
         ));
