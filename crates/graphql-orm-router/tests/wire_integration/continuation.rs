@@ -36,15 +36,35 @@ const MEDIA: &str = "application/vnd.graphql-orm.continuation.v1+json";
 
 #[test]
 fn private_pages_are_bound_to_one_authenticated_fetch() {
-    isolated("private_pages_are_bound_to_one_authenticated_fetch", 100);
+    isolated(
+        "private_pages_are_bound_to_one_authenticated_fetch",
+        Case::Pages,
+    );
 }
 
 #[test]
 fn clients_and_public_requests_share_one_origin_slot() {
-    isolated("clients_and_public_requests_share_one_origin_slot", 1);
+    isolated(
+        "clients_and_public_requests_share_one_origin_slot",
+        Case::SharedSlot,
+    );
 }
 
-fn isolated(test: &str, limit: usize) {
+#[test]
+fn ordinary_fetch_shares_one_deadline_across_queue_and_body() {
+    isolated(
+        "ordinary_fetch_shares_one_deadline_across_queue_and_body",
+        Case::Deadline,
+    );
+}
+
+enum Case {
+    Pages,
+    SharedSlot,
+    Deadline,
+}
+
+fn isolated(test: &str, case: Case) {
     // Isolate process-global telemetry and the Ntex system from the other fixtures.
     if env::var_os("ROUTER_CONTINUATION_CHILD").is_none() {
         let output = Command::new(env::current_exe().unwrap())
@@ -71,10 +91,10 @@ fn isolated(test: &str, limit: usize) {
     }
     ntex::rt::System::build()
         .build(ntex::rt::DefaultRuntime)
-        .block_on(exercise(limit));
+        .block_on(exercise(case));
 }
 
-async fn exercise(limit: usize) {
+async fn exercise(case: Case) {
     let products = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = format!("http://{}/graphql", products.local_addr().unwrap());
     let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
@@ -103,8 +123,17 @@ async fn exercise(limit: usize) {
     ));
     let listener = preparation_listener();
     let address = listener.local_addr().unwrap();
-    let prepared = RouterConfig::new(address)
-        .with_max_subgraph_connections_per_host(limit)
+    let config = RouterConfig::new(address);
+    let config = match case {
+        Case::Pages => config.with_max_subgraph_connections_per_host(100),
+        Case::SharedSlot => config.with_max_subgraph_connections_per_host(1),
+        Case::Deadline => config
+            .with_max_subgraph_connections_per_host(1)
+            .with_subgraph_request_timeout(Duration::from_secs(1))
+            .with_public_request_timeout(Duration::from_secs(5))
+            .with_refusal_outcome(true),
+    };
+    let prepared = config
         .with_authentication_provider(Arc::new(TestAuthenticationProvider))
         .with_subgraph(
             StaticSubgraph::new("products", endpoint, sdl.endpoint())
@@ -119,7 +148,11 @@ async fn exercise(limit: usize) {
         .prepare()
         .await
         .unwrap();
-    if limit == 1 {
+    if matches!(case, Case::Deadline) {
+        exercise_deadline(prepared, listener, products, address).await;
+        return;
+    }
+    if matches!(case, Case::SharedSlot) {
         exercise_single_slot(prepared, listener, products, address).await;
         return;
     }
@@ -286,17 +319,100 @@ async fn exercise(limit: usize) {
     assert!(outside().await.is_err());
 }
 
+async fn ordinary_query(http: &reqwest::Client, address: SocketAddr, id: &str) -> Value {
+    let bytes = http
+        .post(format!("http://{address}/graphql"))
+        .bearer_auth("product-admin")
+        .header("content-type", "application/json")
+        .body(json!({"query":PAGE,"variables":{"id":id}}).to_string())
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn exercise_deadline(
+    prepared: graphql_orm_router::PreparedRouter,
+    listener: TcpListener,
+    products: TcpListener,
+    address: SocketAddr,
+) {
+    // Register this origin but use only ordinary HTTP requests.
+    let handle = prepared.handle();
+    let _client = prepared.continuation_client("products").unwrap();
+    let (arrived, ready) = futures::channel::oneshot::channel();
+    let fixture = thread::spawn(move || {
+        let receive = || read_http_request(products.accept().unwrap().0).unwrap();
+        let first = receive();
+        arrived.send(()).unwrap();
+        thread::sleep(Duration::from_millis(700));
+        write_http_response(first.stream, 200, br#"{"data":{"product":{"id":"first"}}}"#).unwrap();
+
+        // Headers and the first byte arrive within the budget. Each delay
+        // fits alone, but the body cannot finish within the original second.
+        let mut second = receive();
+        let body = br#"{"data":{"product":{"id":"second"}}}"#;
+        write!(
+            second.stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ).unwrap();
+        second.stream.write_all(&body[..1]).unwrap();
+        thread::sleep(Duration::from_millis(700));
+        let _ = second.stream.write_all(&body[1..]);
+        write_http_response(
+            receive().stream,
+            200,
+            br#"{"data":{"product":{"id":"next"}}}"#,
+        )
+        .unwrap();
+    });
+    let run = async {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let query = |id| ordinary_query(&http, address, id);
+        let (first, second) = futures::join!(query("first"), async {
+            ready.await.unwrap();
+            query("second").await
+        });
+        assert_eq!(first["data"]["product"]["id"], "first");
+        assert_eq!(
+            second["errors"][0]["extensions"]["code"], "SUBGRAPH_REQUEST_TIMEOUT",
+            "{second}"
+        );
+        assert_not_refused_by_router("subgraph timeout", &second, None);
+        assert_eq!(query("next").await["data"]["product"]["id"], "next");
+        assert_eq!(handle.metrics().subgraph_requests_total(), 3);
+        fixture.join().unwrap();
+    };
+    prepared
+        .run_until_shutdown_with_listener(
+            async {
+                hive_router::tokio::time::timeout(TEST_TIMEOUT, run)
+                    .await
+                    .unwrap()
+            },
+            listener,
+        )
+        .await
+        .unwrap();
+}
+
 async fn exercise_single_slot(
     prepared: graphql_orm_router::PreparedRouter,
     listener: TcpListener,
     products: TcpListener,
     address: SocketAddr,
 ) {
+    let handle = prepared.handle();
     let client = prepared.continuation_client("products").unwrap();
     let second = prepared.continuation_client("products").unwrap();
     let (arrived, ready) = futures::channel::oneshot::channel();
     let (public_arrived, public_ready) = futures::channel::oneshot::channel();
     let (cancel, accepted) = futures::channel::oneshot::channel();
+    let (disconnect, ordinary_accepted) = futures::channel::oneshot::channel();
     let fixture = thread::spawn(move || {
         let receive = || read_http_request(products.accept().unwrap().0).unwrap();
         let assert_held = || {
@@ -332,6 +448,9 @@ async fn exercise_single_slot(
         let _unanswered = receive();
         cancel.send(()).unwrap();
         respond(receive(), "replacement", None, 3);
+        let _ordinary_unanswered = receive();
+        disconnect.send(()).unwrap();
+        respond(receive(), "after-disconnect", None, 5);
     });
     let run = async {
         let first = client.query(
@@ -342,6 +461,7 @@ async fn exercise_single_slot(
             json!({"id":"first"}),
             None,
         );
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let waiting = async {
             ready.await.unwrap();
             let next = second.query(
@@ -352,14 +472,7 @@ async fn exercise_single_slot(
                 json!({"id":"second"}),
                 None,
             );
-            let http = reqwest::Client::builder().no_proxy().build().unwrap();
-            let ordinary = http
-                .post(format!("http://{address}/graphql"))
-                .bearer_auth("product-admin")
-                .header("content-type", "application/json")
-                .body(json!({"query":PAGE,"variables":{"id":"public"}}).to_string())
-                .send();
-            futures::join!(next, ordinary)
+            futures::join!(next, ordinary_query(&http, address, "public"))
         };
         let after_public = async {
             public_ready.await.unwrap();
@@ -385,7 +498,23 @@ async fn exercise_single_slot(
             None,
         );
         match futures::future::select(Box::pin(pending), accepted).await {
-            futures::future::Either::Right((Ok(()), pending)) => drop(pending),
+            futures::future::Either::Right((Ok(()), pending)) => {
+                // Disconnect a queued ordinary caller. It must never reach the
+                // upstream when the active private request is then dropped.
+                let before = handle.metrics().subgraph_requests_total();
+                let queued = ordinary_query(&http, address, "queued");
+                let counted = async {
+                    while handle.metrics().subgraph_requests_total() == before {
+                        hive_router::tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                match futures::future::select(Box::pin(queued), Box::pin(counted)).await {
+                    futures::future::Either::Right(((), queued)) => drop(queued),
+                    _ => panic!("queued query completed while the slot was held"),
+                }
+                hive_router::tokio::time::sleep(Duration::from_millis(100)).await;
+                drop(pending);
+            }
             _ => panic!("private query completed without a reply"),
         }
         let replacement = second
@@ -400,13 +529,30 @@ async fn exercise_single_slot(
             .await
             .unwrap();
         assert_eq!(replacement.revision(), &[3; 32]);
+
+        // A disconnect during an ordinary fetch must also free the slot
+        // while the upstream is still holding the connection open.
+        let active = ordinary_query(&http, address, "active");
+        match futures::future::select(Box::pin(active), ordinary_accepted).await {
+            futures::future::Either::Right((Ok(()), active)) => drop(active),
+            _ => panic!("ordinary query completed without a reply"),
+        }
+        let after = client
+            .query(
+                "product-admin",
+                "test-subject",
+                PAGE,
+                "Page",
+                json!({"id":"after-disconnect"}),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.revision(), &[5; 32]);
         fixture.join().unwrap();
         assert_eq!(first.unwrap().revision(), &[1; 32]);
         assert_eq!(next.unwrap().revision(), &[2; 32]);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&ordinary.unwrap().bytes().await.unwrap()).unwrap(),
-            json!({"data":{"product":{"id":"public"}}})
-        );
+        assert_eq!(ordinary, json!({"data":{"product":{"id":"public"}}}));
     };
     prepared
         .run_until_shutdown_with_listener(

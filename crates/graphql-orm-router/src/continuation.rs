@@ -35,7 +35,9 @@ use subtle::ConstantTimeEq;
 
 use crate::{AuthenticatedPrincipal, RouterConfig, containment::contain, http_body::fetch_bounded};
 
+mod admission;
 mod shape;
+pub(crate) use admission::SharedExecutor;
 use shape::PageShape;
 
 const MEDIA: &str = "application/vnd.graphql-orm.continuation.v1+json";

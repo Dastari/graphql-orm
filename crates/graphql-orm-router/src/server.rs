@@ -52,7 +52,7 @@ use serde_json::json;
 use crate::auth::VariableResolution;
 use crate::cache_memory::CacheMemory;
 use crate::containment::{INTERNAL_ERROR, OutermostLayer, contain, contain_now};
-use crate::continuation::{ContinuationClient, ContinuationError, Invocation};
+use crate::continuation::{ContinuationClient, ContinuationError, Invocation, SharedExecutor};
 use crate::document_limits::{DocumentLimits, DocumentRefusal, DocumentSchema, ErrorLimit};
 use crate::{
     AuthenticatedPrincipal, AuthenticationProvider, RouterConfig, RouterError, RouterErrorKind,
@@ -246,7 +246,7 @@ impl From<&ActiveGraph> for ActiveGraphIdentity {
 pub struct PreparedRouter {
     config: RouterConfig,
     private_app: Arc<OnceLock<RouterAppState>>,
-    private_origins: Mutex<HashMap<url::Origin, Semaphore>>,
+    private_origins: Mutex<HashMap<url::Origin, Arc<Semaphore>>>,
     lifecycle: Arc<GraphLifecycle>,
     byte_routes: Option<Arc<ByteRouteRuntime>>,
     identity: ActiveGraphIdentity,
@@ -382,7 +382,11 @@ impl PreparedRouter {
             .lock()
             .map_err(|_| ContinuationError)?
             .entry(client.origin())
-            .or_insert_with(|| Semaphore::new(self.config.max_subgraph_connections_per_host));
+            .or_insert_with(|| {
+                Arc::new(Semaphore::new(
+                    self.config.max_subgraph_connections_per_host,
+                ))
+            });
         Ok(client)
     }
 
@@ -927,7 +931,14 @@ impl VerifiedRuntimeCache {
 // generation, only for origins that have issued private capabilities.
 struct SharedOrigins {
     timeout: std::time::Duration,
-    slots: HashMap<url::Origin, Semaphore>,
+    slots: HashMap<url::Origin, Arc<Semaphore>>,
+}
+
+impl SharedOrigins {
+    fn slots_for(&self, endpoint: &hive_router::http::Uri) -> Option<&Arc<Semaphore>> {
+        let url = reqwest::Url::parse(&endpoint.to_string()).ok()?;
+        self.slots.get(&url.origin())
+    }
 }
 
 #[derive(Clone)]
@@ -1838,11 +1849,24 @@ impl RouterPlugin for StaticGraphPlugin {
 
     async fn on_subgraph_execute<'execution>(
         &'execution self,
-        payload: OnSubgraphExecuteStartHookPayload<'execution>,
+        mut payload: OnSubgraphExecuteStartHookPayload<'execution>,
     ) -> OnSubgraphExecuteStartHookResult<'execution> {
         let subgraph = payload.subgraph_name;
         if subgraph == crate::node_lookup::NODE_SUBGRAPH_NAME {
             return payload.proceed();
+        }
+        // Hive has resolved the effective HTTP endpoint here. Private calls
+        // acquire in the HTTP hook instead, where their exchange replaces Hive's.
+        if let Some(origins) = &self.runtime.private_queries
+            && let Some(slots) = origins.slots_for(payload.executor.endpoint())
+            && Invocation::selected(payload.context).is_none()
+        {
+            payload.executor = SharedExecutor::wrap(
+                payload.executor,
+                slots.clone(),
+                origins.timeout,
+                self.runtime.lifecycle.metrics(),
+            );
         }
         payload.on_end(move |mut payload| {
             if let Some(errors) = &mut payload.execution_result.errors {
@@ -1882,8 +1906,10 @@ impl RouterPlugin for StaticGraphPlugin {
             });
         }
         let metrics = self.runtime.lifecycle.metrics();
-        metrics.subgraph_request();
-        let started = Instant::now();
+        let started = SharedExecutor::admission_started().unwrap_or_else(|| {
+            metrics.subgraph_request();
+            Instant::now()
+        });
         let target_valid = match selected_execution_targets(payload.context) {
             Some(targets) => targets
                 .0
@@ -1901,50 +1927,28 @@ impl RouterPlugin for StaticGraphPlugin {
                 hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
             );
         }
-        let mut permit = None;
-        if let Some(origins) = &self.runtime.private_queries {
-            let deadline = (started + origins.timeout).into();
-            let slots = reqwest::Url::parse(&payload.endpoint.to_string())
-                .ok()
-                .and_then(|url| origins.slots.get(&url.origin()));
-            if let Some(call) = Invocation::selected(payload.context) {
-                // Queueing and reading the entire private reply share one deadline.
-                let result = timeout_at(deadline, async {
-                    let _permit = slots
-                        .ok_or(ContinuationError)?
-                        .acquire()
-                        .await
-                        .map_err(|_| ContinuationError)?;
-                    call.exchange(&payload).await
-                })
-                .await
-                .unwrap_or(Err(ContinuationError));
-                metrics.subgraph_response(
-                    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-                    result.is_ok(),
-                );
-                return payload.end_with_response(Invocation::subgraph_response(result));
-            }
-            if let Some(slots) = slots {
-                let Ok(Ok(slot)) = timeout_at(deadline, slots.acquire()).await else {
-                    metrics.subgraph_response(
-                        u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-                        false,
-                    );
-                    return payload.end_with_graphql_error(
-                        GraphQLError::from_message_and_code(
-                            "subgraph request timed out",
-                            "SUBGRAPH_UNAVAILABLE",
-                        ),
-                        hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
-                    );
-                };
-                permit = Some(slot);
-            }
+        if let Some(origins) = &self.runtime.private_queries
+            && let Some(call) = Invocation::selected(payload.context)
+        {
+            // Queueing and reading the entire private reply share one deadline.
+            let result = timeout_at((started + origins.timeout).into(), async {
+                let _permit = origins
+                    .slots_for(payload.endpoint)
+                    .ok_or(ContinuationError)?
+                    .acquire()
+                    .await
+                    .map_err(|_| ContinuationError)?;
+                call.exchange(&payload).await
+            })
+            .await
+            .unwrap_or(Err(ContinuationError));
+            metrics.subgraph_response(
+                u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                result.is_ok(),
+            );
+            return payload.end_with_response(Invocation::subgraph_response(result));
         }
-        // Hive drops this callback on transport error or cancellation.
         payload.on_end(move |payload| {
-            drop(permit);
             metrics.subgraph_response(
                 u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 payload.response.status.is_success(),

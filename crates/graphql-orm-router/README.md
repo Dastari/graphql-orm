@@ -596,11 +596,10 @@ a later call. A revision confers no authority.
 
 The router shares the configured per-host limit across private clients
 and ordinary GraphQL HTTP fetches to the same origin (scheme, host and
-effective port). A private call spends its subgraph request timeout on
-both waiting for a slot and reading the reply. Cancelling it releases its
-slot. Ordinary fetches to these origins wait at most the subgraph request
-timeout for admission before entering Hive's HTTP transport. The public
-request deadline still applies.
+effective port). For both kinds of fetch, one subgraph request
+timeout covers waiting for a slot, sending the request and reading the
+complete response body. Cancellation releases the slot. The public
+request deadline still applies to ordinary requests.
 
 ### Subgraph exchange version 1
 
