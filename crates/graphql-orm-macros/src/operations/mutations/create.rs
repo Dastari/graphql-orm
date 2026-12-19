@@ -53,6 +53,7 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) transient_argument: &'a TokenStream,
     pub(in crate::operations) transient_store: &'a TokenStream,
     pub(in crate::operations) has_transient_input: bool,
+    pub(in crate::operations) prepare_create: Option<(&'a syn::Path, bool)>,
 }
 
 pub(in crate::operations) fn create(
@@ -102,6 +103,7 @@ pub(in crate::operations) fn create(
         transient_argument,
         transient_store,
         has_transient_input,
+        prepare_create,
     } = input;
     let nested_fields = nested_parent.map(Parent::fields);
     let nested_assertions = nested_parent.map(Parent::assertions);
@@ -423,6 +425,40 @@ pub(in crate::operations) fn create(
             }
         };
         if has_transient_input {
+            let run = if let Some((prepare, required)) = prepare_create {
+                let transient = if required {
+                    quote! { &__gom_arg.0 }
+                } else {
+                    quote! { __gom_arg.as_ref().map(|arg| &arg.0) }
+                };
+                quote! {
+                    ::graphql_orm::__private::write_pipeline::__run_generated_prepared_create::<#adapter_name, _, _>(
+                        ctx,
+                        #create_scope_arguments,
+                        || input.into(),
+                        __gom_transient,
+                        |ctx, input, __gom_arg| ::std::boxed::Box::pin(#prepare(ctx, input, #transient)),
+                        move |hook_ctx, __gom_transient| {
+                            #transient_store
+                            ::std::result::Result::Ok(())
+                        },
+                        &__gom_outcome,
+                    )
+                }
+            } else {
+                quote! {
+                    ::graphql_orm::__private::write_pipeline::__run_generated_create_with_transient::<#adapter_name, #backend_marker>(
+                        ctx,
+                        #create_scope_arguments,
+                        || input.into(),
+                        move |hook_ctx| {
+                            #transient_store
+                            ::std::result::Result::Ok(())
+                        },
+                        &__gom_outcome,
+                    )
+                }
+            };
             let transient_default_check = transient_arg_name.map(|name| {
                 quote! {
                     if let ::std::result::Result::Err(__gom_err) =
@@ -444,16 +480,7 @@ pub(in crate::operations) fn create(
                 // `__gom_write` is the create resolver's pre-existing binding.
                 let (__gom_write, entity, db) = match {
                     #adapter
-                    ::graphql_orm::__private::write_pipeline::__run_generated_create_with_transient::<#adapter_name, #backend_marker>(
-                        ctx,
-                        #create_scope_arguments,
-                        || input.into(),
-                        move |hook_ctx| {
-                            #transient_store
-                            ::std::result::Result::Ok(())
-                        },
-                        &__gom_outcome,
-                    )
+                    #run
                 }.await {
                     ::std::result::Result::Ok(__gom_ok) => __gom_ok,
                     ::std::result::Result::Err(__gom_err) => {

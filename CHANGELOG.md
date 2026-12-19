@@ -14,6 +14,14 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.345.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.345.0.
+  [SQLite create preparation](MIGRATION.md#sqlite-create-preparation-1675)
+  lets standalone generated creates validate typed transient input before
+  writer acquisition and retain private state through commit or rollback
+  (#1675).
+
 ## 0.344.0
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.344.0.

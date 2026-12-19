@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.345.0 adds opt-in [SQLite create preparation](#sqlite-create-preparation)
+(#1675, **No action**).
+
 Version 0.344.0 reuses the `DatabaseOrderBy` defaults for
 [unbound ordering](../../MIGRATION.md#unbound-ordering-677) to reduce
 generated code (#677, **No action**).
@@ -2012,6 +2015,63 @@ The usual mutation hooks, rollback, change journal and post-commit actions
 apply. A `TransactionObserver` sees contention as `BeginFailed` with
 `PoolTimeout` or `LockTimeout` and no hold duration. Ordinary
 `transaction(TransactionMode::StateMachine, ...)` still waits.
+
+### SQLite create preparation
+
+Use `transient_input(type = "Review", on = "create", prepare_create = "prepare")`
+on a standalone SQLite entity when other writers take an application lock
+before the SQLite writer. The ordinary transient transform runs inside
+the transaction, and transaction extensions end before commit. Neither
+provides this lock lifetime.
+
+For an entity named `Note`, a host can return a private decision that owns
+its guard. Here `Reviews` is a host service in GraphQL context data.
+
+```rust,ignore
+async fn prepare(
+    ctx: &async_graphql::Context<'_>,
+    input: &CreateNoteInput,
+    review: &Review,
+) -> async_graphql::Result<Decision> {
+    let reviews = ctx.data::<Reviews>()?;
+    let guard = reviews.lock(&input.id).await?;
+    let approval = reviews.validate(input, review).await?;
+    Ok(Decision { guard, approval })
+}
+
+// In the Note create Before hook, with the SQLite writer held:
+let decision = tx.create_preparation::<Decision>()
+    .ok_or_else(|| OrmPublicError::forbidden().into_graphql_error())?;
+if !decision.approval.is_current_for(event) {
+    return Err(OrmPublicError::forbidden().into_graphql_error());
+}
+```
+
+With `required = false` the last parameter is `Option<&Review>`. The
+callback runs even when the argument is absent. It receives the original
+create input before transforms and field checks. It runs once per root
+invocation, including each alias, after request and entity admission and
+before pool checkout. A callback error becomes a fixed `FORBIDDEN` response.
+Keep preparation repeatable and defer irreversible effects until commit.
+
+On success the resolver acquires `BEGIN IMMEDIATE` before the normal
+transactional transform, field checks and hooks. The
+[no-wait marker](#sqlite-no-wait-generated-mutations) still applies to
+checkout and writer acquisition. It puts no deadline on preparation.
+Recheck expiry and the actual write in the hook, since the input may have
+changed and acquisition may have taken time.
+
+The result must be owned, `Send + Sync + 'static`. Only this create's
+outer `Before` and `After` hooks can borrow it by type. The lease keeps it
+through commit or rollback. Cancellation during preparation drops the
+callback future. Once SQLite is working, cancellation can leave cleanup
+or a submitted commit running. The guard follows that work to completion.
+You can drop the request outside Tokio. Keep the runtime that polled the
+request running until cleanup finishes.
+The ORM never serializes the preparation or adds it to a row, change event,
+journal, log or GraphQL result. Keep private values out of host logs,
+public errors and row assignments too. Other writes retain their existing
+behavior. Nested creates and other backends reject this option.
 
 ### SQLite no-wait generated mutations
 

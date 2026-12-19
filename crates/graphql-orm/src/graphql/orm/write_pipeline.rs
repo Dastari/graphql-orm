@@ -846,6 +846,38 @@ pub(crate) mod standalone_create {
         }
     }
 
+    struct AdmittedCreate<'ctx, T: GeneratedCreate<B>, B: WriteBackend> {
+        write: GeneratedWriteAdmission<'ctx, B>,
+        input: T::Input,
+        client_supplied: HashSet<&'static str>,
+    }
+
+    async fn admit_create<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> T::Input + Send,
+    ) -> async_graphql::Result<AdmittedCreate<'ctx, T, B>>
+    where
+        B: WriteBackend,
+        T: GeneratedCreate<B>,
+        T::Row: DatabaseRls + Entity + 'static,
+    {
+        crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+        let request = __admit_generated_write_request::<T::Row>(
+            ctx,
+            GeneratedWriteKind::Create,
+            scope_arguments,
+        )?;
+        let write = request.__admit_entity(ctx).await?;
+        let input = make_input();
+        let client_supplied = T::__gom_create_client_supplied(&input)?;
+        Ok(AdmittedCreate {
+            write,
+            input,
+            client_supplied,
+        })
+    }
+
     /// Run an ordinary generated create through commit. The resolver releases
     /// the committed row for GraphQL output and calls its notification afterward.
     /// Keep the returned state in scope during both.
@@ -863,8 +895,8 @@ pub(crate) mod standalone_create {
     {
         run_generated_create_inner(
             ctx,
-            scope_arguments,
-            make_input,
+            admit_create::<T, B>(ctx, scope_arguments, make_input).await?,
+            None,
             None::<fn(&mut MutationContext<'_, B>) -> async_graphql::Result<()>>,
             outcome,
         )
@@ -889,9 +921,64 @@ pub(crate) mod standalone_create {
     {
         run_generated_create_inner(
             ctx,
-            scope_arguments,
-            make_input,
+            admit_create::<T, B>(ctx, scope_arguments, make_input).await?,
+            None,
             Some(attach_transient),
+            outcome,
+        )
+        .await
+    }
+
+    #[cfg(feature = "sqlite")]
+    use crate::graphql::orm::SqliteBackend;
+
+    /// Run the typed preparation after admission and move its result into
+    /// this invocation's SQLite lease before submitting BEGIN IMMEDIATE.
+    #[cfg(feature = "sqlite")]
+    #[doc(hidden)]
+    pub async fn __run_generated_prepared_create<'ctx, T, I, S>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> T::Input + Send,
+        transient: I,
+        prepare: impl for<'a> FnOnce(
+            &'a async_graphql::Context<'ctx>,
+            &'a T::Input,
+            &'a I,
+        )
+            -> futures::future::BoxFuture<'a, async_graphql::Result<S>>
+        + Send,
+        attach: impl FnOnce(&mut MutationContext<'_, SqliteBackend>, I) -> async_graphql::Result<()>
+        + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(
+        GeneratedCreateState<'ctx, T, SqliteBackend>,
+        T::Row,
+        &'ctx Database<SqliteBackend>,
+    )>
+    where
+        T: GeneratedCreate<SqliteBackend>,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+        I: Send + Sync,
+        S: Send + Sync + 'static,
+    {
+        let admitted = admit_create::<T, SqliteBackend>(ctx, scope_arguments, make_input).await?;
+        let preparation = prepare(ctx, &admitted.input, &transient)
+            .await
+            .map_err(|_| OrmPublicError::forbidden().into_graphql_error())?;
+        let write = &admitted.write;
+        let tx = write
+            .begin_with(MutationContext::begin_prepared_create(
+                write.db(),
+                write.sqlite_no_wait,
+                Box::new(preparation),
+            ))
+            .await?;
+        run_generated_create_inner(
+            ctx,
+            admitted,
+            Some(tx),
+            Some(move |tx: &mut MutationContext<'_, SqliteBackend>| attach(tx, transient)),
             outcome,
         )
         .await
@@ -899,8 +986,8 @@ pub(crate) mod standalone_create {
 
     async fn run_generated_create_inner<'ctx, T, B, F>(
         ctx: &async_graphql::Context<'ctx>,
-        scope_arguments: &[(&str, &str)],
-        make_input: impl FnOnce() -> T::Input + Send,
+        admitted: AdmittedCreate<'ctx, T, B>,
+        mut tx: Option<MutationContext<'ctx, B>>,
         attach_transient: Option<F>,
         outcome: &MutationOutcomeTracker,
     ) -> async_graphql::Result<(GeneratedCreateState<'ctx, T, B>, T::Row, &'ctx Database<B>)>
@@ -910,17 +997,13 @@ pub(crate) mod standalone_create {
         T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
         F: FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
     {
-        crate::graphql::input_validation::require_generated_input_validation(ctx)?;
-        let request = __admit_generated_write_request::<T::Row>(
-            ctx,
-            GeneratedWriteKind::Create,
-            scope_arguments,
-        )?;
-        let write = request.__admit_entity(ctx).await?;
+        let AdmittedCreate {
+            write,
+            mut input,
+            client_supplied,
+        } = admitted;
         let db = write.db();
         let entity = GeneratedWriteEntity::of::<T::Row>();
-        let mut input = make_input();
-        let client_supplied = T::__gom_create_client_supplied(&input)?;
         // An acknowledgeable create decides on state its hook reads, like an
         // upsert, so it serializes against concurrent writers.
         let mode = if T::__GOM_CREATE_ACKNOWLEDGE {
@@ -928,10 +1011,12 @@ pub(crate) mod standalone_create {
         } else {
             TransactionMode::Default
         };
-        let mut tx = None;
         let created = async {
             if let Some(attach_transient) = attach_transient {
-                let tx = tx.insert(write.begin(mode).await?);
+                let tx = match &mut tx {
+                    Some(tx) => tx,
+                    None => tx.insert(write.begin(mode).await?),
+                };
                 attach_transient(tx)?;
                 let mut write_ctx =
                     WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), tx);
@@ -4768,18 +4853,27 @@ impl<'a, B: OrmBackend> GeneratedWriteAdmission<'a, B> {
     where
         B: WriteBackend,
     {
-        let invocation = &self.authority.invocation;
-        if invocation.begun.swap(true, Ordering::AcqRel) {
-            return Err(mismatch());
-        }
-        let mut transaction = MutationContext::begin_generated(
+        self.begin_with(MutationContext::begin_generated(
             self.db,
             mode,
             self.auth_context.as_ref(),
             self.sqlite_no_wait,
-        )
+        ))
         .await
-        .map_err(graphql_error_from_sqlx)?;
+    }
+
+    async fn begin_with(
+        &self,
+        begin: impl std::future::Future<Output = crate::Result<MutationContext<'a, B>>> + Send,
+    ) -> async_graphql::Result<MutationContext<'a, B>>
+    where
+        B: WriteBackend,
+    {
+        let invocation = &self.authority.invocation;
+        if invocation.begun.swap(true, Ordering::AcqRel) {
+            return Err(mismatch());
+        }
+        let mut transaction = begin.await.map_err(graphql_error_from_sqlx)?;
         transaction.__carry_write_invocation(invocation.clone());
         Ok(transaction)
     }

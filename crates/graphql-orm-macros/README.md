@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.345.0 adds `prepare_create = "path"` inside `transient_input`
+for [standalone SQLite creates](../graphql-orm/README.md#sqlite-create-preparation)
+(#1675, **No action**). The generated resolver passes typed references
+to the callback. The GraphQL arguments and result shape stay the same.
+
 Version 0.344.0 reuses the `DatabaseOrderBy` defaults for
 [unbound ordering](../../MIGRATION.md#unbound-ordering-677) to reduce
 generated code (#677, **No action**).

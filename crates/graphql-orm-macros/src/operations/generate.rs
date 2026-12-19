@@ -178,6 +178,18 @@ fn generate_graphql_operations_unfiltered(
         struct_name.span(),
         "graphql_entity",
     )?;
+    let prepare_create = entity_meta
+        .transient_input
+        .as_ref()
+        .and_then(|arg| arg.prepare_create.as_ref().map(|path| (path, arg.required)));
+    if let Some((path, _)) = prepare_create
+        && backend != BackendKind::Sqlite
+    {
+        return Err(syn::Error::new_spanned(
+            path,
+            "prepare_create requires SQLite",
+        ));
+    }
     let schema_policy_read_only = matches!(
         entity_meta.schema_policy.as_deref(),
         Some("external_read_only")
@@ -1717,6 +1729,7 @@ fn generate_graphql_operations_unfiltered(
             transient_argument: &create_transient_argument,
             transient_store: &create_transient_store,
             has_transient_input: create_has_transient,
+            prepare_create,
         });
 
     let generated_subscription_surface =

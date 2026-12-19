@@ -930,7 +930,7 @@ impl WriteBackend for SqliteBackend {
             super::ensure_sql_write_allowed()?;
             let immediate = mode == super::core::TransactionMode::StateMachine;
             let sqlite =
-                super::sqlite_write_lease::SqliteOwnedWrite::begin(pool, immediate).await?;
+                super::sqlite_write_lease::SqliteOwnedWrite::begin(pool, immediate, None).await?;
             Ok(super::sqlite_write_lease::BackendOwnedWrite { sqlite })
         }))
     }
@@ -940,7 +940,7 @@ impl WriteBackend for SqliteBackend {
     ) -> Option<BoxFuture<'_, crate::Result<super::sqlite_write_lease::BackendOwnedWrite>>> {
         Some(Box::pin(async move {
             super::ensure_sql_write_allowed()?;
-            let sqlite = super::sqlite_write_lease::SqliteOwnedWrite::try_begin(pool).await?;
+            let sqlite = super::sqlite_write_lease::SqliteOwnedWrite::try_begin(pool, None).await?;
             Ok(super::sqlite_write_lease::BackendOwnedWrite { sqlite })
         }))
     }
