@@ -38,7 +38,7 @@ fn config() -> Value {
     })
 }
 
-fn fixture(test: impl FnOnce(&TestRouter, &LoopbackSubgraph, &LoopbackSubgraph)) {
+fn fixture(test: impl FnOnce(&TestRouter, &LoopbackSubgraph, &LoopbackSubgraph, SocketAddr)) {
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
     let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
     let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
@@ -60,7 +60,7 @@ fn fixture(test: impl FnOnce(&TestRouter, &LoopbackSubgraph, &LoopbackSubgraph))
     fs::write(&manifest, json!({ (hash(READ)): READ }).to_string()).unwrap();
     let mut config = config();
     config["persistedDocuments"] = json!({"path": manifest,"strict":false});
-    let mut router = TestRouter::spawn_authenticated_mode_with_env(
+    let (mut router, admin) = TestRouter::spawn_authenticated_mode_with_env_and_admin(
         "auth",
         products.endpoint(),
         reviews.endpoint(),
@@ -71,7 +71,7 @@ fn fixture(test: impl FnOnce(&TestRouter, &LoopbackSubgraph, &LoopbackSubgraph))
         &[(CONFIG, &config.to_string())],
     );
     router.wait_until_ready();
-    test(&router, &products, &reviews);
+    test(&router, &products, &reviews, admin);
 }
 
 fn send(router: &TestRouter, body: Value) -> Value {
@@ -94,7 +94,7 @@ fn timeout(value: Value, code: &str) {
 
 #[test]
 fn scoped_query_exceeds_ordinary_fetch_limit() {
-    fixture(|router, products, _| {
+    fixture(|router, products, _, _| {
         products.delay_ms.store(1100, Ordering::Release);
         let (_, denied) = router.graphql_response_at("/api/graphql", json!({"query":READ}), &[]);
         assert_eq!(
@@ -115,7 +115,7 @@ fn scoped_query_exceeds_ordinary_fetch_limit() {
 
 #[test]
 fn scoped_mutation_exceeds_both_limits_and_expiry_never_retries_or_marks_refused() {
-    fixture(|router, products, _| {
+    fixture(|router, products, _, _| {
         products.delay_ms.store(1250, Ordering::Release);
         let result = send(router, json!({"query":WRITE,"operationName":"Write"}));
         assert_eq!(
@@ -133,7 +133,7 @@ fn scoped_mutation_exceeds_both_limits_and_expiry_never_retries_or_marks_refused
 
 #[test]
 fn ordinary_and_near_matches_keep_fetch_deadline() {
-    fixture(|router, products, _| {
+    fixture(|router, products, _, _| {
         products.delay_ms.store(1100, Ordering::Release);
         for body in [
             json!({"query": "{ product(id:\"p1\") { name } }"}),
@@ -149,7 +149,7 @@ fn ordinary_and_near_matches_keep_fetch_deadline() {
 
 #[test]
 fn unlisted_join_keeps_ordinary_mutation_deadline_and_unknown_outcome() {
-    fixture(|router, products, reviews| {
+    fixture(|router, products, reviews, _| {
         for graph in [products, reviews] {
             graph.delay_ms.store(560, Ordering::Release);
         }
@@ -161,7 +161,7 @@ fn unlisted_join_keeps_ordinary_mutation_deadline_and_unknown_outcome() {
 
 #[test]
 fn sequential_fetches_share_one_outer_deadline() {
-    fixture(|router, products, reviews| {
+    fixture(|router, products, reviews, _| {
         for graph in [products, reviews] {
             graph.delay_ms.store(560, Ordering::Release);
         }
@@ -180,5 +180,53 @@ fn sequential_fetches_share_one_outer_deadline() {
             "SUBGRAPH_REQUEST_TIMEOUT",
         );
         assert_eq!(reviews.opens(), 2);
+    });
+}
+
+#[test]
+fn ordinary_timeout_respects_accept_and_counts_errors_with_rules_enabled() {
+    fixture(|router, products, reviews, admin| {
+        let errors = || {
+            let response = raw_http(
+                admin,
+                "GET",
+                "/_router/metrics",
+                &[("authorization", "Bearer admin")],
+                None,
+            )
+            .unwrap();
+            assert_eq!(response.status, 200);
+            serde_json::from_slice::<Value>(&response.body).unwrap()["router_graphql_errors_total"]
+                .as_u64()
+                .unwrap()
+        };
+        let before = errors();
+        for graph in [products, reviews] {
+            graph.delay_ms.store(560, Ordering::Release);
+        }
+        let body = serde_json::to_vec(&json!({"query":PARTIAL})).unwrap();
+        for accept in ["text/event-stream", "application/json, text/event-stream"] {
+            let response = raw_http(
+                router.address,
+                "POST",
+                "/api/graphql",
+                &[("accept", accept), ("authorization", "Bearer product-p1")],
+                Some(&body),
+            )
+            .unwrap();
+            if accept == "text/event-stream" {
+                let stream = String::from_utf8(response.body).unwrap();
+                assert_eq!(response.status, 200, "{stream}");
+                assert!(response.head.to_lowercase().contains("text/event-stream"));
+                assert!(stream.contains("GATEWAY_TIMEOUT"), "{stream}");
+                assert!(!stream.contains("outcome"), "{stream}");
+            } else {
+                timeout(
+                    expect_graphql_json(&response, 504, accept),
+                    "GATEWAY_TIMEOUT",
+                );
+            }
+        }
+        assert_eq!(errors(), before + 2);
     });
 }

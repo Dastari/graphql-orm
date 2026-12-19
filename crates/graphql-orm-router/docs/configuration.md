@@ -154,6 +154,13 @@ that order to `RouterConfig::with_operation_deadline`. Restart to change rules.
   never automatically retries the mutation or adds a refusal marker on timeout.
   See [Refusal outcome](#refusal-outcome).
 
+When rules are configured, the router can time out an HTTP request before
+Hive records its duration, status or GraphQL error, even for an unmatched
+operation. The router still counts the GraphQL error. A scoped fetch that
+expires before Hive's own transport timer can also skip Hive's client error
+recording and HTTP/2 connection retirement on header timeout. Monitor
+timeouts at the HTTP boundary as well as in Hive's exported metrics.
+
 ## Refusal outcome
 
 `refusalOutcome: true` (programmatically `RouterConfig::with_refusal_outcome(true)`)

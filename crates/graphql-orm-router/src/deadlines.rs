@@ -253,6 +253,22 @@ struct TimedFetch {
     cutoff: Instant,
 }
 
+async fn execute_until<T>(
+    end: tokio::time::Instant,
+    fetch: impl Future<Output = T>,
+) -> Result<T, tokio::time::error::Elapsed> {
+    // Tokio polls the inner future before the timer, even on a late wake.
+    // Check every poll so an expired slot waiter cannot proceed to dispatch.
+    let mut fetch = std::pin::pin!(fetch);
+    let guarded = std::future::poll_fn(|cx| {
+        if tokio::time::Instant::now() >= end {
+            return std::task::Poll::Pending;
+        }
+        fetch.as_mut().poll(cx)
+    });
+    tokio::time::timeout_at(end, guarded).await
+}
+
 #[hive_router::async_trait]
 impl SubgraphExecutor for TimedFetch {
     fn executor_name(&self) -> &str {
@@ -273,14 +289,10 @@ impl SubgraphExecutor for TimedFetch {
         let timeout = end.saturating_duration_since(now);
         // The transport's timeout starts after its request hooks. Include
         // those hooks and the slot wait in our absolute budget as well.
-        tokio::time::timeout_at(end.into(), async {
-            // timeout_at polls its inner future even for an elapsed timer.
-            // Never start another fetch after the shared cutoff.
-            if Instant::now() >= end {
-                return std::future::pending().await;
-            }
-            self.inner.execute(request, Some(timeout), state).await
-        })
+        execute_until(
+            end.into(),
+            self.inner.execute(request, Some(timeout), state),
+        )
         .await?
     }
 
@@ -412,6 +424,37 @@ mod tests {
     use super::*;
     use crate::RouterFileConfig;
     use serde_json::{Value, json};
+
+    #[test]
+    fn queued_mutation_cannot_dispatch_during_the_return_reserve() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let start = tokio::time::Instant::now();
+                let cutoff = start + Duration::from_secs(2);
+                let public_end = cutoff + Duration::from_secs(1);
+                let (release, slot) = tokio::sync::oneshot::channel();
+                let dispatched = std::cell::Cell::new(false);
+                let mut fetch = std::pin::pin!(execute_until(cutoff, async {
+                    slot.await.unwrap();
+                    dispatched.set(true);
+                }));
+                assert!(futures::poll!(&mut fetch).is_pending());
+                // Both admission and expiry are ready on the next poll.
+                tokio::time::advance(Duration::from_millis(2100)).await;
+                release.send(()).unwrap();
+                let result = fetch.await.map_err(SubgraphExecutorError::from);
+                assert!(!dispatched.get());
+                assert!(matches!(
+                    result,
+                    Err(SubgraphExecutorError::RequestTimeout(_))
+                ));
+                assert!(tokio::time::Instant::now() < public_end);
+            });
+    }
 
     fn prepare(rules: Value) -> Result<RouterConfig, RouterError> {
         let file = json!({
