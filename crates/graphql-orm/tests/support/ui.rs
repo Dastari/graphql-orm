@@ -56,6 +56,21 @@ pub fn lock_project() -> File {
         .open(path)
         .expect("UI coordination lock");
     lock.lock().expect("exclusive OS UI lock");
+
+    // trybuild 1.0.116 copies the workspace lockfile over Cargo's shorter
+    // generated one. On ZFS that copy can report success with a zero-filled
+    // tail (#1666). Give it a fresh file while we own the project lock.
+    let generated = path
+        .parent()
+        .unwrap()
+        .join("tests/trybuild")
+        .join(env!("CARGO_PKG_NAME"))
+        .join("Cargo.lock");
+    if let Err(error) = std::fs::remove_file(&generated)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        panic!("remove generated lockfile {}: {error}", generated.display());
+    }
     lock
 }
 

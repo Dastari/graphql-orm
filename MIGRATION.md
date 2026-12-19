@@ -10,6 +10,16 @@ supersedes: []
 
 # Migration Guide
 
+## 0.343.2
+
+### Compile test lockfiles (#1666)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.343.2.
+The compile test harness removes only the generated project's `Cargo.lock`
+under its existing exclusive lock. This avoids reusing a file that can pick up
+zero-filled blocks during a copy on ZFS. The tracked lockfiles, compiler
+expectations and runtime behavior are unaffected by this test procedure.
+
 ## 0.343.1
 
 ### SQLite no-wait cancellation tests (#1664)

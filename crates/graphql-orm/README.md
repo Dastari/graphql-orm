@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.343.2 gives each compile test group a
+[fresh trybuild lockfile](../../MIGRATION.md#compile-test-lockfiles-1666)
+(#1666, **No action**).
+
 Version 0.343.1 stabilizes the [SQLite no-wait cancellation tests](../../MIGRATION.md#sqlite-no-wait-cancellation-tests-1664)
 (#1664, **No action**).
 
