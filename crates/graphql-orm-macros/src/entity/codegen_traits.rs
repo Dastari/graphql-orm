@@ -18,6 +18,7 @@ fn emit_shared_entity_traits(
 ) -> SharedEntityTraits {
     let struct_name = ctx.struct_name;
     let backup_enabled = ctx.backup_enabled;
+    let private_delete = ctx.private_delete;
     let append_only = ctx.append_only;
     let retention_policy = &ctx.retention_policy;
     let backup_export_order = &ctx.backup_export_order;
@@ -184,6 +185,7 @@ fn emit_shared_entity_traits(
         }
 
         impl ::graphql_orm::graphql::orm::Entity for #struct_name {
+            const __GOM_PRIVATE_DELETE: bool = #private_delete;
             const POLICY_DECISION_DECLARED: bool = #policy_decision_declared;
 
             fn entity_name() -> &'static str {

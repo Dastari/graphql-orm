@@ -85,6 +85,7 @@ pub(super) struct EntityCodegenContext<'a> {
     pub(super) has_clock_derived_scalars: bool,
     pub(super) relation_certified_columns: RelationCertifiedColumns,
     pub(super) relation_readability_impl: TokenStream,
+    pub(super) private_delete: bool,
     pub(super) aggregate_field_name: syn::Ident,
     pub(super) mssql_key_fields: std::collections::BTreeSet<String>,
     pub(super) resolved_type_checks: Vec<TokenStream>,
@@ -940,16 +941,22 @@ fn generate_entity_tokens(
             entity_meta.serde_rename_all.as_deref(),
         ))
     });
-    if !unique_policy_names
-        && parsed_fields
-            .iter()
-            .any(|f| !f.meta.relation_hidden_source_keys.is_empty())
-    {
+    let private_delete = parsed_fields
+        .iter()
+        .any(|f| !f.meta.relation_hidden_source_keys.is_empty());
+    if !unique_policy_names && private_delete {
         return Err(syn::Error::new_spanned(
             struct_name,
             "hidden_source_key requires unambiguous field policy names",
         ));
     }
+    // Include the implicit id and every component, even outside the join.
+    // Check the same normalized names and shadow aliases as the tuple proof.
+    let explicit_pk = parsed_fields
+        .iter()
+        .any(|f| !f.meta.is_relation && !f.meta.skip_db && f.meta.is_primary_key);
+    let case_sensitive = backend == BackendKind::Postgres;
+    let mut identity_checks = Vec::new();
     let propagation_columns = parsed_fields
         .iter()
         .filter(|f| !f.meta.is_relation && !f.meta.skip_db)
@@ -971,18 +978,28 @@ fn generate_entity_tokens(
                     true,
                 );
             let kind = super::visibility::exact_key_kind(f);
+            if f.meta.is_primary_key || (!explicit_pk && rust == "id") {
+                identity_checks.push(quote! {
+                    ::graphql_orm::graphql::orm::generated_propagation_column(
+                        <Self as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_COLUMNS,
+                        #name, #case_sensitive, ::std::option::Option::Some(#kind))
+                });
+            }
             let mut entries = vec![quote! { (#name, #allowed, #kind) }];
             if let Some(shadow) = f.meta.resolved_sort_column(db) {
                 let name = relation_column_identity(backend, &shadow, true);
                 entries.push(quote! { (#name, false, 0) });
             }
             entries
-        });
+        }).collect::<Vec<_>>();
+    let has_identity =
+        !identity_checks.is_empty() && !relation_certified_columns.internal_join.is_empty();
     let relation_server_only_columns = &relation_certified_columns.server_only;
     let relation_internal_unreadable_columns = &relation_certified_columns.internal_unreadable;
     let relation_internal_join_columns = &relation_certified_columns.internal_join;
     let relation_readability_impl = quote! {
         impl ::graphql_orm::graphql::orm::GeneratedRelationReadability for #struct_name {
+            const PROPAGATION_IDENTITY: bool = #has_identity #(&& #identity_checks)*;
             const PROPAGATION_COLUMNS: &'static [(&'static str, bool, u8)] = &[#(#propagation_columns),*];
             const COLUMNS: &'static [(&'static str, bool)] = &[#(#relation_readability_columns),*];
             const SERVER_ONLY_COLUMNS: &'static [&'static str] = &[#(#relation_server_only_columns),*];
@@ -1044,6 +1061,7 @@ fn generate_entity_tokens(
         has_clock_derived_scalars,
         relation_certified_columns,
         relation_readability_impl,
+        private_delete,
         aggregate_field_name,
         mssql_key_fields,
         resolved_type_checks,

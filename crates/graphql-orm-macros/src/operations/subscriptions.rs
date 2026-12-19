@@ -783,7 +783,7 @@ pub(super) fn emit_subscription_propagation_helpers(
                     })
                 }
             };
-            Ok(quote! {
+            let hop = quote! {
                 {
                     #target_condition_check
                     let __gom_edge = ::graphql_orm::graphql::subscriptions::PropagationEdge {
@@ -820,7 +820,25 @@ pub(super) fn emit_subscription_propagation_helpers(
                         request,
                     ).await?;
                 }
-            })
+            };
+            if relation.hidden.is_empty() {
+                Ok(hop)
+            } else {
+                // Only the originating delete consumes the private image.
+                // Later hops still prove their live source.
+                Ok(quote! {
+                    {
+                        let source = if action == ::graphql_orm::graphql::orm::ChangeAction::Deleted && provenance.is_empty() {
+                            deleted_image
+                        } else {
+                            ::std::option::Option::Some(entity)
+                        };
+                        if let ::std::option::Option::Some(entity) = source {
+                            #hop
+                        }
+                    }
+                })
+            }
         }).collect::<syn::Result<Vec<_>>>()?;
     // Committed relation transitions (#255): an update that moves a source row
     // away from a target also invalidates that former target, after commit and
@@ -1626,12 +1644,13 @@ pub(super) fn emit_propagation_and_readonly_changed(
     } = args;
     let propagation_body = if propagation_blocks.is_empty() {
         quote! {
-            let _ = (hook_ctx, action, entity, source_entity, source_id, path, visited, provenance, companion_origin, request);
+            let _ = (hook_ctx, action, entity, source_entity, source_id, path, visited, provenance, companion_origin, request, deleted_image);
             ::std::boxed::Box::pin(::std::future::ready(::std::result::Result::Ok(())))
         }
     } else {
         quote! {
             ::std::boxed::Box::pin(async move {
+                let _ = deleted_image;
                 if provenance.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROVENANCE_HOPS
                         || visited.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS { return ::std::result::Result::Ok(()); }
                 #(#propagation_blocks)*
@@ -1646,6 +1665,7 @@ pub(super) fn emit_propagation_and_readonly_changed(
                 hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 action: ::graphql_orm::graphql::orm::ChangeAction,
                 entity: &'a Self,
+                deleted_image: ::std::option::Option<&'a Self>,
                 source_entity: &'a str,
                 source_id: &'a str,
                 path: ::std::vec::Vec<::std::string::String>,
@@ -1783,7 +1803,7 @@ pub(super) fn emit_propagation_and_readonly_changed(
                         ::std::boxed::Box::pin(async move {
                             let source_entity = <Self as ::graphql_orm::graphql::orm::Entity>::entity_name();
                             Self::__gom_propagate_changed_event(
-                                hook_ctx, action, entity, source_entity, source_id,
+                                hook_ctx, action, entity, ::std::option::Option::None, source_entity, source_id,
                                 ::std::vec::Vec::new(), visited, &[], true, ::std::option::Option::None,
                             ).await?;
                             #transitions

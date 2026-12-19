@@ -156,6 +156,8 @@ pub trait EntityRelations {
     note = "derive GraphQLEntity or GraphQLSchemaEntity with current graphql-orm macros, or explicitly implement GeneratedRelationReadability for a hand-written target"
 )]
 pub trait GeneratedRelationReadability {
+    /// Every effective primary key is a unique, public, exact stored value.
+    const PROPAGATION_IDENTITY: bool = false;
     /// Physical column, static subscription eligibility, and exact comparison
     /// class (0 unsupported, 1 integer, 2 text, 3 UUID). Missing proofs deny.
     const PROPAGATION_COLUMNS: &'static [(&'static str, bool, u8)] = &[];
@@ -358,6 +360,10 @@ pub const RECORD_VERSION_FIELD: &str = "RecordVersion";
 
 /// An ORM entity with a table mapping, schema, relations, and optional search metadata.
 pub trait Entity: DatabaseEntity + DatabaseSchema + EntityRelations + DatabaseSearchSchema {
+    /// Generated hidden-source edges need a fresh authorization image after delete hooks.
+    #[doc(hidden)]
+    const __GOM_PRIVATE_DELETE: bool = false;
+
     /// Return the entity's declared name.
     fn entity_name() -> &'static str;
     /// Return the entity's persisted mapping and policy declarations.

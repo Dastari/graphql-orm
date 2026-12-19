@@ -22,5 +22,8 @@ fn only_explicit_private_pairs_can_propagate() {
     cases.compile_fail("tests/ui/hidden_source_keys/target_alias.rs");
     cases.compile_fail("tests/ui/hidden_source_keys/unsafe_name.rs");
     cases.compile_fail("tests/ui/hidden_source_keys/unsubscribable.rs");
+    cases.compile_fail("tests/ui/hidden_source_keys/implicit_source_key.rs");
+    cases.compile_fail("tests/ui/hidden_source_keys/composite_target_key.rs");
+    cases.compile_fail("tests/ui/hidden_source_keys/source_discriminator.rs");
     cases.compile_fail("tests/ui/hidden_source_keys/wrong_type.rs");
 }

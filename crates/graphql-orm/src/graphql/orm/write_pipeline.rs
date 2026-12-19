@@ -2505,6 +2505,13 @@ where
             std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_ID_SQL))
         };
         let values = [key];
+        let image = super::repository_write::private_delete_image::<T, B>(
+            &mut tx,
+            T::__GOM_SELECT_BY_ID_FOR_UPDATE_SQL,
+            &values,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?;
         outcome.write_attempted();
         match tx.execute(&sql, &values).await {
             Ok(result) if B::rows_affected(&result) == 1 => {}
@@ -2540,9 +2547,16 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        if !T::__gom_queue_request(ctx, &mut tx, ChangeAction::Deleted, None, &row, None)
-            .await
-            .map_err(graphql_error_from_sqlx)?
+        if !T::__gom_queue_request(
+            ctx,
+            &mut tx,
+            ChangeAction::Deleted,
+            image.as_ref(),
+            &row,
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?
         {
             T::__gom_queue_change(&mut tx, ChangeAction::Deleted, &row)
                 .await
@@ -3341,6 +3355,13 @@ where
         } else {
             std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_KEY_SQL))
         };
+        let image = super::repository_write::private_delete_image::<T, B>(
+            &mut tx,
+            T::__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL,
+            &key_values,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?;
         outcome.write_attempted();
         match tx.execute(&sql, &key_values).await {
             Ok(result) if B::rows_affected(&result) == 1 => {}
@@ -3376,9 +3397,16 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        if !T::__gom_queue_request(ctx, &mut tx, ChangeAction::Deleted, None, &row, None)
-            .await
-            .map_err(graphql_error_from_sqlx)?
+        if !T::__gom_queue_request(
+            ctx,
+            &mut tx,
+            ChangeAction::Deleted,
+            image.as_ref(),
+            &row,
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?
         {
             T::__gom_queue_change(&mut tx, ChangeAction::Deleted, &row)
                 .await
@@ -3861,9 +3889,16 @@ pub(crate) mod dependent_delete {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
-                if !T::__gom_queue_request(ctx, tx, ChangeAction::Deleted, None, &locked, None)
-                    .await
-                    .map_err(graphql_error_from_sqlx)?
+                if !T::__gom_queue_request(
+                    ctx,
+                    tx,
+                    ChangeAction::Deleted,
+                    Some(&locked),
+                    &locked,
+                    None,
+                )
+                .await
+                .map_err(graphql_error_from_sqlx)?
                 {
                     T::__gom_queue_change(tx, ChangeAction::Deleted, &locked)
                         .await

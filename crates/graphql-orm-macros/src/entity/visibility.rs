@@ -1059,6 +1059,14 @@ pub(crate) fn graphql_relation_target_checks(
     let case_sensitive = backend == BackendKind::Postgres;
     let mut propagation_checks = Vec::new();
     if !metadata.relation_hidden_source_keys.is_empty() {
+        propagation_checks.push(quote! {
+            const _: () = ::std::assert!(
+                <#entity as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_IDENTITY,
+                "hidden_source_key requires readable, subscribable, exact stored source primary keys");
+            const _: () = ::std::assert!(
+                <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_IDENTITY,
+                "hidden_source_key requires readable, subscribable, exact stored target primary keys");
+        });
         let sources = metadata
             .relation_from_fields
             .as_deref()
@@ -1077,6 +1085,12 @@ pub(crate) fn graphql_relation_target_checks(
                 parsed.meta.db_column.as_deref().unwrap_or(source),
                 true,
             );
+            if index == sources.len() && parsed.meta.transform_read.is_some() {
+                return Err(syn::Error::new_spanned(
+                    &parsed.field,
+                    "hidden_source_key requires an untransformed source_condition field",
+                ));
+            }
             if disclosures.get(index) != Some(&RelationKeyDisclosure::HiddenSource) {
                 propagation_checks.push(quote! {
                     const _: () = ::std::assert!(::graphql_orm::graphql::orm::generated_propagation_column(

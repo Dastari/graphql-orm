@@ -165,7 +165,7 @@ impl<S, T> Proof<S, T> {
         keys: &[SqlValue],
         target_keys: &[SqlValue],
         deleted: Option<&S>,
-    ) -> crate::Result<bool>
+    ) -> crate::Result<Option<T>>
     where
         S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
         T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
@@ -181,7 +181,7 @@ impl<S, T> Proof<S, T> {
             || S::subscription_field_policy(edge.relation)
                 != Some((edge.relation, false, config.relation_policy))
         {
-            return Ok(false);
+            return Ok(None);
         }
         let scope = RelationReadScope::__for_target::<T>(
             S::entity_name(),
@@ -193,10 +193,10 @@ impl<S, T> Proof<S, T> {
             reader.surface,
         );
         let Some(source_visibility) = reader.visibility::<S>(None).await else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(target_visibility) = reader.visibility::<T>(Some(scope)).await else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut source_fields = vec![(edge.relation, true)];
         let mut target_fields = Vec::new();
@@ -212,10 +212,10 @@ impl<S, T> Proof<S, T> {
         let mut target_columns = Vec::new();
         for ((from, to), marked) in edge.fields.iter().zip(config.marked) {
             let Some(a) = find_source_column::<S>(from) else {
-                return Ok(false);
+                return Ok(None);
             };
             let Some(b) = find_target_condition_column::<T, B>(to) else {
-                return Ok(false);
+                return Ok(None);
             };
             let name = B::DIALECT.quote_identifier_path(b.name);
             predicates.push(format!(
@@ -229,10 +229,10 @@ impl<S, T> Proof<S, T> {
         }
         if let Some(condition) = edge.target_condition {
             let Some(col) = find_target_condition_column::<T, B>(condition.member) else {
-                return Ok(false);
+                return Ok(None);
             };
             if !condition.value.matches_logical_type(col.logical_type) {
-                return Ok(false);
+                return Ok(None);
             }
             let name = B::DIALECT.quote_identifier_path(col.name);
             let value = condition.value.to_sql_value_for_column::<T, B>(col);
@@ -250,10 +250,10 @@ impl<S, T> Proof<S, T> {
         }
         if let Some(condition) = edge.source_condition {
             let Some(col) = find_source_column::<S>(condition.member) else {
-                return Ok(false);
+                return Ok(None);
             };
             if !condition.value.matches_logical_type(col.logical_type) {
-                return Ok(false);
+                return Ok(None);
             }
             source_fields.push((col.api_name, false));
             source = source.where_clause(
@@ -281,7 +281,7 @@ impl<S, T> Proof<S, T> {
                     .await,
                 Ok(true)
             ) {
-                return Ok(false);
+                return Ok(None);
             }
             row
         } else {
@@ -297,7 +297,7 @@ impl<S, T> Proof<S, T> {
                 .read(tx.as_deref_mut(), source, &source_visibility)
                 .await?
             else {
-                return Ok(false);
+                return Ok(None);
             };
             current = row;
             &current
@@ -308,22 +308,26 @@ impl<S, T> Proof<S, T> {
             })
             || reader.admit(row, source_fields).await.is_none()
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(tuple) = (config.tuple)(row)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if tuple.len() != target_columns.len() {
-            return Ok(false);
+            return Ok(None);
         }
         for (column, value) in target_columns.iter().zip(tuple) {
             target = target.where_clause(&format!("{column} = ?"), value);
         }
         let Some(parent) = reader.read(tx, target, &target_visibility).await? else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok((self.target_keys)(&parent) == target_keys
-            && reader.admit(&parent, target_fields).await.is_some())
+        if (self.target_keys)(&parent) != target_keys
+            || reader.admit(&parent, target_fields).await.is_none()
+        {
+            return Ok(None);
+        }
+        Ok(Some(parent))
     }
 }
 
@@ -355,7 +359,7 @@ where
             if matches!(
                 self.authorize(reader, None, keys, target_keys, self.deleted.as_deref())
                     .await,
-                Ok(true)
+                Ok(Some(_))
             ) {
                 Ok(())
             } else {
@@ -375,7 +379,7 @@ pub(super) async fn witness<S, T, K, B>(
     keys: &[SqlValue],
     target_keys: &[SqlValue],
     deleted: Option<&S>,
-) -> crate::Result<Option<SubscriptionEventSource<B>>>
+) -> crate::Result<Option<(SubscriptionEventSource<B>, T)>>
 where
     B: WriteBackend,
     S: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
@@ -410,28 +414,66 @@ where
             .saturating_add(size_of::<S>())
             .saturating_add((config.heap_bytes)(row))
             > MAX_PRIVATE_BYTES
-    }) || !proof
-        .authorize(reader, Some(tx), keys, target_keys, deleted)
-        .await?
-    {
+    }) {
         return Ok(None);
     }
+    let Some(parent) = proof
+        .authorize(reader, Some(tx), keys, target_keys, deleted)
+        .await?
+    else {
+        return Ok(None);
+    };
     proof.deleted = deleted.cloned().map(Box::new);
     let mut source =
         SubscriptionEventSource::new::<S>(keys.to_vec(), edge.relation, "", edge.source_authority);
     // Include the private source identity as well as the boxed row. Charge
     // the clone's actual allocations, which can differ from the original.
     if deleted.is_some()
-        && proof
-            .bytes()
-            .saturating_add(size_of::<SubscriptionEventSource<B>>())
-            .saturating_add(source.keys.replay_heap_bytes())
-            .saturating_add(source.id.capacity())
-            > MAX_PRIVATE_BYTES
+        && !fits_private_budget::<B>(proof.bytes(), &source.keys, source.id.capacity())
     {
         return Ok(None);
     }
     source.deleted_origin = deleted.is_some();
     source.hidden = Some(Arc::new(proof));
-    Ok(Some(source))
+    Ok(Some((source, parent)))
+}
+
+fn fits_private_budget<B: OrmBackend>(
+    proof_bytes: usize,
+    keys: &Vec<SqlValue>,
+    id_capacity: usize,
+) -> bool {
+    proof_bytes
+        .saturating_add(size_of::<SubscriptionEventSource<B>>())
+        .saturating_add(keys.replay_heap_bytes())
+        .saturating_add(id_capacity)
+        <= MAX_PRIVATE_BYTES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphql::orm::DefaultBackend;
+
+    #[test]
+    fn private_limit_includes_every_boxed_sql_server_key() {
+        let key = SqlValue::Int(1).with_mssql_type("INT");
+        for keys in [vec![key.clone()], vec![key.clone(), key]] {
+            let id_capacity = 8;
+            let at_limit = MAX_PRIVATE_BYTES
+                - size_of::<SubscriptionEventSource<DefaultBackend>>()
+                - (keys.capacity() + keys.len()) * size_of::<SqlValue>()
+                - id_capacity;
+            assert!(fits_private_budget::<DefaultBackend>(
+                at_limit,
+                &keys,
+                id_capacity
+            ));
+            assert!(!fits_private_budget::<DefaultBackend>(
+                at_limit + 1,
+                &keys,
+                id_capacity
+            ));
+        }
+    }
 }

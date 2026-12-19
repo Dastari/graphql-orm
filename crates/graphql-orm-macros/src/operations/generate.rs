@@ -1567,6 +1567,7 @@ fn generate_graphql_operations_unfiltered(
         &pk_field,
         pk_is_bytes,
         queue_changed_event_is_async,
+        has_propagation,
     );
     // A committed create does not grant permission to disclose the resulting row.
     // Keep ordinary and append-only GraphQL creates on the same release contract.
@@ -1877,6 +1878,7 @@ fn generate_graphql_operations_unfiltered(
         schema_policy_read_only,
         &pk_id_for_entity,
         queue_changed_event_is_async,
+        has_propagation,
     );
     if entity_meta.aggregate_source && !entity_meta.aggregate {
         return Err(syn::Error::new_spanned(

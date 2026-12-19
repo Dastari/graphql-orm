@@ -1064,9 +1064,13 @@ parent: Option<Parent>,
 
 Mark every hidden pair explicitly, in the declared position. Use distinct
 persisted columns with matching integer, string or UUID representations and
-canonical stored values. Equality follows the database collation. No read
-transform, public input, filter, ordering, search, subscription field or
-primary key may expose the hidden source. Trusted repository predicates and
+canonical stored values. Equality follows the database collation. Both
+entities need unique, readable and subscribable primary key columns with
+exact stored representations, including implicit `id` and every composite
+component outside the join. Read transforms are refused on those keys and
+on the source discriminator. No read transform, public input, filter,
+ordering, search, subscription field or primary key may expose the hidden
+source. Trusted repository predicates and
 writes remain available. The relation has no resolver, filter, aggregate
 order, nested create or search traversal. Repository-only, schema-only and
 companion sources cannot declare this opt-in. Both existing internal key
@@ -1077,6 +1081,8 @@ using the GraphQL mutation request or repository authority. Each live or
 replayed release checks both subscription operations, both rows, their keys,
 every join and condition field, and the relation under the subscriber's
 authority. Field policies receive real records even for internal uses.
+The observer snapshot, when present, and the next hop use the same parent
+row that passed the pinned checks.
 Nulls, mismatches, ambiguous lookups, missing authority and policy errors
 suppress the hop. Companion-origin paths and nested repository writes with
 an inherited hook request lack a complete field authority and stop at this
@@ -1091,6 +1097,11 @@ all owned capacity. Unmeasurable or oversized rows and populated relation
 slots suppress the delete. The proof is shared across subsequent hops and
 charged to each retaining replay ring. It lives with queued, in-flight
 and replay witnesses, including any held by trusted host code.
+
+Keyed deletes use the final locked child after all `Before` hooks.
+A retention purge with an installed mutation hook suppresses the hidden
+hop because the hook can change the rows that match the purge filter.
+Ordinary sibling relations keep their existing propagation behavior.
 
 Both checks require callback-only or unrestricted child visibility and
 explicit `RowPolicy::can_read_deleted_preimage` approval, including any RLS

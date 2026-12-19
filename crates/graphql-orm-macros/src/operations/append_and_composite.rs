@@ -168,12 +168,13 @@ pub(super) fn emit_append_only_surface(
         };
         let append_propagation_body = if propagation_blocks.is_empty() {
             quote! {
-                let _ = (hook_ctx, action, entity, source_entity, source_id, path, visited, provenance, companion_origin, request);
+                let _ = (hook_ctx, action, entity, source_entity, source_id, path, visited, provenance, companion_origin, request, deleted_image);
                 ::std::boxed::Box::pin(::std::future::ready(::std::result::Result::Ok(())))
             }
         } else {
             quote! {
                 ::std::boxed::Box::pin(async move {
+                    let _ = deleted_image;
                     if provenance.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROVENANCE_HOPS
                         || visited.len() >= ::graphql_orm::graphql::subscriptions::MAX_SUBSCRIPTION_PROPAGATION_EVENTS { return ::std::result::Result::Ok(()); }
                     #(#propagation_blocks)* ::std::result::Result::Ok(())
@@ -320,6 +321,7 @@ pub(super) fn emit_append_only_surface(
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     action: ::graphql_orm::graphql::orm::ChangeAction,
                     entity: &'a Self,
+                    deleted_image: ::std::option::Option<&'a Self>,
                     source_entity: &'a str,
                     source_id: &'a str,
                     path: ::std::vec::Vec<::std::string::String>,

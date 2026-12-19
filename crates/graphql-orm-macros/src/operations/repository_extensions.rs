@@ -338,6 +338,7 @@ pub(super) fn emit_queue_changed_event_method(
                     hook_ctx,
                     action,
                     entity,
+                    deleted_image,
                     #entity_name_lit,
                     &source_id,
                     ::std::vec::Vec::new(),
@@ -395,6 +396,13 @@ pub(super) fn emit_queue_changed_event_method(
                     changed_columns: ::std::option::Option<&[&'static str]>,
                     request: ::std::option::Option<&::graphql_orm::async_graphql::Context<'_>>,
                 ) -> ::graphql_orm::Result<()> {
+                    // On delete, the before slot is exclusively for private
+                    // authorization. Keep the original companion and transition inputs.
+                    let (before, deleted_image) = if action == ::graphql_orm::graphql::orm::ChangeAction::Deleted {
+                        (::std::option::Option::None, before)
+                    } else {
+                        (before, ::std::option::Option::None)
+                    };
                     #search_step
                     #queue_direct
                     #propagate_step
@@ -558,6 +566,7 @@ pub(super) fn emit_retention_surface(
     pk_field: &syn::Ident,
     pk_is_bytes: bool,
     queue_changed_event_is_async: bool,
+    has_propagation: bool,
 ) -> proc_macro2::TokenStream {
     let retention_event_id_values = primary_key_fields
         .iter()
@@ -584,12 +593,23 @@ pub(super) fn emit_retention_surface(
     } else {
         quote! { self.#pk_field.to_string() }
     };
-    let retention_queue_future = queue_changed_event_future_expr(
-        queue_changed_event_is_async,
-        quote! { hook_ctx },
-        quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
-        quote! { entity },
-    );
+    // A mutable hook can change the filter result without changing its count.
+    let retention_queue_future = if has_propagation {
+        quote! { async move {
+            let image = (Self::__GOM_PRIVATE_SOURCE && hook_ctx.database()?.mutation_hook().is_none()).then_some(entity);
+            Self::__gom_queue_changed_event_with_before(
+                hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Deleted,
+                image, entity, ::std::option::Option::None, ::std::option::Option::None,
+            ).await
+        } }
+    } else {
+        queue_changed_event_future_expr(
+            queue_changed_event_is_async,
+            quote! { hook_ctx },
+            quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
+            quote! { entity },
+        )
+    };
     if entity_meta.retention_policy.is_some() {
         quote! {
             impl ::graphql_orm::graphql::orm::RetentionPurge<#backend_marker> for #struct_name {
@@ -632,13 +652,25 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
     schema_policy_read_only: bool,
     pk_id_for_entity: &proc_macro2::TokenStream,
     queue_changed_event_is_async: bool,
+    has_propagation: bool,
 ) -> SetDeleteAndBoundedEmission {
-    let set_delete_queue_future = queue_changed_event_future_expr(
-        queue_changed_event_is_async,
-        quote! { hook_ctx },
-        quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
-        quote! { self },
-    );
+    // Set delete revalidated the selected rows after all mutable hooks.
+    let set_delete_queue_future = if has_propagation {
+        quote! { async move {
+            let image = ::std::option::Option::Some(self);
+            Self::__gom_queue_changed_event_with_before(
+                hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Deleted,
+                image, self, ::std::option::Option::None, ::std::option::Option::None,
+            ).await
+        } }
+    } else {
+        queue_changed_event_future_expr(
+            queue_changed_event_is_async,
+            quote! { hook_ctx },
+            quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
+            quote! { self },
+        )
+    };
     let set_delete_model_impl = if (generates_standard_write_surface
         || composite_repository_mutations)
         && !entity_meta.dependent_deletes

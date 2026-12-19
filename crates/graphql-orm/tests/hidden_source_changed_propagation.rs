@@ -38,6 +38,10 @@ macro_rules! entities {
             #[sortable]
             id: i32,
             rank: i32,
+            #[cfg(feature = "sqlite")]
+            #[graphql(skip)]
+            #[relation(target = "BoundChild", from = "id", to = "kind", multiple, nested_create, emit_fk = false)]
+            children: Vec<BoundChild>,
         }
         impl graphql_orm::graphql::subscriptions::ChangedReplaySize for BoundGroup {
             fn replay_heap_bytes(&self) -> usize {
@@ -77,10 +81,11 @@ macro_rules! entities {
             #[graphql_orm(read_policy = "audience")]
             tenant: String,
             active: i32,
+            group_id: i32,
             #[graphql(skip)]
             #[relation(
                 target = "BoundGroup",
-                from = "active",
+                from = "group_id",
                 to = "id",
                 propagate_change = "up",
                 emit_fk = false
@@ -93,7 +98,7 @@ macro_rules! entities {
         )]
         #[cfg_attr(
             not(feature = "_mssql"),
-            graphql_entity(table = "bound_children", plural = "BoundChildren")
+            graphql_entity(table = "bound_children", plural = "BoundChildren", nested_create_keys = ["kind"])
         )]
         #[cfg_attr(
             feature = "_mssql",
@@ -286,6 +291,10 @@ mod tests {
             row: &'a Row,
         ) -> Decision<'a> {
             Box::pin(async move {
+                #[cfg(feature = "sqlite")]
+                if row.is::<other_deletes::BoundPart>() || row.is::<other_deletes::BoundLog>() {
+                    return Ok(true);
+                }
                 Ok(self.allows("preimage")
                     && row
                         .downcast_ref::<BoundChild>()
@@ -335,14 +344,23 @@ mod tests {
         }
         fn can_read_repository_field<'a>(
             &'a self,
-            _: Option<graphql_orm::graphql::auth::AccessContext<'a>>,
+            access: Option<graphql_orm::graphql::auth::AccessContext<'a>>,
             _: &'a Database,
             _: &'static str,
             field: &'static str,
             key: Option<&'static str>,
             row: Option<&'a Row>,
         ) -> Decision<'a> {
-            Box::pin(async move { Ok(self.field(field, key, row)) })
+            Box::pin(async move {
+                if field == "parent"
+                    && access
+                        .and_then(|a| a.system())
+                        .is_some_and(|s| s.name == "denied")
+                {
+                    return Ok(false);
+                }
+                Ok(self.field(field, key, row))
+            })
         }
         fn can_write_field<'a>(
             &'a self,
@@ -376,7 +394,7 @@ mod tests {
         let mut db = db.with_subscription_authority_recheck_interval(Duration::from_secs(1));
         execute(
             &db,
-            "CREATE TABLE bound_parents(id INTEGER PRIMARY KEY,tenant VARCHAR(64),active INTEGER)",
+            "CREATE TABLE bound_parents(id INTEGER PRIMARY KEY,tenant VARCHAR(64),active INTEGER, group_id INTEGER)",
         )
         .await;
         execute(
@@ -387,7 +405,7 @@ mod tests {
         .await;
         execute(
             &db,
-            "INSERT INTO bound_parents VALUES (1,'north',1),(2,'south',1),(3,'north',0)",
+            "INSERT INTO bound_parents VALUES (1,'north',1,1),(2,'south',1,1),(3,'north',0,1)",
         )
         .await;
         execute(
@@ -872,6 +890,424 @@ mod tests {
                     .schema_signature()
                     .contains("partition")
             );
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    impl SetDeleteEntity for BoundChild {}
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn set_delete_requires_the_revalidated_image() {
+        let (mut db, _) = setup().await;
+        db.set_mutation_hook(ChangeBeforeDelete);
+        let mut raw = db
+            .ensure_event_sender::<BoundParentChangedEvent>()
+            .subscribe();
+        for id in [10, 12] {
+            BoundChild::insert(&db, child(id)).await.unwrap();
+            assert_eq!(raw.try_recv().unwrap().action, ChangeAction::Created);
+            let result = db
+                .transaction(TransactionMode::StateMachine, |tx| {
+                    Box::pin(async move {
+                        tx.delete_keys_set_bounded::<BoundChild>(&[id], MutationLimit::new(1)?)
+                            .await
+                            .map_err(OrmPublicError::from)
+                    })
+                })
+                .await;
+            if id == 10 {
+                assert!(result.is_err());
+                assert!(raw.is_empty());
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    BoundedMutationOutcome::Applied { affected: 1 }
+                );
+                assert_eq!(raw.try_recv().unwrap().action, ChangeAction::Deleted);
+            }
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    struct ChangeBeforeDelete;
+    #[cfg(feature = "sqlite")]
+    impl MutationHook for ChangeBeforeDelete {
+        fn on_mutation<'a>(
+            &'a self,
+            _: Option<&'a Context<'_>>,
+            tx: &'a mut MutationContext<'_>,
+            event: &'a MutationEvent,
+        ) -> BoxFuture<'a, async_graphql::Result<()>> {
+            Box::pin(async move {
+                if event.entity_name == "BoundChild"
+                    && event.phase == MutationPhase::Before
+                    && event.action == ChangeAction::Deleted
+                    && event.id == "10"
+                {
+                    tx.execute("UPDATE bound_children SET label='denied' WHERE id=10", &[])
+                        .await?;
+                    tx.execute(
+                        "UPDATE bound_children SET parent_id=2, partition='south' WHERE id=11",
+                        &[],
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn delete_proof_uses_post_hook_policy_fields_and_bulk_tuple() {
+        for op in ["single", "graphql", "bulk", "graphql_bulk", "replace"] {
+            let (mut db, _) = setup().await;
+            db.set_mutation_hook(ChangeBeforeDelete);
+            let mut live = subscribe(&db, None).await;
+            BoundChild::insert(&db, child(10)).await.unwrap();
+            let mut checkpoint = next(&mut live).await;
+            let bulk = matches!(op, "bulk" | "graphql_bulk" | "replace");
+            if bulk {
+                BoundChild::insert(&db, child(11)).await.unwrap();
+                checkpoint = next(&mut live).await;
+            }
+            let mut raw = db
+                .ensure_event_sender::<BoundParentChangedEvent>()
+                .subscribe();
+            match op {
+                "single" => assert!(BoundChild::delete_by_id(&db, &10).await.unwrap()),
+                "bulk" => assert_eq!(BoundChild::delete_all(&db).await.unwrap(), 2),
+                "replace" => assert!(BoundChild::replace_all(&db, []).await.unwrap().is_empty()),
+                _ => {
+                    let call = if bulk {
+                        "deleteBoundChildren(where: {id: {gte: 10}})"
+                    } else {
+                        "deleteBoundChild(id: 10)"
+                    };
+                    write(&db, call, "other").await;
+                }
+            }
+            let mut replay = subscribe(&db, checkpoint["cursor"].as_str()).await;
+            if bulk {
+                assert_eq!(raw.try_recv().unwrap().id, 2, "{op}");
+                for stream in [&mut live, &mut replay] {
+                    let event = next(stream).await;
+                    assert_eq!(event["id"], 2, "{op}");
+                    assert_eq!(event["action"], "DELETED");
+                }
+            }
+            assert!(raw.is_empty(), "{op}");
+            silent(&mut live).await;
+            assert_eq!(next(&mut replay).await["started"], true);
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn write(db: &Database, call: &str, actor: &str) {
+        let mutation = format!("mutation {{ {call} {{ success error }} }}");
+        let response = schema_builder(db.clone())
+            .finish()
+            .execute(Request::new(mutation).data(AuthSubject::new(actor)))
+            .await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        let data = response.data.into_json().unwrap();
+        assert_eq!(
+            data[call.split('(').next().unwrap()]["success"],
+            true,
+            "{data}"
+        );
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn observer_and_recursion_use_the_admitted_parent() {
+        // A view produces a different outgoing FK after the initial lookup,
+        // simulating two READ COMMITTED reads without a timing-dependent race.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let options = graphql_orm::sqlx::sqlite::SqliteConnectOptions::new()
+            .in_memory(true)
+            .collation("image", move |_, _| {
+                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    std::cmp::Ordering::Equal
+                } else {
+                    std::cmp::Ordering::Less
+                }
+            });
+        let pool = graphql_orm::sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let (db, _) = prepare(Database::new(pool), "").await;
+        execute(&db, "ALTER TABLE bound_parents RENAME TO stored_parents").await;
+        execute(&db, "CREATE VIEW bound_parents AS SELECT id, tenant, active,
+            CASE WHEN tenant COLLATE image = 'old' THEN 1 ELSE 2 END AS group_id FROM stored_parents").await;
+        let mut parents = db
+            .ensure_event_sender::<BoundParentChangedEvent>()
+            .subscribe();
+        let mut groups = db
+            .ensure_event_sender::<BoundGroupChangedEvent>()
+            .subscribe();
+        BoundChild::insert(&db, child(10)).await.unwrap();
+        assert!(reads.load(Ordering::SeqCst) >= 2);
+        assert_eq!(parents.try_recv().unwrap().entity.unwrap().group_id, 2);
+        assert_eq!(groups.try_recv().unwrap().id, 2);
+        assert_eq!(groups.try_recv().unwrap().id, 1); // ordinary sibling
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn nested_and_bulk_writes_use_the_writer_field_policy() {
+        for (actor, allowed) in [("writer", false), ("other", true)] {
+            let (db, _) = setup().await;
+            execute(&db, "DELETE FROM bound_groups WHERE id=1").await;
+            // The partition comes from storage, never a nested GraphQL argument.
+            execute(
+                &db,
+                "CREATE TRIGGER assign_partition AFTER INSERT ON bound_children
+                BEGIN UPDATE bound_children SET partition='north' WHERE id=NEW.id; END",
+            )
+            .await;
+            let mut raw = db
+                .ensure_event_sender::<BoundParentChangedEvent>()
+                .subscribe();
+            for (call, action) in [
+                (
+                    r#"createBoundGroup(input: {id:1, rank:1, children:[{id:10, parentId:1, label:"private"}]})"#,
+                    ChangeAction::Created,
+                ),
+                (
+                    r#"updateBoundChildren(where:{id:{eq:10}}, input:{label:"private new"})"#,
+                    ChangeAction::Updated,
+                ),
+                (
+                    "deleteBoundChildren(where:{id:{eq:10}})",
+                    ChangeAction::Deleted,
+                ),
+            ] {
+                write(&db, call, actor).await;
+                assert_eq!(
+                    raw.try_recv().ok().map(|e| e.action),
+                    allowed.then_some(action),
+                    "{actor} {call}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    struct InsertFromHook;
+    #[cfg(feature = "sqlite")]
+    impl MutationHook for InsertFromHook {
+        fn on_mutation<'a>(
+            &'a self,
+            _: Option<&'a Context<'_>>,
+            tx: &'a mut MutationContext<'_>,
+            event: &'a MutationEvent,
+        ) -> BoxFuture<'a, async_graphql::Result<()>> {
+            Box::pin(async move {
+                if event.entity_name == "BoundGroup" && event.phase == MutationPhase::After {
+                    tx.insert::<BoundChild>(child(90)).await?;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn named_repository_access_and_inherited_hook_authority_are_distinct() {
+        let (mut db, _) = setup().await;
+        db.set_mutation_hook(InsertFromHook);
+        let db = db.with_request_authority_propagated_to_hooks(true);
+        let mut raw = db
+            .ensure_event_sender::<BoundParentChangedEvent>()
+            .subscribe();
+        let mut direct = db
+            .ensure_event_sender::<BoundChildChangedEvent>()
+            .subscribe();
+        write(&db, "updateBoundGroup(id:1, input:{rank:3})", "other").await;
+        assert_eq!(direct.try_recv().unwrap().id, 90);
+        assert!(raw.is_empty());
+        for (id, name, allowed) in [(91, "denied", false), (92, "allowed", true)] {
+            let worker = db.clone().with_system_access(SystemAccess::new(name));
+            BoundChild::insert(&worker, child(id)).await.unwrap();
+            assert_eq!(raw.try_recv().is_ok(), allowed);
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    mod other_deletes {
+        use super::*;
+        #[derive(
+            GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+        )]
+        #[graphql_entity(
+            table = "bound_parts",
+            plural = "BoundParts",
+            mutation_shapes = "delete"
+        )]
+        pub(super) struct BoundPart {
+            #[primary_key]
+            #[sortable]
+            part: i32,
+            #[primary_key]
+            #[sortable]
+            section: i32,
+            #[graphql(skip)]
+            #[graphql_orm(read = false, subscribe = false)]
+            owner: i32,
+            #[graphql(skip)]
+            #[graphql_orm(read = false)]
+            #[relation(
+                target = "BoundParent",
+                from = "owner",
+                to = "id",
+                emit_fk = false,
+                propagate_change = "up",
+                hidden_source_key(from = "owner", to = "id")
+            )]
+            account: Option<BoundParent>,
+        }
+
+        #[derive(
+            GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+        )]
+        #[graphql_entity(
+            table = "bound_logs",
+            plural = "BoundLogs",
+            append_only = true,
+            retention_purge = "purge"
+        )]
+        pub(super) struct BoundLog {
+            #[primary_key]
+            #[sortable]
+            id: String,
+            #[filterable(type = "string")]
+            label: String,
+            #[graphql(skip)]
+            #[graphql_orm(read = false, subscribe = false)]
+            owner: i32,
+            #[graphql(skip)]
+            #[graphql_orm(read = false)]
+            #[relation(
+                target = "BoundParent",
+                from = "owner",
+                to = "id",
+                emit_fk = false,
+                propagate_change = "up",
+                hidden_source_key(from = "owner", to = "id")
+            )]
+            account: Option<BoundParent>,
+        }
+        schema_roots! { query_custom_ops: [], entities: [BoundPart, BoundLog] }
+
+        struct Move;
+        impl MutationHook for Move {
+            fn on_mutation<'a>(
+                &'a self,
+                _: Option<&'a Context<'_>>,
+                tx: &'a mut MutationContext<'_>,
+                event: &'a MutationEvent,
+            ) -> BoxFuture<'a, async_graphql::Result<()>> {
+                Box::pin(async move {
+                    if event.phase == MutationPhase::Before && event.action == ChangeAction::Deleted
+                    {
+                        let statement = match event.entity_name {
+                            "BoundPart" => "UPDATE bound_parts SET owner=2",
+                            "BoundLog" => "UPDATE bound_logs SET owner=2",
+                            _ => return Ok(()),
+                        };
+                        tx.execute(statement, &[]).await?;
+                    }
+                    Ok(())
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn composite_repository_and_graphql_recheck_the_moved_tuple() {
+            let (mut db, _) = setup().await;
+            execute(&db, "CREATE TABLE bound_parts(part INTEGER, section INTEGER, owner INTEGER, PRIMARY KEY(part, section))").await;
+            db.set_mutation_hook(Move);
+            let mut raw = db
+                .ensure_event_sender::<BoundParentChangedEvent>()
+                .subscribe();
+            for graphql in [false, true] {
+                execute(&db, "INSERT INTO bound_parts VALUES(1,2,1)").await;
+                if graphql {
+                    let response = schema_builder(db.clone()).finish().execute(
+                        Request::new("mutation { deleteBoundPart(key:{part:1,section:2}) {success error} }").data(AuthSubject::new("other"))
+                    ).await;
+                    assert!(response.errors.is_empty(), "{response:?}");
+                    let data = response.data.into_json().unwrap();
+                    assert_eq!(data["deleteBoundPart"]["success"], true, "{data}");
+                } else {
+                    assert!(
+                        BoundPart::delete_by_key(
+                            &db,
+                            &BoundPartKey {
+                                part: 1,
+                                section: 2
+                            }
+                        )
+                        .await
+                        .unwrap()
+                    );
+                }
+                assert_eq!(raw.try_recv().unwrap().id, 2);
+                assert!(raw.is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn retention_with_mutable_hooks_has_no_private_proof() {
+            for hooks in [false, true] {
+                let (mut db, _) = setup().await;
+                execute(
+                    &db,
+                    "CREATE TABLE __graphql_orm_retention_context(table_name TEXT PRIMARY KEY)",
+                )
+                .await;
+                execute(
+                    &db,
+                    "CREATE TABLE bound_logs(id TEXT PRIMARY KEY, label TEXT, owner INTEGER)",
+                )
+                .await;
+                execute(&db, "INSERT INTO bound_logs VALUES(1,'expired',1)").await;
+                if hooks {
+                    db.set_mutation_hook(Move);
+                }
+                let mut raw = db
+                    .ensure_event_sender::<BoundParentChangedEvent>()
+                    .subscribe();
+                let mut direct = db.ensure_event_sender::<BoundLogChangedEvent>().subscribe();
+                let result = db
+                    .retention_transaction(|tx| {
+                        Box::pin(async move {
+                            tx.purge::<BoundLog>(
+                                BoundLogWhereInput {
+                                    label: Some(StringFilter {
+                                        eq: Some("expired".into()),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                },
+                                MutationLimit::new(1)?,
+                            )
+                            .await
+                            .map_err(Into::into)
+                        })
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(result, RetentionPurgeOutcome::Purged { affected: 1 });
+                assert!(direct.try_recv().unwrap().entity.is_none());
+                assert_eq!(raw.try_recv().ok().map(|e| e.id), (!hooks).then_some(1));
+            }
         }
     }
 }

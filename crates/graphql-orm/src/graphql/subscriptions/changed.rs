@@ -1068,6 +1068,7 @@ type PropagateTargetFn<T, B> = for<'b, 'tx> fn(
     &'b mut crate::graphql::orm::MutationContext<'tx, B>,
     ChangeAction,
     &'b T,
+    Option<&'b T>,
     &'b str,
     &'b str,
     Vec<String>,
@@ -1242,11 +1243,10 @@ where
     }
     let source_keys = (hooks.source_keys)(entity);
     let source_id_key = crate::graphql::orm::composite_key_id(&source_keys);
-    for parent_entity in parent_entities {
+    for mut parent_entity in parent_entities {
         if visited.len() >= super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS {
             break;
         }
-        let parent_id = (hooks.target_key)(&parent_entity);
         let parent_keys = (hooks.target_keys)(&parent_entity);
         let parent_id_string = crate::graphql::orm::composite_key_id(&parent_keys);
         // Reject cycles within this path, without discarding a
@@ -1264,7 +1264,7 @@ where
         if let Some(config) = &hidden {
             let deleted =
                 (action == ChangeAction::Deleted && provenance.is_empty()).then_some(entity);
-            let Some(source) = hidden::witness(
+            let Some((source, admitted)) = hidden::witness(
                 hook_ctx,
                 request,
                 edge,
@@ -1278,6 +1278,9 @@ where
             else {
                 continue;
             };
+            // The first lookup established cardinality and identity only.
+            // Queue and recurse with the exact row admitted by the policy.
+            parent_entity = admitted;
             next_provenance.push(source);
         } else if action == ChangeAction::Deleted && provenance.is_empty() {
             // The FK tuple came from the deleted preimage inside this transaction.
@@ -1319,7 +1322,7 @@ where
                 hook_ctx,
                 edge.parent_action,
                 action,
-                parent_id,
+                (hooks.target_key)(&parent_entity),
                 Some(&parent_entity),
                 source_entity,
                 source_id,
@@ -1331,6 +1334,7 @@ where
                 hook_ctx,
                 action,
                 &parent_entity,
+                None,
                 source_entity,
                 source_id,
                 next_path,
@@ -1472,6 +1476,7 @@ where
                 hook_ctx,
                 action,
                 &parent_entity,
+                None,
                 source_entity,
                 source_id,
                 next_path,

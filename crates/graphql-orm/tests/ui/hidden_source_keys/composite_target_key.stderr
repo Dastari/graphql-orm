@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: hidden_source_key requires readable, subscribable, exact stored target primary keys
+  --> tests/ui/hidden_source_keys/composite_target_key.rs:16:10
+   |
+16 | #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |          ^^^^^^^^^^^^^ evaluation of `_` failed here
