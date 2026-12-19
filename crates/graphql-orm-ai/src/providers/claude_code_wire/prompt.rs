@@ -136,6 +136,7 @@ impl AiClaudeCodeWireProcess {
         let interrupted = self.interrupted.clone();
         let interrupt_wake = self.interrupt_wake.clone();
         let last_usage = self.last_usage.clone();
+        let quota_observer = self.quota_observer.clone();
 
         Ok(Box::pin(async_stream::try_stream! {
             let mut turn = TurnMessageState {
@@ -291,6 +292,15 @@ impl AiClaudeCodeWireProcess {
                     }
                     Some("rate_limit_event") => {
                         validate_rate_limit_event(&value, &mut state.session_id)?;
+                        // A session-less tick belongs only to this attested, one-turn process.
+                        if state.system_init_verified && turn.user_replay_seen
+                            && let Some(observer) = &quota_observer
+                            && let Some(instance) = registration.provider_instance_id()
+                            && let Ok(permit) = observer.try_reserve()
+                            && let Some(update) = super::quota::quota_update(&value, instance)
+                        {
+                            permit.send(update);
+                        }
                     }
                     Some("stream_event") => {
                         if !state.system_init_verified || !turn.user_replay_seen {

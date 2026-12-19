@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.429.0 adds [optional Claude Code quota observations](docs/local-harness.md#claude-code-quota-observations).
+The trusted factory can forward numeric five-hour and weekly windows to a
+bounded channel. Existing hosts need no changes.
+
 AI 0.428.0 adds [opt-in projection subscriptions](docs/policy-safe-projections.md#changed-subscriptions)
 for all five summaries. Use `install_with` and `with_changed_subscriptions`
 on the shared writer bus. Review [SDL and configuration changes](MIGRATION.md#04270-to-04280-projection-subscriptions-184)

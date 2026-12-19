@@ -4,6 +4,7 @@
 mod notifications;
 mod process;
 mod prompt;
+mod quota;
 mod session;
 mod transport;
 
@@ -14,6 +15,8 @@ pub use transport::AiClaudeCodeWireTransport;
 mod tests_live;
 #[cfg(test)]
 mod tests_protocol;
+#[cfg(test)]
+mod tests_quota;
 #[cfg(test)]
 mod tests_resolved_writes;
 #[cfg(test)]
