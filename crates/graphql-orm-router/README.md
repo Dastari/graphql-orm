@@ -594,6 +594,14 @@ cannot select it. Each call checks its own reply before returning a
 `ContinuationPage`. No revision is cached, deduplicated or carried over to
 a later call. A revision confers no authority.
 
+The router shares the configured per-host limit across private clients
+and ordinary GraphQL HTTP fetches to the same origin (scheme, host and
+effective port). A private call spends its subgraph request timeout on
+both waiting for a slot and reading the reply. Cancelling it releases its
+slot. Ordinary fetches to these origins wait at most the subgraph request
+timeout for admission before entering Hive's HTTP transport. The public
+request deadline still applies.
+
 ### Subgraph exchange version 1
 
 Use a trusted endpoint with HTTPS (HTTP is allowed on loopback). Restrict
@@ -629,10 +637,21 @@ of at most 16 MiB. Supply each member exactly once, with no extra members.
 | `evidence` | Array of 32 bytes from SHA-256 over the exact request body bytes followed by the 32 raw revision bytes and then the UTF-8 bytes of the decoded response string |
 
 Hash the received request bytes directly, preserving their original encoding.
-Only a nonempty `data` object with non-null root values is accepted. Errors,
-extensions, incremental results and any change to the page during router
-projection fail the whole call with a generic `ContinuationError`. The
-caller receives neither a partial page nor an unverified revision.
+Only a nonempty `data` object with non-null root values is accepted. The
+router checks the selected keys against the pinned schema and operation,
+including aliases, same-type fragments and `@include` or `@skip` conditions.
+Include every selected key even when its value is null. Nested nulls are
+allowed only where the schema permits them, including inside lists. Each
+list element must match its declared shape.
+
+Version 1 supports concrete objects, lists and the built-in GraphQL
+scalars (serialize IDs as strings). It refuses abstract types, enums,
+custom scalars, explicit `__typename` selections and deferred fragments.
+The shape check is bounded to 128 nested selection sets. Errors,
+extensions, incremental results, missing or extra fields, invalid values
+and any change during projection fail the whole call with a generic
+`ContinuationError`. The caller receives neither a partial page nor an
+unverified revision.
 
 ## Configuration, limits, and features
 

@@ -3,18 +3,52 @@ use super::*;
 use sha2::Sha256;
 
 const PAGE: &str = "query Page($id: ID!) { product(id: $id) { id } }";
+const NESTED: &str = r#"
+    query Page($id: ID!, $details: Boolean!) {
+        item: product(id: $id) {
+            rows: related {
+                key: id
+                ...Details @include(if: $details)
+            }
+        }
+    }
+    fragment Details on Product { label: note }
+"#;
+
+fn nested_cases() -> Vec<(bool, Value, bool)> {
+    vec![
+        (true, json!([[{"key":"1","label":null},null],[]]), true),
+        (false, json!([[{"key":"1"}]]), true),
+        (true, json!(null), true),
+        (true, json!([[{"key":"1"}]]), false),
+        (true, json!([[{"key":null,"label":null}]]), false),
+        (true, json!([[{"key":false,"label":null}]]), false),
+        (true, json!([[{"key":"1","label":{}}]]), false),
+        (true, json!([[{"id":"1","label":"a"}]]), false),
+        (true, json!([null]), false),
+        (true, json!([[false]]), false),
+        (true, json!([{"key":"1","label":null}]), false),
+        (true, json!({"key":"1","label":null}), false),
+    ]
+}
+
 const MEDIA: &str = "application/vnd.graphql-orm.continuation.v1+json";
 
 #[test]
 fn private_pages_are_bound_to_one_authenticated_fetch() {
+    isolated("private_pages_are_bound_to_one_authenticated_fetch", 100);
+}
+
+#[test]
+fn clients_and_public_requests_share_one_origin_slot() {
+    isolated("clients_and_public_requests_share_one_origin_slot", 1);
+}
+
+fn isolated(test: &str, limit: usize) {
     // Isolate process-global telemetry and the Ntex system from the other fixtures.
     if env::var_os("ROUTER_CONTINUATION_CHILD").is_none() {
         let output = Command::new(env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "continuation::private_pages_are_bound_to_one_authenticated_fetch",
-                "--nocapture",
-            ])
+            .args(["--exact", &format!("continuation::{test}"), "--nocapture"])
             .env("ROUTER_CONTINUATION_CHILD", "1")
             .output()
             .unwrap();
@@ -37,14 +71,19 @@ fn private_pages_are_bound_to_one_authenticated_fetch() {
     }
     ntex::rt::System::build()
         .build(ntex::rt::DefaultRuntime)
-        .block_on(exercise());
+        .block_on(exercise(limit));
 }
 
-async fn exercise() {
+async fn exercise(limit: usize) {
     let products = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = format!("http://{}/graphql", products.local_addr().unwrap());
     let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
-    let sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let sdl = LoopbackSdl::start(&format!(
+        r#"{PRODUCTS_V1}
+        extend type Product {{ related: [[Product]!], note: String, custom: Custom }}
+        scalar Custom
+    "#
+    ));
     let other = LoopbackSdl::start(REVIEWS);
     let mut operations = authenticated_product_operations(false);
     operations[0].authorization = AuthorizationRequirement::AllScopes {
@@ -65,6 +104,7 @@ async fn exercise() {
     let listener = preparation_listener();
     let address = listener.local_addr().unwrap();
     let prepared = RouterConfig::new(address)
+        .with_max_subgraph_connections_per_host(limit)
         .with_authentication_provider(Arc::new(TestAuthenticationProvider))
         .with_subgraph(
             StaticSubgraph::new("products", endpoint, sdl.endpoint())
@@ -79,6 +119,10 @@ async fn exercise() {
         .prepare()
         .await
         .unwrap();
+    if limit == 1 {
+        exercise_single_slot(prepared, listener, products, address).await;
+        return;
+    }
     let client = prepared.continuation_client("products").unwrap();
     assert!(prepared.continuation_client("missing").is_err());
     let wrong = prepared.continuation_client("reviews").unwrap();
@@ -100,6 +144,16 @@ async fn exercise() {
         respond(receive(), "changed", Some(7), 8);
         respond(receive(), "partial", None, 9);
         respond(receive(), "mixed", None, 9);
+        respond(receive(), "wrong-shape", None, 9);
+        for (details, rows, _) in nested_cases() {
+            let request = receive();
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let operation: Value =
+                serde_json::from_str(body["operation"].as_str().unwrap()).unwrap();
+            assert_eq!(operation["query"], NESTED);
+            assert_eq!(operation["variables"]["details"], details);
+            attest(request, json!({"data":{"item":{"rows":rows}}}), 9, false);
+        }
         let ordinary = receive();
         assert!(!has_header(&ordinary.head, "content-type", MEDIA));
         let body: Value = serde_json::from_slice(&ordinary.body).unwrap();
@@ -129,6 +183,12 @@ async fn exercise() {
             (&client, "product-admin", "other", PAGE),
             (&client, "product-p1", "test-subject", PAGE),
             (&wrong, "product-admin", "test-subject", PAGE),
+            (
+                &client,
+                "product-admin",
+                "test-subject",
+                "query Page($id: ID!) { product(id: $id) { custom } }",
+            ),
             (
                 &client,
                 "product-admin",
@@ -171,9 +231,30 @@ async fn exercise() {
             ("changed", Some([7; 32])),
             ("partial", None),
             ("mixed", None),
+            ("wrong-shape", None),
         ] {
-            let failure = page(id, previous).await.err().unwrap();
+            let failure = page(id, previous)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("accepted {id}"));
             assert_eq!(failure.to_string(), "private query failed");
+        }
+        for (details, rows, valid) in nested_cases() {
+            let result = client
+                .query(
+                    "product-admin",
+                    "test-subject",
+                    NESTED,
+                    "Page",
+                    json!({"id":"nested","details":details}),
+                    None,
+                )
+                .await;
+            assert_eq!(result.is_ok(), valid, "details={details} rows={rows}");
+            if let Ok(page) = result {
+                assert_eq!(page.response(), &json!({"data":{"item":{"rows":rows}}}));
+                assert_eq!(page.revision(), &[9; 32]);
+            }
         }
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let injection = http.post(format!("http://{address}/graphql")).bearer_auth("product-admin")
@@ -205,7 +286,142 @@ async fn exercise() {
     assert!(outside().await.is_err());
 }
 
-fn respond(mut request: HttpRequest, id: &str, previous: Option<u8>, revision: u8) -> Value {
+async fn exercise_single_slot(
+    prepared: graphql_orm_router::PreparedRouter,
+    listener: TcpListener,
+    products: TcpListener,
+    address: SocketAddr,
+) {
+    let client = prepared.continuation_client("products").unwrap();
+    let second = prepared.continuation_client("products").unwrap();
+    let (arrived, ready) = futures::channel::oneshot::channel();
+    let (public_arrived, public_ready) = futures::channel::oneshot::channel();
+    let (cancel, accepted) = futures::channel::oneshot::channel();
+    let fixture = thread::spawn(move || {
+        let receive = || read_http_request(products.accept().unwrap().0).unwrap();
+        let assert_held = || {
+            thread::sleep(Duration::from_millis(250));
+            products.set_nonblocking(true).unwrap();
+            let early = products.accept().is_ok();
+            products.set_nonblocking(false).unwrap();
+            assert!(!early, "another request arrived before the held reply");
+        };
+        let first = receive();
+        arrived.send(()).unwrap();
+        assert_held();
+        respond(first, "first", None, 1);
+        let mut public_arrived = Some(public_arrived);
+        for _ in 0..2 {
+            let request = receive();
+            if has_header(&request.head, "content-type", MEDIA) {
+                respond(request, "second", None, 2);
+            } else {
+                public_arrived.take().unwrap().send(()).unwrap();
+                assert_held();
+                write_http_response(
+                    request.stream,
+                    200,
+                    br#"{"data":{"product":{"id":"public"}}}"#,
+                )
+                .unwrap();
+            }
+        }
+        respond(receive(), "after-public", None, 4);
+        // Keep the socket open. Only dropping the first query can free
+        // the slot for a replacement before the transport timeout.
+        let _unanswered = receive();
+        cancel.send(()).unwrap();
+        respond(receive(), "replacement", None, 3);
+    });
+    let run = async {
+        let first = client.query(
+            "product-admin",
+            "test-subject",
+            PAGE,
+            "Page",
+            json!({"id":"first"}),
+            None,
+        );
+        let waiting = async {
+            ready.await.unwrap();
+            let next = second.query(
+                "product-admin",
+                "test-subject",
+                PAGE,
+                "Page",
+                json!({"id":"second"}),
+                None,
+            );
+            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let ordinary = http
+                .post(format!("http://{address}/graphql"))
+                .bearer_auth("product-admin")
+                .header("content-type", "application/json")
+                .body(json!({"query":PAGE,"variables":{"id":"public"}}).to_string())
+                .send();
+            futures::join!(next, ordinary)
+        };
+        let after_public = async {
+            public_ready.await.unwrap();
+            client
+                .query(
+                    "product-admin",
+                    "test-subject",
+                    PAGE,
+                    "Page",
+                    json!({"id":"after-public"}),
+                    None,
+                )
+                .await
+        };
+        let (first, (next, ordinary), after_public) = futures::join!(first, waiting, after_public);
+        assert_eq!(after_public.unwrap().revision(), &[4; 32]);
+        let pending = client.query(
+            "product-admin",
+            "test-subject",
+            PAGE,
+            "Page",
+            json!({"id":"cancel"}),
+            None,
+        );
+        match futures::future::select(Box::pin(pending), accepted).await {
+            futures::future::Either::Right((Ok(()), pending)) => drop(pending),
+            _ => panic!("private query completed without a reply"),
+        }
+        let replacement = second
+            .query(
+                "product-admin",
+                "test-subject",
+                PAGE,
+                "Page",
+                json!({"id":"replacement"}),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replacement.revision(), &[3; 32]);
+        fixture.join().unwrap();
+        assert_eq!(first.unwrap().revision(), &[1; 32]);
+        assert_eq!(next.unwrap().revision(), &[2; 32]);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&ordinary.unwrap().bytes().await.unwrap()).unwrap(),
+            json!({"data":{"product":{"id":"public"}}})
+        );
+    };
+    prepared
+        .run_until_shutdown_with_listener(
+            async {
+                hive_router::tokio::time::timeout(TEST_TIMEOUT, run)
+                    .await
+                    .unwrap()
+            },
+            listener,
+        )
+        .await
+        .unwrap();
+}
+
+fn respond(request: HttpRequest, id: &str, previous: Option<u8>, revision: u8) -> Value {
     assert!(has_header(
         &request.head,
         "authorization",
@@ -224,9 +440,17 @@ fn respond(mut request: HttpRequest, id: &str, previous: Option<u8>, revision: u
     let delegated: Value = serde_json::from_str(body["delegated"].as_str().unwrap()).unwrap();
     assert_eq!(delegated["variables"]["id"], id);
     let mut page = json!({"data":{"product":{"id":id}}});
+    if id == "wrong-shape" {
+        page["data"]["product"] = json!(true);
+    }
     if id == "partial" {
         page["errors"] = json!([{"message":"private upstream failure"}]);
     }
+    attest(request, page, revision, id == "mixed");
+    body["invocation"].clone()
+}
+
+fn attest(mut request: HttpRequest, page: Value, revision: u8, corrupt: bool) {
     let response = page.to_string();
     let revision = [revision; 32];
     let mut evidence: [u8; 32] = Sha256::new()
@@ -235,10 +459,9 @@ fn respond(mut request: HttpRequest, id: &str, previous: Option<u8>, revision: u
         .chain_update(response.as_bytes())
         .finalize()
         .into();
-    if id == "mixed" {
+    if corrupt {
         evidence[0] ^= 1;
     }
     let result = json!({"evidence":evidence,"revision":revision,"response":response}).to_string();
     write!(request.stream,"HTTP/1.1 200 OK\r\nContent-Type: {MEDIA}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{result}",result.len()).unwrap();
-    body["invocation"].clone()
 }

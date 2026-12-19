@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     future::Future,
     net::TcpListener,
     sync::{
@@ -43,6 +43,7 @@ use hive_router::{
         plugins_service::PluginService,
     },
     sonic_rs::JsonContainerTrait,
+    tokio::{sync::Semaphore, time::timeout_at},
 };
 use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -245,6 +246,7 @@ impl From<&ActiveGraph> for ActiveGraphIdentity {
 pub struct PreparedRouter {
     config: RouterConfig,
     private_app: Arc<OnceLock<RouterAppState>>,
+    private_origins: Mutex<HashMap<url::Origin, Semaphore>>,
     lifecycle: Arc<GraphLifecycle>,
     byte_routes: Option<Arc<ByteRouteRuntime>>,
     identity: ActiveGraphIdentity,
@@ -356,6 +358,7 @@ impl PreparedRouter {
         Ok(Self {
             config,
             private_app: Arc::default(),
+            private_origins: Mutex::default(),
             lifecycle,
             byte_routes,
             identity,
@@ -373,7 +376,14 @@ impl PreparedRouter {
         &self,
         subgraph: &str,
     ) -> Result<ContinuationClient, ContinuationError> {
-        ContinuationClient::new(&self.config, subgraph, Arc::downgrade(&self.private_app))
+        let client =
+            ContinuationClient::new(&self.config, subgraph, Arc::downgrade(&self.private_app))?;
+        self.private_origins
+            .lock()
+            .map_err(|_| ContinuationError)?
+            .entry(client.origin())
+            .or_insert_with(|| Semaphore::new(self.config.max_subgraph_connections_per_host));
+        Ok(client)
     }
 
     /// Returns the identity selected only after complete startup validation.
@@ -481,7 +491,15 @@ impl PreparedRouter {
             SubgraphErrorMasker::new(self.config.subgraph_error_masking.clone())?;
         let engine_schema = Arc::new(OnceLock::new());
         let runtime = PluginRuntime {
-            private_queries: Arc::weak_count(&self.private_app) != 0,
+            private_queries: (Arc::weak_count(&self.private_app) != 0).then(|| {
+                Arc::new(SharedOrigins {
+                    timeout: self.config.subgraph_request_timeout,
+                    slots: self
+                        .private_origins
+                        .into_inner()
+                        .unwrap_or_else(|e| e.into_inner()),
+                })
+            }),
             lifecycle: self.lifecycle.clone(),
             authentication: self.config.authentication.clone(),
             admin_authentication: self
@@ -904,9 +922,17 @@ impl VerifiedRuntimeCache {
     }
 }
 
+// Hive acquires its own slot only after the HTTP hook, and skips it for
+// plugin responses. Share admission here across every worker and graph
+// generation, only for origins that have issued private capabilities.
+struct SharedOrigins {
+    timeout: std::time::Duration,
+    slots: HashMap<url::Origin, Semaphore>,
+}
+
 #[derive(Clone)]
 struct PluginRuntime {
-    private_queries: bool,
+    private_queries: Option<Arc<SharedOrigins>>,
     lifecycle: Arc<GraphLifecycle>,
     authentication: Option<Arc<dyn AuthenticationProvider>>,
     admin_authentication: Option<Arc<dyn AuthenticationProvider>>,
@@ -1133,7 +1159,7 @@ impl RouterPlugin for StaticGraphPlugin {
             self.runtime.lifecycle.metrics().graphql_request();
             // Only the in-process client can supply this Rust type. No HTTP
             // header, GraphQL extension or connection state selects this path.
-            if self.runtime.private_queries {
+            if self.runtime.private_queries.is_some() {
                 if Invocation::private_media_type(payload.router_http_request.headers()) {
                     return payload.end_with_graphql_error(
                         Invocation::failure(),
@@ -1418,7 +1444,8 @@ impl RouterPlugin for StaticGraphPlugin {
             .get_ref::<TrustedInternalSubscription>()
             .is_some();
         let operation_name = payload.graphql_params.operation_name.clone();
-        let private = self.runtime.private_queries && payload.context.contains::<Arc<Invocation>>();
+        let private =
+            self.runtime.private_queries.is_some() && payload.context.contains::<Arc<Invocation>>();
         let gateway_enabled = self.runtime.internal_subscription.is_some();
         let metrics = self.runtime.lifecycle.metrics();
         let refusal_outcome = self.runtime.refusal_outcome;
@@ -1524,6 +1551,11 @@ impl RouterPlugin for StaticGraphPlugin {
                     hive_router::http::StatusCode::BAD_REQUEST,
                 ),
             );
+        }
+        if self.runtime.private_queries.is_some()
+            && let Some(call) = Invocation::selected(payload.context)
+        {
+            call.pin_schema(payload.planner.supergraph());
         }
         payload.on_end(|payload| {
             if matches!(payload.cache_hint, CacheHint::Miss) {
@@ -1779,7 +1811,7 @@ impl RouterPlugin for StaticGraphPlugin {
             return payload.end_with_graphql_error(error, status);
         };
         if denials.is_empty() {
-            if self.runtime.private_queries
+            if self.runtime.private_queries.is_some()
                 && let Some(call) = Invocation::selected(payload.context)
                 && !(selected_execution_targets(payload.context)
                     .is_some_and(|targets| targets.0.is_static(call.subgraph()))
@@ -1869,17 +1901,50 @@ impl RouterPlugin for StaticGraphPlugin {
                 hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
             );
         }
-        if self.runtime.private_queries
-            && let Some(call) = Invocation::selected(payload.context)
-        {
-            let result = call.exchange(&payload).await;
-            metrics.subgraph_response(
-                u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-                result.is_ok(),
-            );
-            return payload.end_with_response(Invocation::subgraph_response(result));
+        let mut permit = None;
+        if let Some(origins) = &self.runtime.private_queries {
+            let deadline = (started + origins.timeout).into();
+            let slots = reqwest::Url::parse(&payload.endpoint.to_string())
+                .ok()
+                .and_then(|url| origins.slots.get(&url.origin()));
+            if let Some(call) = Invocation::selected(payload.context) {
+                // Queueing and reading the entire private reply share one deadline.
+                let result = timeout_at(deadline, async {
+                    let _permit = slots
+                        .ok_or(ContinuationError)?
+                        .acquire()
+                        .await
+                        .map_err(|_| ContinuationError)?;
+                    call.exchange(&payload).await
+                })
+                .await
+                .unwrap_or(Err(ContinuationError));
+                metrics.subgraph_response(
+                    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                    result.is_ok(),
+                );
+                return payload.end_with_response(Invocation::subgraph_response(result));
+            }
+            if let Some(slots) = slots {
+                let Ok(Ok(slot)) = timeout_at(deadline, slots.acquire()).await else {
+                    metrics.subgraph_response(
+                        u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                        false,
+                    );
+                    return payload.end_with_graphql_error(
+                        GraphQLError::from_message_and_code(
+                            "subgraph request timed out",
+                            "SUBGRAPH_UNAVAILABLE",
+                        ),
+                        hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
+                    );
+                };
+                permit = Some(slot);
+            }
         }
+        // Hive drops this callback on transport error or cancellation.
         payload.on_end(move |payload| {
+            drop(permit);
             metrics.subgraph_response(
                 u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 payload.response.status.is_success(),
@@ -2835,7 +2900,7 @@ mod tests {
         .unwrap();
         StaticGraphPlugin {
             runtime: PluginRuntime {
-                private_queries: false,
+                private_queries: None,
                 lifecycle,
                 authentication: None,
                 admin_authentication: None,

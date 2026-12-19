@@ -14,7 +14,9 @@ supersedes: []
 
 - **No action (#1673).** Added `PreparedRouter::continuation_client` for
   authenticated, single-fetch queries to one static subgraph. It verifies a
-  complete page and a 32-byte revision together, outside GraphQL. See the
+  complete page and a 32-byte revision together, outside GraphQL. It checks
+  the page against the pinned operation and schema and shares the per-origin
+  request limit with ordinary GraphQL HTTP fetches. See the
   [private transport contract](README.md#private-continuation-queries).
 
 ## Unreleased - 0.38.4

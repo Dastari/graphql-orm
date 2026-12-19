@@ -23,7 +23,10 @@ use hive_router::{
         plugin_context::PluginContext,
         plugins_service::PluginService,
     },
-    query_planner::{planner::plan_nodes::PlanNode, state::supergraph_state::OperationKind},
+    query_planner::{
+        planner::plan_nodes::PlanNode,
+        state::supergraph_state::{OperationKind, SupergraphState},
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +34,9 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::{AuthenticatedPrincipal, RouterConfig, containment::contain, http_body::fetch_bounded};
+
+mod shape;
+use shape::PageShape;
 
 const MEDIA: &str = "application/vnd.graphql-orm.continuation.v1+json";
 const MAX_REPLY: usize = 16 * 1024 * 1024;
@@ -107,6 +113,10 @@ impl ContinuationClient {
         })
     }
 
+    pub(crate) fn origin(&self) -> url::Origin {
+        self.target.endpoint.origin()
+    }
+
     /// Execute one named query on the running router's Ntex runtime.
     ///
     /// Supply a fresh delegated bearer (without the scheme), its expected
@@ -137,6 +147,7 @@ impl ContinuationClient {
             subject: subject.to_owned(),
             operation,
             previous,
+            schema: OnceLock::new(),
             authorized: OnceLock::new(),
             dispatched: OnceLock::new(),
             page: OnceLock::new(),
@@ -217,7 +228,8 @@ pub(crate) struct Invocation {
     subject: String,
     operation: String,
     previous: Option<[u8; 32]>,
-    authorized: OnceLock<()>,
+    schema: OnceLock<Arc<SupergraphState>>,
+    authorized: OnceLock<PageShape>,
     dispatched: OnceLock<()>,
     page: OnceLock<ContinuationPage>,
 }
@@ -271,23 +283,38 @@ impl Invocation {
         GraphQLError::from_message_and_code("private query failed", "PRIVATE_QUERY_FAILED")
     }
 
+    pub(crate) fn pin_schema(&self, schema: &Arc<SupergraphState>) {
+        self.schema.get_or_init(|| schema.clone());
+    }
+
     pub(crate) fn permits(
         &self,
         payload: &OnExecuteStartHookPayload<'_>,
         principal: Option<&AuthenticatedPrincipal>,
     ) -> bool {
-        principal.is_some_and(|p| p.subject() == self.subject)
-            && payload.errors.is_empty()
-            && matches!(payload.operation_for_plan.parts().0, OperationKind::Query)
-            && matches!(payload.query_plan.node(), Some(PlanNode::Fetch(fetch)) if fetch.service_name == self.target.subgraph)
-            && self.authorized.set(()).is_ok()
+        if principal.is_none_or(|p| p.subject() != self.subject)
+            || !payload.errors.is_empty()
+            || !matches!(payload.operation_for_plan.parts().0, OperationKind::Query)
+            || !matches!(payload.query_plan.node(), Some(PlanNode::Fetch(fetch)) if fetch.service_name == self.target.subgraph)
+        {
+            return false;
+        }
+        let Some(schema) = self.schema.get() else {
+            return false;
+        };
+        PageShape::compile(
+            schema,
+            &payload.operation_for_plan.selection_set,
+            payload.variable_values.as_ref(),
+        )
+        .is_some_and(|shape| self.authorized.set(shape).is_ok())
     }
 
     pub(crate) async fn exchange(
         &self,
         payload: &OnSubgraphHttpRequestHookPayload<'_>,
     ) -> Result<String, ContinuationError> {
-        self.authorized.get().ok_or(ContinuationError)?;
+        let shape = self.authorized.get().ok_or(ContinuationError)?;
         self.dispatched.set(()).map_err(|_| ContinuationError)?;
         if payload.subgraph_name != self.target.subgraph
             || reqwest::Url::parse(&payload.endpoint.to_string())
@@ -343,6 +370,9 @@ impl Invocation {
         )
         .await?;
         let (page, body) = verify(digest, self.previous, &result.bytes)?;
+        if !shape.matches(&page.response["data"]) {
+            return Err(ContinuationError);
+        }
         self.page.set(page).map_err(|_| ContinuationError)?;
         Ok(body)
     }
