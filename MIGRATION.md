@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.345.0
+
+### Immutable generated create receipts (#1680)
+
+**No action** for `graphql-orm` and `graphql-orm-macros` 0.345.0. The
+existing create result and key acknowledgement contracts are unchanged.
+
+To opt in, implement `CreateReceipt<Row, CreateRowInput>` on a GraphQL
+output type and declare `create_receipt = "Receipt"` on the entity. This
+changes the create result to `CreateRowReceiptResult { receipt replayed }`.
+Update selections, regenerate the schema and review pinned operation
+metadata. Other mutations keep their results. Supply an application journal,
+exact request matching and a current receipt disclosure check. No framework
+table or migration is added. See the [contract and example](crates/graphql-orm/README.md#immutable-create-receipts).
+
 ## 0.344.0
 
 ### SQLite create preparation (#1675)

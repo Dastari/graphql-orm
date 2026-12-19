@@ -107,6 +107,8 @@ pub(crate) struct EntityMetadata {
     /// hook may acknowledge a request without writing, naming an existing
     /// row's key, and `<Entity>Result` gains `replayed` (#1618).
     pub(crate) create_acknowledge: Option<proc_macro2::Span>,
+    /// Application-owned, authorized create receipt output type.
+    pub(crate) create_receipt: Option<syn::Path>,
     /// `changed_companions = ["ProjectionType", ...]`: same-table read-only
     /// companion projections that receive trusted `Changed` witnesses from
     /// this writable entity's generated writes. Codegen-only; never enters

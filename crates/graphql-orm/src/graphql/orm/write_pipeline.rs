@@ -153,6 +153,8 @@ pub struct GeneratedCreateField<I> {
 /// The resolver branch that is about to write the checked input.
 #[doc(hidden)]
 pub enum GeneratedCreateFieldMode<'a> {
+    /// Require all original field decisions before consulting a journal.
+    ReceiptLookup,
     Create {
         nested: bool,
     },
@@ -175,7 +177,8 @@ pub async fn __apply_generated_create_fields<B: OrmBackend, I>(
     fields: &[GeneratedCreateField<I>],
     mode: GeneratedCreateFieldMode<'_>,
 ) -> async_graphql::Result<Vec<&'static str>> {
-    let (current, upsert_insert, nested) = match mode {
+    let (current, upsert_insert, strict) = match mode {
+        GeneratedCreateFieldMode::ReceiptLookup => (None, false, true),
         GeneratedCreateFieldMode::Create { nested } => (None, false, nested),
         GeneratedCreateFieldMode::Upsert { current } => (current, current.is_none(), false),
     };
@@ -200,7 +203,7 @@ pub async fn __apply_generated_create_fields<B: OrmBackend, I>(
                 .await
                 .map_err(graphql_error_from_callback)?;
             if !allowed {
-                if nested {
+                if strict {
                     return Err(OrmPublicError::field_write_denied(field.name).into_graphql_error());
                 }
                 clear(input);
@@ -932,6 +935,37 @@ pub(crate) mod standalone_create {
     #[cfg(feature = "sqlite")]
     use crate::graphql::orm::SqliteBackend;
 
+    #[cfg(feature = "sqlite")]
+    async fn prepare_transaction<'ctx, T, I, S>(
+        ctx: &async_graphql::Context<'ctx>,
+        admitted: &AdmittedCreate<'ctx, T, SqliteBackend>,
+        transient: &I,
+        prepare: impl for<'a> FnOnce(
+            &'a async_graphql::Context<'ctx>,
+            &'a T::Input,
+            &'a I,
+        )
+            -> futures::future::BoxFuture<'a, async_graphql::Result<S>>
+        + Send,
+    ) -> async_graphql::Result<MutationContext<'ctx, SqliteBackend>>
+    where
+        T: GeneratedCreate<SqliteBackend>,
+        I: Send + Sync,
+        S: Send + Sync + 'static,
+    {
+        let preparation = prepare(ctx, &admitted.input, transient)
+            .await
+            .map_err(|_| OrmPublicError::forbidden().into_graphql_error())?;
+        let write = &admitted.write;
+        write
+            .begin_with(MutationContext::begin_prepared_create(
+                write.db(),
+                write.sqlite_no_wait,
+                Box::new(preparation),
+            ))
+            .await
+    }
+
     /// Run the typed preparation after admission and move its result into
     /// this invocation's SQLite lease before submitting BEGIN IMMEDIATE.
     #[cfg(feature = "sqlite")]
@@ -963,17 +997,7 @@ pub(crate) mod standalone_create {
         S: Send + Sync + 'static,
     {
         let admitted = admit_create::<T, SqliteBackend>(ctx, scope_arguments, make_input).await?;
-        let preparation = prepare(ctx, &admitted.input, &transient)
-            .await
-            .map_err(|_| OrmPublicError::forbidden().into_graphql_error())?;
-        let write = &admitted.write;
-        let tx = write
-            .begin_with(MutationContext::begin_prepared_create(
-                write.db(),
-                write.sqlite_no_wait,
-                Box::new(preparation),
-            ))
-            .await?;
+        let tx = prepare_transaction(ctx, &admitted, &transient, prepare).await?;
         run_generated_create_inner(
             ctx,
             admitted,
@@ -982,6 +1006,39 @@ pub(crate) mod standalone_create {
             outcome,
         )
         .await
+    }
+
+    /// Run the typed preparation after admission and move its result into
+    /// this invocation's SQLite lease before submitting BEGIN IMMEDIATE.
+    #[cfg(feature = "sqlite")]
+    #[doc(hidden)]
+    pub async fn __run_generated_prepared_receipt_create<'ctx, T, R, I, S>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> T::Input + Send,
+        transient: I,
+        prepare: impl for<'a> FnOnce(
+            &'a async_graphql::Context<'ctx>,
+            &'a T::Input,
+            &'a I,
+        )
+            -> futures::future::BoxFuture<'a, async_graphql::Result<S>>
+        + Send,
+        attach: impl FnOnce(&mut MutationContext<'_, SqliteBackend>, I) -> async_graphql::Result<()>
+        + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(R, Option<T::Row>, &'ctx Database<SqliteBackend>)>
+    where
+        T: GeneratedCreate<SqliteBackend>,
+        T::Input: Clone,
+        R: CreateReceipt<T::Row, T::Input, SqliteBackend>,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+        I: Send + Sync,
+        S: Send + Sync + 'static,
+    {
+        let admitted = admit_create::<T, SqliteBackend>(ctx, scope_arguments, make_input).await?;
+        let tx = prepare_transaction(ctx, &admitted, &transient, prepare).await?;
+        run_receipt_create(ctx, admitted, tx, move |tx| attach(tx, transient), outcome).await
     }
 
     async fn run_generated_create_inner<'ctx, T, B, F>(
@@ -997,166 +1054,14 @@ pub(crate) mod standalone_create {
         T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
         F: FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
     {
+        let mut admitted = admitted;
+        let created = execute_create(ctx, &mut admitted, &mut tx, attach_transient, outcome).await;
         let AdmittedCreate {
             write,
-            mut input,
+            input,
             client_supplied,
         } = admitted;
         let db = write.db();
-        let entity = GeneratedWriteEntity::of::<T::Row>();
-        // An acknowledgeable create decides on state its hook reads, like an
-        // upsert, so it serializes against concurrent writers.
-        let mode = if T::__GOM_CREATE_ACKNOWLEDGE {
-            TransactionMode::StateMachine
-        } else {
-            TransactionMode::Default
-        };
-        let created = async {
-            if let Some(attach_transient) = attach_transient {
-                let tx = match &mut tx {
-                    Some(tx) => tx,
-                    None => tx.insert(write.begin(mode).await?),
-                };
-                attach_transient(tx)?;
-                let mut write_ctx =
-                    WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), tx);
-                db.run_before_create_with_context(&mut write_ctx, &mut input)
-                    .await
-                    .map_err(graphql_error_from_callback)?;
-            } else {
-                db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
-                    .await
-                    .map_err(graphql_error_from_callback)?;
-            }
-            let sql = T::__GOM_INSERT_SQL;
-            __apply_generated_create_fields::<B, T::Input>(
-                db,
-                ctx,
-                entity.entity_name(),
-                &mut input,
-                &client_supplied,
-                T::__GOM_CREATE_FIELDS,
-                GeneratedCreateFieldMode::Create { nested: false },
-            )
-            .await?;
-            let GeneratedCreateInsert { key, values } = T::__gom_build_create_insert(&input)?;
-            let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
-
-            // A create has no pre-existing target to admit or lock. Its authority is
-            // tied to this admission and the transaction it starts.
-            let tx = match &mut tx {
-                Some(tx) => tx,
-                None => tx.insert(write.begin(mode).await?),
-            };
-            let authority = Some((ctx, write.authority()));
-            let action = ChangeAction::Created;
-            let replay_key = {
-                let (id, _key_state) = if T::__GOM_MSSQL_IDENTITY {
-                    (String::new(), None)
-                } else {
-                    let (id, state) = T::__gom_create_input_key_id(&key);
-                    (id, Some(state))
-                };
-                let acknowledgement = T::__GOM_CREATE_ACKNOWLEDGE
-                    .then(|| tx.__arm_create_acknowledgement::<T::Row>());
-                let before_hook = tx
-                    .__run_generated_write_hook(
-                        &entity,
-                        authority,
-                        MutationPhase::Before,
-                        action,
-                        id,
-                        changes.clone(),
-                        None,
-                        None,
-                    )
-                    .await
-                    .map_err(graphql_error_from_callback);
-                let replay_key = match acknowledgement {
-                    Some(scope) => tx
-                        .__finish_create_acknowledgement::<T::Key>(scope)
-                        .map_err(OrmPublicError::into_graphql_error),
-                    None => Ok(None),
-                };
-                before_hook?;
-                replay_key?
-            };
-            if let Some(replay_key) = replay_key {
-                // An acknowledged replay: no INSERT, post-image check, `After`
-                // hook or `Changed` event. The named row must exist now, in
-                // this transaction; the resolver re-reads it from the
-                // database under the read policy after the commit.
-                let row = T::__gom_read_created_row(tx, &replay_key)
-                    .await
-                    .map_err(graphql_error_from_sqlx)?
-                    .ok_or_else(|| {
-                        OrmPublicError::with_message(
-                            OrmErrorCode::Conflict,
-                            "the acknowledged create names no existing row",
-                        )
-                        .into_graphql_error()
-                    })?;
-                return Ok((row, changes, values, sql, replay_key, true));
-            }
-
-            outcome.write_attempted();
-            let key = if T::__GOM_MSSQL_IDENTITY {
-                let raw_identity = tx
-                    .__insert_mssql_identity(sql, &values)
-                    .await
-                    .map_err(graphql_error_from_sqlx)?;
-                T::__gom_identity_key_from_i64(raw_identity).map_err(graphql_error_from_sqlx)?
-            } else {
-                tx.execute(sql, &values)
-                    .await
-                    .map_err(graphql_error_from_sqlx)?;
-                key
-            };
-
-            let row = T::__gom_read_created_row(tx, &key)
-                .await
-                .map_err(graphql_error_from_sqlx)?
-                .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
-            tx.__ensure_written_row(
-                Some(ctx),
-                entity.entity_name(),
-                entity.write_policy(),
-                EntityAccessSurface::GraphqlMutation,
-                &row,
-            )
-            .await
-            .map_err(graphql_error_from_callback)?;
-            <T::Row as GeneratedWriteConfig>::__gom_note_relation_write(
-                tx,
-                ChangeAction::Created,
-                None,
-                Some(&row),
-                None,
-            )
-            .map_err(graphql_error_from_sqlx)?;
-            let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
-            {
-                let (id, _key_state) = T::__gom_created_row_key_id(&row);
-                tx.__run_generated_write_hook(
-                    &entity,
-                    authority,
-                    MutationPhase::After,
-                    action,
-                    id,
-                    changes.clone(),
-                    None,
-                    Some(after),
-                )
-                .await
-                .map_err(graphql_error_from_callback)?;
-            }
-
-            T::__gom_queue_create_event(&row, tx)
-                .await
-                .map_err(graphql_error_from_sqlx)?;
-            Ok((row, changes, values, sql, key, false))
-        }
-        .await;
         let Some(tx) = tx else {
             return Err(created.err().unwrap_or_else(mismatch));
         };
@@ -1178,6 +1083,291 @@ pub(crate) mod standalone_create {
             replayed,
         };
         Ok((state, row, db))
+    }
+
+    use crate::graphql::orm::CreateReceipt;
+
+    /// The same transform, field checks, INSERT, hooks and event queue for
+    /// both result contracts. The caller owns transaction completion.
+    async fn execute_create<'ctx, T, B, F>(
+        ctx: &async_graphql::Context<'ctx>,
+        admitted: &mut AdmittedCreate<'ctx, T, B>,
+        tx: &mut Option<MutationContext<'ctx, B>>,
+        attach_transient: Option<F>,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(
+        T::Row,
+        Vec<crate::graphql::orm::MutationFieldValue>,
+        Vec<SqlValue>,
+        &'static str,
+        T::Key,
+        bool,
+    )>
+    where
+        B: WriteBackend,
+        T: GeneratedCreate<B>,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+        F: FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    {
+        let AdmittedCreate {
+            write,
+            input,
+            client_supplied,
+        } = admitted;
+        let db = write.db();
+        let entity = GeneratedWriteEntity::of::<T::Row>();
+        // An acknowledgeable create decides on state its hook reads, like an
+        // upsert, so it serializes against concurrent writers.
+        let mode = if T::__GOM_CREATE_ACKNOWLEDGE {
+            TransactionMode::StateMachine
+        } else {
+            TransactionMode::Default
+        };
+        if let Some(attach_transient) = attach_transient {
+            let tx = match tx {
+                Some(tx) => tx,
+                None => tx.insert(write.begin(mode).await?),
+            };
+            attach_transient(tx)?;
+            let mut write_ctx =
+                WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), tx);
+            db.run_before_create_with_context(&mut write_ctx, input)
+                .await
+                .map_err(graphql_error_from_callback)?;
+        } else {
+            db.run_before_create(Some(ctx), entity.entity_name(), input)
+                .await
+                .map_err(graphql_error_from_callback)?;
+        }
+        let sql = T::__GOM_INSERT_SQL;
+        __apply_generated_create_fields::<B, T::Input>(
+            db,
+            ctx,
+            entity.entity_name(),
+            input,
+            client_supplied,
+            T::__GOM_CREATE_FIELDS,
+            GeneratedCreateFieldMode::Create { nested: false },
+        )
+        .await?;
+        let GeneratedCreateInsert { key, values } = T::__gom_build_create_insert(input)?;
+        let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
+
+        // A create has no pre-existing target to admit or lock. Its authority is
+        // tied to this admission and the transaction it starts.
+        let tx = match tx {
+            Some(tx) => tx,
+            None => tx.insert(write.begin(mode).await?),
+        };
+        let authority = Some((ctx, write.authority()));
+        let action = ChangeAction::Created;
+        let replay_key = {
+            let (id, _key_state) = if T::__GOM_MSSQL_IDENTITY {
+                (String::new(), None)
+            } else {
+                let (id, state) = T::__gom_create_input_key_id(&key);
+                (id, Some(state))
+            };
+            let acknowledgement =
+                T::__GOM_CREATE_ACKNOWLEDGE.then(|| tx.__arm_create_acknowledgement::<T::Row>());
+            let before_hook = tx
+                .__run_generated_write_hook(
+                    &entity,
+                    authority,
+                    MutationPhase::Before,
+                    action,
+                    id,
+                    changes.clone(),
+                    None,
+                    None,
+                )
+                .await
+                .map_err(graphql_error_from_callback);
+            let replay_key = match acknowledgement {
+                Some(scope) => tx
+                    .__finish_create_acknowledgement::<T::Key>(scope)
+                    .map_err(OrmPublicError::into_graphql_error),
+                None => Ok(None),
+            };
+            before_hook?;
+            replay_key?
+        };
+        if let Some(replay_key) = replay_key {
+            // An acknowledged replay: no INSERT, post-image check, `After`
+            // hook or `Changed` event. The named row must exist now, in
+            // this transaction; the resolver re-reads it from the
+            // database under the read policy after the commit.
+            let row = T::__gom_read_created_row(tx, &replay_key)
+                .await
+                .map_err(graphql_error_from_sqlx)?
+                .ok_or_else(|| {
+                    OrmPublicError::with_message(
+                        OrmErrorCode::Conflict,
+                        "the acknowledged create names no existing row",
+                    )
+                    .into_graphql_error()
+                })?;
+            return Ok((row, changes, values, sql, replay_key, true));
+        }
+
+        outcome.write_attempted();
+        let key = if T::__GOM_MSSQL_IDENTITY {
+            let raw_identity = tx
+                .__insert_mssql_identity(sql, &values)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+            T::__gom_identity_key_from_i64(raw_identity).map_err(graphql_error_from_sqlx)?
+        } else {
+            tx.execute(sql, &values)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+            key
+        };
+
+        let row = T::__gom_read_created_row(tx, &key)
+            .await
+            .map_err(graphql_error_from_sqlx)?
+            .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
+        tx.__ensure_written_row(
+            Some(ctx),
+            entity.entity_name(),
+            entity.write_policy(),
+            EntityAccessSurface::GraphqlMutation,
+            &row,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+        <T::Row as GeneratedWriteConfig>::__gom_note_relation_write(
+            tx,
+            ChangeAction::Created,
+            None,
+            Some(&row),
+            None,
+        )
+        .map_err(graphql_error_from_sqlx)?;
+        let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
+        {
+            let (id, _key_state) = T::__gom_created_row_key_id(&row);
+            tx.__run_generated_write_hook(
+                &entity,
+                authority,
+                MutationPhase::After,
+                action,
+                id,
+                changes.clone(),
+                None,
+                Some(after),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
+
+        T::__gom_queue_create_event(&row, tx)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        Ok((row, changes, values, sql, key, false))
+    }
+
+    /// Begin the journal lookup under writer serialization, including for
+    /// creates without a transient argument.
+    #[doc(hidden)]
+    pub async fn __run_generated_receipt_create<'ctx, T, B, R>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> T::Input + Send,
+        attach: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(R, Option<T::Row>, &'ctx Database<B>)>
+    where
+        B: WriteBackend,
+        T: GeneratedCreate<B>,
+        T::Input: Clone,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+        R: CreateReceipt<T::Row, T::Input, B>,
+    {
+        let admitted = admit_create::<T, B>(ctx, scope_arguments, make_input).await?;
+        let tx = admitted.write.begin(TransactionMode::StateMachine).await?;
+        run_receipt_create(ctx, admitted, tx, attach, outcome).await
+    }
+
+    async fn run_receipt_create<'ctx, T, B, R>(
+        ctx: &async_graphql::Context<'ctx>,
+        mut admitted: AdmittedCreate<'ctx, T, B>,
+        transaction: MutationContext<'ctx, B>,
+        attach: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(R, Option<T::Row>, &'ctx Database<B>)>
+    where
+        B: WriteBackend,
+        T: GeneratedCreate<B>,
+        T::Input: Clone,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+        R: CreateReceipt<T::Row, T::Input, B>,
+    {
+        let db = admitted.write.db();
+        let original = admitted.input.clone();
+        let mut tx = Some(transaction);
+        let refuse = |_| OrmPublicError::forbidden().into_graphql_error();
+        let result = async {
+            let journal = tx.as_mut().ok_or_else(mismatch)?;
+            attach(journal)?;
+            // Never let an ignored denial turn a different request into a
+            // journal match. Recheck transformed values on the write branch.
+            __apply_generated_create_fields(
+                db,
+                ctx,
+                GeneratedWriteEntity::of::<T::Row>().entity_name(),
+                &mut admitted.input,
+                &admitted.client_supplied,
+                T::__GOM_CREATE_FIELDS,
+                GeneratedCreateFieldMode::ReceiptLookup,
+            )
+            .await?;
+            if let Some(receipt) = R::lookup(ctx, journal, &original).await.map_err(refuse)? {
+                if journal.write_refused() || journal.runtime_cannot_commit() {
+                    return Err(mismatch());
+                }
+                return Ok((receipt, None));
+            }
+            let (row, _changes, _values, _sql, _key, acknowledged) = execute_create(
+                ctx,
+                &mut admitted,
+                &mut tx,
+                Some(|_: &mut MutationContext<'_, B>| Ok(())),
+                outcome,
+            )
+            .await?;
+            if acknowledged {
+                return Err(mismatch());
+            }
+            let receipt = R::record(ctx, tx.as_mut().ok_or_else(mismatch)?, &original, &row)
+                .await
+                .map_err(refuse)?;
+            Ok((receipt, Some(row)))
+        }
+        .await;
+        let tx = tx.ok_or_else(mismatch)?;
+        let (receipt, row) = match result {
+            Ok((receipt, None)) => {
+                // Even a rollback failure must withhold the receipt. Never
+                // commit lookup work, events or deferred actions.
+                tx.rollback().await.map_err(graphql_error_from_sqlx)?;
+                (receipt, None)
+            }
+            other => {
+                tx.finish_write(
+                    other.map(WriteEnd::Commit),
+                    Some(outcome),
+                    graphql_error_from_sqlx,
+                )
+                .await?
+            }
+        };
+        receipt
+            .authorize_read(ctx, &original)
+            .await
+            .map_err(refuse)?;
+        Ok((receipt, row, db))
     }
 }
 

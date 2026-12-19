@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.345.0 adds opt-in [immutable create receipts](#immutable-create-receipts)
+(#1680, **No action**).
+
 Version 0.344.0 adds opt-in [SQLite create preparation](#sqlite-create-preparation)
 (#1675, **No action**).
 
@@ -2007,6 +2010,104 @@ The usual mutation hooks, rollback, change journal and post-commit actions
 apply. A `TransactionObserver` sees contention as `BeginFailed` with
 `PoolTimeout` or `LockTimeout` and no hold duration. Ordinary
 `transaction(TransactionMode::StateMachine, ...)` still waits.
+
+### Immutable create receipts
+
+Use `create_acknowledge = true` when a retry should return the **current**
+readable row at a stable key. That hook runs after input transformation,
+requires the row to exist and re-reads it by key after commit. A position in
+a collection can now name a different row. For an immutable operation
+result, opt a standalone generated create into `create_receipt`. The two
+options are mutually exclusive. Nested creates cannot use either option.
+
+For example, a host that manages its own journal can declare the following
+on a composite-key entity. Here `Journal` is a host service, `Attempt` is
+an input object holding the operation token, and `Receipt` contains only
+fields the caller may see together.
+
+```rust,ignore
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(
+    table = "lines", plural = "Lines", default_sort = "batch_no ASC",
+    auth = "required", mutation_shapes = "create,update,delete",
+    transient_input(type = "Attempt", on = "create", name = "attempt"),
+    create_receipt = "Receipt"
+)]
+struct Line {
+    #[primary_key]
+    #[sortable]
+    batch_no: String,
+    #[primary_key]
+    line_no: i32,
+    note: String,
+}
+
+#[derive(async_graphql::SimpleObject)]
+struct Receipt {
+    confirmation: String,
+}
+
+impl CreateReceipt<Line, CreateLineInput> for Receipt {
+    async fn lookup(ctx: &async_graphql::Context<'_>, tx: &mut MutationContext<'_>,
+                    input: &CreateLineInput) -> async_graphql::Result<Option<Self>> {
+        ctx.data::<Journal>()?.lookup_exact(ctx, tx, input).await
+    }
+
+    async fn record(ctx: &async_graphql::Context<'_>, tx: &mut MutationContext<'_>,
+                    input: &CreateLineInput, row: &Line) -> async_graphql::Result<Self> {
+        ctx.data::<Journal>()?.insert_once(ctx, tx, input, row).await
+    }
+
+    async fn authorize_read(&self, ctx: &async_graphql::Context<'_>,
+                            input: &CreateLineInput) -> async_graphql::Result<()> {
+        ctx.data::<Journal>()?.require_current_access(ctx, input, self).await
+    }
+}
+```
+
+```graphql
+mutation {
+  createLine(input: {batchNo: "B", lineNo: 1, note: "first"}, attempt: {token: "t1"}) {
+    receipt { confirmation }
+    replayed
+  }
+}
+```
+
+The create result contains no entity. The same receipt type is used for
+both outcomes. Other operations keep their usual result types.
+
+1. Each alias goes through request validation, resolver authorization,
+   entity admission and original input checks. Optional SQLite preparation
+   still runs once before checkout and retains its guard through transaction
+   completion. The ORM opens a state-machine transaction, attaches transient
+   input and checks field write policy on the original input. A denial,
+   including one normally ignored, refuses lookup. On a fresh create, field
+   checks run again after transformation.
+2. In `lookup`, read the application journal in the supplied transaction.
+   Bind `tx.transient_input::<Attempt>()` to the authenticated principal,
+   tenant, operation, original input and all material transient values.
+   Verify exact equality even under permissive database collations. Return
+   `Ok(None)` only for a new request. Reject mismatched, revoked, expired,
+   ambiguous or pending evidence with `Err`. Keep lookup and preparation
+   free of external effects. Never use a request-wide variable for a receipt.
+3. For an authorized hit, return the stored receipt. The ORM rolls back
+   the lookup transaction and skips transforms, entity reads, writes,
+   mutation hooks, events and notifications. No current row is needed.
+4. For a miss, the usual transactional transform, insert, post-image policy
+   and hooks run. In `record`, persist the original binding and receipt
+   atomically with that write. Use a unique constraint and suitable locking
+   for concurrent requests. A conflict must fail the transaction. The ORM
+   returns a fresh result only after successful commit. An unknown commit
+   requires reconciliation against the journal.
+5. After transaction completion, `authorize_read` must check current access
+   to every disclosed field independently of entity read permission.
+   Receipt callback errors become fixed refusals. A denial after commit
+   withholds the receipt and cannot undo that write. Only a fresh, authorized
+   result reaches `notify_with`.
+
+See the [executable SQLite and SQL Server example](tests/support/create_receipt.rs)
+for an application table, request binding and rollback tests.
 
 ### SQLite create preparation
 

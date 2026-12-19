@@ -177,6 +177,9 @@ pub(super) fn generated_resolver_schema_signature(
     if entity_meta.upsert_acknowledge.is_some() {
         signature.push_str("upsert_acknowledge=true\n");
     }
+    if let Some(receipt) = &entity_meta.create_receipt {
+        signature.push_str(&format!("create_receipt={}\n", quote!(#receipt)));
+    }
     if entity_meta.create_acknowledge.is_some() {
         signature.push_str("create_acknowledge=true\n");
     }
@@ -381,6 +384,7 @@ pub(super) struct MetadataAndFederationInput<'a> {
     pub(super) single_read_operation_authorization: &'a proc_macro2::TokenStream,
     pub(super) create_mutation_name: &'a str,
     pub(super) create_operation_description: &'a str,
+    pub(super) create_result_type: &'a syn::Ident,
     pub(super) result_type: &'a syn::Ident,
     pub(super) create_operation_authorization: &'a proc_macro2::TokenStream,
     pub(super) subscription_name: &'a str,
@@ -475,6 +479,7 @@ pub(super) fn emit_operation_metadata_and_federation(
         single_read_operation_authorization,
         create_mutation_name,
         create_operation_description,
+        create_result_type,
         result_type,
         create_operation_authorization,
         subscription_name,
@@ -698,7 +703,7 @@ pub(super) fn emit_operation_metadata_and_federation(
             "create",
             create_mutation_name,
             create_operation_description,
-            quote! { #result_type },
+            quote! { #create_result_type },
             create_operation_authorization,
         )
     };
