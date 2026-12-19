@@ -63,6 +63,20 @@ async fn rename(db: &Db, id: Uuid) {
     .unwrap();
 }
 
+async fn set_approval_state(db: &Db, state: &str) {
+    AiApprovalRecord::update_by_id(
+        db,
+        &ALICE_APPROVAL,
+        UpdateAiApprovalRecordInput {
+            state: Some(state.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
 #[tokio::test]
 async fn attachment_and_approval_propagation_rechecks_the_source() {
     let (db, schema, access, alice) = setup().await;
@@ -88,17 +102,7 @@ async fn attachment_and_approval_propagation_rechecks_the_source() {
     assert_eq!(parent["path"], serde_json::json!([name("session")]));
     quiet(&mut message).await;
     for state in ["approved", "consumed"] {
-        AiApprovalRecord::update_by_id(
-            &db,
-            &ALICE_APPROVAL,
-            UpdateAiApprovalRecordInput {
-                state: Some(state.into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        set_approval_state(&db, state).await;
         if state == "approved" {
             assert_eq!(next(&mut approval).await["id"], ALICE_APPROVAL.to_string());
             assert_eq!(
@@ -176,17 +180,7 @@ async fn disabled_companions_and_unmapped_heartbeats_skip_parent_reads() {
     let config = AiProjectionPolicyConfig::new(access)
         .with_changed_subscriptions(Arc::new(Resolver::default()));
     AiProjectionPolicy::install_with(&mut db, config, HostEntityPolicy, HostRowPolicy).unwrap();
-    AiApprovalRecord::update_by_id(
-        &db,
-        &ALICE_APPROVAL,
-        UpdateAiApprovalRecordInput {
-            state: Some("approved".into()),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    set_approval_state(&db, "approved").await;
     AiRunRecord::update_by_id(
         &db,
         &ALICE_RUN,
@@ -266,9 +260,22 @@ mod four_projections {
     composed_schema_roots!();
 }
 
-#[tokio::test]
-async fn composed_session_stream_only_identifies_mounted_sources() {
-    use four_projections::{RootSetDatabases, try_schema_builder};
+mod five_projections {
+    use super::projection_roots::*;
+    use super::*;
+
+    composed_schema_roots!(AiApprovalSummary);
+}
+
+struct ComposedFixture {
+    db: Db,
+    host: Db,
+    ai: Db,
+    owner: agql_auth::AuthPrincipal,
+    access: Arc<SwitchableAccess>,
+}
+
+async fn composed_setup() -> ComposedFixture {
     use graphql_orm::graphql::orm::SchemaPolicy;
 
     let (db, _server) = crate::migrated_test_database::migrated_test_database().await;
@@ -281,27 +288,90 @@ async fn composed_session_stream_only_identifies_mounted_sources() {
     let resolver = Arc::new(Resolver::default());
     let owner = principal("alice");
     resolver.callers.lock().unwrap().push(owner.clone());
-    enable(&mut ai, Arc::new(SwitchableAccess::default()), resolver);
+    let access = Arc::new(SwitchableAccess::default());
+    enable(&mut ai, access.clone(), resolver);
+    ComposedFixture {
+        db,
+        host,
+        ai,
+        owner,
+        access,
+    }
+}
+
+// The permitted attachment must be next, with no approval event before or after it.
+async fn expect_only_attachment(db: &Db, session: &mut Frames) {
+    rename(db, ALICE_ATTACHMENT).await;
+    let event = next(session).await;
+    assert_eq!(event["id"], ALICE_SESSION.to_string());
+    assert_eq!(event["changeKind"], "PROPAGATED");
+    assert_eq!(event["sourceEntity"], "AiAttachmentSummary");
+    assert_eq!(event["sourceId"], ALICE_ATTACHMENT.to_string());
+    assert_eq!(event["path"], serde_json::json!([name("session")]));
+    quiet(session).await;
+}
+
+#[tokio::test]
+async fn composed_session_stream_only_identifies_mounted_sources() {
+    use four_projections::{RootSetDatabases, try_schema_builder};
+
+    let ComposedFixture {
+        db,
+        host,
+        ai,
+        owner,
+        ..
+    } = composed_setup().await;
     let schema = try_schema_builder(RootSetDatabases { host, ai })
         .unwrap()
         .finish();
     let mut stream = subscribe(&schema, owner, "aiSessionSummary", Some(ALICE_SESSION)).await;
 
-    AiApprovalRecord::update_by_id(
-        &db,
-        &ALICE_APPROVAL,
-        UpdateAiApprovalRecordInput {
-            state: Some("approved".into()),
-            ..Default::default()
-        },
+    set_approval_state(&db, "approved").await;
+    expect_only_attachment(&db, &mut stream).await;
+}
+
+#[tokio::test]
+async fn composed_approval_delivery_requires_current_access() {
+    use five_projections::{RootSetDatabases, try_schema_builder};
+
+    let ComposedFixture {
+        db,
+        host,
+        ai,
+        owner,
+        access,
+    } = composed_setup().await;
+    let schema = try_schema_builder(RootSetDatabases { host, ai })
+        .unwrap()
+        .finish();
+    let mut session = subscribe(
+        &schema,
+        owner.clone(),
+        "aiSessionSummary",
+        Some(ALICE_SESSION),
     )
-    .await
-    .unwrap()
-    .unwrap();
-    // The next allowed event also proves that the stream remained open.
-    rename(&db, ALICE_ATTACHMENT).await;
-    let event = next(&mut stream).await;
-    assert_eq!(event["sourceEntity"], "AiAttachmentSummary");
-    assert_eq!(event["sourceId"], ALICE_ATTACHMENT.to_string());
-    quiet(&mut stream).await;
+    .await;
+    let mut approval = subscribe(&schema, owner, "aiApprovalSummary", Some(ALICE_APPROVAL)).await;
+
+    set_approval_state(&db, "approved").await;
+    let direct = next(&mut approval).await;
+    assert_eq!(direct["changeKind"], "DIRECT");
+    assert_eq!(direct["id"], ALICE_APPROVAL.to_string());
+    let parent = next(&mut session).await;
+    assert_eq!(parent["changeKind"], "PROPAGATED");
+    assert_eq!(parent["id"], ALICE_SESSION.to_string());
+    assert_eq!(parent["sourceEntity"], "AiApprovalSummary");
+    assert_eq!(parent["sourceId"], ALICE_APPROVAL.to_string());
+    assert_eq!(parent["path"], serde_json::json!([name("session")]));
+
+    set_approval_state(&db, "consumed").await;
+    // Revoke after the write commits but before either stream polls for delivery.
+    access
+        .denied_approvals
+        .lock()
+        .unwrap()
+        .insert(ALICE_SESSION);
+    expect_only_attachment(&db, &mut session).await;
+    quiet(&mut approval).await;
 }

@@ -14,6 +14,8 @@ supersedes: []
 
 - **Tests (#1239)** cover reconciliation of streamed Claude Code broker tool
   blocks with final assistant messages, including mismatched or missing blocks.
+- **Tests (#184)** check direct and propagated approval events in a composed
+  schema when access is revoked between commit and delivery.
 
 ## Unreleased - 0.429.0
 
