@@ -553,6 +553,9 @@ impl ChangedReplaySize for SqlValue {
             Self::Bytes(value) => value.capacity(),
             Self::Json(value) => value.replay_heap_bytes(),
             Self::Temporal(value) => value.text_capacity(),
+            Self::MssqlTyped(typed) => {
+                size_of::<SqlValue>().saturating_add(typed.value().replay_heap_bytes())
+            }
             _ => 0,
         }
     }
@@ -565,6 +568,22 @@ impl ChangedReplaySize for SqlValue {
 mod tests {
     use super::*;
     use crate::graphql::orm::DefaultBackend;
+
+    #[test]
+    fn replay_counts_boxed_sql_server_keys_and_their_contents() {
+        let scalar = SqlValue::Int(1).with_mssql_type("INT");
+        let boxed = size_of::<SqlValue>();
+        assert_eq!(scalar.replay_heap_bytes(), boxed);
+
+        let composite = vec![scalar, SqlValue::Int(2).with_mssql_type("SMALLINT")];
+        assert_eq!(
+            composite.replay_heap_bytes(),
+            (composite.capacity() + 2) * boxed
+        );
+
+        let overflow = SqlValue::mssql_unsigned(u64::MAX, "INT");
+        assert!(overflow.replay_heap_bytes() >= boxed + u64::MAX.to_string().len());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn sequences_are_monotonic_and_resume_checks_age_epoch_and_bytes() {
