@@ -27,6 +27,7 @@ use hive_router::{
         planner::plan_nodes::PlanNode,
         state::supergraph_state::{OperationKind, SupergraphState},
     },
+    tokio::{sync::Semaphore, time::Instant},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -101,7 +102,6 @@ impl ContinuationClient {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(config.subgraph_request_timeout)
             .build()
             .map_err(|_| ContinuationError)?;
         Ok(Self {
@@ -315,7 +315,18 @@ impl Invocation {
     pub(crate) async fn exchange(
         &self,
         payload: &OnSubgraphHttpRequestHookPayload<'_>,
+        slots: Option<&Semaphore>,
+        deadline: Instant,
     ) -> Result<String, ContinuationError> {
+        admission::private_exchange(slots, deadline, &self.page, self.fetch(payload, deadline))
+            .await
+    }
+
+    async fn fetch(
+        &self,
+        payload: &OnSubgraphHttpRequestHookPayload<'_>,
+        deadline: Instant,
+    ) -> Result<(ContinuationPage, String), ContinuationError> {
         let shape = self.authorized.get().ok_or(ContinuationError)?;
         self.dispatched.set(()).map_err(|_| ContinuationError)?;
         if payload.subgraph_name != self.target.subgraph
@@ -354,7 +365,8 @@ impl Invocation {
                 .post(self.target.endpoint.clone())
                 .header(reqwest::header::AUTHORIZATION, credential)
                 .header(reqwest::header::CONTENT_TYPE, MEDIA)
-                .body(request),
+                .body(request)
+                .timeout(admission::remaining(deadline)?),
             MAX_REPLY,
             false,
             |r| {
@@ -375,8 +387,7 @@ impl Invocation {
         if !shape.matches(&page.response["data"]) {
             return Err(ContinuationError);
         }
-        self.page.set(page).map_err(|_| ContinuationError)?;
-        Ok(body)
+        Ok((page, body))
     }
 
     pub(crate) fn subgraph_response(

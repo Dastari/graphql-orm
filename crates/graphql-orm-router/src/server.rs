@@ -43,7 +43,7 @@ use hive_router::{
         plugins_service::PluginService,
     },
     sonic_rs::JsonContainerTrait,
-    tokio::{sync::Semaphore, time::timeout_at},
+    tokio::sync::Semaphore,
 };
 use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -1931,17 +1931,13 @@ impl RouterPlugin for StaticGraphPlugin {
             && let Some(call) = Invocation::selected(payload.context)
         {
             // Queueing and reading the entire private reply share one deadline.
-            let result = timeout_at((started + origins.timeout).into(), async {
-                let _permit = origins
-                    .slots_for(payload.endpoint)
-                    .ok_or(ContinuationError)?
-                    .acquire()
-                    .await
-                    .map_err(|_| ContinuationError)?;
-                call.exchange(&payload).await
-            })
-            .await
-            .unwrap_or(Err(ContinuationError));
+            let result = call
+                .exchange(
+                    &payload,
+                    origins.slots_for(payload.endpoint).map(Arc::as_ref),
+                    (started + origins.timeout).into(),
+                )
+                .await;
             metrics.subgraph_response(
                 u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 result.is_ok(),
