@@ -2,7 +2,9 @@
 //! streaming delta tests, error subtype tests, and input-envelope escaping.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::{Value, json};
 
@@ -13,7 +15,10 @@ use super::tests_support::{
 };
 use crate::providers::claude_code_provider::AiClaudeCodeRunProcess;
 use crate::providers::claude_code_wire::AiClaudeCodeWireProcess;
-use crate::{AiProviderFailureCategory as Failure, ProviderEvent};
+use crate::{
+    AiProviderFailureCategory as Failure, ProviderDynamicToolCall, ProviderDynamicToolResponder,
+    ProviderDynamicToolResult, ProviderError, ProviderEvent, ProviderInvalidDynamicToolCall,
+};
 
 #[tokio::test]
 async fn golden_text_turn_with_rate_limit_thinking_dropped_and_input_escaped() {
@@ -390,34 +395,6 @@ async fn result_error_subtypes_and_missing_result_fail_closed_without_zero_usage
 
 #[tokio::test]
 async fn b1_real_2_1_351_handshake_ordering_builtin_descriptors_and_echoes() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use async_trait::async_trait;
-
-    use crate::{
-        ProviderDynamicToolCall, ProviderDynamicToolResponder, ProviderDynamicToolResult,
-        ProviderError, ProviderInvalidDynamicToolCall,
-    };
-
-    struct NoopResponder(AtomicUsize);
-    #[async_trait]
-    impl ProviderDynamicToolResponder for NoopResponder {
-        async fn respond(
-            &self,
-            _call: ProviderDynamicToolCall,
-        ) -> Result<ProviderDynamicToolResult, ProviderError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(ProviderError::Rejected)
-        }
-        async fn reject_invalid_arguments(
-            &self,
-            _call: ProviderInvalidDynamicToolCall,
-        ) -> Result<ProviderDynamicToolResult, ProviderError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(ProviderError::Rejected)
-        }
-    }
-
     let registration = Arc::new(golden_registration(
         "claude-2-1-351",
         vec![golden_tool()],
@@ -679,7 +656,7 @@ async fn b1_real_2_1_351_handshake_ordering_builtin_descriptors_and_echoes() {
     let mut stream = process
         .prompt(
             vec!["hello".to_owned()],
-            Some(Arc::new(NoopResponder(AtomicUsize::new(0)))),
+            Some(Arc::new(SpyResponder::default())),
         )
         .await
         .unwrap();
@@ -839,39 +816,69 @@ async fn b1_real_2_1_351_handshake_ordering_builtin_descriptors_and_echoes() {
     );
 }
 
+fn broker_init_frames() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "control_request",
+            "request_id": "mcp-init",
+            "request": {
+                "subtype": "mcp_message",
+                "server_name": "broker",
+                "message": {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-11-25"}
+                }
+            }
+        }),
+        json!({
+            "type": "control_request",
+            "request_id": "mcp-notif",
+            "request": {
+                "subtype": "mcp_message",
+                "server_name": "broker",
+                "message": {"jsonrpc": "2.0", "method": "notifications/initialized"}
+            }
+        }),
+        json!({
+            "type": "control_request",
+            "request_id": "mcp-list",
+            "request": {
+                "subtype": "mcp_message",
+                "server_name": "broker",
+                "message": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+            }
+        }),
+        golden_init_response("init-1"),
+    ]
+}
+
+#[derive(Default)]
+struct SpyResponder {
+    valid_calls: AtomicUsize,
+    invalid_calls: AtomicUsize,
+}
+#[async_trait]
+impl ProviderDynamicToolResponder for SpyResponder {
+    async fn respond(
+        &self,
+        _call: ProviderDynamicToolCall,
+    ) -> Result<ProviderDynamicToolResult, ProviderError> {
+        self.valid_calls.fetch_add(1, Ordering::SeqCst);
+        Err(ProviderError::Rejected)
+    }
+    async fn reject_invalid_arguments(
+        &self,
+        _call: ProviderInvalidDynamicToolCall,
+    ) -> Result<ProviderDynamicToolResult, ProviderError> {
+        self.invalid_calls.fetch_add(1, Ordering::SeqCst);
+        Err(ProviderError::Rejected)
+    }
+}
+
 #[tokio::test]
 async fn h1_strict_attestation_before_prompt_disclosure_and_tool_callbacks() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use async_trait::async_trait;
-
-    use crate::{
-        ProviderDynamicToolCall, ProviderDynamicToolResponder, ProviderDynamicToolResult,
-        ProviderError, ProviderInvalidDynamicToolCall,
-    };
-
-    struct SpyResponder {
-        valid_calls: Arc<AtomicUsize>,
-        invalid_calls: Arc<AtomicUsize>,
-    }
-    #[async_trait]
-    impl ProviderDynamicToolResponder for SpyResponder {
-        async fn respond(
-            &self,
-            _call: ProviderDynamicToolCall,
-        ) -> Result<ProviderDynamicToolResult, ProviderError> {
-            self.valid_calls.fetch_add(1, Ordering::SeqCst);
-            Err(ProviderError::Rejected)
-        }
-        async fn reject_invalid_arguments(
-            &self,
-            _call: ProviderInvalidDynamicToolCall,
-        ) -> Result<ProviderDynamicToolResult, ProviderError> {
-            self.invalid_calls.fetch_add(1, Ordering::SeqCst);
-            Err(ProviderError::Rejected)
-        }
-    }
-
     // 1. Empty initialize control_response payload MUST fail closed before prompt!
     let text_reg = Arc::new(golden_registration("claude-h1-empty-init", vec![], false));
     let empty_init = json!({
@@ -960,46 +967,9 @@ async fn h1_strict_attestation_before_prompt_disclosure_and_tool_callbacks() {
         ("valid call", json!({"recordId": "42"})),
         ("invalid call", json!({"wrong": 123})),
     ] {
-        let valid_calls = Arc::new(AtomicUsize::new(0));
-        let invalid_calls = Arc::new(AtomicUsize::new(0));
-        let spy = Arc::new(SpyResponder {
-            valid_calls: valid_calls.clone(),
-            invalid_calls: invalid_calls.clone(),
-        });
-        let t = Arc::new(ScriptedTransport::new(vec![
-            json!({
-                "type": "control_request",
-                "request_id": "mcp-init",
-                "request": {
-                    "subtype": "mcp_message",
-                    "server_name": "broker",
-                    "message": {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {"protocolVersion": "2025-11-25"}
-                    }
-                }
-            }),
-            json!({
-                "type": "control_request",
-                "request_id": "mcp-notif",
-                "request": {
-                    "subtype": "mcp_message",
-                    "server_name": "broker",
-                    "message": {"jsonrpc": "2.0", "method": "notifications/initialized"}
-                }
-            }),
-            json!({
-                "type": "control_request",
-                "request_id": "mcp-list",
-                "request": {
-                    "subtype": "mcp_message",
-                    "server_name": "broker",
-                    "message": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
-                }
-            }),
-            golden_init_response("init-1"),
+        let spy = Arc::new(SpyResponder::default());
+        let mut frames = broker_init_frames();
+        frames.extend([
             // NO system/init! Jump straight to user replay + tools/call!
             golden_user_replay(expected_literal),
             json!({
@@ -1019,11 +989,12 @@ async fn h1_strict_attestation_before_prompt_disclosure_and_tool_callbacks() {
                     }
                 }
             }),
-        ]));
+        ]);
+        let t = Arc::new(ScriptedTransport::new(frames));
         let p = AiClaudeCodeWireProcess::new(broker_reg.clone(), t).unwrap();
         p.initialize().await.unwrap();
         let mut stream = p
-            .prompt(vec!["actual prompt".to_owned()], Some(spy))
+            .prompt(vec!["actual prompt".to_owned()], Some(spy.clone()))
             .await
             .unwrap();
         let mut failed = false;
@@ -1048,56 +1019,21 @@ async fn h1_strict_attestation_before_prompt_disclosure_and_tool_callbacks() {
             "{label}: isReplay before system/init must not set accepted_by_provider"
         );
         assert_eq!(
-            valid_calls.load(Ordering::SeqCst),
+            spy.valid_calls.load(Ordering::SeqCst),
             0,
             "{label} must invoke zero valid responder calls without system/init"
         );
         assert_eq!(
-            invalid_calls.load(Ordering::SeqCst),
+            spy.invalid_calls.load(Ordering::SeqCst),
             0,
             "{label} must invoke zero invalid responder calls without system/init"
         );
     }
 
     // 6. Uncorrelated tool_result user echo MUST be rejected!
-    let spy = Arc::new(SpyResponder {
-        valid_calls: Arc::new(AtomicUsize::new(0)),
-        invalid_calls: Arc::new(AtomicUsize::new(0)),
-    });
-    let t = Arc::new(ScriptedTransport::new(vec![
-        json!({
-            "type": "control_request",
-            "request_id": "mcp-init-u",
-            "request": {
-                "subtype": "mcp_message",
-                "server_name": "broker",
-                "message": {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {"protocolVersion": "2025-11-25"}
-                }
-            }
-        }),
-        json!({
-            "type": "control_request",
-            "request_id": "mcp-notif-u",
-            "request": {
-                "subtype": "mcp_message",
-                "server_name": "broker",
-                "message": {"jsonrpc": "2.0", "method": "notifications/initialized"}
-            }
-        }),
-        json!({
-            "type": "control_request",
-            "request_id": "mcp-list-u",
-            "request": {
-                "subtype": "mcp_message",
-                "server_name": "broker",
-                "message": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
-            }
-        }),
-        golden_init_response("init-1"),
+    let spy = Arc::new(SpyResponder::default());
+    let mut frames = broker_init_frames();
+    frames.extend([
         golden_system_init(&broker_reg),
         golden_user_replay(expected_literal),
         json!({
@@ -1113,7 +1049,8 @@ async fn h1_strict_attestation_before_prompt_disclosure_and_tool_callbacks() {
                 }]
             }
         }),
-    ]));
+    ]);
+    let t = Arc::new(ScriptedTransport::new(frames));
     let p = AiClaudeCodeWireProcess::new(broker_reg, t).unwrap();
     p.initialize().await.unwrap();
     let mut stream = p
@@ -1131,6 +1068,114 @@ async fn h1_strict_attestation_before_prompt_disclosure_and_tool_callbacks() {
         saw_err,
         "uncorrelated tool_result user echo must fail closed"
     );
+}
+
+#[tokio::test]
+async fn streamed_tool_use_reconciles_without_disclosing_arguments_or_dispatching_calls() {
+    use crate::providers::claude_code::broker_tool_name;
+
+    let tool = golden_tool();
+    let name = broker_tool_name(&tool.provider_name);
+    // Both names pass broker validation. Only reconciliation can reject the swap.
+    let mut other = golden_tool();
+    other.tool_id = "read.other.v1".into();
+    other.provider_name = "read_other".into();
+    other.fingerprint = "2".repeat(64);
+    let other_name = broker_tool_name(&other.provider_name);
+    let registration = Arc::new(golden_registration(
+        "claude-stream-tool",
+        vec![tool, other],
+        true,
+    ));
+
+    let event =
+        |event: Value| json!({"type": "stream_event", "parent_tool_use_id": null, "event": event});
+    let mut frames = broker_init_frames();
+    frames.extend([
+        golden_system_init(&registration),
+        golden_user_replay_for_plain("hi"),
+        event(
+            json!({"type": "message_start", "message": {"id": "msg_tool", "model": GOLDEN_MODEL}}),
+        ),
+        event(json!({
+            "type": "content_block_start", "index": 0,
+            "content_block": {"type": "tool_use", "id": "toolu_01", "name": name, "input": {}}
+        })),
+    ]);
+    for part in [r#"{"recordId":"private-"#, r#"argument"}"#] {
+        frames.push(event(json!({
+            "type": "content_block_delta", "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": part}
+        })));
+    }
+    frames.push(event(json!({"type": "content_block_stop", "index": 0})));
+    frames.push(event(json!({"type": "message_stop"})));
+
+    let tool_content = |id: &str, name: &str| json!([{"type": "tool_use", "id": id, "name": name, "input": {"recordId": "private-argument"}}]);
+    for (case, content, accepted) in [
+        ("match", tool_content("toolu_01", &name), true),
+        ("wrong id", tool_content("toolu_02", &name), false),
+        ("wrong name", tool_content("toolu_01", &other_name), false),
+        ("omitted", json!([]), false),
+        (
+            "wrong kind",
+            json!([{"type": "text", "text": "private-argument"}]),
+            false,
+        ),
+    ] {
+        let mut assistant = golden_assistant_text("msg_tool", GOLDEN_MODEL, "", 10, 0, 0, 5);
+        assistant["message"]["stop_reason"] = json!("tool_use");
+        assistant["message"]["content"] = content;
+        let mut transcript = frames.clone();
+        transcript.extend([
+            assistant,
+            golden_result_success(GOLDEN_MODEL, 10, 0, 0, 5, 1),
+        ]);
+        let transport = Arc::new(ScriptedTransport::new(transcript));
+        let process =
+            AiClaudeCodeWireProcess::new(registration.clone(), transport.clone()).unwrap();
+        process.initialize().await.unwrap();
+        let spy = Arc::new(SpyResponder::default());
+        let stream = process
+            .prompt(vec!["hi".into()], Some(spy.clone()))
+            .await
+            .unwrap();
+        let writes = transport.written.lock().await.len();
+        let events = stream.collect::<Vec<_>>().await;
+
+        // Only an MCP tools/call may dispatch a callback or produce tool events.
+        assert_eq!(spy.valid_calls.load(Ordering::SeqCst), 0, "{case}");
+        assert_eq!(spy.invalid_calls.load(Ordering::SeqCst), 0, "{case}");
+        assert_eq!(transport.written.lock().await.len(), writes, "{case}");
+        let [Ok(ProviderEvent::ResponseStarted { .. }), rest @ ..] = events.as_slice() else {
+            panic!("{case}: missing response start");
+        };
+        if accepted {
+            assert!(
+                matches!(
+                    rest,
+                    [
+                        Ok(ProviderEvent::Usage {
+                            input_tokens: 10,
+                            output_tokens: 5,
+                            cached_input_tokens: 0
+                        }),
+                        Ok(ProviderEvent::ResponseCompleted { .. })
+                    ]
+                ),
+                "{case}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    rest,
+                    [Err(ProviderError::Classified(Failure::ProtocolViolation))]
+                ),
+                "{case}"
+            );
+            assert!(process.take_turn_usage().is_none(), "{case}");
+        }
+    }
 }
 
 #[tokio::test]

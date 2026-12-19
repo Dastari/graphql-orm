@@ -10,6 +10,11 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.429.1
+
+- **Tests (#1239)** cover reconciliation of streamed Claude Code broker tool
+  blocks with final assistant messages, including mismatched or missing blocks.
+
 ## Unreleased - 0.429.0
 
 - **Added (#1239)** an opt-in, instance-bound quota observer on
