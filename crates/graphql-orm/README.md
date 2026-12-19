@@ -2058,6 +2058,8 @@ outer `Before` and `After` hooks can borrow it by type. The lease keeps it
 through commit or rollback. Cancellation during preparation drops the
 callback future. Once SQLite is working, cancellation can leave cleanup
 or a submitted commit running. The guard follows that work to completion.
+You can drop the request outside Tokio. Keep the runtime that polled the
+request running until cleanup finishes.
 The ORM never serializes the preparation or adds it to a row, change event,
 journal, log or GraphQL result. Keep private values out of host logs,
 public errors and row assignments too. Other writes retain their existing

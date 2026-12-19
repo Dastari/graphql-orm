@@ -28,7 +28,43 @@ struct PreparedNote {
     label: String,
 }
 
-schema_roots! { query_custom_ops: [], entities: [PreparedNote] }
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(
+    backend = "sqlite",
+    table = "optional_notes",
+    plural = "OptionalNotes",
+    auth = "required",
+    transient_input(
+        type = "Review",
+        on = "create",
+        required = false,
+        prepare_create = "prepare_optional"
+    )
+)]
+struct OptionalNote {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[sortable]
+    id: String,
+    label: String,
+}
+
+schema_roots! { query_custom_ops: [], entities: [PreparedNote, OptionalNote] }
+
+struct OptionalDecision;
+
+async fn prepare_optional(
+    ctx: &async_graphql::Context<'_>,
+    input: &CreateOptionalNoteInput,
+    review: Option<&Review>,
+) -> async_graphql::Result<OptionalDecision> {
+    assert_eq!(input.id, "outer");
+    assert!(review.is_none());
+    ctx.data_unchecked::<Arc<Probe>>()
+        .calls
+        .fetch_add(1, SeqCst);
+    Ok(OptionalDecision)
+}
 
 #[derive(Default)]
 struct Probe {
@@ -98,6 +134,25 @@ impl MutationHook for Hook {
         event: &'a MutationEvent,
     ) -> BoxFuture<'a, async_graphql::Result<()>> {
         Box::pin(async move {
+            self.0.hooks.fetch_add(1, SeqCst);
+            if event.id == "nested" {
+                assert!(tx.create_preparation::<OptionalDecision>().is_none());
+                return Ok(());
+            }
+            if event.id == "outer" {
+                assert!(tx.transient_input::<Review>().is_none());
+                assert!(tx.create_preparation::<OptionalDecision>().is_some());
+                if matches!(event.phase, MutationPhase::Before) {
+                    tx.insert::<super::ObservedNote>(super::CreateObservedNoteInput {
+                        id: "nested".into(),
+                        label: "child".into(),
+                    })
+                    .await
+                    .unwrap();
+                    assert!(tx.create_preparation::<OptionalDecision>().is_some());
+                }
+                return Ok(());
+            }
             let decision = tx.create_preparation::<Decision>().unwrap();
             let review = tx.transient_input::<Review>().unwrap();
             assert_eq!(decision.id, event.id);
@@ -106,7 +161,6 @@ impl MutationHook for Hook {
             assert!(!format!("{:?}", event.changes).contains("secret-"));
             assert!(tx.extension::<Decision>().is_none());
             assert!(self.0.lock.try_lock().is_err());
-            self.0.hooks.fetch_add(1, SeqCst);
             if matches!(event.phase, MutationPhase::Before) {
                 let expired = self.0.clock.load(SeqCst) >= decision.expires;
                 if let Some(other) = ctx.unwrap().data_opt::<SqlitePool>() {
@@ -163,6 +217,23 @@ async fn counts(pool: &SqlitePool) -> (i64, i64) {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn omitted_optional_argument_prepares_only_the_outer_write() {
+    let file = File::new().await;
+    let (schema, probe, pool) = fixture(&file).await;
+    sqlx::query("CREATE TABLE optional_notes (id TEXT PRIMARY KEY, label TEXT NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let response = schema.execute(async_graphql::Request::new(
+        r#"mutation { createOptionalNote(input: { id: "outer", label: "parent" }) { success } }"#,
+    ).data(AuthSubject::new("tester"))).await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(probe.calls.load(SeqCst), 1);
+    assert_eq!(probe.hooks.load(SeqCst), 4);
+    assert_eq!(counts(&pool).await, (1, 0));
 }
 
 #[tokio::test]
@@ -385,4 +456,87 @@ async fn cancelled_no_wait_keeps_the_guard_while_the_detached_worker_finishes() 
     .await;
     drop(timeout(LIMIT, probe.lock.lock()).await.unwrap());
     assert_eq!(probe.hooks.load(SeqCst), 0);
+}
+
+#[test]
+fn drop_outside_tokio_during_no_wait_timeout_restoration() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let file = runtime.block_on(File::new());
+    let (schema, probe, pool) = runtime.block_on(fixture(&file));
+    let (paused, resume) = runtime.block_on(super::nowait::pause_timeout_change(&pool, true));
+    let mut attempt = Box::pin(schema.execute(request("busy").data(SqliteMutationNoWait)));
+    runtime.block_on(async {
+        tokio::select! {
+            response = &mut attempt => panic!("unexpected completion: {response:?}"),
+            result = timeout(LIMIT, paused.notified()) => result.unwrap(),
+        }
+    });
+    drop(attempt);
+    assert_eq!(pool.size(), 0);
+    assert!(probe.lock.try_lock().is_err());
+    runtime.block_on(async {
+        use sqlx::Connection as _;
+        let mut replacement = pool.acquire().await.unwrap();
+        sqlx::query("PRAGMA busy_timeout = 0")
+            .execute(&mut *replacement)
+            .await
+            .unwrap();
+        let error = replacement.begin_with("BEGIN IMMEDIATE").await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("5")
+        );
+        assert!(probe.lock.try_lock().is_err());
+        resume.send(()).unwrap();
+        drop(timeout(LIMIT, probe.lock.lock()).await.unwrap());
+        replacement
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .unwrap()
+            .rollback()
+            .await
+            .unwrap();
+        replacement.return_to_pool().await;
+        assert_eq!(counts(&pool).await, (0, 0));
+    });
+}
+
+#[test]
+fn drop_outside_tokio_during_after_hook_retains_guard_until_rollback() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let file = runtime.block_on(File::new());
+    let (schema, probe, pool) = runtime.block_on(fixture(&file));
+    let paused = Arc::new(Notify::new());
+    let signal = paused.clone();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let mut attempt = Box::pin(schema.execute(request("stall")));
+    runtime.block_on(async {
+        let mut conn = pool.acquire().await.unwrap();
+        conn.lock_handle()
+            .await
+            .unwrap()
+            .set_rollback_hook(move || {
+                signal.notify_one();
+                let _ = wait.recv_timeout(LIMIT);
+            });
+        conn.return_to_pool().await;
+        tokio::select! {
+            response = &mut attempt => panic!("unexpected completion: {response:?}"),
+            result = timeout(LIMIT, probe.written.notified()) => result.unwrap(),
+        }
+    });
+    drop(attempt);
+    runtime.block_on(async {
+        timeout(LIMIT, paused.notified()).await.unwrap();
+        assert!(probe.lock.try_lock().is_err());
+        resume.send(()).unwrap();
+        drop(timeout(LIMIT, probe.lock.lock()).await.unwrap());
+        assert_eq!(counts(&pool).await, (0, 0));
+    });
 }
