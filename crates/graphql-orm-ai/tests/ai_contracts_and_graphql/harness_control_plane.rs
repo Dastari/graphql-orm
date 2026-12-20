@@ -2595,58 +2595,61 @@ async fn antigravity_quota_pooling_updates_forged_snapshots_and_graphql_queries_
             .data(Arc::new(PanicQuotaService) as Arc<dyn AiHarnessQuotaService>)
             .finish();
 
-    let pooled_query = r#"{ aiHarnessPooledQuota(scope: { kind: "org", id: "t1" }, driverKind: "antigravity") { driverKind } }"#;
-    let denied_resp = denied_schema
-        .execute(Request::new(pooled_query).data(principal("user-1", &[])))
-        .await;
-    assert_eq!(denied_resp.errors.len(), 1);
-    assert_eq!(
-        denied_resp.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|ext| ext.get("code")),
-        Some(&async_graphql::Value::String("AI_FORBIDDEN".to_owned()))
-    );
+    // Use aliases on successful reads so both naming modes check the same payload.
+    #[cfg(not(graphql_case_pascal))]
+    let [pooled, filtered, single, mixed, codex] = [
+        r#"{ aiHarnessPooledQuota(scope: { kind: "org", id: "t1" }, driverKind: "antigravity") { driverKind } }"#,
+        r#"{ aiHarnessQuotas(scope: { kind: "org", id: "t1" }, driverKind: "antigravity") { instanceId } }"#,
+        r#"{ aiHarnessQuota(scope: { kind: "org", id: "t1" }, instanceId: "agy-1") { instanceId } }"#,
+        r#"{ rows: aiHarnessQuotas(scope: { kind: "org", id: "t1" }) { id: instanceId driver: driverKind } }"#,
+        r#"{ pool: aiHarnessPooledQuota(scope: { kind: "org", id: "t1" }, driverKind: "codex") { driver: driverKind count: contributingInstanceCount } }"#,
+    ];
+    #[cfg(graphql_case_pascal)]
+    let [pooled, filtered, single, mixed, codex] = [
+        r#"{ AiHarnessPooledQuota(Scope: { Kind: "org", Id: "t1" }, DriverKind: "antigravity") { DriverKind } }"#,
+        r#"{ AiHarnessQuotas(Scope: { Kind: "org", Id: "t1" }, DriverKind: "antigravity") { InstanceId } }"#,
+        r#"{ AiHarnessQuota(Scope: { Kind: "org", Id: "t1" }, InstanceId: "agy-1") { InstanceId } }"#,
+        r#"{ rows: AiHarnessQuotas(Scope: { Kind: "org", Id: "t1" }) { id: InstanceId driver: DriverKind } }"#,
+        r#"{ pool: AiHarnessPooledQuota(Scope: { Kind: "org", Id: "t1" }, DriverKind: "codex") { driver: DriverKind count: ContributingInstanceCount } }"#,
+    ];
 
-    let allowed_resp = allowed_schema
-        .execute(Request::new(pooled_query).data(principal("admin-1", &["admin"])))
-        .await;
-    assert_eq!(allowed_resp.errors.len(), 1);
+    for (query, expected) in [
+        (pooled, "AI_INVALID_INPUT"),
+        (filtered, "AI_INVALID_CONFIGURATION"),
+        (single, "AI_INVALID_CONFIGURATION"),
+    ] {
+        let denied = denied_schema
+            .execute(Request::new(query).data(principal("user-1", &[])))
+            .await;
+        assert_eq!(denied.errors.len(), 1, "{query}");
+        assert_eq!(
+            error_code(&denied).as_deref(),
+            Some("AI_FORBIDDEN"),
+            "{query}"
+        );
 
-    // Filtered list for antigravity rejected BEFORE PanicQuotaService is called.
-    let list_agy_query = r#"{ aiHarnessQuotas(scope: { kind: "org", id: "t1" }, driverKind: "antigravity") { instanceId } }"#;
-    let list_agy_resp = allowed_schema
-        .execute(Request::new(list_agy_query).data(principal("admin-1", &["admin"])))
-        .await;
-    assert_eq!(list_agy_resp.errors.len(), 1);
+        let allowed = allowed_schema
+            .execute(Request::new(query).data(principal("admin-1", &["admin"])))
+            .await;
+        assert_eq!(allowed.errors.len(), 1, "{query}");
+        assert_eq!(error_code(&allowed).as_deref(), Some(expected), "{query}");
+    }
 
-    // Single read returning Antigravity is rejected.
-    let single_agy_query = r#"{ aiHarnessQuota(scope: { kind: "org", id: "t1" }, instanceId: "agy-1") { instanceId } }"#;
-    let single_agy_resp = allowed_schema
-        .execute(Request::new(single_agy_query).data(principal("admin-1", &["admin"])))
-        .await;
-    assert_eq!(single_agy_resp.errors.len(), 1);
-
-    // Mixed list excludes Antigravity while retaining Codex.
-    let mixed_query =
-        r#"{ aiHarnessQuotas(scope: { kind: "org", id: "t1" }) { instanceId driverKind } }"#;
-    let mixed_resp = allowed_schema
-        .execute(Request::new(mixed_query).data(principal("admin-1", &["admin"])))
-        .await;
-    assert!(mixed_resp.errors.is_empty(), "{:?}", mixed_resp.errors);
-    let data = mixed_resp.data.into_json().unwrap();
-    let rows = data["aiHarnessQuotas"].as_array().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["driverKind"], "codex");
-
-    // Codex pooling continues working unaffected.
-    let codex_pooled_query = r#"{ aiHarnessPooledQuota(scope: { kind: "org", id: "t1" }, driverKind: "codex") { driverKind contributingInstanceCount } }"#;
-    let codex_pooled_resp = allowed_schema
-        .execute(Request::new(codex_pooled_query).data(principal("admin-1", &["admin"])))
-        .await;
-    assert!(
-        codex_pooled_resp.errors.is_empty(),
-        "{:?}",
-        codex_pooled_resp.errors
-    );
+    // Mixed lists exclude Antigravity and the Codex instance still contributes.
+    for (query, expected) in [
+        (
+            mixed,
+            serde_json::json!({"rows": [{"id": "codex-1", "driver": "codex"}]}),
+        ),
+        (
+            codex,
+            serde_json::json!({"pool": {"driver": "codex", "count": 1}}),
+        ),
+    ] {
+        let response = allowed_schema
+            .execute(Request::new(query).data(principal("admin-1", &["admin"])))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(response.data.into_json().unwrap(), expected, "{query}");
+    }
 }

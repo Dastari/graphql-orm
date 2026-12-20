@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.430.1
+
+- **Tests (#1686)** run harness quota queries under both camelCase and
+  PascalCase. The Antigravity test checks the resolver error codes and the
+  Codex results returned by mixed and pooled queries.
+
 ## Unreleased - 0.430.0
 
 - **Added (#1657)** independent opt-ins for scope-wide budget ceilings and

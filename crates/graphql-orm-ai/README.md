@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.430.1 adds [quota test coverage](CHANGELOG.md#unreleased---04301) for both
+GraphQL naming conventions. Runtime behavior is unchanged.
+
 AI 0.430.0 adds [optional administrative lists](docs/policy-safe-projections.md#administrative-lists)
 for scope-wide budget ceilings and provider availability. Hosts can mount
 either list independently.
