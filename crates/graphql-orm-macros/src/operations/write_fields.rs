@@ -103,6 +103,7 @@ pub(super) struct WriteFieldsInput<'a> {
     pub(super) serde_rename_all: Option<&'a str>,
     pub(super) auto_generated_pk: bool,
     pub(super) mssql_identity_pk: bool,
+    pub(super) external_create_receipt: bool,
     pub(super) pk_field: &'a syn::Ident,
     pub(super) pk_type_ty: &'a syn::Type,
     pub(super) pk_column: &'a str,
@@ -126,7 +127,7 @@ pub(super) struct WriteFieldsPlan {
     pub(super) shared_create_fields: Vec<proc_macro2::TokenStream>,
     pub(super) update_input_checks: Vec<proc_macro2::TokenStream>,
     pub(super) upsert_unsigned_checks: Vec<proc_macro2::TokenStream>,
-    pub(super) create_temporal_checks: Vec<proc_macro2::TokenStream>,
+    pub(super) create_input_checks: Vec<proc_macro2::TokenStream>,
     pub(super) upsert_temporal_checks: Vec<proc_macro2::TokenStream>,
     pub(super) repository_create_temporal_checks: Vec<proc_macro2::TokenStream>,
     pub(super) create_client_supplied: proc_macro2::TokenStream,
@@ -173,6 +174,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         serde_rename_all,
         auto_generated_pk,
         mssql_identity_pk,
+        external_create_receipt,
         pk_field,
         pk_type_ty,
         pk_column,
@@ -209,7 +211,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
     // Unsigned range and SQL Server temporal checks on supplied input values.
     let mut update_input_checks = Vec::new();
     let mut upsert_unsigned_checks = Vec::new();
-    let mut create_temporal_checks = Vec::new();
+    let mut create_input_checks = Vec::new();
     let mut upsert_temporal_checks = Vec::new();
     let mut repository_create_temporal_checks = Vec::new();
     // Which key-less optional fields the GraphQL client supplied, recorded
@@ -319,6 +321,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         let input_field_start = graphql_create_input_fields.len();
         let conversion_start = create_input_from_graphql_fields.len();
         if include_in_create {
+            let graphql_include_in_create = !meta.skip_input || meta.input_only;
             if let Some(validate) = &validate_unsigned {
                 let check = if is_option_type(field_type) {
                     quote! {
@@ -332,9 +335,12 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                         #validate
                     }
                 };
+                // Reject out-of-range original inputs before the journal can claim them.
+                if external_create_receipt && graphql_include_in_create {
+                    create_input_checks.push(check.clone());
+                }
                 upsert_unsigned_checks.push(check);
             }
-            let graphql_include_in_create = !meta.skip_input || meta.input_only;
             if let Some(validate) = &validate_temporal {
                 let check = if is_option_type(field_type) {
                     quote! {
@@ -349,7 +355,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
                     }}
                 };
                 if graphql_include_in_create {
-                    create_temporal_checks.push(check.clone());
+                    create_input_checks.push(check.clone());
                     upsert_temporal_checks.push(check.clone());
                 } else if upsert_bound_keys
                     .iter()
@@ -1555,7 +1561,7 @@ pub(super) fn build_write_fields_plan(args: WriteFieldsInput<'_>) -> syn::Result
         shared_create_fields,
         update_input_checks,
         upsert_unsigned_checks,
-        create_temporal_checks,
+        create_input_checks,
         upsert_temporal_checks,
         repository_create_temporal_checks,
         create_client_supplied,

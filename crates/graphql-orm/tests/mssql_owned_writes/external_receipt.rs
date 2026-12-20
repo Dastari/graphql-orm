@@ -36,6 +36,8 @@ struct Line {
     #[primary_key]
     #[sortable]
     line_no: String,
+    #[graphql_orm(mssql_type = "SMALLINT")]
+    units: u32,
     note: String,
 }
 
@@ -54,6 +56,7 @@ struct Receipt {
 struct Binding {
     actor: String,
     line: String,
+    units: u32,
     note: String,
     revision: i32,
 }
@@ -91,9 +94,13 @@ impl ExternalCreateReceipt<Line, CreateLineInput, Attempt> for Receipt {
         attempt: Option<&Attempt>,
     ) -> async_graphql::Result<ExternalCreateDecision<Self, Claim>> {
         let journal = ctx.data::<Arc<Journal>>()?;
-        let attempt = attempt.unwrap();
+        let attempt = attempt.ok_or("private missing attempt")?;
+        if attempt.revision < 1 {
+            return Err("private admission denial".into());
+        }
         let binding = Binding {
-            actor: ctx.data::<String>()?.clone(),
+            actor: ctx.auth_subject()?.id,
+            units: input.units,
             line: input.line_no.clone(),
             note: input.note.clone(),
             revision: attempt.revision,
@@ -282,8 +289,8 @@ fn database(config: Config, journal: &Arc<Journal>) -> Database {
 
 fn request(token: &str, line: &str, note: &str) -> async_graphql::Request {
     async_graphql::Request::new(format!(
-        r#"mutation {{ createLine(input: {{lineNo:"{line}",note:"{note}"}}, attempt:{{token:"{token}",revision: 1}}) {{replayed receipt {{ original }} }} }}"#
-    )).data(AuthSubject::new("actor")).data("actor".to_owned())
+        r#"mutation {{ createLine(input: {{lineNo:"{line}",units: 32767,note:"{note}"}}, attempt:{{token:"{token}",revision: 1}}) {{replayed receipt {{ original }} }} }}"#
+    )).data(AuthSubject::new("actor"))
 }
 
 fn check(response: async_graphql::Response) -> serde_json::Value {
@@ -310,6 +317,7 @@ async fn authorized_offline_replay_never_opens_a_target_connection() {
         (
             Binding {
                 actor: "actor".into(),
+                units: 32767,
                 line: "a".into(),
                 note: "first".into(),
                 revision: 1,
@@ -338,10 +346,41 @@ async fn authorized_offline_replay_never_opens_a_target_connection() {
         .replace(r#"{token:"one",revision: 1}"#, "$arg");
     refused(schema.execute(defaults).await);
     assert_eq!(journal.lookups.load(SeqCst), 0);
+    let mut denied = first();
+    denied.query = denied.query.replace("revision: 1", "revision: 0");
+    refused(schema.execute(denied).await);
+    assert_eq!(journal.lookups.load(SeqCst), 0);
+
+    let mut invalid = request("out-of-range", "a", "first");
+    invalid.query = invalid.query.replace("units: 32767", "units: 32768");
+    let response =
+        tokio::time::timeout(std::time::Duration::from_secs(2), schema.execute(invalid)).await;
+    assert_eq!(
+        journal.lookups.load(SeqCst),
+        0,
+        "invalid input reached the host journal"
+    );
+    assert!(!journal.entries.lock().unwrap().contains_key("out-of-range"));
+    assert!(journal.outcomes.lock().unwrap().is_empty());
+    let response = response.expect("local range check should not contact the target");
+    assert_eq!(
+        response
+            .errors
+            .first()
+            .and_then(|e| e.extensions.as_ref())
+            .and_then(|e| e.get("code")),
+        Some(&async_graphql::Value::from("INVALID_INPUT")),
+        "{response:?}"
+    );
     let mut changed = first();
     changed.query = changed.query.replace("revision: 1", "revision: 2");
+    assert_ne!(changed.query, first().query);
     refused(schema.execute(changed).await);
-    refused(schema.execute(first().data("other".to_owned())).await);
+    refused(
+        schema
+            .execute(first().data(AuthSubject::new("other")))
+            .await,
+    );
     refused(schema.execute(request("one", "a", "changed")).await);
     journal.deny_receipt.store(true, SeqCst);
     refused(schema.execute(first()).await);
@@ -367,7 +406,7 @@ async fn external_journal_lifecycle() -> Result<(), Box<dyn std::error::Error>> 
     let dsn = &server.connection_string;
     execute_batch(
         dsn,
-        "CREATE TABLE lines (line_no NVARCHAR(40) PRIMARY KEY, note NVARCHAR(100) NOT NULL)",
+        "CREATE TABLE lines (line_no NVARCHAR(40) PRIMARY KEY, units SMALLINT NOT NULL, note NVARCHAR(100) NOT NULL)",
     )
     .await?;
     let journal = Arc::new(Journal::default());
