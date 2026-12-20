@@ -46,7 +46,10 @@ fn project() -> AiScope {
 }
 
 #[derive(MergedObject)]
-struct Both(AiBudgetPolicySummaryQuery, AiProviderProfileSummaryQuery);
+struct Both(
+    AiBudgetPolicySummaryQueryRoot,
+    AiProviderProfileSummaryQueryRoot,
+);
 
 const BUDGET: &str = "{ aiBudgetPolicySummaries { id } }";
 const PROFILE: &str = "{ aiProviderProfileSummaries { id } }";
@@ -80,7 +83,10 @@ fn enable(
 
 fn schema(db: Db, admin: AiAdminProjection) -> Lists {
     Schema::build(
-        Both(AiBudgetPolicySummaryQuery, AiProviderProfileSummaryQuery),
+        Both(
+            AiBudgetPolicySummaryQueryRoot,
+            AiProviderProfileSummaryQueryRoot,
+        ),
         EmptyMutation,
         EmptySubscription,
     )
@@ -647,7 +653,12 @@ async fn check_authority(
     access: &SwitchableAccess,
     request: &impl Fn(&str) -> Request,
 ) {
-    let query = || Both(AiBudgetPolicySummaryQuery, AiProviderProfileSummaryQuery);
+    let query = || {
+        Both(
+            AiBudgetPolicySummaryQueryRoot,
+            AiProviderProfileSummaryQueryRoot,
+        )
+    };
     for incomplete in [
         Schema::build(query(), EmptyMutation, EmptySubscription)
             .data(db.clone())
@@ -829,10 +840,14 @@ async fn check_schema(lists: &Lists) {
     for name in ["AiBudgetPolicySummary", "AiProviderProfileSummary"] {
         assert!(!neither.sdl().contains(name));
     }
-    let single = Schema::new(AiBudgetPolicySummaryQuery, EmptyMutation, EmptySubscription);
+    let single = Schema::new(
+        AiBudgetPolicySummaryQueryRoot,
+        EmptyMutation,
+        EmptySubscription,
+    );
     assert!(!single.sdl().contains("AiProviderProfileSummary"));
     let single = Schema::new(
-        AiProviderProfileSummaryQuery,
+        AiProviderProfileSummaryQueryRoot,
         EmptyMutation,
         EmptySubscription,
     );
@@ -857,11 +872,11 @@ async fn check_schema(lists: &Lists) {
         ["aiBudgetPolicySummaries", "aiProviderProfileSummaries"].map(gql)
     );
     assert_eq!(
-        AiBudgetPolicySummaryQuery::ROOT_FIELD_NAMES,
+        AiBudgetPolicySummaryQueryRoot::ROOT_FIELD_NAMES,
         [gql("aiBudgetPolicySummaries")]
     );
     assert_eq!(
-        AiProviderProfileSummaryQuery::ROOT_FIELD_NAMES,
+        AiProviderProfileSummaryQueryRoot::ROOT_FIELD_NAMES,
         [gql("aiProviderProfileSummaries")]
     );
     assert!(data["__schema"]["mutationType"].is_null());

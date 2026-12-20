@@ -246,6 +246,8 @@ const KNOWN_CONTROL_PLANE_ROOTS: &[&str] = &[
     "publishAiSkillVersion",
     "setAiRulePolicy",
     "aiBudgetScopeCapacity",
+    "aiBudgetPolicySummaries",
+    "aiProviderProfileSummaries",
     "reclaimAiBudgetReservation",
     "aiUsage",
     "aiSessionEvents",

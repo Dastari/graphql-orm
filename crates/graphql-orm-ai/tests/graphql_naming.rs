@@ -5,9 +5,9 @@ use async_graphql_parser::types::{TypeKind, TypeSystemDefinition};
 use graphql_orm::graphql::orm::GraphqlRootFieldNames;
 use graphql_orm_ai::{
     AiApprovalMutationRoot, AiApprovalQueryRoot, AiAttachmentMutationRoot, AiAttachmentQueryRoot,
-    AiBudgetPolicySummaryQuery, AiConfigurationMutationRoot, AiConfigurationQueryRoot,
+    AiBudgetPolicySummaryQueryRoot, AiConfigurationMutationRoot, AiConfigurationQueryRoot,
     AiHarnessMutationRoot, AiHarnessQueryRoot, AiMutationRoot, AiProposalMutationRoot,
-    AiProposalQueryRoot, AiProviderProfileSummaryQuery, AiQueryRoot, AiRuleMutationRoot,
+    AiProposalQueryRoot, AiProviderProfileSummaryQueryRoot, AiQueryRoot, AiRuleMutationRoot,
     AiRuleQueryRoot, AiSkillMutationRoot, AiSkillQueryRoot, AiSubscriptionRoot, AiUsageQueryRoot,
     AiUsageRollupQueryRoot,
 };
@@ -82,18 +82,25 @@ fn declared_root_field_names_equal_sdl() {
         .finish()
         .sdl();
     assert_sdl_fields::<AiUsageRollupQueryRoot>(&sdl, "AiUsageRollupQueryRoot");
-    let sdl = Schema::build(AiBudgetPolicySummaryQuery, EmptyMutation, EmptySubscription)
-        .finish()
-        .sdl();
-    assert_sdl_fields::<AiBudgetPolicySummaryQuery>(&sdl, "AiBudgetPolicySummaryQuery");
     let sdl = Schema::build(
-        AiProviderProfileSummaryQuery,
+        AiBudgetPolicySummaryQueryRoot,
         EmptyMutation,
         EmptySubscription,
     )
     .finish()
     .sdl();
-    assert_sdl_fields::<AiProviderProfileSummaryQuery>(&sdl, "AiProviderProfileSummaryQuery");
+    assert_sdl_fields::<AiBudgetPolicySummaryQueryRoot>(&sdl, "AiBudgetPolicySummaryQueryRoot");
+    let sdl = Schema::build(
+        AiProviderProfileSummaryQueryRoot,
+        EmptyMutation,
+        EmptySubscription,
+    )
+    .finish()
+    .sdl();
+    assert_sdl_fields::<AiProviderProfileSummaryQueryRoot>(
+        &sdl,
+        "AiProviderProfileSummaryQueryRoot",
+    );
 }
 
 #[test]
@@ -123,12 +130,15 @@ fn configured_graphql_case_is_coherent_without_aliases() {
     let usage_rollup_sdl = Schema::build(AiUsageRollupQueryRoot, EmptyMutation, EmptySubscription)
         .finish()
         .sdl();
-    let budget_summary_sdl =
-        Schema::build(AiBudgetPolicySummaryQuery, EmptyMutation, EmptySubscription)
-            .finish()
-            .sdl();
+    let budget_summary_sdl = Schema::build(
+        AiBudgetPolicySummaryQueryRoot,
+        EmptyMutation,
+        EmptySubscription,
+    )
+    .finish()
+    .sdl();
     let provider_summary_sdl = Schema::build(
-        AiProviderProfileSummaryQuery,
+        AiProviderProfileSummaryQueryRoot,
         EmptyMutation,
         EmptySubscription,
     )

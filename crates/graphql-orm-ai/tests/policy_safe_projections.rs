@@ -2251,7 +2251,7 @@ mod admin_composed {
                 backend: "sqlite", source_label: "ai", schema_policy: "external_read_only",
                 generated_mutations: "none", generated_subscriptions: "none",
                 entities: [AiSessionSummary, AiRunSummary, AiMessageSummary, AiAttachmentSummary],
-                extra_query_types: [AiBudgetPolicySummaryQuery, AiProviderProfileSummaryQuery],
+                extra_query_types: [AiBudgetPolicySummaryQueryRoot, AiProviderProfileSummaryQueryRoot],
             },
         },
     }

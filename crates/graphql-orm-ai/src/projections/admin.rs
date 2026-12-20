@@ -125,7 +125,7 @@ impl AiAdminProjection {
         self
     }
 
-    /// Enables [`AiBudgetPolicySummaryQuery`] under the supplied policy's
+    /// Enables [`AiBudgetPolicySummaryQueryRoot`] under the supplied policy's
     /// exact-scope [`AiConfigurationAction::ReadBudgetPolicies`] decision.
     #[must_use]
     pub fn with_budget_policies(mut self, policy: Arc<dyn AiConfigurationAccessPolicy>) -> Self {
@@ -133,7 +133,7 @@ impl AiAdminProjection {
         self
     }
 
-    /// Enables [`AiProviderProfileSummaryQuery`] under the supplied policy's
+    /// Enables [`AiProviderProfileSummaryQueryRoot`] under the supplied policy's
     /// exact-scope [`AiConfigurationAction::ReadProviderProfiles`] decision.
     #[must_use]
     pub fn with_provider_profiles(mut self, policy: Arc<dyn AiConfigurationAccessPolicy>) -> Self {
@@ -298,7 +298,7 @@ struct AiProviderProfileSummary {
 
 /// Optional list of scope-wide ceilings. Requires [`AiAdminProjection::with_budget_policies`].
 #[derive(Default, Clone, Copy)]
-pub struct AiBudgetPolicySummaryQuery;
+pub struct AiBudgetPolicySummaryQueryRoot;
 
 #[graphql_orm::graphql_orm_root_fields]
 #[cfg_attr(
@@ -306,7 +306,7 @@ pub struct AiBudgetPolicySummaryQuery;
     Object(rename_fields = "PascalCase", rename_args = "PascalCase")
 )]
 #[cfg_attr(not(graphql_case_pascal), Object)]
-impl AiBudgetPolicySummaryQuery {
+impl AiBudgetPolicySummaryQueryRoot {
     /// Scope-wide ceilings in ascending ID order.
     async fn ai_budget_policy_summaries(
         &self,
@@ -325,7 +325,7 @@ impl AiBudgetPolicySummaryQuery {
 
 /// Optional list of provider availability. Requires [`AiAdminProjection::with_provider_profiles`].
 #[derive(Default, Clone, Copy)]
-pub struct AiProviderProfileSummaryQuery;
+pub struct AiProviderProfileSummaryQueryRoot;
 
 #[graphql_orm::graphql_orm_root_fields]
 #[cfg_attr(
@@ -333,7 +333,7 @@ pub struct AiProviderProfileSummaryQuery;
     Object(rename_fields = "PascalCase", rename_args = "PascalCase")
 )]
 #[cfg_attr(not(graphql_case_pascal), Object)]
-impl AiProviderProfileSummaryQuery {
+impl AiProviderProfileSummaryQueryRoot {
     /// Provider availability in ascending ID order.
     async fn ai_provider_profile_summaries(
         &self,

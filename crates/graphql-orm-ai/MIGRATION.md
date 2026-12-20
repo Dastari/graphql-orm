@@ -21,6 +21,9 @@ place of `AiProjectionPolicy::install_with`, and register each list's
 configuration policy separately. Pass a fresh binding for the authenticated
 principal and host-verified scope on every request. Composed schemas must
 select the AI root set. No usage, quota or subscription access is implied.
+The control-plane inventory reserves `aiBudgetPolicySummaries` and
+`aiProviderProfileSummaries` for AI, so tool documents cannot select them
+even when the host omits the roots.
 
 ## 0.428.0 to 0.429.0 Claude Code quota observations (#1239)
 

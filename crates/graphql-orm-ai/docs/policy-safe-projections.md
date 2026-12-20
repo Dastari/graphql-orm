@@ -419,11 +419,13 @@ suppression and propagation read counts.
 
 Since 0.430.0, hosts can expose two additional query fields independently.
 Each field returns a list of summaries. Both are absent by default.
+Both names are reserved AI control-plane fields. Tool documents cannot
+select them, even through aliases or fragments.
 
 | Root type | GraphQL field | Required configuration action |
 | --- | --- | --- |
-| `AiBudgetPolicySummaryQuery` | `aiBudgetPolicySummaries` | `ReadBudgetPolicies` |
-| `AiProviderProfileSummaryQuery` | `aiProviderProfileSummaries` | `ReadProviderProfiles` |
+| `AiBudgetPolicySummaryQueryRoot` | `aiBudgetPolicySummaries` | `ReadBudgetPolicies` |
+| `AiProviderProfileSummaryQueryRoot` | `aiProviderProfileSummaries` | `ReadProviderProfiles` |
 
 Add the chosen types to `extra_query_types` in the AI root set, or use them
 as ordinary async-graphql query objects. Install both projection policy halves
