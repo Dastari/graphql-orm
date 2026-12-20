@@ -10,6 +10,14 @@ supersedes: []
 
 # Migration Guide
 
+## 0.429.1 to 0.429.2 Antigravity launch verification (#1240)
+
+**No action** and no data migration needed. The private verifier now bounds
+the stdout drain even after the probe exits. Production admission remains
+closed. Before any future enablement, review the
+[exclusive child reaping requirement](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary).
+The public API, configuration and AI schema module `0.95.0` are unchanged.
+
 ## 0.429.0 to 0.429.1 Regression coverage
 
 **No action**. This patch changes tests only. No host changes or data migration

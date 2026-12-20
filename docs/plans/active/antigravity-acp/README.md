@@ -3,7 +3,7 @@ title: "Antigravity ACP agent and control-plane support (#1240)"
 kind: plan
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-20
 review_by: 2027-06-17
 supersedes: []
 ---
@@ -113,9 +113,6 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
   usage.
 - Execute the verified binary via OS file descriptor (`fexecve` or an
   immutable mount) rather than re-opening by path after verification.
-- Move the `--version` probe off the async executor (non-blocking I/O /
-  `spawn_blocking`) and guard stdout draining against `setsid`'d descendants
-  holding stdout open.
 - Wire `drain_stderr_bounded` into the production child process spawn and
   implement a production child stdio `AcpWireTransport` with pre-allocation
   16 MiB frame caps.
@@ -128,8 +125,12 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
 
 ## Current checkpoint
 
-- **2026-12-17:** Slice A implemented in `graphql-orm-ai` `0.426.0` and
-  `graphql-orm-ai-harnesses` `0.12.0` with `AI_SCHEMA_MODULE_VERSION` pinned at
-  `"0.95.0"` and the production official-binary allowlist closed/empty pending
-  audited official release evidence and the open Slice B pre-enablement gates
-  listed above.
+- **2026-12-20:** Slice A was implemented in `graphql-orm-ai` `0.426.0` and
+  `graphql-orm-ai-harnesses` `0.12.0`. In Slice B, AI `0.429.2` moves both
+  launch image hashes and the version probe off the async executor. A single
+  five-second deadline covers exit and stdout EOF, even for inherited pipes.
+  The host must reserve probe reaping for the launcher. Cancellation stops
+  queued probes and cleanup checks child ownership before signalling.
+  The remaining Slice B gates and #1240 stay open.
+  `REVIEWED_OFFICIAL_RELEASES` remains empty, production launches remain
+  disabled and `AI_SCHEMA_MODULE_VERSION` stays at `"0.95.0"`.
