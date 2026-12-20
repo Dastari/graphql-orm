@@ -937,6 +937,91 @@ pub(super) fn emit_full_entity_traits(
     } else {
         quote! {}
     };
+
+    // DatabaseOrderBy already wraps to_sql_order in an unbound SortExpression.
+    // Only parameter providers, derived scalars and relation counts need the
+    // extra renderers for binds, clocks or request-specific validation.
+    let sort_expression_overrides = if order_expression_parameter_arms.is_empty()
+        && derived_order_sort_arms.is_empty()
+        && relation_order_match_arms.is_empty()
+    {
+        quote! {}
+    } else {
+        quote! {
+            fn to_sort_expression(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::SortExpression> {
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
+                #[allow(unused_mut)]
+                let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
+                let _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> = ::core::option::Option::None;
+                #(#order_by_match_arms)*
+                #(#derived_order_sort_arms)*
+                #(#relation_order_match_arms)*
+                #(#relation_order_value_arms)*
+                if parts.is_empty() {
+                    ::core::option::Option::None
+                } else {
+                    ::core::option::Option::Some(::graphql_orm::graphql::orm::SortExpression {
+                        clause: parts.join(", "),
+                        values,
+                    })
+                }
+            }
+
+            fn to_sort_expression_at_clock(
+                &self,
+                clock: ::graphql_orm::graphql::orm::PolicyClock,
+            ) -> ::core::option::Option<::graphql_orm::graphql::orm::SortExpression> {
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
+                #[allow(unused_mut)]
+                let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
+                let _gom_clock = ::core::option::Option::Some(clock);
+                #(#order_by_match_arms)*
+                #(#derived_order_sort_arms)*
+                #(#relation_order_match_arms)*
+                #(#relation_order_value_arms)*
+                if parts.is_empty() {
+                    ::core::option::Option::None
+                } else {
+                    ::core::option::Option::Some(::graphql_orm::graphql::orm::SortExpression {
+                        clause: parts.join(", "),
+                        values,
+                    })
+                }
+            }
+
+            fn to_sort_expression_with_context(
+                &self,
+                ctx: &::graphql_orm::async_graphql::Context<'_>,
+            ) -> ::graphql_orm::async_graphql::Result<
+                ::core::option::Option<::graphql_orm::graphql::orm::SortExpression>
+            > {
+                ::graphql_orm::graphql::orm::DatabaseOrderBy::validate_order(self)
+                    .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
+                let _gom_clock = if ::graphql_orm::graphql::orm::DatabaseOrderBy::requires_policy_clock(self) {
+                    ::core::option::Option::Some(::graphql_orm::graphql::orm::require_policy_clock(ctx)?)
+                } else {
+                    ::graphql_orm::graphql::orm::policy_clock_from_context(ctx)
+                };
+                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
+                #[allow(unused_mut)]
+                let mut values = ::std::vec::Vec::new();
+                #(#order_by_match_arms)*
+                #(#order_expression_parameter_arms)*
+                #(#derived_order_sort_arms)*
+                #(#relation_order_match_arms)*
+                #(#relation_order_value_arms)*
+                if parts.is_empty() {
+                    ::core::result::Result::Ok(::core::option::Option::None)
+                } else {
+                    ::core::result::Result::Ok(::core::option::Option::Some(::graphql_orm::graphql::orm::SortExpression {
+                        clause: parts.join(", "),
+                        values,
+                    }))
+                }
+            }
+        }
+    };
+
     Ok(quote! {
         #empty_order_diagnostic
         #shared_preamble
@@ -1013,77 +1098,7 @@ pub(super) fn emit_full_entity_traits(
                 fields
             }
 
-            fn to_sort_expression(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::SortExpression> {
-                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
-                #[allow(unused_mut)]
-                let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
-                let _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> = ::core::option::Option::None;
-                #(#order_by_match_arms)*
-                #(#derived_order_sort_arms)*
-                #(#relation_order_match_arms)*
-                #(#relation_order_value_arms)*
-                if parts.is_empty() {
-                    ::core::option::Option::None
-                } else {
-                    ::core::option::Option::Some(::graphql_orm::graphql::orm::SortExpression {
-                        clause: parts.join(", "),
-                        values,
-                    })
-                }
-            }
-
-            fn to_sort_expression_at_clock(
-                &self,
-                clock: ::graphql_orm::graphql::orm::PolicyClock,
-            ) -> ::core::option::Option<::graphql_orm::graphql::orm::SortExpression> {
-                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
-                #[allow(unused_mut)]
-                let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
-                let _gom_clock = ::core::option::Option::Some(clock);
-                #(#order_by_match_arms)*
-                #(#derived_order_sort_arms)*
-                #(#relation_order_match_arms)*
-                #(#relation_order_value_arms)*
-                if parts.is_empty() {
-                    ::core::option::Option::None
-                } else {
-                    ::core::option::Option::Some(::graphql_orm::graphql::orm::SortExpression {
-                        clause: parts.join(", "),
-                        values,
-                    })
-                }
-            }
-
-            fn to_sort_expression_with_context(
-                &self,
-                ctx: &::graphql_orm::async_graphql::Context<'_>,
-            ) -> ::graphql_orm::async_graphql::Result<
-                ::core::option::Option<::graphql_orm::graphql::orm::SortExpression>
-            > {
-                ::graphql_orm::graphql::orm::DatabaseOrderBy::validate_order(self)
-                    .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-                let _gom_clock = if ::graphql_orm::graphql::orm::DatabaseOrderBy::requires_policy_clock(self) {
-                    ::core::option::Option::Some(::graphql_orm::graphql::orm::require_policy_clock(ctx)?)
-                } else {
-                    ::graphql_orm::graphql::orm::policy_clock_from_context(ctx)
-                };
-                let mut parts: ::std::vec::Vec<::std::string::String> = ::std::vec::Vec::new();
-                #[allow(unused_mut)]
-                let mut values = ::std::vec::Vec::new();
-                #(#order_by_match_arms)*
-                #(#order_expression_parameter_arms)*
-                #(#derived_order_sort_arms)*
-                #(#relation_order_match_arms)*
-                #(#relation_order_value_arms)*
-                if parts.is_empty() {
-                    ::core::result::Result::Ok(::core::option::Option::None)
-                } else {
-                    ::core::result::Result::Ok(::core::option::Option::Some(::graphql_orm::graphql::orm::SortExpression {
-                        clause: parts.join(", "),
-                        values,
-                    }))
-                }
-            }
+            #sort_expression_overrides
         }
 
         impl ::graphql_orm::graphql::orm::ReadVisibilityFilter for #where_input_name {

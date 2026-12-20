@@ -3,12 +3,30 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-19
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.38.4 to 0.39.0 private continuation queries (#1673)
+
+**No action.** Existing callers and subgraphs need no changes. To opt in,
+update the router pin and lockfile to 0.39.0, implement the
+[private exchange](README.md#private-continuation-queries) at the trusted
+static endpoint and issue a client from the prepared router before serving.
+The protocol descriptor and public GraphQL schema stay unchanged.
+
+## 0.38.4 to 0.39.0: operation deadlines (#1678)
+
+**No action.** Existing configurations keep their deadlines. To opt in,
+upgrade the executable or refresh the consumer lockfile to `graphql-orm-router`
+`0.39.0` and configure [operation deadlines](docs/configuration.md#operation-deadlines).
+The same operation through an embedded continuation client keeps both
+ordinary timeouts. Keep upstream proxy and client timeouts above the chosen
+public deadline.
+After a mutation timeout, check the write's outcome before considering a retry.
 
 ## 0.38.3 to 0.38.4: count comparing returned type lists (#1608)
 

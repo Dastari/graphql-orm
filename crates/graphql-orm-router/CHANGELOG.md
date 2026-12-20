@@ -3,12 +3,25 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-19
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.39.0
+
+- **No action (#1673).** Added `PreparedRouter::continuation_client` for
+  authenticated, single-fetch queries to one static subgraph. It verifies a
+  complete page and a 32-byte revision together, outside GraphQL. It checks
+  the page against the pinned operation and schema and shares the per-origin
+  request limit with public GraphQL HTTP fetches. See the
+  [private transport contract](README.md#private-continuation-queries).
+- **No action (#1678).** `operationDeadlines` and
+  `RouterConfig::with_operation_deadline` let operators extend HTTP request
+  and fetch budgets for a named operation in an exact document, restricted to
+  approved static subgraphs. The default is an empty list.
 
 ## Unreleased - 0.38.4
 

@@ -3,7 +3,7 @@ title: "Read-only AI budget, usage and profile projections (#1657)"
 kind: plan
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 review_by: 2027-06-18
 supersedes: []
 ---
@@ -19,7 +19,7 @@ only where a durable row, a bounded query and an explicit read authority agree.
 The names and field lists below are proposals for review. They confer no access
 in the current release.
 
-## Proposed scope
+## Approved scope
 
 Start with two independently enabled administrative lists. Each request must
 carry one exact scope validated by the host. Bind that scope to the AI handle
@@ -119,7 +119,8 @@ revocation and replay before enabling any events.
 
 ## Current checkpoint
 
-The next decision is whether consumers need exact-scope budget ceilings,
-provider availability, or both. Confirm the proposed fields and the host's
-scope binding before implementing either list. Keep usage separate until its
-audience is confirmed. Existing service reads remain available throughout.
+Hosts may opt into scope-wide budget ceilings and provider availability
+independently. Both lists default to disabled. Each requires a host-verified
+scope, a matching tenant and its own read permission. Enabling one list gives
+no access to the other. Implementation and parity checks are pending. Keep
+usage separate until its audience is confirmed.
