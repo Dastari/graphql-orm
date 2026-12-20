@@ -10,6 +10,14 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.429.2
+
+- **Fixed (#1240)** the private Antigravity launch verifier. Both image hashes
+  and the version check run off the async executor. One five-second deadline
+  covers process exit and stdout EOF, including inherited pipes. Cancellation
+  fences queued probes and reaps a running probe before lease release.
+  The reviewed release allowlist remains empty.
+
 ## Unreleased - 0.429.1
 
 - **Tests (#1239)** cover reconciliation of streamed Claude Code broker tool

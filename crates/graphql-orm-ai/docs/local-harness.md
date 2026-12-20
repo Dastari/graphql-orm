@@ -720,6 +720,13 @@ The opt-in `provider-antigravity-acp` feature supplies
   credential fingerprints, or log readers. There is no guarantee against vendor
   account suspension; review Google Terms §5 interaction disclosure and §6
   restrictions before any real deployment.
+- **Bounded launch verification.** The private launcher runs both image hashes
+  and the version probe on blocking workers. It accepts at most 128 stdout
+  bytes and requires successful exit and EOF within five seconds. A descendant
+  keeping stdout open past the deadline causes refusal even if the direct
+  child exited successfully. Cancellation prevents queued probes from starting
+  and synchronously kills the running probe group and reaps its leader before
+  lease release. A descendant that leaves the group cannot extend the drain.
 - **Interactive human-only & mandatory cross-process OS-user lease:** Admission
   permits at most one foreground owner and one active process behind a mandatory
   nonblocking exclusive OS-level `flock` lease derived deterministically from

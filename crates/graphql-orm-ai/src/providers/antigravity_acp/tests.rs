@@ -28,7 +28,7 @@ use super::launch::{
     AiAntigravityAcpPlatform, AntigravityKillHandle, AntigravityLauncher,
     AntigravityUserLeaseGuard, LaunchedAntigravityProcess, MAX_STDERR_DRAIN_BYTES,
     acquire_os_user_file_lock, build_minimal_child_environment, drain_stderr_bounded,
-    kill_process_group, reverify_executable_unchanged, verify_executable_before_probe,
+    reverify_executable_unchanged, verify_executable_before_probe,
 };
 use super::profile::{AntigravityPromptInput, AntigravityWireSession};
 use super::provider::{
@@ -1635,8 +1635,7 @@ fn process_group_reaping_terminates_harmless_descendant_cleanly() {
         .process_group(0)
         .spawn()
         .expect("spawn harmless sleep helper");
-    let pid = child.id();
-    kill_process_group(pid);
+    super::launch::kill_process_group(rustix::process::Pid::from_child(&child));
     let status = child.wait().expect("reap process");
     assert!(!status.success(), "killed process group must not exit 0");
 }
@@ -5618,4 +5617,152 @@ async fn r5_r3_provider_replacement_cannot_replay_completed_run_key() {
         1,
         "provider replacement must never trigger a second launch for a completed RunKey"
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod version_probe {
+    use super::super::launch::{VerifiedExecutableImage, probe_verified_version_output};
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // Exercise only the post-verification probe with a test-owned stand-in.
+    // Scripts remain forbidden by the executable verifier.
+    fn fixture(body: &str) -> (tempfile::TempDir, VerifiedExecutableImage) {
+        let dir = safe_test_lock_dir();
+        let path = dir.path().join("antigravity-acp");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        (
+            dir,
+            VerifiedExecutableImage {
+                path,
+                sha256: SYNTHETIC_SHA.to_owned(),
+                dev: 0,
+                ino: 0,
+            },
+        )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn inherited_stdout_cannot_extend_version_deadline() {
+        // On Linux exercise a writer outside the original process group too.
+        let (dir, image) = fixture(
+            "if [ -x /usr/bin/setsid ]; then /usr/bin/setsid /bin/sleep 8 & else /bin/sleep 8 & fi
+             echo 'antigravity-acp 1.0.0'",
+        );
+        let started = Instant::now();
+        let result =
+            probe_verified_version_output(&image, &synthetic_manifest(SYNTHETIC_SHA), dir.path())
+                .await;
+        assert!(matches!(
+            result,
+            Err(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::ProbeFailed
+            ))
+        ));
+        assert!((Duration::from_secs(5)..Duration::from_secs(7)).contains(&started.elapsed()));
+    }
+
+    #[tokio::test]
+    async fn exact_version_requires_fixed_arguments_clean_environment_and_success() {
+        let manifest = synthetic_manifest(SYNTHETIC_SHA);
+        let (dir, image) = fixture(
+            r#"[ "$#" = 1 ] && [ "$1" = --version ] && [ "$NO_COLOR" = 1 ] &&
+               [ -z "${HOME+x}" ] && [ -z "${CARGO_TARGET_DIR+x}" ] || exit 1
+               printf 'antigravity-acp 1.0.0\r\n'"#,
+        );
+        probe_verified_version_output(&image, &manifest, dir.path())
+            .await
+            .unwrap();
+
+        let (dir, image) = fixture("echo 'antigravity-acp 1.0.0'; exit 1");
+        assert!(matches!(
+            probe_verified_version_output(&image, &manifest, dir.path()).await,
+            Err(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::ProbeFailed
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn mismatch_and_oversize_are_redacted_and_rejected_without_waiting_for_exit() {
+        let manifest = synthetic_manifest(SYNTHETIC_SHA);
+        for body in [
+            "echo 'antigravity-acp 1.0.0 synthetic-private-suffix'",
+            "printf '%0129d' 0; exec /bin/sleep 10",
+        ] {
+            let (dir, image) = fixture(body);
+            let error = probe_verified_version_output(&image, &manifest, dir.path())
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                ProviderError::LaunchRefused(AiProviderLaunchRefusal::VersionUnreadable)
+            ));
+            let rendered = format!("{error:?} {error}");
+            assert!(!rendered.contains("synthetic-private-suffix"));
+            assert!(!rendered.contains(dir.path().to_str().unwrap()));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn timer_runs_during_probe_and_drop_reaps_before_lease_release() {
+        use rustix::process::{Pid, WaitOptions, waitpid};
+        let (dir, image) = fixture("echo $$ > pid; exec /bin/sleep 10");
+        let manifest = synthetic_manifest(SYNTHETIC_SHA);
+        let lock = dir.path().join("probe.lock");
+        let user = "agy_probe_drop";
+        let lease = AntigravityUserLeaseGuard::try_acquire(user, &lock).unwrap();
+        let mut probe = Box::pin(probe_verified_version_output(&image, &manifest, dir.path()));
+        let pid = tokio::select! {
+            biased;
+            result = &mut probe => panic!("probe finished before cancellation: {result:?}"),
+            pid = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    if let Ok(text) = fs::read_to_string(dir.path().join("pid"))
+                        && let Ok(pid) = text.trim().parse::<i32>() {
+                        break Pid::from_raw(pid).unwrap();
+                    }
+                }
+            }) => pid.unwrap(),
+        };
+        assert!(AntigravityUserLeaseGuard::try_acquire(user, &lock).is_err());
+        drop(probe);
+        assert_eq!(
+            waitpid(Some(pid), WaitOptions::NOHANG).unwrap_err(),
+            rustix::io::Errno::CHILD
+        );
+        drop(lease);
+        AntigravityUserLeaseGuard::try_acquire(user, &lock).unwrap();
+    }
+
+    #[test]
+    fn cancelling_a_queued_probe_prevents_late_spawn() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let (dir, image) = fixture("echo started > marker");
+        runtime.block_on(async {
+            // Occupy the only blocking worker until after cancellation.
+            let (release, wait) = std::sync::mpsc::channel();
+            let (ready, started) = tokio::sync::oneshot::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                ready.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            });
+            started.await.unwrap();
+            let manifest = synthetic_manifest(SYNTHETIC_SHA);
+            let mut probe = Box::pin(probe_verified_version_output(&image, &manifest, dir.path()));
+            assert!(futures::poll!(&mut probe).is_pending());
+            drop(probe);
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+        });
+        drop(runtime);
+        assert!(!dir.path().join("marker").exists());
+    }
 }

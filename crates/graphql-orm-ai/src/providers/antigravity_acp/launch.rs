@@ -8,7 +8,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -23,10 +22,6 @@ use crate::{AiProviderFailureCategory as Failure, AiProviderLaunchRefusal, Provi
 
 /// Maximum official binary size hashed before probing (512 MiB).
 const MAX_EXECUTABLE_HASH_BYTES: u64 = 512 * 1024 * 1024;
-/// Maximum `--version` stdout bytes accepted during verification.
-const MAX_VERSION_STDOUT_BYTES: usize = 128;
-/// Bounded timeout for `--version` verification probes.
-const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum stderr bytes drained and discarded per process before failing closed.
 #[cfg_attr(not(test), allow(dead_code, reason = "used by bounded stderr drainer"))]
 pub(crate) const MAX_STDERR_DRAIN_BYTES: usize = 64 * 1024;
@@ -279,115 +274,63 @@ pub(crate) fn reverify_executable_unchanged(
     Ok(())
 }
 
-/// Runs a bounded, cleared-environment `--version` probe on an already
-/// hash-verified image and requires exact output equality with no suffix.
-pub(crate) fn probe_verified_version_output(
+// Only the reviewed host operating systems support the probe lifecycle.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod version;
+
+/// Probe only the hash-verified path with fixed arguments and environment.
+pub(super) async fn probe_verified_version_output(
     verified: &VerifiedExecutableImage,
     manifest: &AiAntigravityAcpReleaseManifestEntry,
     empty_cwd: &Path,
 ) -> Result<(), ProviderError> {
-    let env = build_minimal_child_environment(&BTreeMap::new())?;
     let mut command = Command::new(&verified.path);
     command
         .arg("--version")
         .env_clear()
-        .envs(env)
+        .envs(build_minimal_child_environment(&BTreeMap::new())?)
         .current_dir(empty_cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(unix)]
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return version::run(command, manifest.exact_version_output).await;
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
+        let _ = manifest;
+        Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::VersionUnsupported,
+        ))
     }
-
-    let mut child = command
-        .spawn()
-        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
-    let pid = child.id();
-    let mut stdout = child.stdout.take().ok_or(ProviderError::LaunchRefused(
-        AiProviderLaunchRefusal::ProbeFailed,
-    ))?;
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout
-            .by_ref()
-            .take((MAX_VERSION_STDOUT_BYTES + 1) as u64)
-            .read_to_end(&mut bytes);
-        bytes
-    });
-
-    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => break None,
-        }
-    };
-    if status.is_none() {
-        kill_process_group(pid);
-        let _ = child.kill();
-    }
-    let _ = child.wait();
-    let bytes = reader
-        .join()
-        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
-
-    if !status.is_some_and(|s| s.success()) {
-        return Err(ProviderError::LaunchRefused(
-            AiProviderLaunchRefusal::ProbeFailed,
-        ));
-    }
-    if bytes.len() > MAX_VERSION_STDOUT_BYTES {
-        return Err(ProviderError::LaunchRefused(
-            AiProviderLaunchRefusal::VersionUnreadable,
-        ));
-    }
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::VersionUnreadable))?;
-    let line = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(text);
-    if line != manifest.exact_version_output {
-        return Err(ProviderError::LaunchRefused(
-            AiProviderLaunchRefusal::VersionUnreadable,
-        ));
-    }
-    Ok(())
 }
 
-/// Terminates a child process group cleanly using `/bin/kill -KILL -- -<pgid>`.
-pub(crate) fn kill_process_group(pid: u32) {
-    #[cfg(unix)]
-    {
-        if pid == 0 {
-            return;
-        }
-        let kill_bin = if Path::new("/bin/kill").exists() {
-            "/bin/kill"
-        } else {
-            "/usr/bin/kill"
-        };
-        let _ = Command::new(kill_bin)
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+#[cfg(unix)]
+pub(super) fn kill_process_group(pid: rustix::process::Pid) {
+    use rustix::process::{Pid, Signal};
+    if pid != Pid::INIT {
+        let _ = rustix::process::kill_process_group(pid, Signal::KILL);
     }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-    }
+}
+
+/// Hash workers never spawn processes. Dropping either await therefore cannot
+/// leave a queued worker able to launch after the OS-user lease is released.
+async fn verify_launch_image(
+    path: &Path,
+    manifest: AiAntigravityAcpReleaseManifestEntry,
+    empty_cwd: &Path,
+) -> Result<(), ProviderError> {
+    let path = path.to_owned();
+    let verified = tokio::task::spawn_blocking(move || {
+        verify_executable_before_probe(&path, &manifest, false)
+    })
+    .await
+    .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))??;
+    probe_verified_version_output(&verified, &manifest, empty_cwd).await?;
+    tokio::task::spawn_blocking(move || reverify_executable_unchanged(&verified, &manifest, false))
+        .await
+        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?
 }
 
 /// Drains stderr up to [`MAX_STDERR_DRAIN_BYTES`] without storing or logging
@@ -719,10 +662,12 @@ impl AntigravityLauncher for AntigravityProductionLauncher {
                 AiProviderLaunchRefusal::IdentityMismatch,
             ));
         }
-        let verified =
-            verify_executable_before_probe(registration.executable_path(), manifest, false)?;
-        probe_verified_version_output(&verified, manifest, registration.empty_cwd())?;
-        reverify_executable_unchanged(&verified, manifest, false)?;
+        verify_launch_image(
+            registration.executable_path(),
+            checked,
+            registration.empty_cwd(),
+        )
+        .await?;
         // Unreachable in Slice A while `REVIEWED_OFFICIAL_RELEASES` is empty.
         Err(ProviderError::LaunchRefused(
             AiProviderLaunchRefusal::VersionUnsupported,

@@ -72,6 +72,7 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.347.0**; **`graphql-orm-macros` 0.347.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.429.1**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
 
+- **No action** (`graphql-orm-ai` 0.429.2, #1240). [Antigravity verification](../../crates/graphql-orm-ai/MIGRATION.md#04291-to-04292-antigravity-launch-verification-1240) bounds version output draining off the async executor. Production launches remain disabled.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.347.0, #1655). [Hidden source propagation](../../MIGRATION.md#hidden-source-keys-for-upward-changes-1655) can opt into private, bounded delete authorization and checks both rows at enqueue and delivery.
 - **No action** (`graphql-orm-ai` 0.429.1). [Regression tests](../../crates/graphql-orm-ai/CHANGELOG.md#unreleased---04291) only. Runtime behavior is unchanged.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.346.0, #1680). [Immutable create receipts](../../MIGRATION.md#immutable-generated-create-receipts-1680) let a host authorize and replay a journalled result independently of the current row.

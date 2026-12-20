@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.429.2 bounds the [Antigravity version probe](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
+even when a descendant inherits stdout. Production launches remain disabled.
+
 AI 0.429.1 adds [regression tests](CHANGELOG.md#unreleased---04291) only.
 Runtime behavior is unchanged.
 
