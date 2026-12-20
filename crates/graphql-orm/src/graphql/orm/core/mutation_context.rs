@@ -366,7 +366,7 @@ where
                         tracing::error!(
                             target: "graphql_orm::post_commit",
                             error = %error,
-                            "graphql-orm detached write did not commit; its queued events and deferred actions were not dispatched"
+                            "graphql-orm detached write commit was not acknowledged. Queued events and deferred actions were not dispatched"
                         );
                     }
                 };
@@ -443,6 +443,14 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     probe: Option<crate::db::TransactionProbe>,
 }
 
+// Carry the concrete driver's readiness check across the generic commit
+// path without adding a capability to the public WriteBackend trait.
+#[cfg(feature = "_mssql")]
+struct RegisteredGate<B: WriteBackend> {
+    check: fn(&WriteTransaction<'_, B>) -> crate::Result<()>,
+    gate: CommitGate,
+}
+
 #[cfg(feature = "_mssql")]
 impl MutationContext<'_, super::super::MssqlBackend> {
     /// Install one synchronous, transaction-local SQL Server commit gate.
@@ -476,12 +484,23 @@ impl MutationContext<'_, super::super::MssqlBackend> {
         use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
         self.require_transaction_owner()?;
         if self.mode == TransactionMode::ReadSnapshot
-            || self.extensions.get::<CommitGate>().is_some()
+            || self
+                .extensions
+                .get::<RegisteredGate<super::super::MssqlBackend>>()
+                .is_some()
         {
             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
         }
         let (gate, watch) = CommitGate::new(decide);
-        self.extensions.insert(gate);
+        self.extensions
+            .insert(RegisteredGate::<super::super::MssqlBackend> {
+                gate,
+                check: |tx| match tx {
+                    WriteTransaction::Borrowed(tx) => tx.check_commit(),
+                    WriteTransaction::Owned(tx) => tx.check_commit(),
+                    WriteTransaction::Leased(_) => unreachable!("SQL Server has no SQLite lease"),
+                },
+            });
         self.__hold_events_until_commit();
         Ok(watch)
     }
@@ -1817,10 +1836,17 @@ where
         // Only the private decision survives. Host extensions end before
         // admission, including on a refusal that takes the rollback path.
         #[cfg(feature = "_mssql")]
-        let gate = self.extensions.remove::<CommitGate>();
+        let gate = self.extensions.remove::<RegisteredGate<B>>();
         self.extensions = TransactionExtensions::default();
         #[cfg(feature = "_mssql")]
-        let permit = if let Some(gate) = gate {
+        let permit = if let Some(RegisteredGate { check, gate }) = gate {
+            if let Err(error) = check(&self.tx) {
+                drop(gate);
+                self.rollback()
+                    .await
+                    .map_err(CommitOnlyError::BeforeCommit)?;
+                return Err(CommitOnlyError::BeforeCommit(error));
+            }
             let Some(permit) = gate.enter() else {
                 self.rollback()
                     .await

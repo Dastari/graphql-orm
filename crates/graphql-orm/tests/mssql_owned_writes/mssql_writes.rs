@@ -372,6 +372,7 @@ async fn external_writable_mssql_dml_and_transactions_are_native_and_atomic()
 
     let database = writable_database(&server.connection_string, 8)?;
     commit_gate::exercise(&database).await?;
+    commit_gate::lost_connection(&server.connection_string).await?;
     let scalars = ScalarRecord::insert(
         &database,
         CreateScalarRecordInput {

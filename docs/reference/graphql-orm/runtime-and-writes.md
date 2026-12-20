@@ -640,7 +640,8 @@ let result = db.transaction(TransactionMode::StateMachine, move |tx| {
 ```
 
 The decision runs at most once, after the callback succeeds, transaction
-checks pass and extensions drop. Returning `None` prevents commit, requests
+checks pass and extensions drop. A discarded connection or a failed statement
+prevents admission even if the callback caught the error. Returning `None` prevents commit, requests
 rollback and discards events and deferred actions. A confirmed rollback
 returns `TransactionError::Rejected`. A rollback error can still leave cleanup
 uncertain. Returning `Some(permit)` is the local point of admission. The ORM

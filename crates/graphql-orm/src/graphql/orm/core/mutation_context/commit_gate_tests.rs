@@ -41,7 +41,15 @@ impl Driver {
 
 #[tokio::test]
 async fn inline_cancellation_after_admission_reports_unknown_and_drops_driver_first() {
-    let db = database();
+    use crate::db::{TransactionObservation, TransactionOutcome};
+    let (send, observed) = std::sync::mpsc::channel();
+    let db = database().with_transaction_observer(move |obs: &TransactionObservation| {
+        send.send(obs.outcome).unwrap();
+    });
+    let (_, probe) = db
+        .transaction_probe_clock(super::TransactionMode::Default)
+        .observe(Ok(()))
+        .unwrap();
     let released = Arc::new(AtomicBool::new(false));
     let permit = Permit(released.clone());
     let (gate, watch) = CommitGate::new(move || Some(permit));
@@ -57,7 +65,7 @@ async fn inline_cancellation_after_admission_reports_unknown_and_drops_driver_fi
         vec![],
         vec![],
         None,
-        None,
+        probe,
     ));
     assert!(futures::poll!(&mut driver).is_pending());
     assert_eq!(watch.status(), MssqlCommitStatus::InFlight);
@@ -66,6 +74,7 @@ async fn inline_cancellation_after_admission_reports_unknown_and_drops_driver_fi
     assert_eq!(watch.status(), MssqlCommitStatus::Unknown);
     assert!(released.load(Ordering::SeqCst));
     assert_eq!(db.detached_writes_in_flight(), 0);
+    assert_eq!(observed.try_recv().unwrap(), TransactionOutcome::Dropped);
 }
 
 #[tokio::test]
@@ -80,12 +89,23 @@ async fn detached_owner_keeps_permit_until_acknowledgement_or_driver_error() {
             gate.enter(),
             Box::pin(Driver(released.clone()).commit(recv)),
         );
+        let mut events = db.ensure_event_sender::<u32>().subscribe();
+        let dispatched = Arc::new(AtomicBool::new(false));
+        let action = dispatched.clone();
         let mut driver = Box::pin(Context::finish_owned_commit(
             &db,
             commit,
             None,
-            vec![],
-            vec![],
+            vec![Box::new(super::DeferredEvent::<_, _, true> {
+                event: 23_u32,
+                publish: Database::emit_event,
+            })],
+            vec![Box::new(super::DeferredAction {
+                action: Some(move |_| async move {
+                    action.store(true, Ordering::SeqCst);
+                    Ok::<_, String>(())
+                }),
+            })],
             None,
         ));
         assert!(futures::poll!(&mut driver).is_pending());
@@ -109,6 +129,8 @@ async fn detached_owner_keeps_permit_until_acknowledgement_or_driver_error() {
         .await
         .unwrap();
         assert_eq!(watch.status(), expected);
+        assert_eq!(events.try_recv().ok(), acknowledge.then_some(23));
+        assert_eq!(dispatched.load(Ordering::SeqCst), acknowledge);
         assert!(released.load(Ordering::SeqCst));
     }
 }
