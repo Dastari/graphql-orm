@@ -83,9 +83,11 @@ let database = Database::builder(pool)
 let database = Database::<MssqlBackend>::connect_ado_external_writable(connection_string).await?;
 ```
 
-The SQL Server transaction pins one Tiberius client. Successful commit or rollback returns it to the
-pool; protocol failure, cancellation, or drop discards it so a client with indeterminate transaction
-state cannot be reused. SQL Server upserts use locked update/insert statements rather than `MERGE`.
+The SQL Server transaction pins one Tiberius client. A successful commit or rollback returns it
+to the pool. A protocol failure or a dropped, unfinished transaction discards the client so the
+pool cannot reuse it with an uncertain transaction state. If the caller cancels during an owned
+commit, the driver can continue in the background and return the client on success.
+SQL Server upserts use locked update and insert statements and avoid `MERGE`.
 
 Generated row-policy decisions for update, delete, replace, and upsert share the pinned mutation
 transaction with their DML. Input transforms and before hooks receive the locked preimage. Bulk
@@ -774,10 +776,12 @@ snapshots, migrations, backup and restore are not observed.
 A deferred SQLite `BEGIN`, as `Database::transaction` uses in `Default` mode,
 takes no lock, so a wait inside its statements counts towards
 `hold_duration`. PostgreSQL and SQL Server take no lock at `BEGIN`; there
-`lock_wait` is the time to open the transaction. A cancelled caller is
-reported as `Dropped` with the timing as it stood: a standalone SQLite write
-cancelled during `BEGIN IMMEDIATE` or a statement keeps the wait and hold it
-had spent.
+`lock_wait` is the time to open the transaction. When cancellation drops the
+unfinished transaction, the observer reports `Dropped` with the timing so far.
+For example, a standalone SQLite write cancelled during `BEGIN IMMEDIATE` or
+a statement retains its elapsed wait and hold times. An owned commit that
+continues after caller cancellation reports `Committed` or `CommitFailed`
+when the driver returns. A `Dropped` observation alone cannot confirm rollback.
 
 ```rust,ignore
 use graphql_orm::db::{TransactionObservation, TransactionOperationLabels, with_transaction_operation};

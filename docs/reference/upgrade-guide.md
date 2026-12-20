@@ -70,7 +70,7 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.348.0**; **`graphql-orm-macros` 0.348.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.430.2**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.349.0**; **`graphql-orm-macros` 0.349.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.430.2**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
 
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.349.0, #1690). [External SQL Server create receipts](../../MIGRATION.md#external-sql-server-create-receipts-1690) support offline replay through a host journal.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.348.0, #1689). [SQL Server commit gates](../../MIGRATION.md#sql-server-commit-gates-1689) let the transaction owner reserve a local permit for commit and check its outcome after cancellation.
