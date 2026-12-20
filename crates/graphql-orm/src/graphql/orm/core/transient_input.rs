@@ -44,6 +44,53 @@ pub trait CreateAcknowledge: Send + Sync + 'static {
     type Key: Send + Sync + 'static;
 }
 
+/// Application-owned journal for a standalone GraphQL create using
+/// `create_receipt = "Receipt"`. Implement this on an owned GraphQL output
+/// object containing only immutable, independently disclosable fields.
+///
+/// Each invocation receives its own validated, untransformed input. Use
+/// `tx.transient_input` for a transient operation key. Bind the key to the
+/// authenticated principal, tenant, operation and all material request data.
+/// Use a unique constraint and appropriate isolation or locking. Neither
+/// row identity nor a request-global slot identifies an invocation.
+///
+/// All three methods are required. Errors are returned as fixed refusals.
+/// The ORM does not store receipts or infer access from entity read policy.
+pub trait CreateReceipt<
+    Row,
+    Input,
+    B: super::super::WriteBackend = super::super::DefaultWriteBackend,
+>: async_graphql::OutputType + Sized + Send + Sync + 'static
+{
+    /// Look up an exact, authorized, committed operation before transforms.
+    /// Return `Ok(None)` only for a genuinely new operation. Refuse mismatch,
+    /// expired or uncertain evidence and unauthorized requests with `Err`.
+    /// Keep this read side-effect free. A hit ends the transaction by rollback.
+    fn lookup(
+        ctx: &async_graphql::Context<'_>,
+        tx: &mut super::MutationContext<'_, B>,
+        input: &Input,
+    ) -> impl std::future::Future<Output = async_graphql::Result<Option<Self>>> + Send;
+
+    /// Persist and return the original receipt in this same transaction after
+    /// the normal write checks and hooks. Return an error on any conflict.
+    fn record(
+        ctx: &async_graphql::Context<'_>,
+        tx: &mut super::MutationContext<'_, B>,
+        input: &Input,
+        row: &Row,
+    ) -> impl std::future::Future<Output = async_graphql::Result<Self>> + Send;
+
+    /// Authorize disclosure of every receipt field to this caller. Check
+    /// current authority and binding independently of access to the entity.
+    /// Runs after transaction completion on both paths.
+    fn authorize_read(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        input: &Input,
+    ) -> impl std::future::Future<Output = async_graphql::Result<()>> + Send;
+}
+
 /// The fixed message of a refused principal-key binding.
 pub const PRINCIPAL_KEY_BINDING_REFUSAL: &str = "the request principal could not be bound";
 

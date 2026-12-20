@@ -4,6 +4,9 @@
 #[path = "../support/owned_mssql.rs"]
 mod owned_mssql;
 
+#[cfg(not(any(feature = "sqlite", feature = "postgres")))]
+#[path = "../support/create_receipt.rs"]
+mod create_receipt;
 mod mssql_identity_writes;
 mod mssql_restore_marker;
 mod mssql_trigger_writes;

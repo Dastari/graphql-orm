@@ -143,7 +143,8 @@ pub(crate) use transient_input::TRANSIENT_INPUT_INVALID;
 #[doc(hidden)]
 pub use transient_input::{__refuse_transient_variable_defaults, BoundedTransientInput};
 pub use transient_input::{
-    CreateAcknowledge, PRINCIPAL_KEY_BINDING_REFUSAL, PrincipalKeyBinding, transient_input_argument,
+    CreateAcknowledge, CreateReceipt, PRINCIPAL_KEY_BINDING_REFUSAL, PrincipalKeyBinding,
+    transient_input_argument,
 };
 
 /// Resolve a principal-bound key for a generated resolver, failing closed.

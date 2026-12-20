@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.346.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.346.0.
+  [Immutable create receipts](MIGRATION.md#immutable-generated-create-receipts-1680)
+  let an application replay a committed generated create even when its row
+  has moved, changed or disappeared (#1680).
+
 ## 0.345.0
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.345.0.

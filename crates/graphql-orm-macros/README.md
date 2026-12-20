@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.346.0 adds `create_receipt = "path::Receipt"` for a standalone
+GraphQL create (#1680, **No action**). The generated create returns only
+`receipt` and `replayed`. See the [host contract](../graphql-orm/README.md#immutable-create-receipts).
+
 Version 0.345.0 adds `prepare_create = "path"` inside `transient_input`
 for [standalone SQLite creates](../graphql-orm/README.md#sqlite-create-preparation)
 (#1675, **No action**). The generated resolver passes typed references

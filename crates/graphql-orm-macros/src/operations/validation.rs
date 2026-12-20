@@ -610,6 +610,25 @@ pub(super) fn validate_mutation_shapes_and_policies(
                 ));
             }
         }
+        if let Some(receipt) = &entity_meta.create_receipt {
+            if entity_meta.create_acknowledge.is_some() {
+                return Err(syn::Error::new_spanned(
+                    receipt,
+                    "create_receipt and create_acknowledge are mutually exclusive",
+                ));
+            }
+            if mutations_disabled
+                || !generates_public_create
+                || !shape_selected("create")
+                || supports_nested_create
+                || entity_meta.nested_create_keys.is_some()
+            {
+                return Err(syn::Error::new_spanned(
+                    receipt,
+                    "create_receipt requires a standalone generated GraphQL create mutation",
+                ));
+            }
+        }
         // #1618: a create acknowledgement belongs to the generated GraphQL
         // create, standard, composite or append-only. Nested creates write
         // several entities through child pipelines and are not acknowledged.
