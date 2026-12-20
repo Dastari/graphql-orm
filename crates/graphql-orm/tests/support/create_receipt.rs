@@ -130,9 +130,14 @@ impl FieldPolicy for Policy {
         _: &'static str,
         _: Option<&'static str>,
         _: Option<&'a (dyn std::any::Any + Send + Sync)>,
-        _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+        value: Option<&'a (dyn std::any::Any + Send + Sync)>,
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
-        Box::pin(async move { Ok(!self.0.deny_field.load(SeqCst)) })
+        Box::pin(async move {
+            let forbidden = value
+                .and_then(|v| v.downcast_ref::<String>())
+                .is_some_and(|v| v == "blocked!");
+            Ok(!self.0.deny_field.load(SeqCst) && !forbidden)
+        })
     }
 }
 
@@ -307,11 +312,12 @@ async fn immutable_create_receipts() -> Result<(), Box<dyn std::error::Error>> {
         .next()
         .unwrap();
     assert!(result.contains("receipt: Receipt!") && !result.contains("receiptLine"));
-    let field = |id: &str, note: &str| {
+    let at_line = |id: &str, note: &str, line: i32| {
         format!(
-            r#"createReceiptLine(input: {{batchNo:"b",lineNo:1,note:"{note}"}},attempt:{{token:"{id}"}}) {{replayed receipt {{original}}}}"#
+            r#"createReceiptLine(input: {{batchNo:"b",lineNo:{line},note:"{note}"}},attempt:{{token:"{id}"}}) {{replayed receipt {{original}}}}"#
         )
     };
+    let field = |id: &str, note: &str| at_line(id, note, 1);
     let first = field("one", "first");
     let run = |actor: &str, body: &str| {
         schema.execute(
@@ -374,6 +380,38 @@ async fn immutable_create_receipts() -> Result<(), Box<dyn std::error::Error>> {
     probe.deny_receipt.store(true, SeqCst);
     refused(run("a", &first).await);
     probe.deny_receipt.store(false, SeqCst);
+
+    // The raw note passes, but the transformed note must be checked again.
+    // Reusing this token and position below also proves neither was consumed.
+    let lookups = probe.lookups.load(SeqCst);
+    let authorizations = probe.authorizations.load(SeqCst);
+    refused(run("a", &at_line("four", "blocked", 3)).await);
+    assert_eq!(probe.lookups.load(SeqCst), lookups + 1);
+    assert_eq!(probe.transforms.load(SeqCst), 4);
+    assert_eq!(probe.authorizations.load(SeqCst), authorizations);
+    assert!(events.try_recv().is_err());
+    assert_eq!(probe.notifications.load(SeqCst), 2);
+
+    // Denying disclosure after a successful commit withholds the fresh
+    // result and notification. The committed event and journal still exist.
+    let private = at_line("four", "private-note", 3);
+    probe.deny_receipt.store(true, SeqCst);
+    refused(run("a", &private).await);
+    assert_eq!(probe.authorizations.load(SeqCst), authorizations + 1);
+    assert_eq!(probe.transforms.load(SeqCst), 5);
+    assert_eq!(probe.notifications.load(SeqCst), 2);
+    events.try_recv().unwrap();
+    assert!(events.try_recv().is_err());
+    probe.deny_receipt.store(false, SeqCst);
+    assert_eq!(
+        check(run("a", &private).await)["createReceiptLine"],
+        serde_json::json!({"replayed":true,"receipt":{"original":"private-note!"}})
+    );
+    assert_eq!(probe.authorizations.load(SeqCst), authorizations + 2);
+    assert_eq!(probe.transforms.load(SeqCst), 5);
+    assert_eq!(probe.notifications.load(SeqCst), 2);
+    assert!(events.try_recv().is_err());
+
     #[cfg(feature = "sqlite")]
     sqlx::query("DROP TABLE receipt_lines")
         .execute(&pool)
@@ -382,7 +420,7 @@ async fn immutable_create_receipts() -> Result<(), Box<dyn std::error::Error>> {
     super::owned_mssql::execute_batch(&server.connection_string, "DROP TABLE receipt_lines")
         .await?;
     assert_eq!(check(run("a", &first).await)["createReceiptLine"], replay);
-    assert_eq!(probe.transforms.load(SeqCst), 3);
+    assert_eq!(probe.transforms.load(SeqCst), 5);
     assert_eq!(probe.notifications.load(SeqCst), 2);
     assert!(events.try_recv().is_err());
     #[cfg(feature = "sqlite")]
@@ -395,7 +433,7 @@ async fn immutable_create_receipts() -> Result<(), Box<dyn std::error::Error>> {
         let authorizations = probe.authorizations.load(SeqCst);
         refused(run("a", &field("three", "third")).await);
         assert_eq!(probe.authorizations.load(SeqCst), authorizations);
-        assert_eq!(probe.transforms.load(SeqCst), 4);
+        assert_eq!(probe.transforms.load(SeqCst), 6);
         assert_eq!(probe.notifications.load(SeqCst), 2);
         assert!(events.try_recv().is_err());
     }
