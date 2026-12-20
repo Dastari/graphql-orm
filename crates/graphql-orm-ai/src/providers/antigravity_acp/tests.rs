@@ -1623,21 +1623,39 @@ fn usage_tracker_deduplicates_rejects_retrograde_overflow_and_unknown_token_fiel
 #[cfg(unix)]
 #[test]
 fn process_group_reaping_terminates_harmless_descendant_cleanly() {
+    use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
+    // Only the descendant writes the marker. Its copy of stdout must
+    // close after the group signal, independently of the leader's exit.
     let mut child = Command::new("/bin/sh")
-        .args(["-c", "sleep 30 & wait"])
+        .args(["-c", "(printf x; exec /bin/sleep 10) & wait"])
         .env_clear()
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .expect("spawn harmless sleep helper");
+    let mut stdout = child.stdout.take().unwrap();
+    let mut byte = [0];
+    stdout.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [b'x']);
     super::launch::kill_process_group(rustix::process::Pid::from_child(&child));
     let status = child.wait().expect("reap process");
     assert!(!status.success(), "killed process group must not exit 0");
+    rustix::io::ioctl_fionbio(&stdout, true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match stdout.read(&mut byte) {
+            Ok(0) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => panic!("descendant kept stdout open after group termination: {result:?}"),
+        }
+    }
 }
 
 #[test]
@@ -5664,6 +5682,22 @@ mod version_probe {
     }
 
     #[tokio::test]
+    async fn closed_stdout_cannot_waive_the_exit_deadline() {
+        let (dir, image) = fixture("echo 'antigravity-acp 1.0.0'; exec 1>&-; exec /bin/sleep 10");
+        let started = Instant::now();
+        let result =
+            probe_verified_version_output(&image, &synthetic_manifest(SYNTHETIC_SHA), dir.path())
+                .await;
+        assert!(matches!(
+            result,
+            Err(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::ProbeFailed
+            ))
+        ));
+        assert!((Duration::from_secs(5)..Duration::from_secs(8)).contains(&started.elapsed()));
+    }
+
+    #[tokio::test]
     async fn exact_version_requires_fixed_arguments_clean_environment_and_success() {
         let manifest = synthetic_manifest(SYNTHETIC_SHA);
         let (dir, image) = fixture(
@@ -5710,7 +5744,7 @@ mod version_probe {
         use rustix::process::{Pid, WaitOptions, waitpid};
         let (dir, image) = fixture("echo $$ > pid; exec /bin/sleep 10");
         let manifest = synthetic_manifest(SYNTHETIC_SHA);
-        let lock = dir.path().join("probe.lock");
+        let lock = dir.path().canonicalize().unwrap().join("probe.lock");
         let user = "agy_probe_drop";
         let lease = AntigravityUserLeaseGuard::try_acquire(user, &lock).unwrap();
         let mut probe = Box::pin(probe_verified_version_output(&image, &manifest, dir.path()));

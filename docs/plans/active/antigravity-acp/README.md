@@ -129,7 +129,8 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
   `graphql-orm-ai-harnesses` `0.12.0`. In Slice B, AI `0.429.2` moves both
   launch image hashes and the version probe off the async executor. A single
   five-second deadline covers exit and stdout EOF, even for inherited pipes.
-  Cancellation fences queued probes and synchronously reaps a running probe
-  before lease release. The remaining Slice B gates and #1240 stay open.
+  The host must reserve probe reaping for the launcher. Cancellation stops
+  queued probes and cleanup checks child ownership before signalling.
+  The remaining Slice B gates and #1240 stay open.
   `REVIEWED_OFFICIAL_RELEASES` remains empty, production launches remain
   disabled and `AI_SCHEMA_MODULE_VERSION` stays at `"0.95.0"`.

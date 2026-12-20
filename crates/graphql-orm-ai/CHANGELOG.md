@@ -14,8 +14,9 @@ supersedes: []
 
 - **Fixed (#1240)** the private Antigravity launch verifier. Both image hashes
   and the version check run off the async executor. One five-second deadline
-  covers process exit and stdout EOF, including inherited pipes. Cancellation
-  fences queued probes and reaps a running probe before lease release.
+  covers observed process exit and stdout EOF, including inherited pipes.
+  Cancellation prevents queued probes from starting. Cleanup checks child
+  ownership before signalling and requires exclusive reaping by the launcher.
   The reviewed release allowlist remains empty.
 
 ## Unreleased - 0.429.1

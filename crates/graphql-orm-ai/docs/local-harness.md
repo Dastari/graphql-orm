@@ -727,6 +727,13 @@ The opt-in `provider-antigravity-acp` feature supplies
   child exited successfully. Cancellation prevents queued probes from starting
   and synchronously kills the running probe group and reaps its leader before
   lease release. A descendant that leaves the group cannot extend the drain.
+- **Exclusive child reaping.** The host must leave the probe child for the
+  launcher to reap. Do not ignore `SIGCHLD`, enable `SA_NOCLDWAIT` or run a
+  competing waiter that can reap this child. The launcher checks ownership
+  before signalling, including on timeout and cancellation. If it cannot
+  confirm ownership, it refuses the probe without signalling the numeric ID.
+  A competing waiter could still reap the child between that check and the
+  signal, allowing the OS to reuse the ID.
 - **Interactive human-only & mandatory cross-process OS-user lease:** Admission
   permits at most one foreground owner and one active process behind a mandatory
   nonblocking exclusive OS-level `flock` lease derived deterministically from

@@ -14,7 +14,9 @@ supersedes: []
 
 **No action** and no data migration needed. The private verifier now bounds
 the stdout drain even after the probe exits. Production admission remains
-closed. The public API, configuration and AI schema module `0.95.0` are unchanged.
+closed. Before any future enablement, review the
+[exclusive child reaping requirement](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary).
+The public API, configuration and AI schema module `0.95.0` are unchanged.
 
 ## 0.429.0 to 0.429.1 Regression coverage
 

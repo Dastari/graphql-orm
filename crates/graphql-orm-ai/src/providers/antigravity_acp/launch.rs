@@ -306,7 +306,7 @@ pub(super) async fn probe_verified_version_output(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos", all(unix, test)))]
 pub(super) fn kill_process_group(pid: rustix::process::Pid) {
     use rustix::process::{Pid, Signal};
     if pid != Pid::INIT {
