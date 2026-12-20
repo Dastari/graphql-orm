@@ -66,6 +66,7 @@ struct Journal {
     lookups: AtomicUsize,
     transforms: AtomicUsize,
     hooks: AtomicUsize,
+    nested_hooks: AtomicUsize,
     notifications: AtomicUsize,
     deny_field: AtomicBool,
     deny_receipt: AtomicBool,
@@ -172,7 +173,22 @@ impl MutationHook for Hook {
         event: &'a MutationEvent,
     ) -> BoxFuture<'a, async_graphql::Result<()>> {
         Box::pin(async move {
+            if event.id == "nested" {
+                self.0.nested_hooks.fetch_add(1, SeqCst);
+                assert!(
+                    tx.external_create_claim::<Claim>().is_none(),
+                    "nested hook received the outer receipt claim"
+                );
+                return Ok(());
+            }
             self.0.hooks.fetch_add(1, SeqCst);
+            if tx.transient_input::<Attempt>().unwrap().token == "one" {
+                // Re-enter the same hook using the same claim type in both phases.
+                assert!(tx.external_create_claim::<Claim>().is_some());
+                let mut nested = event.clone();
+                nested.id = "nested".into();
+                tx.run_mutation_hook(None, &nested).await?;
+            }
             let claim = tx.external_create_claim::<Claim>().unwrap();
             assert_eq!(claim.token, tx.transient_input::<Attempt>().unwrap().token);
             assert!(tx.extension::<Claim>().is_none());
@@ -266,7 +282,7 @@ fn database(config: Config, journal: &Arc<Journal>) -> Database {
 
 fn request(token: &str, line: &str, note: &str) -> async_graphql::Request {
     async_graphql::Request::new(format!(
-        r#"mutation {{ createLine(input: {{lineNo:"{line}",note:"{note}"}}, attempt:{{token:"{token}",revision:1}}) {{replayed receipt {{ original }} }} }}"#
+        r#"mutation {{ createLine(input: {{lineNo:"{line}",note:"{note}"}}, attempt:{{token:"{token}",revision: 1}}) {{replayed receipt {{ original }} }} }}"#
     )).data(AuthSubject::new("actor")).data("actor".to_owned())
 }
 
@@ -283,7 +299,7 @@ fn refused(response: async_graphql::Response) {
 
 #[tokio::test]
 async fn authorized_offline_replay_never_opens_a_target_connection() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut config = Config::new();
     config.host("127.0.0.1");
@@ -317,13 +333,13 @@ async fn authorized_offline_replay_never_opens_a_target_connection() {
         .query
         .replace(
             "mutation",
-            r#"mutation($arg: Attempt! = {token:"one", revision:1})"#,
+            r#"mutation($arg: Attempt! = {token:"one", revision: 1})"#,
         )
-        .replace(r#"{token:"one",revision:1}"#, "$arg");
+        .replace(r#"{token:"one",revision: 1}"#, "$arg");
     refused(schema.execute(defaults).await);
     assert_eq!(journal.lookups.load(SeqCst), 0);
     let mut changed = first();
-    changed.query = changed.query.replace("revision:1", "revision:2");
+    changed.query = changed.query.replace("revision: 1", "revision: 2");
     refused(schema.execute(changed).await);
     refused(schema.execute(first().data("other".to_owned())).await);
     refused(schema.execute(request("one", "a", "changed")).await);
@@ -369,6 +385,7 @@ async fn external_journal_lifecycle() -> Result<(), Box<dyn std::error::Error>> 
     assert!(events.try_recv().is_err());
     assert_eq!(journal.transforms.load(SeqCst), 1);
     assert_eq!(journal.hooks.load(SeqCst), 2);
+    assert_eq!(journal.nested_hooks.load(SeqCst), 2);
     assert_eq!(journal.notifications.load(SeqCst), 1);
     execute_batch(dsn, "UPDATE lines SET line_no = 'moved', note = 'edited'").await?;
     assert_eq!(
@@ -460,7 +477,7 @@ async fn lost_acknowledgement(
     use graphql_orm::futures::io::{AsyncReadExt, AsyncWriteExt, copy};
     use graphql_orm::tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
     use tokio::net::{TcpListener, TcpStream};
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let target = config.get_addr();
     config.port(listener.local_addr()?.port());
     let proxy = async {

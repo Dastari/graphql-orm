@@ -149,9 +149,13 @@ impl<C: Send + Sync + 'static> ExternalClaim<C> {
 }
 
 impl MutationContext<'_, MssqlBackend> {
-    /// Borrow this invocation's external journal state in a transactional
-    /// hook. It is distinct from request input and host-set extensions.
+    /// Borrow the claim in the original create's Before or After hook.
+    /// Nested hooks cannot read or modify the outer operation's receipt state,
+    /// even when they use the same claim type.
     pub fn external_create_claim<C: Send + Sync + 'static>(&self) -> Option<&C> {
+        if self.hook_depth.load(std::sync::atomic::Ordering::Relaxed) != 1 {
+            return None;
+        }
         self.extension::<Arc<ExternalClaim<C>>>()
             .map(|state| &state.value)
     }

@@ -2157,8 +2157,9 @@ There is no distributed commit or automatic retry.
    `Claimed(state)`. Use owned, invocation-local state for a serialization
    guard and receipt data. The normal create rechecks transformed fields.
    In the transactional After hook, borrow `tx.external_create_claim::<Claim>()`
-   and capture the original result, for example in a `OnceLock`. Avoid
-   external I/O under target locks. The separate
+   and capture the original result, for example in a `OnceLock`. Only the
+   original create's Before and After hooks can borrow this claim. Nested
+   hooks receive `None`. Avoid external I/O under target locks. The separate
    [commit gate](../../docs/reference/graphql-orm/runtime-and-writes.md#sql-server-commit-gates)
    remains a transaction-owner decision immediately before submission.
 4. Only after acknowledged commit and connection release, the ORM emits
