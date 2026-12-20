@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
+use crate::entity_references::ResolvedWrite;
 use crate::providers::acp::{AcpWireCounters, FencedTransport};
 
 #[derive(Default)]
@@ -167,6 +168,59 @@ async fn oversized_input_refused_without_waiting_for_lf_or_eof() {
 }
 
 #[tokio::test]
+async fn resolved_expiry_before_poll_allows_only_the_fallback_marker() {
+    let (process, mut peer) = pipes(TIMEOUT);
+    let fence = FencedTransport::new(process.transport.clone());
+    assert!(matches!(
+        fence
+            .write_resolved_frame(b"PRIVATE\n".to_vec(), Instant::now())
+            .await,
+        ResolvedWrite::NotStarted
+    ));
+    assert!(!fence.is_poisoned());
+    assert!(!peer.spy.is_killed());
+    fence.write_fenced(b"marker\n".to_vec()).await.unwrap();
+    drop(fence);
+    drop(process);
+    let mut received = Vec::new();
+    peer.input.read_to_end(&mut received).unwrap();
+    assert_eq!(received, b"marker\n");
+}
+
+#[tokio::test]
+async fn resolved_expiry_after_first_chunk_stops_all_followup_writes() {
+    let (process, mut peer) = pipes(TIMEOUT);
+    let fence = FencedTransport::new(process.transport.clone());
+    let mut frame = vec![b'x'; CHUNK * 2];
+    frame.push(b'\n');
+    let deadline = Instant::now() + Duration::from_millis(250);
+    {
+        let mut write = std::pin::pin!(fence.write_resolved_frame(frame, deadline));
+        assert!(futures::poll!(&mut write).is_pending());
+        // Resume only after expiry, even if the pipe still has room.
+        tokio::time::sleep_until(deadline.into()).await;
+        assert!(matches!(write.await, ResolvedWrite::Abandoned));
+    }
+    assert!(fence.is_poisoned());
+    assert_eq!(peer.spy.0.load(Ordering::SeqCst), 1);
+    for followup in ["marker\n", "cancel\n", "close\n"] {
+        assert!(
+            fence
+                .write_fenced(followup.as_bytes().to_vec())
+                .await
+                .is_err()
+        );
+    }
+    drop(fence);
+    drop(process);
+    assert_eq!(peer.spy.0.load(Ordering::SeqCst), 1);
+    let mut received = Vec::new();
+    peer.input.read_to_end(&mut received).unwrap();
+    assert!(!received.is_empty() && received.len() <= CHUNK);
+    assert!(received.iter().all(|b| *b == b'x'));
+}
+
+#[tokio::test]
 async fn cancelled_partial_write_suppresses_all_followup_bytes() {
     let (process, mut peer) = pipes(TIMEOUT);
     let fence = FencedTransport::new(process.transport.clone());
@@ -213,18 +267,49 @@ async fn stalled_pipes_leave_executor_live_and_expire() {
     }
 }
 
+// A stopped monitor must fail the fixture even on pipes smaller than the
+// stderr budget. A blocking writer could outlive the test runtime.
+async fn send_stderr(
+    writer: &mut PipeWriter,
+    mut bytes: &[u8],
+    timeout: Duration,
+) -> Result<(), tokio::time::error::Elapsed> {
+    rustix::io::ioctl_fionbio(&*writer, true).unwrap();
+    tokio::time::timeout(timeout, async {
+        while !bytes.is_empty() {
+            match writer.write(bytes) {
+                Ok(0) => panic!("stderr writer made no progress"),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    tokio::time::sleep(RETRY).await;
+                }
+                Err(e) => panic!("stderr write failed: {e}"),
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn stderr_fixture_times_out_without_a_drainer() {
+    let (_reader, mut writer) = pipe().unwrap();
+    let payload = vec![b'e'; ACP_MAX_FRAME_BYTES];
+    assert!(
+        send_stderr(&mut writer, &payload, Duration::from_millis(50))
+            .await
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn idle_stderr_limit_then_one_more_byte_stops_buffered_delivery() {
     let (process, mut peer) = pipes(TIMEOUT);
-    let writer = thread::spawn(move || {
-        let mut error = peer.error;
-        error.write_all(&[b'e'; MAX_STDERR_DRAIN_BYTES]).unwrap();
-        error
-    });
-    let mut error = writer.join().unwrap();
+    send_stderr(&mut peer.error, &[b'e'; MAX_STDERR_DRAIN_BYTES], TIMEOUT)
+        .await
+        .unwrap();
     peer.output.write_all(b"ok\nPRIVATE\n").unwrap();
     assert_eq!(process.transport.read_frame().await.unwrap(), b"ok\n");
-    error.write_all(b"!").unwrap();
+    send_stderr(&mut peer.error, b"!", TIMEOUT).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while !peer.spy.is_killed() {
             tokio::time::sleep(RETRY).await;
@@ -247,12 +332,11 @@ async fn stderr_flood_interrupts_both_directions_and_poisons_fence() {
     let mut read = std::pin::pin!(fence.read_fenced());
     assert!(futures::poll!(&mut write).is_pending());
     assert!(futures::poll!(&mut read).is_pending());
-    tokio::task::spawn_blocking(move || {
-        peer.error
-            .write_all(&[b'e'; MAX_STDERR_DRAIN_BYTES])
-            .unwrap();
-        peer.error.write_all(b"!").unwrap();
-    })
+    send_stderr(
+        &mut peer.error,
+        &[b'e'; MAX_STDERR_DRAIN_BYTES + 1],
+        TIMEOUT,
+    )
     .await
     .unwrap();
     peer.output.write_all(b"PRIVATE\n").unwrap();
