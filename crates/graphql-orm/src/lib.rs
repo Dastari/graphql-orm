@@ -472,12 +472,14 @@ pub mod __private {
             GeneratedNestedCreateChild, GeneratedNestedCreateParent, GeneratedNestedCreateState,
             NestedCreatePrepareContext, NestedCreateWriteContext, PreparedNestedCreateGroup,
         };
-        #[cfg(feature = "sqlite")]
-        pub use crate::graphql::orm::write_pipeline::standalone_create::__run_generated_prepared_create;
         pub use crate::graphql::orm::write_pipeline::standalone_create::{
             __generated_create_composite_hook_id, __run_generated_create,
-            __run_generated_create_with_transient, GeneratedCreate, GeneratedCreateInsert,
-            GeneratedCreateState,
+            __run_generated_create_with_transient, __run_generated_receipt_create, GeneratedCreate,
+            GeneratedCreateInsert, GeneratedCreateState,
+        };
+        #[cfg(feature = "sqlite")]
+        pub use crate::graphql::orm::write_pipeline::standalone_create::{
+            __run_generated_prepared_create, __run_generated_prepared_receipt_create,
         };
     }
 

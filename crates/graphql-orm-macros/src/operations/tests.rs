@@ -1744,6 +1744,19 @@ mod create_acknowledge_tests {
     }
 
     #[test]
+    fn create_receipt_uses_a_dedicated_output_and_signature() {
+        for (backend, policy) in lanes() {
+            for (name, options, fields) in shapes() {
+                let options = format!(r#"{options}, create_receipt = "host::Receipt""#);
+                let tokens = generated(backend, policy, name, &options, fields);
+                assert!(tokens.contains(&format!("Create{name}ReceiptResult")));
+                assert!(tokens.contains("create_receipt="));
+                assert!(!tokens.contains("__release_graphql_replayed_mutation_output"));
+            }
+        }
+    }
+
+    #[test]
     fn undeclared_entities_keep_their_result_shape_and_signature() {
         for (backend, policy) in lanes() {
             for (name, options, fields) in shapes() {
@@ -2523,5 +2536,29 @@ fn create_preparation_is_explicit_and_limited_to_standalone_creates() {
         generate("create", opt_in, r#"#[relation(target = "Line", from = "id", to = "note_id", multiple, nested_create)] lines: Vec<Line>,"#).unwrap_err(),
     ] {
         assert!(error.to_string().contains("standalone create"), "{error}");
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn create_receipt_rejects_ambiguous_or_unavailable_create_contracts() {
+    for (options, fields, expected) in [
+        ("create_acknowledge = true", "", "mutually exclusive"),
+        (r#"create_receipt = "Other""#, "", "only be declared once"),
+        (r#"mutation_shapes = "delete""#, "", "standalone"),
+        (
+            "",
+            r#"#[relation(target = "Line", from = "id", to = "note_id", multiple, nested_create)] lines: Vec<Line>,"#,
+            "standalone",
+        ),
+    ] {
+        let input = syn::parse_str(&format!(
+            r#"#[graphql_entity(backend = "sqlite", table = "notes", create_receipt = "Receipt", {options})]
+            struct Note {{
+                #[primary_key] #[sortable] id: String, title: String, {fields}
+            }}"#
+        )).unwrap();
+        let err = generate_graphql_operations(&input).unwrap_err().to_string();
+        assert!(err.contains(expected), "{err}");
     }
 }

@@ -70,8 +70,9 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.345.0**; **`graphql-orm-macros` 0.345.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.429.0**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.346.0**; **`graphql-orm-macros` 0.346.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.429.0**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
 
+- **No action** (`graphql-orm` and `graphql-orm-macros` 0.346.0, #1680). [Immutable create receipts](../../MIGRATION.md#immutable-generated-create-receipts-1680) let a host authorize and replay a journalled result independently of the current row.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.345.0, #1675). [SQLite create preparation](../../MIGRATION.md#sqlite-create-preparation-1675) can acquire a private guard before the writer and retain it through transaction completion.
 - **No action** (`graphql-orm-router` 0.39.0, #1673). Trusted embedded clients can opt into [private continuation queries](../../crates/graphql-orm-router/MIGRATION.md#0384-to-0390-private-continuation-queries-1673) with one static subgraph.
 - **No action** (`graphql-orm-router` 0.39.0, #1678). [Operation deadlines](../../crates/graphql-orm-router/MIGRATION.md#0384-to-0390-operation-deadlines-1678) can extend HTTP request and fetch timeouts for approved documents and destinations.

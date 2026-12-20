@@ -42,6 +42,7 @@ pub(in crate::operations) struct CreateInput<'a> {
     /// `create_acknowledge = true`: the `Before` hook may acknowledge without
     /// writing and the result reports `replayed` (#1618).
     pub(in crate::operations) create_acknowledge: bool,
+    pub(in crate::operations) create_receipt: Option<&'a syn::Path>,
     /// `auto_generated = "mssql_identity"`: SQL Server assigns the integer primary key.
     pub(in crate::operations) mssql_identity_pk: bool,
     pub(in crate::operations) result_error_code_none: &'a TokenStream,
@@ -93,6 +94,7 @@ pub(in crate::operations) fn create(
         create_output_authorization,
         create_replayed_output_authorization,
         create_acknowledge,
+        create_receipt,
         mssql_identity_pk,
         result_error_code_none,
         notify_on_created,
@@ -110,6 +112,17 @@ pub(in crate::operations) fn create(
     // Only a create input with a public member is a valid GraphQL input. Upsert
     // shares it and is generated only where create is.
     let graphql_create_input_definition = if generates_public_create {
+        let receipt_result = create_receipt.map(|receipt| {
+            let name = result_type.to_string();
+            crate::wrapper_object::wrapper_object(quote! {
+                /// Authorized, immutable create receipt from the application journal.
+                #[graphql(name = #name, rename_fields = #field_case_rule)]
+                pub struct #result_type {
+                    pub receipt: #receipt,
+                    pub replayed: bool,
+                }
+            })
+        });
         let input_struct = crate::input_object::input_object(quote! {
             #[derive(Clone, Debug)]
             #[graphql(name = #create_input_str, rename_fields = #field_case_rule)]
@@ -119,6 +132,7 @@ pub(in crate::operations) fn create(
             }
         });
         quote! {
+            #receipt_result
             #nested_assertions
             #input_struct
 
@@ -424,15 +438,20 @@ pub(in crate::operations) fn create(
                 }
             }
         };
-        if has_transient_input {
+        if has_transient_input || create_receipt.is_some() {
             let run = if let Some((prepare, required)) = prepare_create {
+                let runner = if let Some(receipt) = create_receipt {
+                    quote! { __run_generated_prepared_receipt_create::<#adapter_name, #receipt, _, _> }
+                } else {
+                    quote! { __run_generated_prepared_create::<#adapter_name, _, _> }
+                };
                 let transient = if required {
                     quote! { &__gom_arg.0 }
                 } else {
                     quote! { __gom_arg.as_ref().map(|arg| &arg.0) }
                 };
                 quote! {
-                    ::graphql_orm::__private::write_pipeline::__run_generated_prepared_create::<#adapter_name, _, _>(
+                    ::graphql_orm::__private::write_pipeline::#runner(
                         ctx,
                         #create_scope_arguments,
                         || input.into(),
@@ -446,12 +465,18 @@ pub(in crate::operations) fn create(
                     )
                 }
             } else {
+                let runner = if let Some(receipt) = create_receipt {
+                    quote! { __run_generated_receipt_create::<#adapter_name, #backend_marker, #receipt> }
+                } else {
+                    quote! { __run_generated_create_with_transient::<#adapter_name, #backend_marker> }
+                };
                 quote! {
-                    ::graphql_orm::__private::write_pipeline::__run_generated_create_with_transient::<#adapter_name, #backend_marker>(
+                    ::graphql_orm::__private::write_pipeline::#runner(
                         ctx,
                         #create_scope_arguments,
                         || input.into(),
                         move |hook_ctx| {
+                            let _ = &hook_ctx;
                             #transient_store
                             ::std::result::Result::Ok(())
                         },
@@ -512,7 +537,21 @@ pub(in crate::operations) fn create(
     } else {
         TokenStream::new()
     };
-    let release_and_notify = if create_acknowledge {
+    let release_and_notify = if create_receipt.is_some() {
+        let notify = (!notify_on_created.is_empty()).then(|| {
+            quote! {
+                if let ::std::option::Option::Some(entity) = entity {
+                    let pool = db.pool();
+                    #notify_on_created
+                }
+            }
+        });
+        quote! {
+            let _ = db;
+            let result = #result_type { receipt: __gom_write, replayed: entity.is_none() };
+            #notify
+        }
+    } else if create_acknowledge {
         quote! {
             // An acknowledged replay wrote nothing: its row is re-read from
             // the database under the read policy and nothing is notified.

@@ -763,6 +763,11 @@ fn generate_graphql_operations_unfiltered(
     let graphql_create_input = quote::format_ident!("GraphQLCreate{}Input", struct_name);
     let graphql_update_input = quote::format_ident!("GraphQLUpdate{}Input", struct_name);
     let result_type = quote::format_ident!("{}Result", struct_name);
+    let create_result_type = if entity_meta.create_receipt.is_some() {
+        quote::format_ident!("Create{}ReceiptResult", struct_name)
+    } else {
+        result_type.clone()
+    };
     let changed_event = quote::format_ident!("{}ChangedEvent", struct_name);
 
     // GraphQL type names remain PascalCase; public fields follow crate naming features.
@@ -1684,7 +1689,8 @@ fn generate_graphql_operations_unfiltered(
             authenticated_directive: &authenticated_directive,
             input_arg_name: &input_arg_name,
             input_arg_description: &create_input_arg_description,
-            result_type: &result_type,
+            result_type: &create_result_type,
+            create_receipt: entity_meta.create_receipt.as_ref(),
             create_scope_arguments: &create_scope_arguments,
             create_key_type: &key_type,
             backend_marker: &backend_marker,
@@ -1976,6 +1982,7 @@ fn generate_graphql_operations_unfiltered(
         create_mutation_name: &create_mutation_name,
         create_operation_description: &create_operation_description,
         result_type: &result_type,
+        create_result_type: &create_result_type,
         create_operation_authorization: &create_operation_authorization,
         subscription_name: &subscription_name,
         subscription_operation_description: &subscription_operation_description,

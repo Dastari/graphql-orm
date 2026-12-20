@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.345.0"
+version = "0.346.0"
 dependencies = [
  "async-graphql",
  "base64",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.345.0"
+version = "0.346.0"
 dependencies = [
  "convert_case",
  "proc-macro2",
