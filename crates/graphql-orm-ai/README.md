@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.430.0 adds [optional administrative lists](docs/policy-safe-projections.md#administrative-lists)
+for scope-wide budget ceilings and provider availability. Hosts can mount
+either list independently.
+
 AI 0.429.3 adds a private [Antigravity stdio transport](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
 for already-owned pipes. Production launches remain disabled.
 

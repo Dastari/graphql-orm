@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.430.0
+
+- **Added (#1657)** independent opt-ins for scope-wide budget ceilings and
+  provider availability. The [administrative lists](docs/policy-safe-projections.md#administrative-lists)
+  require an exact host-bound scope and separate read permissions.
+
 ## Unreleased - 0.429.3
 
 - **Added (#1240)** a private Antigravity transport that bounds each line
