@@ -283,6 +283,9 @@ mod version;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod stdio;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) mod child;
+
 /// Probe only the hash-verified path with fixed arguments and environment.
 pub(super) async fn probe_verified_version_output(
     verified: &VerifiedExecutableImage,

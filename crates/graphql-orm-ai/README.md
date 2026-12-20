@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.430.2 keeps [Antigravity child cleanup](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
+under the OS-user lease during stdio setup. Production launches remain disabled.
+
 AI 0.430.1 adds [quota test coverage](CHANGELOG.md#unreleased---04301) for both
 GraphQL naming conventions. Runtime behavior is unchanged.
 

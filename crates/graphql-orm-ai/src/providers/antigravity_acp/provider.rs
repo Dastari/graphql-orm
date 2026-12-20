@@ -907,6 +907,11 @@ impl AiAntigravityAcpProvider {
         })
     }
 
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn set_startup_timeout_for_test(&mut self, timeout: Duration) {
+        self.startup_timeout = timeout;
+    }
+
     #[cfg(test)]
     pub(super) fn with_launcher_and_ledger_for_test(
         registration: Arc<AiAntigravityAcpRegistration>,

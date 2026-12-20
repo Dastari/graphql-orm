@@ -113,11 +113,10 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
   usage.
 - Execute the verified binary via OS file descriptor (`fexecve` or an
   immutable mount) rather than re-opening by path after verification.
-- Attach the private stdio transport to the verified child under the OS-user
-  lease. Transfer all pipes and the exclusive synchronous process-group
-  terminator, set frame deadlines and route disconnect and cancellation
-  through the returned handle. Verify cleanup on every launch failure and
-  before lease release, including races during that transfer.
+- Connect verified execution to the private child guard under the OS-user
+  lease. Fence cancellation across spawn, set frame deadlines and verify
+  that no queued worker or newly started child outlives the lease. Use only
+  the returned termination handle after transfer.
 - Verified resume + authoritative idempotent deletion / confirmed absence proof
   before enabling retained sessions (`provider_session/*`) or parked broker
   approvals.
@@ -131,7 +130,9 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
   Slice B now has asynchronous image verification and a bounded version
   probe. AI `0.429.3` adds private child stdio with a 16 MiB line cap,
   resumable reads, fenced writes and concurrent 64 KiB stderr discard.
-  Synthetic fixtures exercise owned pipes and process teardown. Production
-  wiring and the other Slice B gates remain open under #1240.
+  AI `0.430.2` transfers a freshly started child to that transport. Synthetic
+  launchers exercise setup failures, dropped launches, timeouts, disconnect
+  and late installation while checking both lease locks during cleanup.
+  Production wiring and the other Slice B gates remain open under #1240.
   `REVIEWED_OFFICIAL_RELEASES` remains empty, production launches still
   return `VersionUnsupported` and `AI_SCHEMA_MODULE_VERSION` stays at `"0.95.0"`.
