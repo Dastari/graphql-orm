@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.347.0 adds [hidden source keys for upward changes](../../MIGRATION.md#hidden-source-keys-for-upward-changes-1655)
+(#1655, **No action**).
+
 Version 0.346.0 adds `create_receipt = "path::Receipt"` for a standalone
 GraphQL create (#1680, **No action**). The generated create returns only
 `receipt` and `replayed`. See the [host contract](../graphql-orm/README.md#immutable-create-receipts).

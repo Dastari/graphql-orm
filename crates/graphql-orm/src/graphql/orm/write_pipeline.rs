@@ -691,6 +691,25 @@ pub trait GeneratedWriteConfig {
     #[doc(hidden)]
     const __GOM_REQUIRES_ENTITY_POLICY: bool = false;
 
+    /// Pass the actual request to propagation, without extending its lifetime
+    /// to the transaction or storing it in any deferred event. Other writes
+    /// continue through the ordinary queue callback.
+    #[doc(hidden)]
+    fn __gom_queue_request<'a>(
+        _ctx: &'a async_graphql::Context<'_>,
+        _tx: &'a mut MutationContext<'_, Self::Backend>,
+        _action: ChangeAction,
+        _before: Option<&'a Self>,
+        _entity: &'a Self,
+        _columns: Option<&'a [&'static str]>,
+    ) -> impl std::future::Future<Output = crate::Result<bool>> + Send + 'a
+    where
+        Self: Sized,
+        Self::Backend: WriteBackend,
+    {
+        std::future::ready(Ok(false))
+    }
+
     /// Record a generated write of this row for committed relation
     /// transitions (#255), right after the row was written and before its
     /// `After` hooks run: the created or deleted key, or each propagated
@@ -1262,9 +1281,14 @@ pub(crate) mod standalone_create {
             .map_err(graphql_error_from_callback)?;
         }
 
-        T::__gom_queue_create_event(&row, tx)
+        if !T::Row::__gom_queue_request(ctx, tx, ChangeAction::Created, None, &row, None)
             .await
-            .map_err(graphql_error_from_sqlx)?;
+            .map_err(graphql_error_from_sqlx)?
+        {
+            T::__gom_queue_create_event(&row, tx)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+        }
         Ok((row, changes, values, sql, key, false))
     }
 
@@ -1788,9 +1812,14 @@ pub(crate) mod nested_create {
             .map_err(graphql_error_from_callback)?;
         }
 
-        C::__gom_queue_change(tx, action, &created)
+        if !C::__gom_queue_request(ctx, tx, action, None, &created, None)
             .await
-            .map_err(graphql_error_from_sqlx)?;
+            .map_err(graphql_error_from_sqlx)?
+        {
+            C::__gom_queue_change(tx, action, &created)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+        }
         Ok(())
     }
 
@@ -1996,9 +2025,14 @@ pub(crate) mod nested_create {
             .map_err(graphql_error_from_callback)?;
         }
 
-        T::Row::__gom_queue_change(tx, action, &row)
+        if !T::Row::__gom_queue_request(ctx, tx, action, None, &row, None)
             .await
-            .map_err(graphql_error_from_sqlx)?;
+            .map_err(graphql_error_from_sqlx)?
+        {
+            T::Row::__gom_queue_change(tx, action, &row)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+        }
 
         let mut write_ctx = NestedCreateWriteContext {
             hook_ctx: tx,
@@ -2540,7 +2574,8 @@ pub(crate) mod graphql_upsert {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
-            T::Row::__gom_upsert_queue_change_with_before(
+            if !T::Row::__gom_queue_request(
+                ctx,
                 &mut hook_ctx,
                 action,
                 current_entity.as_ref(),
@@ -2548,7 +2583,18 @@ pub(crate) mod graphql_upsert {
                 assigned_fields,
             )
             .await
-            .map_err(graphql_error_from_sqlx)?;
+            .map_err(graphql_error_from_sqlx)?
+            {
+                T::Row::__gom_upsert_queue_change_with_before(
+                    &mut hook_ctx,
+                    action,
+                    current_entity.as_ref(),
+                    &row,
+                    assigned_fields,
+                )
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+            }
             let state = GeneratedUpsertState {
                 _changes: changes,
                 _values: bind_values,
@@ -2734,6 +2780,13 @@ where
             std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_ID_SQL))
         };
         let values = [key];
+        let image = super::repository_write::private_delete_image::<T, B>(
+            &mut tx,
+            T::__GOM_SELECT_BY_ID_FOR_UPDATE_SQL,
+            &values,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?;
         outcome.write_attempted();
         match tx.execute(&sql, &values).await {
             Ok(result) if B::rows_affected(&result) == 1 => {}
@@ -2769,9 +2822,21 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        T::__gom_queue_change(&mut tx, ChangeAction::Deleted, &row)
-            .await
-            .map_err(graphql_error_from_sqlx)?;
+        if !T::__gom_queue_request(
+            ctx,
+            &mut tx,
+            ChangeAction::Deleted,
+            image.as_ref(),
+            &row,
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?
+        {
+            T::__gom_queue_change(&mut tx, ChangeAction::Deleted, &row)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+        }
         Ok(WriteEnd::Commit(GeneratedDeleteOutcome::Deleted {
             row,
             db: write.db(),
@@ -3071,7 +3136,8 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        T::__gom_queue_change_with_before(
+        if !T::__gom_queue_request(
+            ctx,
             &mut tx,
             ChangeAction::Updated,
             Some(&current),
@@ -3079,7 +3145,18 @@ where
             Some(changed_fields.as_slice()),
         )
         .await
-        .map_err(graphql_error_from_sqlx)?;
+        .map_err(graphql_error_from_sqlx)?
+        {
+            T::__gom_queue_change_with_before(
+                &mut tx,
+                ChangeAction::Updated,
+                Some(&current),
+                &row,
+                Some(changed_fields.as_slice()),
+            )
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        }
         Ok(WriteEnd::Commit(GeneratedUpdateOutcome::Updated {
             row,
             db,
@@ -3388,7 +3465,8 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        T::__gom_queue_change_with_before(
+        if !T::__gom_queue_request(
+            ctx,
             &mut tx,
             ChangeAction::Updated,
             Some(&current),
@@ -3396,7 +3474,18 @@ where
             Some(changed_fields.as_slice()),
         )
         .await
-        .map_err(graphql_error_from_sqlx)?;
+        .map_err(graphql_error_from_sqlx)?
+        {
+            T::__gom_queue_change_with_before(
+                &mut tx,
+                ChangeAction::Updated,
+                Some(&current),
+                &row,
+                Some(changed_fields.as_slice()),
+            )
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        }
         Ok(WriteEnd::Commit(GeneratedUpdateOutcome::Updated {
             row,
             db,
@@ -3541,6 +3630,13 @@ where
         } else {
             std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_KEY_SQL))
         };
+        let image = super::repository_write::private_delete_image::<T, B>(
+            &mut tx,
+            T::__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL,
+            &key_values,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?;
         outcome.write_attempted();
         match tx.execute(&sql, &key_values).await {
             Ok(result) if B::rows_affected(&result) == 1 => {}
@@ -3576,9 +3672,21 @@ where
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        T::__gom_queue_change(&mut tx, ChangeAction::Deleted, &row)
-            .await
-            .map_err(graphql_error_from_sqlx)?;
+        if !T::__gom_queue_request(
+            ctx,
+            &mut tx,
+            ChangeAction::Deleted,
+            image.as_ref(),
+            &row,
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_sqlx)?
+        {
+            T::__gom_queue_change(&mut tx, ChangeAction::Deleted, &row)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+        }
         Ok(WriteEnd::Commit(GeneratedDeleteOutcome::Deleted {
             row,
             db: write.db(),
@@ -4021,6 +4129,13 @@ pub(crate) mod dependent_delete {
                     std::borrow::Cow::Owned(format!("{}{version}", T::__GOM_DELETE_BY_ID_SQL))
                 };
                 let values = [key];
+                let image = super::super::repository_write::private_delete_image::<T, B>(
+                    tx,
+                    T::__GOM_SELECT_BY_ID_FOR_UPDATE_SQL,
+                    &values,
+                )
+                .await
+                .map_err(graphql_error_from_sqlx)?;
                 match tx.execute(&sql, &values).await {
                     Ok(result) if B::rows_affected(&result) == 1 => {}
                     Ok(_) => {
@@ -4056,9 +4171,21 @@ pub(crate) mod dependent_delete {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
-                T::__gom_queue_change(tx, ChangeAction::Deleted, &locked)
-                    .await
-                    .map_err(graphql_error_from_sqlx)?;
+                if !T::__gom_queue_request(
+                    ctx,
+                    tx,
+                    ChangeAction::Deleted,
+                    image.as_ref(),
+                    &locked,
+                    None,
+                )
+                .await
+                .map_err(graphql_error_from_sqlx)?
+                {
+                    T::__gom_queue_change(tx, ChangeAction::Deleted, &locked)
+                        .await
+                        .map_err(graphql_error_from_sqlx)?;
+                }
                 let notification = T::__GOM_HAS_NOTIFY.then(|| {
                     Box::new(CommittedDependentNotification::<T, B> {
                         entity: locked,
@@ -4329,7 +4456,8 @@ pub(crate) mod dependent_delete {
                 )
                 .await
                 .map_err(graphql_error_from_callback)?;
-                T::__gom_queue_change_with_before(
+                if !T::__gom_queue_request(
+                    ctx,
                     tx,
                     ChangeAction::Updated,
                     Some(&current),
@@ -4337,7 +4465,18 @@ pub(crate) mod dependent_delete {
                     Some(changed_fields.as_slice()),
                 )
                 .await
-                .map_err(graphql_error_from_sqlx)?;
+                .map_err(graphql_error_from_sqlx)?
+                {
+                    T::__gom_queue_change_with_before(
+                        tx,
+                        ChangeAction::Updated,
+                        Some(&current),
+                        &row,
+                        Some(changed_fields.as_slice()),
+                    )
+                    .await
+                    .map_err(graphql_error_from_sqlx)?;
+                }
                 let notification = T::__GOM_HAS_NOTIFY.then(|| {
                     Box::new(CommittedDependentNotification::<T, B> {
                         entity: row,

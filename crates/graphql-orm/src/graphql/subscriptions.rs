@@ -21,7 +21,9 @@ pub use changed::{
 };
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
-pub use changed::{PropagationHooks, propagate_relation_hop, propagate_relation_transition_hop};
+pub use changed::{
+    HiddenSource, PropagationHooks, propagate_relation_hop, propagate_relation_transition_hop,
+};
 #[doc(hidden)]
 pub use changed_where::{
     ChangedWhereField, ChangedWhereInput, ChangedWhereOperands, changed_where_directive,
@@ -150,7 +152,24 @@ type RelationTransitionCheck<B> = for<'a, 'ctx> fn(
     Option<PropagationCondition>,
 ) -> BoxFuture<'a, async_graphql::Result<()>>;
 
-/// Server-only source identity. It retains typed keys, never source snapshots.
+// A heterogeneous path erases each hop's target type. Only a final
+// hidden hop can supply a row to the generated payload adapter.
+type AdmittedParent = Box<dyn std::any::Any + Send + Sync>;
+
+trait HiddenCheck<B: OrmBackend>: Send + Sync {
+    fn retained_bytes(&self) -> usize;
+    fn target_authority(&self, ctx: &Context<'_>) -> async_graphql::Result<()>;
+    fn check<'a>(
+        &'a self,
+        db: &'a Database<B>,
+        ctx: &'a Context<'_>,
+        keys: &'a [SqlValue],
+        target_keys: &'a [SqlValue],
+    ) -> BoxFuture<'a, async_graphql::Result<AdmittedParent>>;
+}
+
+/// Server-only source identity. Only explicit hidden-source deletes retain
+/// a bounded private preimage for authorization.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct SubscriptionEventSource<B: OrmBackend = DefaultBackend> {
@@ -168,6 +187,7 @@ pub struct SubscriptionEventSource<B: OrmBackend = DefaultBackend> {
     transition: Option<(Arc<RelationTransition>, RelationTransitionCheck<B>)>,
     check: SourceCheck<B>,
     deleted_origin: bool,
+    hidden: Option<Arc<dyn HiddenCheck<B>>>,
 }
 impl<B: OrmBackend> std::fmt::Debug for SubscriptionEventSource<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -175,6 +195,13 @@ impl<B: OrmBackend> std::fmt::Debug for SubscriptionEventSource<B> {
     }
 }
 impl<B: OrmBackend> SubscriptionEventSource<B> {
+    /// Private authorization witnesses and their observers must never be
+    /// released by an explicit pre-commit drain, including on later hops.
+    #[doc(hidden)]
+    pub fn requires_commit(&self) -> bool {
+        self.hidden.is_some()
+    }
+
     /// Identity of one trusted provenance hop for path deduplication.
     #[doc(hidden)]
     pub fn propagation_identity(&self) -> (&'static str, String, &'static str) {
@@ -218,6 +245,7 @@ impl<B: OrmBackend> SubscriptionEventSource<B> {
             transition: None,
             check: check_source::<T, B>,
             deleted_origin: false,
+            hidden: None,
         }
     }
 
@@ -413,6 +441,20 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
         path: &[String],
         propagated: bool,
     ) -> async_graphql::Result<()> {
+        self.admitted_parent(db, ctx, source_entity, source_id, path, propagated)
+            .await
+            .map(drop)
+    }
+
+    async fn admitted_parent(
+        &self,
+        db: &Database<B>,
+        ctx: &Context<'_>,
+        source_entity: Option<&str>,
+        source_id: Option<&str>,
+        path: &[String],
+        propagated: bool,
+    ) -> async_graphql::Result<Option<AdmittedParent>> {
         if propagated == self.sources.is_empty() {
             return Err(OrmPublicError::forbidden().into_graphql_error());
         }
@@ -420,7 +462,7 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
             if source_entity.is_some() || source_id.is_some() || !path.is_empty() {
                 return Err(OrmPublicError::forbidden().into_graphql_error());
             }
-            return Ok(());
+            return Ok(None);
         }
         if self.sources.len() != path.len()
             || self.sources.len() > MAX_SUBSCRIPTION_PROVENANCE_HOPS
@@ -433,6 +475,7 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
         {
             return Err(OrmPublicError::forbidden().into_graphql_error());
         }
+        let mut parent = None;
         for (index, (source, relation)) in self.sources.iter().zip(path).enumerate() {
             if source.relation != relation {
                 return Err(OrmPublicError::forbidden().into_graphql_error());
@@ -442,7 +485,16 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
                 .get(index + 1)
                 .map_or(self.keys.as_slice(), |next| next.keys.as_slice());
             (source.operation_authority)(ctx)?;
-            if let Some((transition, check)) = &source.transition {
+            if let Some(proof) = &source.hidden {
+                if source.deleted_origin && index != 0 {
+                    return Err(OrmPublicError::forbidden().into_graphql_error());
+                }
+                proof.target_authority(ctx)?;
+                let row = proof.check(db, ctx, &source.keys, target_keys).await?;
+                if index + 1 == self.sources.len() {
+                    parent = Some(row);
+                }
+            } else if let Some((transition, check)) = &source.transition {
                 // A transition witnesses only the first hop of a former
                 // target's invalidation.
                 if index != 0 {
@@ -488,8 +540,11 @@ impl<E: Clone, B: OrmBackend> SubscriptionEvent<E, B> {
         // requirements after the final await, not just the last source.
         for source in &self.sources {
             (source.operation_authority)(ctx)?;
+            if let Some(proof) = &source.hidden {
+                proof.target_authority(ctx)?;
+            }
         }
-        Ok(())
+        Ok(parent)
     }
 }
 

@@ -1452,7 +1452,14 @@ the current committed rows and field policies before release. Delete release dif
 - A direct `DELETED` event reaches a GraphQL subscriber only when the host grants
   `RowPolicy::can_read_deleted_preimage`, which denies by default. See
   [subscription release authorization](entities-and-relations.md#subscription-release-authorization).
-- A child delete captures the parent tuple inside the transaction and authorizes against
+- For [hidden source propagation](entities-and-relations.md#hidden-source-propagation),
+  a child delete needs read permission on both rows and explicit private
+  preimage authorization at enqueue and release. Keyed deletes, including
+  bulk and replace-all writes, reload each opted-in child on the transaction
+  after the before-hooks and immediately before its delete. This row supplies
+  the policy attributes and complete parent lookup tuple even if another row
+  reuses its key. A retention purge with a mutation hook suppresses this hop.
+- An ordinary child delete captures the parent tuple inside the transaction and authorizes against
   the current parent. No child read grant is required; public source identity is null.
   See [subscription release authorization](entities-and-relations.md#subscription-release-authorization).
 

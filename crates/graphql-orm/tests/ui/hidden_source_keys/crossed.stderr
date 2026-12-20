@@ -1,0 +1,5 @@
+error: hidden_source_key must name a declared from/to pair at the same position
+  --> tests/ui/hidden_source_keys/crossed.rs:28:9
+   |
+28 |         hidden_source_key(from = "partition", to = "id"))]
+   |         ^^^^^^^^^^^^^^^^^

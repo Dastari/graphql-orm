@@ -156,6 +156,11 @@ pub trait EntityRelations {
     note = "derive GraphQLEntity or GraphQLSchemaEntity with current graphql-orm macros, or explicitly implement GeneratedRelationReadability for a hand-written target"
 )]
 pub trait GeneratedRelationReadability {
+    /// Every effective primary key is a unique, public, exact stored value.
+    const PROPAGATION_IDENTITY: bool = false;
+    /// Physical column, static subscription eligibility, and exact comparison
+    /// class (0 unsupported, 1 integer, 2 text, 3 UUID). Missing proofs deny.
+    const PROPAGATION_COLUMNS: &'static [(&'static str, bool, u8)] = &[];
     /// Every persisted physical column and its static GraphQL readability.
     const COLUMNS: &'static [(&'static str, bool)];
     /// Persisted physical columns with no generated GraphQL surface at all: not
@@ -258,6 +263,34 @@ pub const fn generated_relation_column_is_internal_join_target(
     generated_relation_column_in_list(columns, column, case_sensitive)
 }
 
+/// Require exactly one physical mapping. Conditions only need admission.
+#[doc(hidden)]
+pub const fn generated_propagation_column(
+    columns: &[(&str, bool, u8)],
+    column: &str,
+    case_sensitive: bool,
+    kind: Option<u8>,
+) -> bool {
+    let mut index = 0;
+    let mut found = false;
+    while index < columns.len() {
+        let (name, allowed, actual) = columns[index];
+        if generated_relation_column_name_eq(name, column, case_sensitive) {
+            if found || !allowed {
+                return false;
+            }
+            if let Some(expected) = kind
+                && (expected == 0 || actual != expected)
+            {
+                return false;
+            }
+            found = true;
+        }
+        index += 1;
+    }
+    found
+}
+
 /// Check a generated relation's physical target column at compile time.
 ///
 /// Unknown columns and any unreadable matching declaration fail closed. PostgreSQL
@@ -327,6 +360,10 @@ pub const RECORD_VERSION_FIELD: &str = "RecordVersion";
 
 /// An ORM entity with a table mapping, schema, relations, and optional search metadata.
 pub trait Entity: DatabaseEntity + DatabaseSchema + EntityRelations + DatabaseSearchSchema {
+    /// Generated hidden-source edges need a fresh authorization image after delete hooks.
+    #[doc(hidden)]
+    const __GOM_PRIVATE_DELETE: bool = false;
+
     /// Return the entity's declared name.
     fn entity_name() -> &'static str;
     /// Return the entity's persisted mapping and policy declarations.
@@ -440,6 +477,13 @@ pub trait DatabaseRls {
 pub trait FromSqlRow<B: OrmBackend = DefaultBackend>: Sized {
     /// Decodes `row`. Errors when a column is missing or has an unexpected type.
     fn from_row(row: &B::Row) -> crate::Result<Self>;
+
+    /// Only a generated private delete decoder can attest to the exact
+    /// storage of its identity, join columns and source discriminators.
+    #[doc(hidden)]
+    fn __gom_delete_storage_matches(&self, _row: &B::Row) -> bool {
+        false
+    }
 }
 
 /// A filter input that renders into SQL predicates, with an optional in-memory residual check.

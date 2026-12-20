@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.347.0 adds [hidden source keys for upward changes](../../MIGRATION.md#hidden-source-keys-for-upward-changes-1655)
+(#1655, **No action**).
+
 Version 0.346.0 adds opt-in [immutable create receipts](#immutable-create-receipts)
 (#1680, **No action**).
 

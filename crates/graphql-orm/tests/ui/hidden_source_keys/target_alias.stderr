@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: hidden_source_key requires unique, readable and subscribable target columns of matching exact stored types
+  --> tests/ui/hidden_source_keys/target_alias.rs:15:10
+   |
+15 | #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |          ^^^^^^^^^^^^^ evaluation of `_` failed here

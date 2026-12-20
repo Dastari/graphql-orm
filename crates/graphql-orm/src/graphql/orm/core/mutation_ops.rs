@@ -536,6 +536,15 @@ pub trait RetentionPurge<B: super::super::TransactionBackend = DefaultWriteBacke
         hook_ctx: &'a mut MutationContext<'_, B>,
         entity: &'a Self,
     ) -> futures::future::BoxFuture<'a, crate::Result<()>>;
+
+    #[doc(hidden)]
+    fn retention_queue_verified<'a>(
+        hook_ctx: &'a mut MutationContext<'_, B>,
+        entity: &'a Self,
+        _exact: bool,
+    ) -> futures::future::BoxFuture<'a, crate::Result<()>> {
+        Self::retention_queue_changed_event(hook_ctx, entity)
+    }
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]

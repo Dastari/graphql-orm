@@ -872,7 +872,7 @@ pub enum RelationKeyVisibility {
     Public,
     /// Key pair declared with `server_only_key`.
     ServerOnly,
-    /// Key pair declared with `internal_key`.
+    /// Key pair declared with `internal_key` or `hidden_source_key`. This classification grants no propagation authority.
     Internal,
 }
 

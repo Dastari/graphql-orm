@@ -1451,7 +1451,10 @@ fn generate_graphql_operations_unfiltered(
         &delete_many_mutation_name,
         &delete_many_scopes,
         composite_graphql_writes,
-        has_propagation,
+        has_propagation
+            && (generates_standard_write_surface
+                || composite_repository_mutations
+                || entity_meta.append_only),
         &entity_meta.changed_companions,
     );
     generated_write_config.extend(
@@ -1581,6 +1584,7 @@ fn generate_graphql_operations_unfiltered(
         &pk_field,
         pk_is_bytes,
         queue_changed_event_is_async,
+        has_propagation,
     );
     // A committed create does not grant permission to disclose the resulting row.
     // Keep ordinary and append-only GraphQL creates on the same release contract.
@@ -1893,6 +1897,7 @@ fn generate_graphql_operations_unfiltered(
         schema_policy_read_only,
         &pk_id_for_entity,
         queue_changed_event_is_async,
+        has_propagation,
     );
     if entity_meta.aggregate_source && !entity_meta.aggregate {
         return Err(syn::Error::new_spanned(

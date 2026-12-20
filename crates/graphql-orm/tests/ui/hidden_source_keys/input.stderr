@@ -1,0 +1,10 @@
+error: hidden_source_key source must be skipped with read = false, subscribe = false and no public input, filter, order, version, primary key or search exposure
+  --> tests/ui/hidden_source_keys/input.rs:25:5
+   |
+25 | /     #[graphql(skip)]
+26 | |     #[graphql_orm(read = false)]
+27 | |     #[relation(target = "Target", from = ["target_id", "partition"], to = ["id", "tenant"],
+28 | |         propagate_change = "up", emit_fk = false,
+29 | |         hidden_source_key(from = "partition", to = "tenant"))]
+30 | |     target: Option<Target>,
+   | |__________________________^

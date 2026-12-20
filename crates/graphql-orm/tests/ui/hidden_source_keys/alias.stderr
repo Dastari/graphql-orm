@@ -1,0 +1,10 @@
+error: hidden_source_key requires unique, identifier-safe, exact stored source columns
+  --> tests/ui/hidden_source_keys/alias.rs:26:5
+   |
+26 | /     #[graphql(skip)]
+27 | |     #[graphql_orm(read = false)]
+28 | |     #[relation(target = "Target", from = ["target_id", "partition"], to = ["id", "tenant"],
+29 | |         propagate_change = "up", emit_fk = false,
+30 | |         hidden_source_key(from = "partition", to = "tenant"))]
+31 | |     target: Option<Target>,
+   | |__________________________^

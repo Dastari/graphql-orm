@@ -416,7 +416,13 @@ fn collect_persisted_field(
             .as_deref()
             .map(|policy| quote! { ::core::option::Option::Some(#policy) })
             .unwrap_or_else(|| quote! { ::core::option::Option::None });
-        let sensitive = field_meta.sensitive;
+        let sensitive = field_meta.sensitive
+            || parsed_fields.iter().any(|f| {
+                f.meta
+                    .relation_hidden_source_keys
+                    .iter()
+                    .any(|pair| pair.from == rust_name)
+            });
         if sensitive {
             if let Some(span) = field_meta.serde_flatten {
                 return Err(syn::Error::new(

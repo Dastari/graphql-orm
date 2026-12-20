@@ -45,6 +45,14 @@ pub trait SetDeleteModel<B: WriteBackend>:
         &'a self,
         tx: &'a mut MutationContext<'_, B>,
     ) -> futures::future::BoxFuture<'a, crate::Result<()>>;
+
+    fn set_delete_queue_verified<'a>(
+        &'a self,
+        tx: &'a mut MutationContext<'_, B>,
+        _exact: bool,
+    ) -> futures::future::BoxFuture<'a, crate::Result<()>> {
+        self.set_delete_queue_change(tx)
+    }
 }
 
 enum Selection<'a, K, F> {
@@ -186,7 +194,7 @@ impl<B: WriteBackend> MutationContext<'_, B> {
         let capacity = key_capacity::<T, B>();
         let sentinel_limit =
             MutationLimit::new(limit.get().min(capacity as u32)).map_err(sqlx_error_from_public)?;
-        let mut rows = query
+        let (mut rows, mut exact) = query
             .fetch_set_delete_sentinel_in_transaction(self, sentinel_limit)
             .await?;
         if expected.is_some_and(|count| rows.len() != count) {
@@ -235,7 +243,7 @@ impl<B: WriteBackend> MutationContext<'_, B> {
         if self.database()?.mutation_hook().is_some() {
             // Transaction isolation fences concurrent changes. Hooks share the
             // transaction, so revalidate their own changes separately.
-            let current = query
+            let (current, current_exact) = query
                 .fetch_set_delete_sentinel_in_transaction(self, sentinel_limit)
                 .await?;
             if current.len() != rows.len() {
@@ -254,6 +262,7 @@ impl<B: WriteBackend> MutationContext<'_, B> {
             }
             Self::authorize_set_delete_rows(&self.__policy(), &current).await?;
             rows = current;
+            exact = current_exact;
         }
 
         let result = self.execute(&rendered.sql, &rendered.values).await?;
@@ -268,8 +277,8 @@ impl<B: WriteBackend> MutationContext<'_, B> {
                 .await
                 .map_err(sqlx_error_from_graphql)?;
         }
-        for row in &rows {
-            row.set_delete_queue_change(self).await?;
+        for (row, verified) in rows.iter().zip(exact) {
+            row.set_delete_queue_verified(self, verified).await?;
         }
         Ok(BoundedMutationOutcome::Applied { affected: selected })
     }

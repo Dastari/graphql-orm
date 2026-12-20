@@ -24,7 +24,8 @@ pub use traits::{
     EntityRelations, FromSqlRow, GeneratedComplexIdentityFields, GeneratedComplexObjectMounted,
     GeneratedRelationReadability, GeneratedRelationsObject, OrderDirection, PoolProvider,
     RECORD_VERSION_FIELD, RepositoryFieldPolicyDef, SubscriptionFilterInput,
-    generated_field_names_contain, generated_relation_column_is_internal_join_target,
+    generated_field_names_contain, generated_propagation_column,
+    generated_relation_column_is_internal_join_target,
     generated_relation_column_is_internal_unreadable, generated_relation_column_is_readable,
     generated_relation_column_is_server_only,
 };

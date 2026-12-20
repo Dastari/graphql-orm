@@ -439,6 +439,7 @@ pub(crate) struct FieldMetadata {
     /// `server_only_key(from = "...", to = "...")` pairs: complete-tuple join
     /// members whose columns have no GraphQL surface.
     pub(crate) relation_server_only_keys: Vec<RelationServerOnlyKey>,
+    pub(crate) relation_hidden_source_keys: Vec<RelationServerOnlyKey>,
     /// `internal_key(from = "...", to = "...", side = "source" | "target" | "both")`
     /// pairs: complete-tuple join members that stay internal on at least one side
     /// while the other side (or target repository writes / non-read surfaces) keeps
@@ -671,6 +672,7 @@ impl Default for FieldMetadata {
             relation_filter: false,
             relation_order_aggregate: None,
             relation_server_only_keys: Vec::new(),
+            relation_hidden_source_keys: Vec::new(),
             relation_internal_keys: Vec::new(),
             skip_db: false,
             skip_input: false,

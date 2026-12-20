@@ -1,0 +1,5 @@
+error: hidden_source_key requires a skipped, read = false to-one relation with propagate_change = "up" and emit_fk = false
+  --> tests/ui/hidden_source_keys/fk.rs:28:9
+   |
+28 |         hidden_source_key(from = "partition", to = "tenant"))]
+   |         ^^^^^^^^^^^^^^^^^
