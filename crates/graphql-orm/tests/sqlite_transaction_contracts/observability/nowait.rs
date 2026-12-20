@@ -378,13 +378,27 @@ async fn cancel_at<T: std::fmt::Debug>(
     }
 }
 
-async fn cancel_during_timeout_change<T: std::fmt::Debug>(
+pub(super) async fn cancel_during_timeout_change<T: std::fmt::Debug>(
     db: &Database,
     attempt: impl Future<Output = T>,
+    after_cancel: impl FnOnce(),
 ) {
-    let mut conn = db.pool().acquire().await.unwrap();
-    // Measure the initial timeout read on this SQLite build. Pause the worker
-    // on the next statement, when the lease must discard a cancelled checkout.
+    let (paused, resume) = pause_timeout_change(db.pool(), false).await;
+    cancel_at(attempt, paused.notified()).await;
+    assert_eq!(db.pool().size(), 0, "cancelled lease was not detached");
+    after_cancel();
+    resume
+        .send(())
+        .expect("worker timed out before cancellation");
+    assert_clean_after_cancellation(db).await;
+}
+
+pub(super) async fn pause_timeout_change(
+    pool: &SqlitePool,
+    restoring: bool,
+) -> (Arc<Notify>, std::sync::mpsc::Sender<()>) {
+    let mut conn = pool.acquire().await.unwrap();
+    // Measure the statements preceding the target PRAGMA on this SQLite build.
     // Counting async polls can skip that entire interval on a fast worker.
     let steps = Arc::new(AtomicUsize::new(0));
     let counter = steps.clone();
@@ -396,12 +410,26 @@ async fn cancel_during_timeout_change<T: std::fmt::Debug>(
             true
         });
     assert_eq!(busy_timeout(&mut conn).await, 5000);
+    let mut remaining = steps.load(Ordering::Relaxed);
+    if restoring {
+        sqlx::query_scalar::<_, i64>("PRAGMA busy_timeout = 0")
+            .persistent(false)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        remaining = steps.load(Ordering::Relaxed);
+        tx.rollback().await.unwrap();
+        sqlx::query("PRAGMA busy_timeout = 5000")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
     let paused = Arc::new(Notify::new());
     let signal = paused.clone();
     let (resume, worker) = std::sync::mpsc::channel::<()>();
     {
         let mut handle = conn.lock_handle().await.unwrap();
-        let mut remaining = steps.load(Ordering::Relaxed);
         assert!(remaining > 0);
         let mut pause = Some(worker);
         handle.set_progress_handler(1, move || {
@@ -415,12 +443,7 @@ async fn cancel_during_timeout_change<T: std::fmt::Debug>(
         });
     }
     conn.return_to_pool().await;
-    cancel_at(attempt, paused.notified()).await;
-    assert_eq!(db.pool().size(), 0, "cancelled lease was not detached");
-    resume
-        .send(())
-        .expect("worker timed out before cancellation");
-    assert_clean_after_cancellation(db).await;
+    (paused, resume)
 }
 
 async fn assert_clean_after_cancellation(db: &Database) {
@@ -448,7 +471,7 @@ async fn cancel_during_acquisition_and_callback_never_recycles_dirty_state() {
     let file = File::new().await;
     let observed = Observed::default();
     let db = Database::new(file.pool(BUSY, 1).await).with_transaction_observer(observed.observer());
-    cancel_during_timeout_change(&db, db.try_state_machine_transaction(never)).await;
+    cancel_during_timeout_change(&db, db.try_state_machine_transaction(never), || {}).await;
     let event = observed.only();
     assert_eq!(event.outcome, TransactionOutcome::Dropped);
     assert!(event.hold_duration.is_none());
@@ -1108,7 +1131,7 @@ async fn generated_cancellation_restores_or_discards_the_owned_lease() {
     db.set_mutation_hook(StallAfterWrite(written.clone()));
     let schema = schema(&db).finish();
     let attempt = || schema.execute(no_wait(create("cancel")));
-    cancel_during_timeout_change(&db, attempt()).await;
+    cancel_during_timeout_change(&db, attempt(), || {}).await;
     cancel_at(attempt(), written.notified()).await;
     assert_clean_after_cancellation(&db).await;
 }

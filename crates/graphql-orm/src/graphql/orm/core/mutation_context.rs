@@ -435,6 +435,46 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     probe: Option<crate::db::TransactionProbe>,
 }
 
+#[cfg(feature = "sqlite")]
+impl<'tx> MutationContext<'tx, super::super::SqliteBackend> {
+    pub(crate) async fn begin_prepared_create(
+        db: &'tx crate::db::Database<super::super::SqliteBackend>,
+        no_wait: bool,
+        preparation: Box<dyn std::any::Any + Send + Sync>,
+    ) -> crate::Result<Self> {
+        use super::super::sqlite_write_lease::{BackendOwnedWrite, SqliteOwnedWrite};
+
+        super::super::ensure_sql_write_allowed()?;
+        let mode = TransactionMode::StateMachine;
+        let clock = db.transaction_probe_clock(mode);
+        let opened = if no_wait {
+            SqliteOwnedWrite::try_begin(db.pool(), Some(preparation)).await
+        } else {
+            SqliteOwnedWrite::begin(db.pool(), true, Some(preparation)).await
+        };
+        Self::from_leased_write(
+            db,
+            mode,
+            clock,
+            opened.map(|sqlite| BackendOwnedWrite { sqlite }),
+        )
+    }
+
+    /// Borrow this standalone SQLite create's private preparation in its
+    /// before or after hook. Returns `None` in nested hooks, for other writes
+    /// and for a different type. The transaction owns the value through
+    /// commit or rollback, including worker cleanup after cancellation.
+    pub fn create_preparation<T: 'static>(&self) -> Option<&T> {
+        if self.hook_depth.load(std::sync::atomic::Ordering::Relaxed) != 1 {
+            return None;
+        }
+        match &self.tx {
+            WriteTransaction::Leased(tx) => tx.sqlite.create_preparation(),
+            _ => None,
+        }
+    }
+}
+
 /// Whether a statement run through [`MutationContext::execute`] changed rows.
 ///
 /// Savepoint and session statements change no rows. A data-modifying
@@ -601,16 +641,7 @@ where
             None
         };
         if let Some(begin) = leased.or_else(|| B::begin_leased_write(db.pool(), mode)) {
-            let (mut tx, mut probe) = clock.observe(begin.await)?;
-            // The probe reads the lease's lock timing live, so a write
-            // cancelled mid-statement is reported as it stood.
-            if let Some(probe) = probe.as_mut()
-                && let Some(lease) = tx.observe_lock()
-            {
-                probe.attach_lease(lease);
-            }
-            let tx = WriteTransaction::Leased(tx);
-            return Ok(Self::with_write_transaction(db, tx, mode).with_probe(probe));
+            return Self::from_leased_write(db, mode, clock, begin.await);
         }
         let (tx, probe) = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
             let (mut tx, probe) = clock.observe(begin.await)?;
@@ -623,6 +654,24 @@ where
             prepare::<B>(db, &mut tx, auth, apply_auth).await?;
             (WriteTransaction::Borrowed(tx), probe)
         };
+        Ok(Self::with_write_transaction(db, tx, mode).with_probe(probe))
+    }
+
+    fn from_leased_write(
+        db: &'tx crate::db::Database<B>,
+        mode: TransactionMode,
+        clock: crate::db::ProbeClock,
+        opened: crate::Result<super::super::sqlite_write_lease::BackendOwnedWrite>,
+    ) -> crate::Result<Self> {
+        let (mut tx, mut probe) = clock.observe(opened)?;
+        // The probe reads the lease's lock timing live, so a write
+        // cancelled mid-statement is reported as it stood.
+        if let Some(probe) = probe.as_mut()
+            && let Some(lease) = tx.observe_lock()
+        {
+            probe.attach_lease(lease);
+        }
+        let tx = WriteTransaction::Leased(tx);
         Ok(Self::with_write_transaction(db, tx, mode).with_probe(probe))
     }
 

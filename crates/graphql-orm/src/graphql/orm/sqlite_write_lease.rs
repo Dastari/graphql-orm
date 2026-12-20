@@ -87,10 +87,12 @@ async fn settle(connection: &mut sqlx::SqliteConnection) -> bool {
 
 #[cfg(feature = "sqlite")]
 fn spawn_drop_probe(
+    preparation: Option<CreatePreparation>,
     mut connection: sqlx::pool::PoolConnection<sqlx::Sqlite>,
     foreign_keys: Option<i64>,
 ) {
     tokio::spawn(async move {
+        let _preparation = preparation;
         if !(settle(&mut connection).await
             && restore_foreign_keys(&mut connection, foreign_keys).await)
         {
@@ -166,6 +168,9 @@ async fn set_busy_timeout(
 ///   on before the connection returns to the pool, however the lease ends.
 #[cfg(feature = "sqlite")]
 pub(crate) struct SqliteWriteLease {
+    // The worker may still be inside BEGIN, a statement or rollback when the
+    // resolver is cancelled. Its cleanup task must then own the guard.
+    preparation: Option<(tokio::runtime::Handle, CreatePreparation)>,
     connection: Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>,
     state: SqliteWriteLeaseState,
     /// The foreign-key setting to restore before the connection returns to the pool.
@@ -173,30 +178,50 @@ pub(crate) struct SqliteWriteLease {
 }
 
 #[cfg(feature = "sqlite")]
+type CreatePreparation = Box<dyn std::any::Any + Send + Sync>;
+
+#[cfg(feature = "sqlite")]
 impl Drop for SqliteWriteLease {
     fn drop(&mut self) {
+        // A synchronous host may drop the request after leaving block_on.
+        // SQLx can spawn pool maintenance even during detach, so enter the
+        // polling runtime for the whole cleanup, including connection drop.
+        let (runtime, preparation) = self.preparation.take().unzip();
+        let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
         match self.state {
-            SqliteWriteLeaseState::Clean if self.foreign_keys.is_none() => {}
-            SqliteWriteLeaseState::ChangingTimeout => {
-                if let Some(connection) = self.connection.take() {
-                    drop(connection.detach());
-                }
-            }
-            SqliteWriteLeaseState::CloseOnDrop => {
+            // A prepared no-wait lease may still be reading busy_timeout.
+            SqliteWriteLeaseState::Clean
+                if self.foreign_keys.is_none() && preparation.is_none() => {}
+            SqliteWriteLeaseState::CloseOnDrop if preparation.is_none() => {
                 if let Some(connection) = self.connection.as_mut() {
                     connection.close_on_drop();
+                }
+            }
+            SqliteWriteLeaseState::ChangingTimeout | SqliteWriteLeaseState::CloseOnDrop => {
+                if let Some(connection) = self.connection.take() {
+                    let mut connection = connection.detach();
+                    if let Some(preparation) = preparation {
+                        // Preserve immediate slot replacement, but wait for the
+                        // detached worker to close before releasing the guard.
+                        tokio::spawn(async move {
+                            use sqlx::Connection as _;
+                            settle(&mut connection).await;
+                            let _ = connection.close().await;
+                            drop(preparation);
+                        });
+                    }
                 }
             }
             SqliteWriteLeaseState::InFlightBegin | SqliteWriteLeaseState::Owned => {
                 if let Some(mut connection) = self.connection.take() {
                     use sqlx::TransactionManager as _;
                     sqlx::sqlite::SqliteTransactionManager::start_rollback(&mut connection);
-                    spawn_drop_probe(connection, self.foreign_keys);
+                    spawn_drop_probe(preparation, connection, self.foreign_keys);
                 }
             }
             SqliteWriteLeaseState::Begun | SqliteWriteLeaseState::Clean => {
                 if let Some(connection) = self.connection.take() {
-                    spawn_drop_probe(connection, self.foreign_keys);
+                    spawn_drop_probe(preparation, connection, self.foreign_keys);
                 }
             }
         }
@@ -210,8 +235,13 @@ impl SqliteWriteLease {
         Ok(Self::new(pool.acquire().await?))
     }
 
+    fn attach_preparation(&mut self, preparation: Option<CreatePreparation>) {
+        self.preparation = preparation.map(|value| (tokio::runtime::Handle::current(), value));
+    }
+
     fn new(connection: sqlx::pool::PoolConnection<sqlx::Sqlite>) -> Self {
         Self {
+            preparation: None,
             connection: Some(connection),
             state: SqliteWriteLeaseState::Clean,
             foreign_keys: None,
@@ -437,7 +467,17 @@ impl SqliteWriteLease {
             return true;
         }
         if let Some(connection) = self.connection.take() {
-            let _ = connection.close().await;
+            if let Some((runtime, preparation)) = self.preparation.take() {
+                // Cancellation must not abandon an uncertain close.
+                let _ = runtime
+                    .spawn(async move {
+                        let _ = connection.close().await;
+                        drop(preparation);
+                    })
+                    .await;
+            } else {
+                let _ = connection.close().await;
+            }
         }
         false
     }
@@ -518,13 +558,22 @@ pub(crate) struct SqliteOwnedWrite {
 
 #[cfg(feature = "sqlite")]
 impl SqliteOwnedWrite {
-    pub(crate) async fn try_begin(pool: &sqlx::SqlitePool) -> crate::Result<Self> {
+    pub(crate) fn create_preparation<T: 'static>(&self) -> Option<&T> {
+        let (_, value) = self.lease.preparation.as_ref()?;
+        value.downcast_ref()
+    }
+
+    pub(crate) async fn try_begin(
+        pool: &sqlx::SqlitePool,
+        preparation: Option<CreatePreparation>,
+    ) -> crate::Result<Self> {
         use crate::db::SqliteMutationContention;
         use sqlx::TransactionManager as _;
 
         let Some(mut lease) = SqliteWriteLease::try_acquire(pool).await? else {
             return Err(SqliteMutationContention::Pool.refusal(sqlx::Error::PoolTimedOut));
         };
+        lease.attach_preparation(preparation);
         let timeout = lease.disable_busy_timeout().await?;
         // Keep ChangingTimeout armed across BEGIN and restoration. The normal
         // open() would let cancellation recycle a lease with its timeout off.
@@ -550,12 +599,17 @@ impl SqliteOwnedWrite {
         })
     }
 
-    pub(crate) async fn begin(pool: &sqlx::SqlitePool, immediate: bool) -> crate::Result<Self> {
+    pub(crate) async fn begin(
+        pool: &sqlx::SqlitePool,
+        immediate: bool,
+        preparation: Option<CreatePreparation>,
+    ) -> crate::Result<Self> {
         let mut write = Self {
             lease: SqliteWriteLease::acquire(pool).await?,
             lock: OwnedWriteLock::Pending,
             timing: None,
         };
+        write.lease.attach_preparation(preparation);
         if immediate {
             write.take_write_lock().await?;
         } else {

@@ -2495,3 +2495,33 @@ mod mssql_identity_pk_tests {
         );
     }
 }
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn create_preparation_is_explicit_and_limited_to_standalone_creates() {
+    let generate = |on: &str, prepare: &str, extra: &str| {
+        let input = syn::parse_str(&format!(
+            r#"#[graphql_entity(backend = "sqlite", table = "notes",
+                transient_input(type = "Review", on = "{on}", required = false {prepare}))]
+            struct Note {{
+                #[primary_key] #[sortable] id: String, title: String, {extra}
+            }}"#
+        ))
+        .unwrap();
+        generate_graphql_operations(&input).map(|tokens| tokens.to_string())
+    };
+    let opt_in = r#", prepare_create = "review::prepare""#;
+    let default = generate("create", "", "").unwrap();
+    assert!(default.contains("__run_generated_create_with_transient"));
+    assert!(!default.contains("prepare_create=true"));
+    let prepared = generate("create,update", opt_in, "").unwrap();
+    assert!(prepared.contains("__run_generated_prepared_create"));
+    assert!(prepared.contains("prepare_create=true"));
+    assert!(prepared.contains("__run_generated_update_with_transient"));
+    for error in [
+        generate("update", opt_in, "").unwrap_err(),
+        generate("create", opt_in, r#"#[relation(target = "Line", from = "id", to = "note_id", multiple, nested_create)] lines: Vec<Line>,"#).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("standalone create"), "{error}");
+    }
+}
