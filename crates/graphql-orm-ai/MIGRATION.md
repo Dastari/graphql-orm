@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.429.0 to 0.429.1 Regression coverage
+
+**No action**. This patch changes tests only. No host changes or data migration
+are needed. The AI schema module remains at `0.95.0`.
+
 ## 0.428.0 to 0.429.0 Claude Code quota observations (#1239)
 
 **No action** and no data migration needed. The AI schema module stays at
