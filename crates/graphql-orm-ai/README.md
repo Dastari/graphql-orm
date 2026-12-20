@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.429.3 adds a private [Antigravity stdio transport](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
+for already-owned pipes. Production launches remain disabled.
+
 AI 0.429.2 bounds the [Antigravity version probe](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
 even when a descendant inherits stdout. Production launches remain disabled.
 

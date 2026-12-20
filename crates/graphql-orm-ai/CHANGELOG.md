@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.429.3
+
+- **Added (#1240)** a private Antigravity transport that bounds each line
+  before growing its buffer and preserves partial input across cancellation.
+  Interrupted writes, malformed framing and stderr floods stop the child.
+  Production admission remains closed.
+
 ## Unreleased - 0.429.2
 
 - **Fixed (#1240)** the private Antigravity launch verifier. Both image hashes

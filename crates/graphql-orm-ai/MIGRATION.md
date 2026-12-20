@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.429.2 to 0.429.3 Antigravity stdio (#1240)
+
+**No action** and no data migration needed. The [private stdio transport](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
+accepts already-owned child pipes. Production launches remain disabled.
+Public APIs, configuration and AI schema module `0.95.0` are unchanged.
+
 ## 0.429.1 to 0.429.2 Antigravity launch verification (#1240)
 
 **No action** and no data migration needed. The private verifier now bounds

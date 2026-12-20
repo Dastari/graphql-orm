@@ -113,9 +113,11 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
   usage.
 - Execute the verified binary via OS file descriptor (`fexecve` or an
   immutable mount) rather than re-opening by path after verification.
-- Wire `drain_stderr_bounded` into the production child process spawn and
-  implement a production child stdio `AcpWireTransport` with pre-allocation
-  16 MiB frame caps.
+- Attach the private stdio transport to the verified child under the OS-user
+  lease. Transfer all pipes and the exclusive synchronous process-group
+  terminator, set frame deadlines and route disconnect and cancellation
+  through the returned handle. Verify cleanup on every launch failure and
+  before lease release, including races during that transfer.
 - Verified resume + authoritative idempotent deletion / confirmed absence proof
   before enabling retained sessions (`provider_session/*`) or parked broker
   approvals.
@@ -125,12 +127,11 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
 
 ## Current checkpoint
 
-- **2026-12-20:** Slice A was implemented in `graphql-orm-ai` `0.426.0` and
-  `graphql-orm-ai-harnesses` `0.12.0`. In Slice B, AI `0.429.2` moves both
-  launch image hashes and the version probe off the async executor. A single
-  five-second deadline covers exit and stdout EOF, even for inherited pipes.
-  The host must reserve probe reaping for the launcher. Cancellation stops
-  queued probes and cleanup checks child ownership before signalling.
-  The remaining Slice B gates and #1240 stay open.
-  `REVIEWED_OFFICIAL_RELEASES` remains empty, production launches remain
-  disabled and `AI_SCHEMA_MODULE_VERSION` stays at `"0.95.0"`.
+- **2026-12-20** — Slice A was implemented in AI `0.426.0` and harnesses `0.12.0`.
+  Slice B now has asynchronous image verification and a bounded version
+  probe. AI `0.429.3` adds private child stdio with a 16 MiB line cap,
+  resumable reads, fenced writes and concurrent 64 KiB stderr discard.
+  Synthetic fixtures exercise owned pipes and process teardown. Production
+  wiring and the other Slice B gates remain open under #1240.
+  `REVIEWED_OFFICIAL_RELEASES` remains empty, production launches still
+  return `VersionUnsupported` and `AI_SCHEMA_MODULE_VERSION` stays at `"0.95.0"`.

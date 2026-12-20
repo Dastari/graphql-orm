@@ -734,6 +734,19 @@ The opt-in `provider-antigravity-acp` feature supplies
   confirm ownership, it refuses the probe without signalling the numeric ID.
   A competing waiter could still reap the child between that check and the
   signal, allowing the OS to reuse the ID.
+- **Private child stdio.** On Linux and macOS the transport takes ownership of
+  three nonblocking pipes and a synchronous termination handle. It counts the
+  final LF in the 16 MiB line limit, preserves split lines and read-ahead
+  across cancelled reads, and stops the process on interrupted writes,
+  malformed framing, pipe errors or frame timeout. An idle monitor and the
+  wire operations share one 64 KiB stderr discard budget. The first excess
+  byte ends the transport, including delivery of buffered lines. No raw pipe
+  bytes enter diagnostics. Shutdown joins the monitor without waiting for EOF.
+  Only synthetic fixtures attach these pipes today. Production still needs
+  reviewed release evidence, descriptor-based or immutable-image execution,
+  and a verified launcher that transfers pipes and exclusive group cleanup
+  under the user lease, sets frame deadlines and uses the returned termination
+  handle for every cancellation path.
 - **Interactive human-only & mandatory cross-process OS-user lease:** Admission
   permits at most one foreground owner and one active process behind a mandatory
   nonblocking exclusive OS-level `flock` lease derived deterministically from
