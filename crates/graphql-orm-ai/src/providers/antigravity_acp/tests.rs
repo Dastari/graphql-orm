@@ -1614,9 +1614,10 @@ fn usage_tracker_deduplicates_rejects_retrograde_overflow_and_unknown_token_fiel
 
     // Bounded stderr drainer rejects floods.
     let flood = vec![b'x'; MAX_STDERR_DRAIN_BYTES + 1];
+    let mut remaining = MAX_STDERR_DRAIN_BYTES;
     assert!(matches!(
-        drain_stderr_bounded(flood.as_slice(), MAX_STDERR_DRAIN_BYTES),
-        Err(ProviderError::Classified(Failure::ProtocolFrameLimit))
+        drain_stderr_bounded(flood.as_slice(), &mut remaining),
+        Err(Failure::ProtocolFrameLimit)
     ));
 }
 
@@ -5799,4 +5800,16 @@ mod version_probe {
         drop(runtime);
         assert!(!dir.path().join("marker").exists());
     }
+}
+
+#[test]
+fn stderr_flood_reads_only_one_byte_beyond_the_budget() {
+    let flood = vec![b'x'; MAX_STDERR_DRAIN_BYTES * 2];
+    let mut reader = flood.as_slice();
+    let mut remaining = MAX_STDERR_DRAIN_BYTES;
+    assert!(matches!(
+        drain_stderr_bounded(&mut reader, &mut remaining),
+        Err(Failure::ProtocolFrameLimit)
+    ));
+    assert_eq!(flood.len() - reader.len(), MAX_STDERR_DRAIN_BYTES + 1);
 }

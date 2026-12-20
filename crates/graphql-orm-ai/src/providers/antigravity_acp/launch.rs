@@ -17,14 +17,16 @@ use super::registration::{
     OFFICIAL_EXECUTABLE_BASENAME, REVIEWED_OFFICIAL_RELEASES, is_mutable_or_temp_path,
     validate_clean_absolute_path,
 };
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+use crate::AiProviderFailureCategory as Failure;
 use crate::providers::acp::AcpWireTransport;
-use crate::{AiProviderFailureCategory as Failure, AiProviderLaunchRefusal, ProviderError};
+use crate::{AiProviderLaunchRefusal, ProviderError};
 
 /// Maximum official binary size hashed before probing (512 MiB).
 const MAX_EXECUTABLE_HASH_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum stderr bytes drained and discarded per process before failing closed.
-#[cfg_attr(not(test), allow(dead_code, reason = "used by bounded stderr drainer"))]
-pub(crate) const MAX_STDERR_DRAIN_BYTES: usize = 64 * 1024;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(super) const MAX_STDERR_DRAIN_BYTES: usize = 64 * 1024;
 
 /// Strictly minimal reviewed OS environment keys allowed across `env_clear()`.
 const MINIMAL_REVIEWED_ENV_KEYS: &[&str] = &["LANG", "LC_ALL", "TZ"];
@@ -278,6 +280,9 @@ pub(crate) fn reverify_executable_unchanged(
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod version;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod stdio;
+
 /// Probe only the hash-verified path with fixed arguments and environment.
 pub(super) async fn probe_verified_version_output(
     verified: &VerifiedExecutableImage,
@@ -333,33 +338,25 @@ async fn verify_launch_image(
         .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?
 }
 
-/// Drains stderr up to [`MAX_STDERR_DRAIN_BYTES`] without storing or logging
-/// raw bytes; returns `Err(ProtocolFrameLimit)` if the peer floods stderr.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "bounded stderr drain utility for verified launches"
-    )
-)]
-pub(crate) fn drain_stderr_bounded<R: Read>(
-    mut reader: R,
-    limit: usize,
-) -> Result<usize, ProviderError> {
-    let mut total = 0_usize;
+/// Discard currently available stderr. Only the first excess byte is read.
+/// Preserve the budget across nonblocking polls. True means EOF.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(super) fn drain_stderr_bounded(
+    mut reader: impl Read,
+    remaining: &mut usize,
+) -> Result<bool, Failure> {
     let mut buf = [0_u8; 4096];
     loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|_| ProviderError::Classified(Failure::ProtocolFrameLimit))?;
-        if n == 0 {
-            return Ok(total);
-        }
-        total = total
-            .checked_add(n)
-            .ok_or(ProviderError::Classified(Failure::ProtocolFrameLimit))?;
-        if total > limit {
-            return Err(ProviderError::Classified(Failure::ProtocolFrameLimit));
+        let capacity = buf.len().min(remaining.saturating_add(1));
+        match reader.read(&mut buf[..capacity]) {
+            Ok(0) => return Ok(true),
+            Ok(n) => {
+                *remaining = remaining
+                    .checked_sub(n)
+                    .ok_or(Failure::ProtocolFrameLimit)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+            Err(_) => return Err(Failure::TransportUnavailable),
         }
     }
 }
