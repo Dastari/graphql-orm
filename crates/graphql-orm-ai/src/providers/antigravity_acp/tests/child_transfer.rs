@@ -146,14 +146,24 @@ fn launch_and_install_keep_both_lease_locks_until_synchronous_cleanup() {
             let reg = &reg;
             let observer = scope.spawn(move || {
                 let (pid, release) = started.recv_timeout(LIMIT).unwrap();
+                // A free file isolates the process-local user registry from
+                // the original file lock. Either can reject the same path.
+                let other = reg.os_lock_path().with_file_name("independent.lock");
+                drop(acquire_os_user_file_lock(&other).unwrap());
                 assert!(
-                    matches!(acquire(), Err(ProviderError::RateLimited)),
-                    "{scenario:?}"
+                    matches!(
+                        AntigravityUserLeaseGuard::try_acquire(reg.isolated_os_user(), &other),
+                        Err(ProviderError::RateLimited)
+                    ),
+                    "user registry released during {scenario:?}"
                 );
-                assert!(matches!(
-                    acquire_os_user_file_lock(reg.os_lock_path()),
-                    Err(ProviderError::RateLimited)
-                ));
+                assert!(
+                    matches!(
+                        acquire_os_user_file_lock(reg.os_lock_path()),
+                        Err(ProviderError::RateLimited)
+                    ),
+                    "file lock released during {scenario:?}"
+                );
                 assert!(
                     rustix::process::waitid(
                         rustix::process::WaitId::Pid(pid),
