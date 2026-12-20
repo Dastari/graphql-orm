@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.430.0 to 0.430.1 Quota query tests (#1686)
+
+**No action** or data migration is needed. Only the tests and CI coverage
+changed. The AI schema module remains at `0.95.0`.
+
 ## 0.429.3 to 0.430.0 Administrative lists (#1657)
 
 **No action** and no data migration needed. The AI schema module remains at
