@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.348.0 keeps the macros aligned with the ORM for [SQL Server commit gates](../../MIGRATION.md#sql-server-commit-gates-1689)
+(#1689, **No action**).
+
 Version 0.347.0 adds [hidden source keys for upward changes](../../MIGRATION.md#hidden-source-keys-for-upward-changes-1655)
 (#1655, **No action**).
 

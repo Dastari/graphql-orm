@@ -615,6 +615,59 @@ let reviewed = hook_ctx.extension::<ReviewedStep>();
 To present an authority to **policies** rather than to the hook, see
 [repository / system access](strict-authorization.md#repository-system-access).
 
+### SQL Server commit gates
+
+When a local reservation can expire while a SQL Server transaction is open,
+install `MutationContext::set_mssql_commit_gate` before staging writes or
+events. Registration holds queued events through commit, even across
+`emit_queued_events()`. It cannot retract events already sent. Only the
+transaction owner can register a gate. A duplicate registration, a hook or
+a read snapshot returns a conflict. A duplicate leaves the first gate intact.
+
+For example, a supervisor can retain a `MssqlCommitWatch` by receiving it
+over a Tokio oneshot channel. Here `reservation.try_acquire()` synchronously
+checks expiry and returns an owned permit or `None`.
+
+```rust,ignore
+let result = db.transaction(TransactionMode::StateMachine, move |tx| {
+    Box::pin(async move {
+        let watch = tx.set_mssql_commit_gate(move || reservation.try_acquire())?;
+        supervisor.send(watch).map_err(|_| OrmPublicError::new(OrmErrorCode::Conflict))?;
+        tx.insert::<LedgerEntry>(input).await?;
+        Ok(())
+    })
+}).await;
+```
+
+The decision runs at most once, after the callback succeeds, transaction
+checks pass and extensions drop. Returning `None` prevents commit, requests
+rollback and discards events and deferred actions. A confirmed rollback
+returns `TransactionError::Rejected`. A rollback error can still leave cleanup
+uncertain. Returning `Some(permit)` is the local point of admission. The ORM
+hands commit to the backend without an intervening await. Physical transmission
+and server execution can occur later. Use only bounded, synchronous local
+operations in the decision and permit destructor. Do no external I/O, issue
+no independent transaction-control SQL and do not wait on another task.
+
+Read `watch.status()` using `graphql_orm::db::mssql::MssqlCommitStatus`.
+The watch is process-local and carries no permit.
+
+| Status | Meaning |
+| --- | --- |
+| `Pending` | The gate may still admit a commit. |
+| `Prevented` | The ORM will never submit this commit. This includes abandonment before admission and says nothing about when locks are released. |
+| `InFlight` | The gate admitted the commit. Submission may already have occurred. |
+| `Acknowledged` | The driver acknowledged the commit and session reset batch. |
+| `Unknown` | The driver failed or was dropped after admission. Reconcile before retry. |
+
+The commit future owns the permit until driver completion or disposal. It
+releases the permit before event dispatch and deferred actions. Dropping an
+inline `Database::transaction` during commit can leave `Unknown`. A standalone
+owned write can continue on its Tokio runtime after cancellation. Its watch
+can remain `InFlight` until the driver finishes. Runtime shutdown can still
+interrupt it. Never infer rollback from caller cancellation alone. Transactions
+without a gate retain their existing behavior.
+
 ### After-commit work
 
 `MutationContext::defer` is the after-commit callback. There is no other name for it and no second

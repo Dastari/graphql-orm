@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.348.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.348.0.
+  A [SQL Server commit gate](MIGRATION.md#sql-server-commit-gates-1689)
+  can refuse commit when a local reservation expires or retain a permit
+  until the driver finishes, including after caller cancellation (#1689).
+
 ## 0.347.0
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.347.0.

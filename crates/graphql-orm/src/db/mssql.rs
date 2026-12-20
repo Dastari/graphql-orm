@@ -1,3 +1,5 @@
+pub(crate) mod commit_gate;
+pub use commit_gate::{MssqlCommitStatus, MssqlCommitWatch};
 mod notifications;
 #[cfg(test)]
 #[allow(dead_code)]

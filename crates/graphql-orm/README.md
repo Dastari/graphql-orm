@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.348.0 adds opt-in [SQL Server commit gates](../../MIGRATION.md#sql-server-commit-gates-1689)
+(#1689, **No action**).
+
 Version 0.347.0 adds [hidden source keys for upward changes](../../MIGRATION.md#hidden-source-keys-for-upward-changes-1655)
 (#1655, **No action**).
 

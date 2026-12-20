@@ -10,6 +10,8 @@ use super::mutation_types::{MutationEvent, MutationLimit, TransactionMode};
 use super::policies::{EntityAccessSurface, PostImageReader};
 use super::policy_handle::TransactionPolicyHandle;
 use super::sql_value::SqlValue;
+#[cfg(feature = "_mssql")]
+use crate::db::mssql::commit_gate::{CommitGate, CommitPermit};
 use crate::graphql::auth::{AuthExt, AuthSubject};
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
@@ -88,6 +90,9 @@ pub(crate) enum CommitOnlyError {
     /// The commit was refused and the transaction rolled back; nothing was
     /// committed.
     BeforeCommit(sqlx::Error),
+    /// The host gate refused submission and rollback succeeded.
+    #[cfg(feature = "_mssql")]
+    GateRefused(crate::graphql::errors::OrmPublicError),
     /// `COMMIT` was sent and failed.
     Commit(sqlx::Error),
 }
@@ -98,14 +103,17 @@ impl CommitOnlyError {
     /// unknown outcome.
     pub(crate) fn classify<B: super::super::TransactionBackend>(self) -> super::TransactionError {
         match self {
+            #[cfg(feature = "_mssql")]
+            Self::GateRefused(error) => super::TransactionError::Rejected(error),
             Self::BeforeCommit(error) => crate::db::classify_transaction_error::<B>(error),
             Self::Commit(error) => crate::db::classify_commit_error::<B>(error),
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn into_inner(self) -> sqlx::Error {
         match self {
+            #[cfg(feature = "_mssql")]
+            Self::GateRefused(error) => crate::graphql::errors::sqlx_error_from_public(error),
             Self::BeforeCommit(error) | Self::Commit(error) => error,
         }
     }
@@ -433,6 +441,50 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     /// Reports this transaction's timing to the database's transaction
     /// observer, when one is installed.
     probe: Option<crate::db::TransactionProbe>,
+}
+
+#[cfg(feature = "_mssql")]
+impl MutationContext<'_, super::super::MssqlBackend> {
+    /// Install one synchronous, transaction-local SQL Server commit gate.
+    ///
+    /// Register before staging events. Registration holds all queued and
+    /// subsequent events until commit, including explicit drains. It cannot
+    /// recall events already published. Only the transaction owner may register.
+    ///
+    /// After the callback succeeds and extensions have dropped, the ORM calls
+    /// `decide` once immediately before handing commit to the backend. Returning
+    /// `None` prevents submission and requests rollback. Returning `Some(permit)`
+    /// admits the commit without an intervening await. Physical transmission
+    /// can happen later. Both the decision and permit destructor must
+    /// be bounded, nonblocking and free of I/O. Never issue transaction-control
+    /// SQL independently of the ORM.
+    ///
+    /// The driver future owns the permit through completion or disposal.
+    /// Cancelling an inline [transaction](crate::db::Database::transaction)
+    /// after admission leaves an unknown outcome. An owned write may finish
+    /// on its runtime after cancellation. Keep the returned watch to distinguish
+    /// these cases. Never retry solely because the caller was cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns a conflict for a duplicate gate, a mutation hook or a read
+    /// snapshot. A duplicate does not replace the original gate.
+    pub fn set_mssql_commit_gate<P: Send + 'static>(
+        &mut self,
+        decide: impl FnOnce() -> Option<P> + Send + Sync + 'static,
+    ) -> Result<crate::db::mssql::MssqlCommitWatch, crate::graphql::errors::OrmPublicError> {
+        use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+        self.require_transaction_owner()?;
+        if self.mode == TransactionMode::ReadSnapshot
+            || self.extensions.get::<CommitGate>().is_some()
+        {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+        }
+        let (gate, watch) = CommitGate::new(decide);
+        self.extensions.insert(gate);
+        self.__hold_events_until_commit();
+        Ok(watch)
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -1704,16 +1756,8 @@ where
             events: std::mem::take(&mut self.deferred_events),
             actions: std::mem::take(&mut self.deferred_actions),
         };
-        // The refusals of `commit_and_emit_tracked`, which roll back without
-        // sending `COMMIT`.
-        let refused = self.mode.require_write().is_err()
-            || self.runtime_state.write_refused()
-            || self.runtime_cannot_commit();
-        match self.commit_and_emit_tracked(None).await {
-            Ok(()) => Ok(post),
-            Err(error) if refused => Err(CommitOnlyError::BeforeCommit(error)),
-            Err(error) => Err(CommitOnlyError::Commit(error)),
-        }
+        self.commit_checked(None).await?;
+        Ok(post)
     }
 
     pub(crate) async fn run_post_commit(db: &crate::db::Database<B>, post: PostCommit<B>) {
@@ -1735,22 +1779,62 @@ where
         self,
         outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
     ) -> crate::Result<()> {
-        self.mode.require_write()?;
+        self.commit_checked(outcome)
+            .await
+            .map_err(CommitOnlyError::into_inner)
+    }
+
+    async fn commit_checked(
+        mut self,
+        outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
+    ) -> Result<(), CommitOnlyError> {
+        self.mode
+            .require_write()
+            .map_err(CommitOnlyError::BeforeCommit)?;
         if self.runtime_state.write_refused() {
-            self.rollback().await?;
-            return Err(crate::graphql::errors::sqlx_error_from_public(
-                crate::graphql::errors::OrmPublicError::forbidden(),
-            ));
-        }
-        if self.runtime_cannot_commit() {
-            self.rollback().await?;
-            return Err(crate::graphql::errors::sqlx_error_from_public(
-                crate::graphql::errors::OrmPublicError::with_message(
-                    crate::graphql::errors::OrmErrorCode::Conflict,
-                    "unfinished or failed runtime work requires rollback",
+            self.rollback()
+                .await
+                .map_err(CommitOnlyError::BeforeCommit)?;
+            return Err(CommitOnlyError::BeforeCommit(
+                crate::graphql::errors::sqlx_error_from_public(
+                    crate::graphql::errors::OrmPublicError::forbidden(),
                 ),
             ));
         }
+        if self.runtime_cannot_commit() {
+            self.rollback()
+                .await
+                .map_err(CommitOnlyError::BeforeCommit)?;
+            return Err(CommitOnlyError::BeforeCommit(
+                crate::graphql::errors::sqlx_error_from_public(
+                    crate::graphql::errors::OrmPublicError::with_message(
+                        crate::graphql::errors::OrmErrorCode::Conflict,
+                        "unfinished or failed runtime work requires rollback",
+                    ),
+                ),
+            ));
+        }
+        // Only the private decision survives. Host extensions end before
+        // admission, including on a refusal that takes the rollback path.
+        #[cfg(feature = "_mssql")]
+        let gate = self.extensions.remove::<CommitGate>();
+        self.extensions = TransactionExtensions::default();
+        #[cfg(feature = "_mssql")]
+        let permit = if let Some(gate) = gate {
+            let Some(permit) = gate.enter() else {
+                self.rollback()
+                    .await
+                    .map_err(CommitOnlyError::BeforeCommit)?;
+                return Err(CommitOnlyError::GateRefused(
+                    crate::graphql::errors::OrmPublicError::new(
+                        crate::graphql::errors::OrmErrorCode::Conflict,
+                    ),
+                ));
+            };
+            Some(permit)
+        } else {
+            None
+        };
         let Self {
             identity: _,
             write_invocation: _,
@@ -1763,18 +1847,18 @@ where
             hook_depth: _,
             scoped_db: _,
             hook_request: _,
-            extensions,
+            extensions: _,
             change_journal_verified_tables: _,
             probe,
         } = self;
-        // Transaction extensions end before the commit: nothing that runs
-        // afterwards, including a deferred action, can observe one.
-        drop(extensions);
-        match tx {
+        let result = match tx {
             WriteTransaction::Borrowed(tx) => {
+                let commit = B::commit_write_transaction(tx);
+                #[cfg(feature = "_mssql")]
+                let commit = CommitPermit::wrap(permit, commit);
                 Self::finish_commit(
                     db,
-                    B::commit_write_transaction(tx),
+                    commit,
                     outcome,
                     deferred_events,
                     deferred_actions,
@@ -1784,9 +1868,12 @@ where
                 .await
             }
             WriteTransaction::Owned(tx) => {
+                let commit = B::commit_write_transaction(tx);
+                #[cfg(feature = "_mssql")]
+                let commit = CommitPermit::wrap(permit, commit);
                 Self::finish_owned_commit(
                     db,
-                    B::commit_write_transaction(tx),
+                    commit,
                     outcome,
                     deferred_events,
                     deferred_actions,
@@ -1805,7 +1892,8 @@ where
                 )
                 .await
             }
-        }
+        };
+        result.map_err(CommitOnlyError::Commit)
     }
 
     /// [`Self::finish_commit`] for a transaction that outlives its caller.
@@ -2032,3 +2120,6 @@ where
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "_mssql"))]
+mod commit_gate_tests;
