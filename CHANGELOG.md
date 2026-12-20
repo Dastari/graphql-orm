@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-20
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,13 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## 0.349.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.349.0.
+  [External SQL Server create receipts](MIGRATION.md#external-sql-server-create-receipts-1690)
+  allow authorized replay before target checkout and host finalization after
+  acknowledged commit, with local completion evidence (#1690).
 
 ## 0.348.0
 

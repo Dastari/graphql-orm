@@ -1,0 +1,499 @@
+//! A host journal for an externally administered target. The mutex and map
+//! stand in for serialized, durable host transactions. A production host must
+//! retain pending claims across process loss and coordinate every writer.
+use super::owned_mssql::{OwnedSqlServer, execute_batch};
+use graphql_orm::db::mssql::MssqlPool;
+use graphql_orm::futures::future::BoxFuture;
+use graphql_orm::prelude::*;
+use graphql_orm::tiberius::Config;
+use std::collections::HashMap;
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+};
+use tokio::sync::{Notify, OwnedMutexGuard};
+
+#[derive(async_graphql::InputObject)]
+struct Attempt {
+    token: String,
+    revision: i32,
+}
+
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(
+    backend = "mssql",
+    schema_policy = "external_writable",
+    table = "dbo.lines",
+    plural = "Lines",
+    default_sort = "line_no ASC",
+    mutation_shapes = "create",
+    auth = "required",
+    notify_with = "notify",
+    transient_input(type = "Attempt", on = "create", name = "attempt"),
+    external_create_receipt = "Receipt"
+)]
+struct Line {
+    #[primary_key]
+    #[sortable]
+    line_no: String,
+    note: String,
+}
+
+schema_roots! {
+    backend: "mssql", schema_policy: "external_writable",
+    generated_mutations: "allowlist", generated_mutation_allowlist: [Line],
+    query_custom_ops: [], entities: [Line]
+}
+
+#[derive(Clone, async_graphql::SimpleObject)]
+struct Receipt {
+    original: String,
+}
+
+#[derive(PartialEq)]
+struct Binding {
+    actor: String,
+    line: String,
+    note: String,
+    revision: i32,
+}
+
+#[derive(Default)]
+struct Journal {
+    entries: Mutex<HashMap<String, (Binding, Option<Receipt>)>>,
+    serial: Arc<tokio::sync::Mutex<()>>,
+    outcomes: Mutex<Vec<(String, ExternalCreateOutcome)>>,
+    lookups: AtomicUsize,
+    transforms: AtomicUsize,
+    hooks: AtomicUsize,
+    notifications: AtomicUsize,
+    deny_field: AtomicBool,
+    deny_receipt: AtomicBool,
+    paused: Notify,
+    resume: Notify,
+    lose_ack: AtomicBool,
+}
+
+struct Claim {
+    journal: Arc<Journal>,
+    token: String,
+    original: OnceLock<String>,
+    _guard: OwnedMutexGuard<()>,
+}
+
+impl ExternalCreateReceipt<Line, CreateLineInput, Attempt> for Receipt {
+    type Claim = Claim;
+
+    async fn admit(
+        ctx: &async_graphql::Context<'_>,
+        input: &CreateLineInput,
+        attempt: Option<&Attempt>,
+    ) -> async_graphql::Result<ExternalCreateDecision<Self, Claim>> {
+        let journal = ctx.data::<Arc<Journal>>()?;
+        let attempt = attempt.unwrap();
+        let binding = Binding {
+            actor: ctx.data::<String>()?.clone(),
+            line: input.line_no.clone(),
+            note: input.note.clone(),
+            revision: attempt.revision,
+        };
+        journal.lookups.fetch_add(1, SeqCst);
+        let guard = journal.serial.clone().lock_owned().await;
+        let token = attempt.token.clone();
+        let mut entries = journal.entries.lock().unwrap();
+        if let Some((saved, receipt)) = entries.get(&token) {
+            if saved == &binding
+                && let Some(receipt) = receipt
+            {
+                return Ok(ExternalCreateDecision::Replay(receipt.clone()));
+            }
+            return Err("private conflict or unresolved claim".into());
+        }
+        entries.insert(token.clone(), (binding, None));
+        Ok(ExternalCreateDecision::Claimed(Claim {
+            journal: journal.clone(),
+            token,
+            original: OnceLock::new(),
+            _guard: guard,
+        }))
+    }
+
+    async fn finalize(claim: &Claim) -> async_graphql::Result<Self> {
+        let journal = &claim.journal;
+        assert!(journal.serial.try_lock().is_err());
+        if claim.token == "lost" {
+            return Err("private journal failure".into());
+        }
+        if claim.token == "detach" {
+            journal.paused.notify_one();
+            journal.resume.notified().await;
+        }
+        let receipt = Self {
+            original: claim.original.get().unwrap().clone(),
+        };
+        journal
+            .entries
+            .lock()
+            .unwrap()
+            .get_mut(&claim.token)
+            .unwrap()
+            .1 = Some(receipt.clone());
+        Ok(receipt)
+    }
+
+    async fn authorize_read(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+        input: &CreateLineInput,
+    ) -> async_graphql::Result<()> {
+        assert_eq!(self.original, format!("{}!", input.note));
+        if ctx.data::<Arc<Journal>>()?.deny_receipt.load(SeqCst) {
+            return Err("private denial".into());
+        }
+        Ok(())
+    }
+
+    fn completed(claim: &Claim, outcome: ExternalCreateOutcome) {
+        claim
+            .journal
+            .outcomes
+            .lock()
+            .unwrap()
+            .push((claim.token.clone(), outcome));
+    }
+}
+
+struct Hook(Arc<Journal>);
+impl MutationHook for Hook {
+    fn on_mutation<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        tx: &'a mut MutationContext<'_>,
+        event: &'a MutationEvent,
+    ) -> BoxFuture<'a, async_graphql::Result<()>> {
+        Box::pin(async move {
+            self.0.hooks.fetch_add(1, SeqCst);
+            let claim = tx.external_create_claim::<Claim>().unwrap();
+            assert_eq!(claim.token, tx.transient_input::<Attempt>().unwrap().token);
+            assert!(tx.extension::<Claim>().is_none());
+            if let Some(row) = event.after::<Line>()? {
+                claim.original.set(row.note.clone()).unwrap();
+                match claim.token.as_str() {
+                    "rollback" => return Err("rejected".into()),
+                    "cancel" => {
+                        self.0.paused.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    "unknown" => self.0.lose_ack.store(true, SeqCst),
+                    _ => {}
+                }
+            }
+            Ok(())
+        })
+    }
+}
+impl FieldPolicy for Hook {
+    fn can_read_field<'a>(
+        &'a self,
+        _: &'a async_graphql::Context<'_>,
+        _: &'a Database,
+        _: &'static str,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
+    fn can_write_field<'a>(
+        &'a self,
+        _: &'a async_graphql::Context<'_>,
+        _: &'a Database,
+        _: &'static str,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+        value: Option<&'a (dyn std::any::Any + Send + Sync)>,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async move {
+            let forbidden = value
+                .and_then(|v| v.downcast_ref::<String>())
+                .is_some_and(|v| v == "blocked!");
+            Ok(!self.0.deny_field.load(SeqCst) && !forbidden)
+        })
+    }
+}
+
+impl WriteInputTransform for Hook {
+    fn before_create<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        _: &'a Database,
+        _: &'static str,
+        input: &'a mut (dyn std::any::Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<()>> {
+        self.0.transforms.fetch_add(1, SeqCst);
+        input
+            .downcast_mut::<CreateLineInput>()
+            .unwrap()
+            .note
+            .push('!');
+        Box::pin(async { Ok(()) })
+    }
+}
+
+async fn notify(
+    ctx: &async_graphql::Context<'_>,
+    _: &<DefaultBackend as OrmBackend>::Pool,
+    _: &Line,
+    _: ChangeAction,
+) -> async_graphql::Result<()> {
+    ctx.data::<Arc<Journal>>()?
+        .notifications
+        .fetch_add(1, SeqCst);
+    Ok(())
+}
+
+fn database(config: Config, journal: &Arc<Journal>) -> Database {
+    let pool = MssqlPool::with_max_connections_external_writable(config, 1);
+    let mut db = Database::<MssqlBackend>::builder(pool)
+        .schema_policy(SchemaPolicy::ExternalWritable)
+        .build();
+    db.set_field_policy(Hook(journal.clone()));
+    db.set_write_input_transform(Hook(journal.clone()));
+    db.set_mutation_hook(Hook(journal.clone()));
+    db
+}
+
+fn request(token: &str, line: &str, note: &str) -> async_graphql::Request {
+    async_graphql::Request::new(format!(
+        r#"mutation {{ createLine(input: {{lineNo:"{line}",note:"{note}"}}, attempt:{{token:"{token}",revision:1}}) {{replayed receipt {{ original }} }} }}"#
+    )).data(AuthSubject::new("actor")).data("actor".to_owned())
+}
+
+fn check(response: async_graphql::Response) -> serde_json::Value {
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    response.data.into_json().unwrap()["createLine"].clone()
+}
+
+fn refused(response: async_graphql::Response) {
+    assert!(!response.errors.is_empty(), "{response:?}");
+    assert!(!format!("{response:?}").contains("private"));
+    assert_eq!(response.data, async_graphql::Value::Null);
+}
+
+#[tokio::test]
+async fn authorized_offline_replay_never_opens_a_target_connection() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut config = Config::new();
+    config.host("127.0.0.1");
+    config.port(listener.local_addr().unwrap().port());
+    let journal = Arc::new(Journal::default());
+    journal.entries.lock().unwrap().insert(
+        "one".into(),
+        (
+            Binding {
+                actor: "actor".into(),
+                line: "a".into(),
+                note: "first".into(),
+                revision: 1,
+            },
+            Some(Receipt {
+                original: "first!".into(),
+            }),
+        ),
+    );
+    let db = database(config, &journal);
+    let schema = schema_builder(db).data(journal.clone()).finish();
+    let first = || request("one", "a", "first");
+    let mut anonymous = first();
+    anonymous.data = Default::default();
+    refused(schema.execute(anonymous).await);
+    journal.deny_field.store(true, SeqCst);
+    refused(schema.execute(first()).await);
+    journal.deny_field.store(false, SeqCst);
+    let mut defaults = first();
+    defaults.query = defaults
+        .query
+        .replace(
+            "mutation",
+            r#"mutation($arg: Attempt! = {token:"one", revision:1})"#,
+        )
+        .replace(r#"{token:"one",revision:1}"#, "$arg");
+    refused(schema.execute(defaults).await);
+    assert_eq!(journal.lookups.load(SeqCst), 0);
+    let mut changed = first();
+    changed.query = changed.query.replace("revision:1", "revision:2");
+    refused(schema.execute(changed).await);
+    refused(schema.execute(first().data("other".to_owned())).await);
+    refused(schema.execute(request("one", "a", "changed")).await);
+    journal.deny_receipt.store(true, SeqCst);
+    refused(schema.execute(first()).await);
+    journal.deny_receipt.store(false, SeqCst);
+    assert_eq!(
+        check(schema.execute(first()).await),
+        serde_json::json!({"replayed":true, "receipt":{"original":"first!"}})
+    );
+    assert_eq!(journal.transforms.load(SeqCst), 0);
+    assert_eq!(journal.hooks.load(SeqCst), 0);
+    assert_eq!(journal.notifications.load(SeqCst), 0);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+#[ignore = "starts a test-owned SQL Server 2022 container"]
+async fn external_journal_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
+    use ExternalCreateOutcome::*;
+    let mut server = OwnedSqlServer::start().await?;
+    let dsn = &server.connection_string;
+    execute_batch(
+        dsn,
+        "CREATE TABLE lines (line_no NVARCHAR(40) PRIMARY KEY, note NVARCHAR(100) NOT NULL)",
+    )
+    .await?;
+    let journal = Arc::new(Journal::default());
+    let config = Config::from_ado_string(dsn)?;
+    let db = database(config.clone(), &journal);
+    let mut events = db.ensure_event_sender::<LineChangedEvent>().subscribe();
+    let schema = schema_builder(db.clone()).data(journal.clone()).finish();
+    let run = |token, line, note| schema.execute(request(token, line, note));
+    let first = || run("one", "a", "first");
+    let (a, b) = tokio::join!(first(), first());
+    let (a, b) = (check(a), check(b));
+    assert_ne!(a["replayed"], b["replayed"]);
+    assert_eq!(a["receipt"], b["receipt"]);
+    events.try_recv()?;
+    assert!(events.try_recv().is_err());
+    assert_eq!(journal.transforms.load(SeqCst), 1);
+    assert_eq!(journal.hooks.load(SeqCst), 2);
+    assert_eq!(journal.notifications.load(SeqCst), 1);
+    execute_batch(dsn, "UPDATE lines SET line_no = 'moved', note = 'edited'").await?;
+    assert_eq!(
+        check(run("two", "a", "replacement").await)["replayed"],
+        false
+    );
+    assert_eq!(
+        check(first().await),
+        serde_json::json!({"replayed":true, "receipt":{"original":"first!"}})
+    );
+    events.try_recv()?;
+    refused(run("rollback", "b", "failed").await);
+    refused(run("blocked", "b", "blocked").await);
+    assert!(events.try_recv().is_err());
+
+    // Drop before submission, then while the first deferred action is pending.
+    for (token, line) in [("cancel", "b"), ("detach", "c")] {
+        let mut pending = Box::pin(run(token, line, "pending"));
+        tokio::select! {
+            result = &mut pending => panic!("ended early: {result:?}"),
+            () = journal.paused.notified() => {}
+        }
+        drop(pending);
+        if token == "detach" {
+            // The only connection has been released and the row is committed.
+            assert_eq!(
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    db.pool()
+                        .fetch_rows("SELECT note FROM lines WHERE line_no = 'c'", &[])
+                )
+                .await??
+                .len(),
+                1
+            );
+            assert!(journal.serial.try_lock().is_err());
+            journal.resume.notify_one();
+            db.drain_detached_writes().await;
+            events.try_recv()?;
+            assert_eq!(check(run(token, line, "pending").await)["replayed"], true);
+        } else {
+            refused(run(token, line, "pending").await);
+        }
+    }
+
+    refused(run("lost", "b", "unfinished").await);
+    events.try_recv()?;
+    refused(run("lost", "b", "unfinished").await);
+    journal.deny_receipt.store(true, SeqCst);
+    refused(run("hidden", "d", "secret").await);
+    events.try_recv()?;
+    journal.deny_receipt.store(false, SeqCst);
+    assert_eq!(check(run("hidden", "d", "secret").await)["replayed"], true);
+    assert_eq!(journal.notifications.load(SeqCst), 2);
+    assert!(events.try_recv().is_err());
+    lost_acknowledgement(config, &journal).await?;
+    refused(run("unknown", "e", "uncertain").await);
+    assert_eq!(
+        db.pool()
+            .fetch_rows("SELECT note FROM lines WHERE line_no = 'e'", &[])
+            .await?
+            .len(),
+        1
+    );
+    assert_eq!(
+        *journal.outcomes.lock().unwrap(),
+        [
+            ("one".into(), Finalized),
+            ("two".into(), Finalized),
+            ("rollback".into(), RolledBack),
+            ("blocked".into(), RolledBack),
+            ("cancel".into(), NotSubmitted),
+            ("detach".into(), Finalized),
+            ("lost".into(), Acknowledged),
+            ("hidden".into(), Finalized),
+            ("unknown".into(), Indeterminate),
+        ]
+    );
+    server.cleanup()?;
+    Ok(())
+}
+
+// Forward a single owned connection and discard the reply after the After
+// hook. The server completes COMMIT, but the driver cannot know that.
+async fn lost_acknowledgement(
+    mut config: Config,
+    journal: &Arc<Journal>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use graphql_orm::futures::io::{AsyncReadExt, AsyncWriteExt, copy};
+    use graphql_orm::tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+    use tokio::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let target = config.get_addr();
+    config.port(listener.local_addr()?.port());
+    let proxy = async {
+        let (mut client, _) = listener.accept().await?;
+        let mut server = TcpStream::connect(target).await?;
+        let (requests, replies) = client.split();
+        let (input, output) = server.split();
+        let mut input = input.compat();
+        let mut output = output.compat_write();
+        let mut replies = replies.compat_write();
+        tokio::select! {
+            result = copy(requests.compat(), &mut output) => panic!("client closed: {result:?}"),
+            result = async {
+                let mut buf = [0;8192];
+                loop {
+                    let n = input.read(&mut buf).await?;
+                    assert_ne!(n,0);
+                    if journal.lose_ack.load(SeqCst) {
+                        return Ok::<_,std::io::Error>(());
+                    }
+                    replies.write_all(&buf[..n]).await?;
+                }
+            } => result,
+        }
+    };
+    let schema = schema_builder(database(config, journal))
+        .data(journal.clone())
+        .finish();
+    let (result, response) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(proxy, schema.execute(request("unknown", "e", "uncertain")))
+    })
+    .await?;
+    result?;
+    refused(response);
+    Ok(())
+}

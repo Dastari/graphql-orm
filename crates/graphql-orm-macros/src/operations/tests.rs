@@ -2593,3 +2593,43 @@ fn create_receipt_rejects_ambiguous_or_unavailable_create_contracts() {
         assert!(err.contains(expected), "{err}");
     }
 }
+
+#[cfg(feature = "mssql")]
+#[test]
+fn external_create_receipt_selects_pre_checkout_runner() {
+    let generate = |options: &str| {
+        let input = syn::parse_str(&format!(
+            r#"#[graphql_entity(backend = "mssql", schema_policy = "external_writable",
+            table = "dbo.notes", external_create_receipt = "Receipt", {options})]
+            struct Note {{
+                #[primary_key] #[sortable] id: String, title: String,
+            }}"#
+        ))
+        .unwrap();
+        generate_graphql_operations(&input).map(|tokens| tokens.to_string())
+    };
+    let tokens = generate("").unwrap();
+    assert!(tokens.contains("__run_generated_external_receipt_create"));
+    assert!(tokens.contains("external_create_receipt="));
+    for option in [
+        "create_acknowledge = true",
+        r#"create_receipt = "Other""#,
+        r#"external_create_receipt = "Other""#,
+        r#"mutation_shapes = "delete""#,
+    ] {
+        assert!(generate(option).is_err(), "{option}");
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn external_create_receipt_requires_sql_server() {
+    let input = syn::parse_quote! {
+        #[graphql_entity(backend = "sqlite", table = "notes", external_create_receipt = "Receipt")]
+        struct Note {
+            #[primary_key] #[sortable] id: String, title: String,
+        }
+    };
+    let error = generate_graphql_operations(&input).unwrap_err().to_string();
+    assert!(error.contains("requires SQL Server"), "{error}");
+}

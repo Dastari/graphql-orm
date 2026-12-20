@@ -178,6 +178,12 @@ fn generate_graphql_operations_unfiltered(
         struct_name.span(),
         "graphql_entity",
     )?;
+    if entity_meta.external_create_receipt && backend != BackendKind::Mssql {
+        return Err(syn::Error::new(
+            struct_name.span(),
+            "external_create_receipt requires SQL Server",
+        ));
+    }
     let prepare_create = entity_meta
         .transient_input
         .as_ref()
@@ -1695,6 +1701,11 @@ fn generate_graphql_operations_unfiltered(
             input_arg_description: &create_input_arg_description,
             result_type: &create_result_type,
             create_receipt: entity_meta.create_receipt.as_ref(),
+            external_create_receipt: entity_meta.external_create_receipt,
+            transient_required: entity_meta
+                .transient_input
+                .as_ref()
+                .is_some_and(|arg| arg.required),
             create_scope_arguments: &create_scope_arguments,
             create_key_type: &key_type,
             backend_marker: &backend_marker,

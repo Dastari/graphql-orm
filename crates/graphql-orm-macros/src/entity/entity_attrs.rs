@@ -414,12 +414,13 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         return Err(syn::Error::new(lit.span(), "upsert_acknowledge accepts only true; omit it to keep every upsert a write"));
                     }
                     metadata.upsert_acknowledge = Some(meta.path.span());
-                } else if meta.path.is_ident("create_receipt") {
+                } else if meta.path.is_ident("create_receipt") || meta.path.is_ident("external_create_receipt") {
+                    metadata.external_create_receipt = meta.path.is_ident("external_create_receipt");
                     if attribute_name == "repository_entity" {
                         return Err(meta.error("create_receipt requires a GraphQL entity"));
                     }
                     if metadata.create_receipt.is_some() {
-                        return Err(meta.error("create_receipt may only be declared once per entity"));
+                        return Err(meta.error("a create receipt may only be declared once per entity (create_receipt or external_create_receipt)"));
                     }
                     let lit: syn::LitStr = meta.value()?.parse()?;
                     metadata.create_receipt = Some(lit.parse()?);

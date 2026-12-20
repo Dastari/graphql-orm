@@ -3,12 +3,16 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-20
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.349.0 supports `external_create_receipt` for
+[standalone SQL Server creates](../graphql-orm/README.md#external-sql-server-create-receipts)
+(#1690, **No action**).
 
 Version 0.348.0 keeps the macros aligned with the ORM for [SQL Server commit gates](../../MIGRATION.md#sql-server-commit-gates-1689)
 (#1689, **No action**).

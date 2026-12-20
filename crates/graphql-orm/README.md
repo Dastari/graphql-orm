@@ -3,12 +3,15 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-20
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.349.0 adds opt-in [external SQL Server create receipts](#external-sql-server-create-receipts)
+(#1690, **No action**).
 
 Version 0.348.0 adds opt-in [SQL Server commit gates](../../MIGRATION.md#sql-server-commit-gates-1689)
 (#1689, **No action**).
@@ -2122,6 +2125,69 @@ both outcomes. Other operations keep their usual result types.
 
 See the [executable SQLite and SQL Server example](tests/support/create_receipt.rs)
 for an application table, request binding and rollback tests.
+
+### External SQL Server create receipts
+
+Use `external_create_receipt = "Receipt"` on a standalone generated SQL
+Server create when the host owns a separate journal and cannot change the
+target schema. This replaces that create's result with `receipt` and
+`replayed`. It cannot be combined with nested creates, `create_acknowledge`
+or `create_receipt`. The [same-store contract](#immutable-create-receipts)
+still requires the journal entry and target write to commit together.
+
+The [working example](tests/mssql_owned_writes/external_receipt.rs) implements
+`ExternalCreateReceipt<Line, CreateLineInput, Attempt>` and registers a
+mutation hook. Its in-memory map models an external journal for testing.
+In production use durable, serialized host transactions across all workers.
+There is no distributed commit or automatic retry.
+
+1. The ORM validates the request and bounded transient argument, checks
+   authentication, scopes, assurance, entity access and original field
+   policy, including denials normally ignored. In `admit`, authorize the
+   operation and transient input before looking up the key. Bind the verified
+   principal, tenant, operation, original arguments and all material transient
+   values exactly. Protect sensitive bindings and receipts in storage and
+   logs. With no transient argument, omit the third type parameter.
+2. Serialize by operation key. Return `Replay(receipt)` only for an exact
+   finalized match. Reject conflicts, pending claims, expired evidence and
+   denials with an error. Replay skips target checkout, transforms, mutation
+   hooks, events and notifications. Keep host policies and receipt resolvers
+   independent of SQL Server for offline replay.
+3. For a new operation durably record a pending claim **before** returning
+   `Claimed(state)`. Use owned, invocation-local state for a serialization
+   guard and receipt data. The normal create rechecks transformed fields.
+   In the transactional After hook, borrow `tx.external_create_claim::<Claim>()`
+   and capture the original result, for example in a `OnceLock`. Avoid
+   external I/O under target locks. The separate
+   [commit gate](../../docs/reference/graphql-orm/runtime-and-writes.md#sql-server-commit-gates)
+   remains a transaction-owner decision immediately before submission.
+4. Only after acknowledged commit and connection release, the ORM emits
+   queued events and calls `finalize` as the first deferred action. Persist
+   and return the immutable receipt. Failure withholds the result and
+   notification. The committed row and events remain. On both paths,
+   `authorize_read` must independently check current access to every receipt
+   field. Journal callback errors yield fixed refusals. Only a fresh,
+   authorized result reaches `notify_with`.
+
+The nonblocking `completed` callback observes the following local evidence
+as the claim drops. It may run on a detached task. It must never panic or
+perform I/O.
+
+| Evidence | Meaning |
+| --- | --- |
+| `NotSubmitted` | No COMMIT submission. Statements may have run and locks may remain. |
+| `RolledBack` | The server acknowledged rollback and session reset. |
+| `Indeterminate` | COMMIT was possible and acknowledgement is missing. |
+| `Acknowledged` | The target committed and local finalization is unconfirmed. |
+| `Finalized` | Both the target commit and host finalization were confirmed. |
+
+Cancellation during commit or finalization can leave work running. Use
+`Database::drain_detached_writes` before orderly shutdown. Process loss can
+prevent any callback, including during admission or between stores. Keep
+unresolved claims blocked until the host reconciles them using independent
+evidence. A mutable row key, timeout or missing response cannot establish
+the outcome. Retain bindings and receipts for the full replay window and
+prevent expired keys from silently becoming new operations.
 
 ### SQLite create preparation
 

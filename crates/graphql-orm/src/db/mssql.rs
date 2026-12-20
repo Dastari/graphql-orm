@@ -1,3 +1,4 @@
+use crate::graphql::orm::{ExternalCreateOutcome, ExternalProgress};
 pub(crate) mod commit_gate;
 pub use commit_gate::{MssqlCommitStatus, MssqlCommitWatch};
 mod notifications;
@@ -277,6 +278,7 @@ impl MssqlPoolOptions {
 /// transaction whose connection was already discarded is a no-op, because SQL
 /// Server rolled it back when the session closed.
 pub struct MssqlTransaction {
+    pub(crate) external_create: Option<Arc<dyn ExternalProgress>>,
     pool: MssqlPool,
     lease: Option<Lease>,
     failed: bool,
@@ -914,6 +916,7 @@ impl MssqlPool {
             return self.typed_restore_refusal(Err(failure.error)).await;
         }
         Ok(MssqlTransaction {
+            external_create: None,
             pool: self.clone(),
             lease: Some(lease),
             failed: false,
@@ -1517,7 +1520,14 @@ impl MssqlTransaction {
             self.rollback().await?;
             return Err(error);
         }
-        self.finish(COMMIT_AND_RESET).await
+        if let Some(state) = &self.external_create {
+            state.publish(ExternalCreateOutcome::Indeterminate);
+        }
+        self.finish(COMMIT_AND_RESET).await?;
+        if let Some(state) = &self.external_create {
+            state.publish(ExternalCreateOutcome::Acknowledged);
+        }
+        Ok(())
     }
 
     /// Roll back whatever the server still holds open and return the
@@ -1531,7 +1541,11 @@ impl MssqlTransaction {
         if self.lease.is_none() {
             return Ok(());
         }
-        self.finish(SESSION_RESET).await
+        self.finish(SESSION_RESET).await?;
+        if let Some(state) = &self.external_create {
+            state.publish(ExternalCreateOutcome::RolledBack);
+        }
+        Ok(())
     }
 
     /// End the transaction and reset the session in one batch, then return

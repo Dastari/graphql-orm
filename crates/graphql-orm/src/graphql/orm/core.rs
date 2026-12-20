@@ -1,3 +1,9 @@
+#[cfg(feature = "_mssql")]
+mod external_create;
+#[cfg(feature = "_mssql")]
+pub(crate) use external_create::{ExternalClaim, ExternalProgress};
+#[cfg(feature = "_mssql")]
+pub use external_create::{ExternalCreateDecision, ExternalCreateOutcome, ExternalCreateReceipt};
 mod auth_context;
 mod decimal;
 mod helpers;
