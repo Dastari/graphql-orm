@@ -145,7 +145,7 @@ where
             ));
         }
         let query = EntityQuery::<T, B>::new().filter_with_entity_matching(&filter);
-        let rows = query
+        let (rows, exact) = query
             .fetch_retention_sentinel_in_transaction(&mut self.mutation, limit)
             .await?;
         let maximum = usize::try_from(limit.get()).map_err(|_| {
@@ -214,7 +214,7 @@ where
             )));
         }
 
-        for (entity, state) in rows.iter().zip(states) {
+        for ((entity, state), verified) in rows.iter().zip(states).zip(exact) {
             self.mutation
                 .__run_entity_mutation_hook::<T>(
                     None,
@@ -232,7 +232,7 @@ where
                 )
                 .await
                 .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
-            T::retention_queue_changed_event(&mut self.mutation, entity).await?;
+            T::retention_queue_verified(&mut self.mutation, entity, verified).await?;
         }
 
         let affected = u32::try_from(affected).map_err(|_| {

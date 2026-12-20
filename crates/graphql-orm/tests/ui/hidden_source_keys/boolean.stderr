@@ -1,0 +1,5 @@
+error: hidden_source_key relations require exactly comparable key members; `partition` is boolean, use an integer, string or UUID key
+  --> tests/ui/hidden_source_keys/boolean.rs:28:9
+   |
+28 |         hidden_source_key(from = "partition", to = "tenant"))]
+   |         ^^^^^^^^^^^^^^^^^

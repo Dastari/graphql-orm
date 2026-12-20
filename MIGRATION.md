@@ -3,12 +3,32 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.347.0
+
+### Hidden source keys for upward changes (#1655)
+
+**No action** for existing users of `graphql-orm` and `graphql-orm-macros` 0.347.0.
+The default refusal and both existing internal join modes are unchanged.
+
+To opt in, review [hidden source propagation](docs/reference/graphql-orm/entities-and-relations.md#hidden-source-propagation).
+Each marked pair permits an authorized association to be inferred and opts
+the source into bounded, private deleted-row retention. Install entity, row
+and field policies for both surfaces. Use exact stored primary keys on both
+ends and an untransformed source discriminator. Store join values and
+discriminators canonically. A lossy decode suppresses hidden delete
+notifications, including for noncanonical SQLite UUIDs, integer booleans
+outside 0 and 1, or REAL values rounded to `f32`. A retention purge with a
+mutation hook skips this edge. Implement the default-deny
+`can_read_deleted_preimage` for delete notifications. Source observer events
+lose their row snapshots and former parents receive no move history for this
+edge. No DDL or public schema change is needed.
 
 ## 0.346.0
 

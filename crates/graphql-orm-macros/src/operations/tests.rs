@@ -1824,6 +1824,37 @@ mod conditional_propagation_expansion {
     use super::*;
 
     #[test]
+    fn hidden_source_pair_checks_every_backend() {
+        for backend in crate::backend::enabled_backends() {
+            let backend = backend.name();
+            let policy = if backend == "mssql" {
+                r#", schema_policy = "external_writable""#
+            } else {
+                ""
+            };
+            let input: syn::DeriveInput = syn::parse_str(&format!(r#"
+                #[graphql_entity(backend = "{backend}", table = "entries", plural = "Entries"{policy})]
+                struct Entry {{
+                    #[primary_key] #[sortable] id: i32,
+                    target_id: i32,
+                    #[graphql(skip)] #[graphql_orm(read = false, subscribe = false)]
+                    partition: String,
+                    #[graphql(skip)] #[graphql_orm(read = false)]
+                    #[relation(target = "Parent", from = ["target_id", "partition"], to = ["id", "tenant"],
+                               propagate_change = "up", emit_fk = false,
+                               hidden_source_key(from = "partition", to = "tenant"))]
+                    parent: Option<Parent>,
+                }}
+            "#)).unwrap();
+            let tokens = generate_graphql_operations(&input).unwrap().to_string();
+            assert!(tokens.contains("HiddenSource"));
+            assert!(tokens.contains("marked : & [false , true]"));
+            assert!(!tokens.contains("propagate_relation_transition_hop"));
+            assert!(!tokens.contains("__record_relation_write"));
+        }
+    }
+
+    #[test]
     fn conditional_propagation_hoists_hop_logic_and_normalizes_target_conditions_per_backend() {
         let lanes: &[(&str, &str, &str, &str)] = &[
             #[cfg(feature = "sqlite")]

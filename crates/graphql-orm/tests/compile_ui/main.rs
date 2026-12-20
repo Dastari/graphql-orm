@@ -26,6 +26,7 @@ mod final386_ui;
 mod generated_mutation_exposure_postgres_ui;
 mod generated_mutation_exposure_ui;
 mod generated_root_opt_out_ui;
+mod hidden_source_keys_ui;
 mod host_timestamp_ui;
 mod internal_keys_ui;
 mod legacy_noop_attributes_ui;

@@ -751,8 +751,11 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     /// The default denies. Ordinary `can_read_row` or `Unrestricted` visibility
     /// does not prove visibility under database RLS after a row disappears.
     /// Implementations must independently enforce every applicable tenant/owner
-    /// and database-session condition using the current request context. Entity
-    /// and selected-field checks remain independent. Generated subscriptions
+    /// and database-session condition. A hidden-source propagation edge also
+    /// asks before retaining the deleted row. Repository enqueue has no GraphQL
+    /// context. Deny if the available authority cannot prove access. Live and
+    /// replay delivery check again with the subscription context.
+    /// Entity and selected-field checks remain independent. Generated subscriptions
     /// suppress preimages under Complete/Prefilter SQL visibility regardless.
     fn can_read_deleted_preimage<'a>(
         &'a self,
@@ -877,10 +880,10 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     /// under. The default ignores `authority` and calls [`Self::can_write_row`].
     /// The default post-image check also calls this method.
     ///
-    /// [`Self::can_read_deleted_preimage`],
-    /// [`Self::can_read_relation_transition`] and
-    /// [`Self::write_target_prefilter`] have no such form: they are asked
-    /// only for a GraphQL request or subscription, which presents its `ctx`.
+    /// [`Self::can_read_deleted_preimage`] has no authority variant and may
+    /// receive no context for repository enqueue. The callbacks
+    /// [`Self::can_read_relation_transition`] and [`Self::write_target_prefilter`]
+    /// receive the GraphQL request or subscription context.
     #[allow(clippy::too_many_arguments)]
     fn can_write_row_with_authority<'a>(
         &'a self,

@@ -718,7 +718,10 @@ where
         B: WriteBackend,
     {
         self.fetch_bounded_sentinel_in_transaction(context, limit, true)
-            .await
+            .await?
+            .iter()
+            .map(T::from_row)
+            .collect()
     }
 
     /// Read a bounded set-delete selection at the transaction's state-machine
@@ -729,16 +732,18 @@ where
         &self,
         context: &mut MutationContext<'_, B>,
         limit: MutationLimit,
-    ) -> crate::Result<Vec<T>>
+    ) -> crate::Result<(Vec<T>, Vec<bool>)>
     where
         B: WriteBackend,
     {
-        self.fetch_bounded_sentinel_in_transaction(
-            context,
-            limit,
-            B::DIALECT == DatabaseBackend::Mssql,
-        )
-        .await
+        let rows = self
+            .fetch_bounded_sentinel_in_transaction(
+                context,
+                limit,
+                B::DIALECT == DatabaseBackend::Mssql,
+            )
+            .await?;
+        Self::decode_delete_rows(rows)
     }
 
     /// The bounded selection of a retention purge.
@@ -756,12 +761,27 @@ where
         &self,
         context: &mut MutationContext<'_, B>,
         limit: MutationLimit,
-    ) -> crate::Result<Vec<T>>
+    ) -> crate::Result<(Vec<T>, Vec<bool>)>
     where
         B: WriteBackend,
     {
-        self.fetch_bounded_sentinel_in_transaction(context, limit, false)
-            .await
+        let rows = self
+            .fetch_bounded_sentinel_in_transaction(context, limit, false)
+            .await?;
+        Self::decode_delete_rows(rows)
+    }
+
+    // Do not discard or reject a selected row on storage mismatch. Carry
+    // only the decision alongside it, scoped to this one delete selection.
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+    fn decode_delete_rows(rows: Vec<B::Row>) -> crate::Result<(Vec<T>, Vec<bool>)> {
+        rows.iter()
+            .map(|raw| {
+                let row = T::from_row(raw)?;
+                let exact = row.__gom_delete_storage_matches(raw);
+                Ok((row, exact))
+            })
+            .collect()
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
@@ -770,7 +790,7 @@ where
         context: &mut MutationContext<'_, B>,
         limit: MutationLimit,
         lock_rows: bool,
-    ) -> crate::Result<Vec<T>>
+    ) -> crate::Result<Vec<B::Row>>
     where
         B: WriteBackend,
     {
@@ -814,8 +834,9 @@ where
             &query.build_select_query_with_config(pagination, false)?,
             lock_rows,
         );
-        let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
-        query.apply_in_memory_filtering(rows, pagination, false)
+        // Residual filtering is refused above. Preserve raw cells for
+        // callers that need to verify a private delete image.
+        context.fetch_rows(&rendered.sql, &rendered.values).await
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]

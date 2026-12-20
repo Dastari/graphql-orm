@@ -274,6 +274,7 @@ pub(crate) enum RelationKeyDisclosure {
     ServerOnly,
     /// Explicit `internal_key(from, to, side = ...)` (#1018).
     Internal(InternalKeySide),
+    HiddenSource,
 }
 
 impl RelationKeyDisclosure {
@@ -292,11 +293,36 @@ pub(crate) fn relation_key_visibility_tokens(
         RelationKeyDisclosure::ServerOnly => {
             quote! { ::graphql_orm::graphql::orm::RelationKeyVisibility::ServerOnly }
         }
-        RelationKeyDisclosure::Internal(_) => {
+        RelationKeyDisclosure::HiddenSource | RelationKeyDisclosure::Internal(_) => {
             quote! { ::graphql_orm::graphql::orm::RelationKeyVisibility::Internal }
         }
     });
     quote! { &[#(#entries),*] }
+}
+
+// Zero means that the stored value cannot be faithfully rebound.
+pub(super) fn exact_key_kind(field: &ParsedField) -> u8 {
+    use crate::relations::RelationValueKind;
+    let m = &field.meta;
+    if m.skip_db
+        || m.is_relation
+        || m.transform_read.is_some()
+        || m.is_json_field
+        || m.is_date_field
+        || m.is_boolean_field
+        || m.decimal.is_some()
+        || m.mssql_money
+        || m.spatial.is_some()
+        || m.enum_text
+    {
+        return 0;
+    }
+    match crate::relations::classify_relation_value_type(&field.field.ty) {
+        Some((RelationValueKind::Int, _)) => 1,
+        Some((RelationValueKind::String, _)) => 2,
+        Some((RelationValueKind::Uuid, _)) => 3,
+        _ => 0,
+    }
 }
 
 /// Physical columns an entity certifies for server-side relation key checks.
@@ -328,7 +354,43 @@ pub(crate) fn relation_key_disclosure_mask(
     let mut mask = vec![RelationKeyDisclosure::Public; source_columns.len()];
     let server_only_decls = &metadata.relation_server_only_keys;
     let internal_decls = &metadata.relation_internal_keys;
-    if server_only_decls.is_empty() && internal_decls.is_empty() {
+    let hidden = &metadata.relation_hidden_source_keys;
+    if let Some(first) = hidden.first() {
+        if !server_only_decls.is_empty() || !internal_decls.is_empty() {
+            return Err(syn::Error::new(
+                first.span,
+                "hidden_source_key cannot mix with internal_key or server_only_key",
+            ));
+        }
+        if metadata.read
+            || !metadata.graphql_object_skip
+            || metadata.input_only
+            || metadata.relation_multiple
+            || metadata.relation_propagate_change.as_deref() != Some("up")
+            || metadata.relation_emit_foreign_key != Some(false)
+        {
+            return Err(syn::Error::new(
+                first.span,
+                "hidden_source_key requires a skipped, read = false to-one relation with propagate_change = \"up\" and emit_fk = false",
+            ));
+        }
+        for key in hidden {
+            let Some(index) = source_columns
+                .iter()
+                .zip(target_columns)
+                .position(|(a, b)| *a == key.from && *b == key.to)
+            else {
+                return Err(syn::Error::new(
+                    key.span,
+                    "hidden_source_key must name a declared from/to pair at the same position",
+                ));
+            };
+            if mask[index].is_non_public() {
+                return Err(syn::Error::new(key.span, "duplicate hidden_source_key"));
+            }
+            mask[index] = RelationKeyDisclosure::HiddenSource;
+        }
+    } else if server_only_decls.is_empty() && internal_decls.is_empty() {
         return Ok(mask);
     }
     for key in server_only_decls {
@@ -371,11 +433,15 @@ pub(crate) fn relation_key_disclosure_mask(
             return Err(syn::Error::new(key.span, "duplicate internal_key"));
         }
     }
-    let first_span = server_only_decls
-        .first()
+    let first_span = hidden
+        .iter()
+        .chain(server_only_decls)
+        .next()
         .map(|key| key.span)
         .unwrap_or_else(|| internal_decls[0].span);
-    let option_name = if internal_decls.is_empty() {
+    let option_name = if !hidden.is_empty() {
+        "hidden_source_key"
+    } else if internal_decls.is_empty() {
         "server_only_key"
     } else {
         "internal_key"
@@ -435,6 +501,11 @@ pub(crate) fn relation_key_disclosure_mask(
             )),
         }
     };
+    if !hidden.is_empty() {
+        for column in source_columns {
+            check_stored_source(column, first_span, option_name)?;
+        }
+    }
     for key in server_only_decls {
         check_stored_source(&key.from, key.span, "server_only_key")?;
     }
@@ -493,10 +564,11 @@ pub(crate) fn relation_key_disclosure_mask(
             "{option_name} relations cannot declare graphql_orm(search_relation(...)): search documents are maintained outside request authorization"
         ));
     }
-    if metadata
-        .relation_propagate_change
-        .as_deref()
-        .is_some_and(|value| value != "none")
+    if hidden.is_empty()
+        && metadata
+            .relation_propagate_change
+            .as_deref()
+            .is_some_and(|value| value != "none")
     {
         return refuse(format!(
             "{option_name} relations cannot propagate Changed events; generated propagation authorizes public subscribable keys only"
@@ -668,6 +740,71 @@ pub(crate) fn validate_graphql_relation_keys(
             left.eq_ignore_ascii_case(right)
         }
     };
+    if !metadata.relation_hidden_source_keys.is_empty() {
+        let mut seen = Vec::<String>::new();
+        for target in target_columns {
+            let name = relation_column_identity(backend, target, true);
+            if seen.iter().any(|v| same(v, &name)) {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "hidden_source_key requires distinct target columns",
+                ));
+            }
+            seen.push(name);
+        }
+        let physical = |f: &ParsedField| {
+            let rust = f.field.ident.as_ref().unwrap().to_string();
+            relation_column_identity(backend, f.meta.db_column.as_deref().unwrap_or(&rust), true)
+        };
+        for (index, source) in source_columns.iter().enumerate() {
+            let parsed = fields
+                .iter()
+                .find(|f| f.field.ident.as_ref().is_some_and(|id| id == source))
+                .ok_or_else(|| {
+                    syn::Error::new_spanned(field, "unknown hidden_source_key source")
+                })?;
+            let name = physical(parsed);
+            let meta = &parsed.meta;
+            if source_columns[..index].contains(source)
+                || fields
+                    .iter()
+                    .filter(|f| !f.meta.is_relation && !f.meta.skip_db && same(&physical(f), &name))
+                    .count()
+                    != 1
+                || !certified.internal_join.iter().any(|v| same(v, &name))
+                || exact_key_kind(parsed) == 0
+            {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "hidden_source_key requires unique, identifier-safe, exact stored source columns",
+                ));
+            }
+            if disclosures[index] == RelationKeyDisclosure::HiddenSource {
+                use super::metadata::PredicateExposure;
+                if !certified.internal_unreadable.iter().any(|v| same(v, &name))
+                    || meta.read
+                    || !meta.graphql_object_skip
+                    || !meta.skip_input
+                    || meta.input_only
+                    || meta.subscribe
+                    || meta.subscription_filterable
+                    || meta.filter_exposure() == PredicateExposure::Public
+                    || meta.order_exposure() == PredicateExposure::Public
+                    || meta.sort_normalizer.is_some()
+                {
+                    return Err(syn::Error::new_spanned(
+                        field,
+                        "hidden_source_key source must be skipped with read = false, subscribe = false and no public input, filter, order, version, primary key or search exposure",
+                    ));
+                }
+            } else if !meta.subscribe || meta.graphql_skip || meta.subscription_custom_resolver {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "unmarked propagation sources must be readable and subscribable",
+                ));
+            }
+        }
+    }
     let public_sources = source_columns
         .iter()
         .zip(disclosures)
@@ -683,7 +820,12 @@ pub(crate) fn validate_graphql_relation_keys(
     let public_targets = target_columns
         .iter()
         .zip(disclosures)
-        .filter(|(_, disclosure)| matches!(disclosure, RelationKeyDisclosure::Public))
+        .filter(|(_, disclosure)| {
+            matches!(
+                disclosure,
+                RelationKeyDisclosure::Public | RelationKeyDisclosure::HiddenSource
+            )
+        })
         .map(|(column, _)| column.clone())
         .collect::<Vec<_>>();
     let check = |columns: &[String], side: &str, physical: bool| -> syn::Result<()> {
@@ -872,7 +1014,7 @@ pub(crate) fn validate_graphql_relation_keys(
                         ));
                     }
                 }
-                RelationKeyDisclosure::Public => {}
+                RelationKeyDisclosure::Public | RelationKeyDisclosure::HiddenSource => {}
             }
         }
     }
@@ -886,6 +1028,7 @@ pub(crate) fn graphql_relation_target_checks(
     entity: &syn::Ident,
     field: &Field,
     metadata: &FieldMetadata,
+    fields: &[ParsedField],
     target_columns: &[String],
     disclosures: &[RelationKeyDisclosure],
 ) -> syn::Result<proc_macro2::TokenStream> {
@@ -914,6 +1057,66 @@ pub(crate) fn graphql_relation_target_checks(
         .ok_or_else(|| syn::Error::new_spanned(field, "relation requires a named field"))?
         .to_string();
     let case_sensitive = backend == BackendKind::Postgres;
+    let mut propagation_checks = Vec::new();
+    if !metadata.relation_hidden_source_keys.is_empty() {
+        propagation_checks.push(quote! {
+            const _: () = ::std::assert!(
+                <#entity as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_IDENTITY,
+                "hidden_source_key requires readable, subscribable, exact stored source primary keys");
+            const _: () = ::std::assert!(
+                <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_IDENTITY,
+                "hidden_source_key requires readable, subscribable, exact stored target primary keys");
+        });
+        let sources = metadata
+            .relation_from_fields
+            .as_deref()
+            .unwrap_or(metadata.relation_from.as_slice());
+        let source_condition = metadata
+            .relation_source_condition
+            .as_ref()
+            .map(|c| &c.member);
+        for (index, source) in sources.iter().chain(source_condition).enumerate() {
+            let parsed = fields
+                .iter()
+                .find(|f| f.field.ident.as_ref().is_some_and(|id| id == source))
+                .ok_or_else(|| syn::Error::new_spanned(field, "unknown propagation source"))?;
+            let name = relation_column_identity(
+                backend,
+                parsed.meta.db_column.as_deref().unwrap_or(source),
+                true,
+            );
+            if index == sources.len() && parsed.meta.transform_read.is_some() {
+                return Err(syn::Error::new_spanned(
+                    &parsed.field,
+                    "hidden_source_key requires an untransformed source_condition field",
+                ));
+            }
+            if disclosures.get(index) != Some(&RelationKeyDisclosure::HiddenSource) {
+                propagation_checks.push(quote! {
+                    const _: () = ::std::assert!(::graphql_orm::graphql::orm::generated_propagation_column(
+                        <#entity as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_COLUMNS,
+                        #name, #case_sensitive, ::std::option::Option::None), "hidden_source_key requires readable, subscribable public source fields");
+                });
+            }
+            if let Some(target_column) = target_columns.get(index) {
+                let target_name = relation_column_identity(backend, target_column, true);
+                let kind = exact_key_kind(parsed);
+                propagation_checks.push(quote! {
+                    const _: () = ::std::assert!(::graphql_orm::graphql::orm::generated_propagation_column(
+                        <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_COLUMNS,
+                        #target_name, #case_sensitive, ::std::option::Option::Some(#kind)), "hidden_source_key requires unique, readable and subscribable target columns of matching exact stored types");
+                });
+            }
+        }
+        if let Some(condition) = &metadata.relation_target_condition {
+            let name = relation_column_identity(backend, &condition.member, true);
+            propagation_checks.push(quote!{
+                const _: () = ::std::assert!(::graphql_orm::graphql::orm::generated_propagation_column(
+                    <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::PROPAGATION_COLUMNS,
+                    #name, #case_sensitive, ::std::option::Option::None), "hidden_source_key requires a unique, readable and subscribable target condition");
+            });
+        }
+    }
     let non_public_assertions = target_columns
         .iter()
         .zip(disclosures)
@@ -951,7 +1154,7 @@ pub(crate) fn graphql_relation_target_checks(
                         );
                     }
                 }
-                RelationKeyDisclosure::Internal(InternalKeySide::Source) => {
+                RelationKeyDisclosure::Internal(InternalKeySide::Source) | RelationKeyDisclosure::HiddenSource => {
                     let message = format!(
                         "relation `{entity}.{relation}` declares internal_key(side = \"source\") target `{target_name}.{column}`, which is not a certified persisted column on `{target_name}`; target metadata must declare the physical column, and a target certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`"
                     );
@@ -973,7 +1176,12 @@ pub(crate) fn graphql_relation_target_checks(
     let columns = target_columns
         .iter()
         .zip(disclosures)
-        .filter(|(_, disclosure)| matches!(disclosure, RelationKeyDisclosure::Public))
+        .filter(|(_, disclosure)| {
+            matches!(
+                disclosure,
+                RelationKeyDisclosure::Public | RelationKeyDisclosure::HiddenSource
+            )
+        })
         .map(|(column, _)| (column, "key"))
         .chain(
             metadata
@@ -1003,7 +1211,7 @@ pub(crate) fn graphql_relation_target_checks(
             );
         }
     });
-    Ok(quote! { #(#assertions)* #(#non_public_assertions)* })
+    Ok(quote! { #(#assertions)* #(#non_public_assertions)* #(#propagation_checks)* })
 }
 
 /// Whether any `#[graphql(...)]` attribute declares `complex`, wherever it

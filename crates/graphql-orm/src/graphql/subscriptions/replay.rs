@@ -363,14 +363,20 @@ where
                 .saturating_mul(size_of::<super::SubscriptionEventSource<B>>()),
         );
     let bytes = event.sources.iter().fold(bytes, |sum, source| {
-        sum.saturating_add(source.id.capacity())
-            .saturating_add(source.keys.replay_heap_bytes())
-            .saturating_add(
-                source
-                    .relation_fields
-                    .capacity()
-                    .saturating_mul(size_of::<(&str, &str)>()),
-            )
+        sum.saturating_add(
+            source
+                .hidden
+                .as_ref()
+                .map_or(0, |proof| proof.retained_bytes()),
+        )
+        .saturating_add(source.id.capacity())
+        .saturating_add(source.keys.replay_heap_bytes())
+        .saturating_add(
+            source
+                .relation_fields
+                .capacity()
+                .saturating_mul(size_of::<(&str, &str)>()),
+        )
     });
     let (replay, sender) = db.changed_replay();
     replay.publish(&sender, event, bytes);
@@ -547,6 +553,9 @@ impl ChangedReplaySize for SqlValue {
             Self::Bytes(value) => value.capacity(),
             Self::Json(value) => value.replay_heap_bytes(),
             Self::Temporal(value) => value.text_capacity(),
+            Self::MssqlTyped(typed) => {
+                size_of::<SqlValue>().saturating_add(typed.value().replay_heap_bytes())
+            }
             _ => 0,
         }
     }
@@ -559,6 +568,22 @@ impl ChangedReplaySize for SqlValue {
 mod tests {
     use super::*;
     use crate::graphql::orm::DefaultBackend;
+
+    #[test]
+    fn replay_counts_boxed_sql_server_keys_and_their_contents() {
+        let scalar = SqlValue::Int(1).with_mssql_type("INT");
+        let boxed = size_of::<SqlValue>();
+        assert_eq!(scalar.replay_heap_bytes(), boxed);
+
+        let composite = vec![scalar, SqlValue::Int(2).with_mssql_type("SMALLINT")];
+        assert_eq!(
+            composite.replay_heap_bytes(),
+            (composite.capacity() + 2) * boxed
+        );
+
+        let overflow = SqlValue::mssql_unsigned(u64::MAX, "INT");
+        assert!(overflow.replay_heap_bytes() >= boxed + u64::MAX.to_string().len());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn sequences_are_monotonic_and_resume_checks_age_epoch_and_bytes() {

@@ -889,14 +889,30 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        T::__gom_queue_change_with_before(
-            hook_ctx,
-            ChangeAction::Updated,
-            Some(&previous),
-            &entity,
-            Some(plan.changed_fields.as_slice()),
-        )
-        .await?;
+        let columns = Some(plan.changed_fields.as_slice());
+        let queued = if let Some(ctx) = graphql_ctx {
+            T::__gom_queue_request(
+                ctx,
+                hook_ctx,
+                ChangeAction::Updated,
+                Some(&previous),
+                &entity,
+                columns,
+            )
+            .await?
+        } else {
+            false
+        };
+        if !queued {
+            T::__gom_queue_change_with_before(
+                hook_ctx,
+                ChangeAction::Updated,
+                Some(&previous),
+                &entity,
+                columns,
+            )
+            .await?;
+        }
         if collect_committed_rows {
             committed_rows.push(entity);
         }
@@ -1172,6 +1188,31 @@ where
     Ok(affected)
 }
 
+// The original row remains the hook, notification and ordinary propagation
+// image. Only the private proof needs the exact row after all Before hooks,
+// immediately before each DELETE. Never reconstruct it after key reuse.
+pub(super) async fn private_delete_image<T, B>(
+    tx: &mut MutationContext<'_, B>,
+    locking_sql: &str,
+    values: &[SqlValue],
+) -> crate::Result<Option<T>>
+where
+    B: WriteBackend,
+    T: Entity + FromSqlRow<B>,
+{
+    if !T::__GOM_PRIVATE_DELETE {
+        return Ok(None);
+    }
+    let rows = tx.fetch_rows(locking_sql, values).await?;
+    match rows.as_slice() {
+        [row] => {
+            let image = T::from_row(row)?;
+            Ok(image.__gom_delete_storage_matches(row).then_some(image))
+        }
+        _ => Ok(None),
+    }
+}
+
 async fn delete_by_id_body<T, B>(
     hook_ctx: &mut MutationContext<'_, B>,
     id: &T::Id,
@@ -1229,6 +1270,9 @@ where
         .map_err(sqlx_error_from_graphql)?;
 
     let values = [T::__gom_bind_id(id)];
+    let image =
+        private_delete_image::<T, B>(hook_ctx, T::__GOM_SELECT_BY_ID_FOR_UPDATE_SQL, &values)
+            .await?;
     let result = hook_ctx.execute(T::__GOM_DELETE_BY_ID_SQL, &values).await?;
     if B::rows_affected(&result) != 1 {
         return Err(runtime_error(
@@ -1261,7 +1305,14 @@ where
         .await
         .map_err(sqlx_error_from_graphql)?;
 
-    T::__gom_queue_change(hook_ctx, ChangeAction::Deleted, &entity).await?;
+    T::__gom_queue_change_with_before(
+        hook_ctx,
+        ChangeAction::Deleted,
+        image.as_ref(),
+        &entity,
+        None,
+    )
+    .await?;
     Ok(true)
 }
 
@@ -1345,7 +1396,7 @@ async fn execute_bulk_delete_rows<T, B>(
 ) -> crate::Result<i64>
 where
     B: WriteBackend,
-    T: GeneratedSingleKeyRepository<RepoBackend = B>,
+    T: GeneratedSingleKeyRepository<RepoBackend = B> + FromSqlRow<B>,
 {
     for entity in matched_entities {
         hook_ctx
@@ -1367,8 +1418,19 @@ where
         outcome.write_attempted();
     }
     let mut deleted = 0_i64;
+    let mut images = Vec::new();
     for entity in matched_entities {
         let values = [T::__gom_bind_id(entity.__gom_pk_ref())];
+        if T::__GOM_PRIVATE_DELETE {
+            images.push(
+                private_delete_image::<T, B>(
+                    hook_ctx,
+                    T::__GOM_SELECT_BY_ID_FOR_UPDATE_SQL,
+                    &values,
+                )
+                .await?,
+            );
+        }
         let result = hook_ctx.execute(T::__GOM_DELETE_BY_ID_SQL, &values).await?;
         if B::rows_affected(&result) != 1 {
             return Err(runtime_error(
@@ -1387,7 +1449,8 @@ where
         )?;
     }
 
-    for entity in matched_entities {
+    for (index, entity) in matched_entities.iter().enumerate() {
+        let image = images.get(index).and_then(Option::as_ref);
         hook_ctx
             .__run_generated_write_hook(
                 write_entity,
@@ -1401,7 +1464,14 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        T::__gom_queue_change(hook_ctx, ChangeAction::Deleted, entity).await?;
+        if let Some((ctx, _)) = request
+            && T::__gom_queue_request(ctx, hook_ctx, ChangeAction::Deleted, image, entity, None)
+                .await?
+        {
+            continue;
+        }
+        T::__gom_queue_change_with_before(hook_ctx, ChangeAction::Deleted, image, entity, None)
+            .await?;
     }
 
     Ok(deleted)
@@ -1626,9 +1696,20 @@ where
                 .map_err(sqlx_error_from_graphql)?;
         }
 
+        let mut images = Vec::new();
         if !existing_entities.is_empty() {
             for entity in &existing_entities {
                 let values = [T::__gom_bind_id(entity.__gom_pk_ref())];
+                if T::__GOM_PRIVATE_DELETE {
+                    images.push(
+                        private_delete_image::<T, B>(
+                            &mut hook_ctx,
+                            T::__GOM_SELECT_BY_ID_FOR_UPDATE_SQL,
+                            &values,
+                        )
+                        .await?,
+                    );
+                }
                 let result = hook_ctx.execute(T::__GOM_DELETE_BY_ID_SQL, &values).await?;
                 if B::rows_affected(&result) != 1 {
                     return Err(runtime_error(
@@ -1645,7 +1726,8 @@ where
             }
         }
 
-        for entity in &existing_entities {
+        for (index, entity) in existing_entities.iter().enumerate() {
+            let image = images.get(index).and_then(Option::as_ref);
             hook_ctx
                 .__run_entity_mutation_hook::<T>(
                     None,
@@ -1663,7 +1745,14 @@ where
                 )
                 .await
                 .map_err(sqlx_error_from_graphql)?;
-            T::__gom_queue_change(&mut hook_ctx, ChangeAction::Deleted, entity).await?;
+            T::__gom_queue_change_with_before(
+                &mut hook_ctx,
+                ChangeAction::Deleted,
+                image,
+                entity,
+                None,
+            )
+            .await?;
         }
 
         let mut inserted = Vec::with_capacity(inputs.len());
@@ -3609,8 +3698,12 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
+        let values = T::__gom_key_values(key);
+        let image =
+            private_delete_image::<T, B>(hook_ctx, T::__GOM_SELECT_BY_KEY_FOR_UPDATE_SQL, &values)
+                .await?;
         let result = hook_ctx
-            .execute(T::__GOM_DELETE_BY_KEY_SQL, &T::__gom_key_values(key))
+            .execute(T::__GOM_DELETE_BY_KEY_SQL, &values)
             .await?;
         match B::rows_affected(&result) {
             0 => return Ok(false),
@@ -3645,7 +3738,14 @@ where
             )
             .await
             .map_err(sqlx_error_from_graphql)?;
-        T::__gom_queue_change(hook_ctx, ChangeAction::Deleted, &entity).await?;
+        T::__gom_queue_change_with_before(
+            hook_ctx,
+            ChangeAction::Deleted,
+            image.as_ref(),
+            &entity,
+            None,
+        )
+        .await?;
         Ok(true)
     }
     .await;
@@ -4300,11 +4400,16 @@ pub fn __queue_direct_changed_event<B, E>(
     key_values: Vec<SqlValue>,
     clear_entity: fn(&mut E),
     publish_replay: Option<PublishChangedReplayFn<B, E>>,
+    commit_only: bool,
 ) where
     B: WriteBackend,
     E: Clone + Send + Sync + 'static,
 {
-    hook_ctx.queue_event(event.clone());
+    if commit_only {
+        hook_ctx.queue_changed_replay(event.clone(), Database::emit_event);
+    } else {
+        hook_ctx.queue_event(event.clone());
+    }
     if action != ChangeAction::Deleted {
         clear_entity(&mut event);
     }
@@ -4316,6 +4421,7 @@ pub fn __queue_direct_changed_event<B, E>(
     ) {
         match publish_replay {
             Some(publish) => hook_ctx.queue_changed_replay(witness, publish),
+            None if commit_only => hook_ctx.queue_changed_replay(witness, Database::emit_event),
             None => hook_ctx.queue_event(witness),
         }
     }

@@ -462,7 +462,8 @@ case "${lane}" in
   changed-subscriptions)
     for backend in sqlite postgres mssql; do
       cargo test -p graphql-orm --locked --no-default-features --features "${backend}" \
-        --test keyed_changed_subscriptions --test computed_field_invalidation -- --include-ignored --test-threads=1
+        --test keyed_changed_subscriptions --test computed_field_invalidation \
+        --test hidden_source_changed_propagation -- --include-ignored --test-threads=1
     done
     ;;
   runtime-locked-point-read)

@@ -7,6 +7,89 @@ use super::sql_types::{
 use crate::backend::BackendKind;
 use quote::quote;
 
+// Wide unsigned integers are valid relation members, but not public cursor
+// values. Only attest to them when the signed SQL representation is exact.
+fn private_delete_value(ty: &syn::Type) -> Option<proc_macro2::TokenStream> {
+    let inner = option_inner_type(ty);
+    if !type_path_last_ident(inner.unwrap_or(ty))
+        .is_some_and(|name| name == "u64" || name == "usize")
+    {
+        return crate::operations::runtime_keyset_value(ty, &FieldMetadata::default());
+    }
+
+    let checked = quote! {{
+        let ::core::result::Result::Ok(integer) =
+            <::core::primitive::i64 as ::core::convert::TryFrom<_>>::try_from(*value)
+        else {
+            return false;
+        };
+        ::graphql_orm::graphql::pagination::KeysetValue::Int(integer)
+    }};
+    Some(if inner.is_some() {
+        quote! {
+            match value.as_ref() {
+                ::core::option::Option::Some(value) => #checked,
+                ::core::option::Option::None => ::graphql_orm::graphql::pagination::KeysetValue::Null,
+            }
+        }
+    } else {
+        checked
+    })
+}
+
+// Check the original cells while we still hold the driver's row. Like a
+// keyset cursor, a deleted tuple must compare exactly when rebound. Never
+// substitute a sort shadow or keep a second, raw copy in the witness.
+pub(super) fn private_delete_check(
+    backend: BackendKind,
+    fields: &[super::metadata::ParsedField],
+    explicit_pk: bool,
+) -> proc_macro2::TokenStream {
+    let marker = crate::backend::backend_marker_tokens(backend);
+    let row_type = crate::backend::backend_row_type_tokens(backend);
+    let mut members = std::collections::HashSet::new();
+    for relation in fields
+        .iter()
+        .map(|f| &f.meta)
+        .filter(|m| !m.relation_hidden_source_keys.is_empty())
+    {
+        members.extend(
+            relation
+                .relation_from_fields
+                .as_deref()
+                .unwrap_or(relation.relation_from.as_slice()),
+        );
+        if let Some(condition) = &relation.relation_source_condition {
+            members.insert(&condition.member);
+        }
+    }
+    let checks = fields.iter().filter_map(|f| {
+        let ident = f.field.ident.as_ref()?;
+        let rust = ident.to_string();
+        if !(f.meta.is_primary_key || !explicit_pk && rust == "id" || members.contains(&rust)) {
+            return None;
+        }
+        let column = crate::backend::identifier_part_name(
+            backend,
+            f.meta.db_column.as_deref().unwrap_or(&rust),
+        );
+        let Some(decoded) = private_delete_value(&f.field.ty) else {
+            return Some(quote! { false });
+        };
+        Some(quote! {{
+            let value = &self.#ident;
+            <#marker as ::graphql_orm::graphql::orm::OrmBackend>::stored_keyset_value(
+                row, #column, &(#decoded)
+            ).is_none()
+        }})
+    });
+    quote! {
+        fn __gom_delete_storage_matches(&self, row: &#row_type) -> bool {
+            true #(&& #checks)*
+        }
+    }
+}
+
 // ============================================================================
 // Row Field Assignment Generation
 // ============================================================================

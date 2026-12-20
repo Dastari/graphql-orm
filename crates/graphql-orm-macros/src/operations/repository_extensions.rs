@@ -294,6 +294,7 @@ pub(super) fn emit_queue_changed_event_method(
                 Self::__gom_subscription_key_values(entity),
                 |event| event.entity = ::std::option::Option::None,
                 #publish_replay,
+                Self::__GOM_PRIVATE_SOURCE,
             );
         }
     };
@@ -337,12 +338,14 @@ pub(super) fn emit_queue_changed_event_method(
                     hook_ctx,
                     action,
                     entity,
+                    deleted_image,
                     #entity_name_lit,
                     &source_id,
                     ::std::vec::Vec::new(),
                     &mut visited,
                     &[],
                     false,
+                    request,
                 )
                 .await?;
                 Self::__gom_propagate_relation_transitions(
@@ -354,6 +357,7 @@ pub(super) fn emit_queue_changed_event_method(
                     &source_id,
                     &mut visited,
                     false,
+                    request,
                 )
                 .await?;
             }
@@ -390,7 +394,15 @@ pub(super) fn emit_queue_changed_event_method(
                     before: ::std::option::Option<&Self>,
                     entity: &Self,
                     changed_columns: ::std::option::Option<&[&'static str]>,
+                    request: ::std::option::Option<&::graphql_orm::async_graphql::Context<'_>>,
                 ) -> ::graphql_orm::Result<()> {
+                    // On delete, the before slot is exclusively for private
+                    // authorization. Keep the original companion and transition inputs.
+                    let (before, deleted_image) = if action == ::graphql_orm::graphql::orm::ChangeAction::Deleted {
+                        (::std::option::Option::None, before)
+                    } else {
+                        (before, ::std::option::Option::None)
+                    };
                     #search_step
                     #queue_direct
                     #propagate_step
@@ -408,6 +420,7 @@ pub(super) fn emit_queue_changed_event_method(
                     action,
                     ::std::option::Option::None,
                     entity,
+                    ::std::option::Option::None,
                     ::std::option::Option::None,
                 )
                 .await
@@ -522,6 +535,7 @@ pub(super) fn queue_change_with_before_override(
                 before,
                 entity,
                 changed_columns,
+                ::std::option::Option::None,
             )
         }
     }
@@ -552,6 +566,7 @@ pub(super) fn emit_retention_surface(
     pk_field: &syn::Ident,
     pk_is_bytes: bool,
     queue_changed_event_is_async: bool,
+    has_propagation: bool,
 ) -> proc_macro2::TokenStream {
     let retention_event_id_values = primary_key_fields
         .iter()
@@ -578,12 +593,23 @@ pub(super) fn emit_retention_surface(
     } else {
         quote! { self.#pk_field.to_string() }
     };
-    let retention_queue_future = queue_changed_event_future_expr(
-        queue_changed_event_is_async,
-        quote! { hook_ctx },
-        quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
-        quote! { entity },
-    );
+    // A mutable hook can change the filter result without changing its count.
+    let retention_queue_future = if has_propagation {
+        quote! { async move {
+            let image = (_exact && Self::__GOM_PRIVATE_SOURCE && hook_ctx.database()?.mutation_hook().is_none()).then_some(entity);
+            Self::__gom_queue_changed_event_with_before(
+                hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Deleted,
+                image, entity, ::std::option::Option::None, ::std::option::Option::None,
+            ).await
+        } }
+    } else {
+        queue_changed_event_future_expr(
+            queue_changed_event_is_async,
+            quote! { hook_ctx },
+            quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
+            quote! { entity },
+        )
+    };
     if entity_meta.retention_policy.is_some() {
         quote! {
             impl ::graphql_orm::graphql::orm::RetentionPurge<#backend_marker> for #struct_name {
@@ -596,6 +622,13 @@ pub(super) fn emit_retention_surface(
                 fn retention_queue_changed_event<'a>(
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     entity: &'a Self,
+                ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
+                    <Self as ::graphql_orm::graphql::orm::RetentionPurge<#backend_marker>>::retention_queue_verified(hook_ctx, entity, false)
+                }
+                fn retention_queue_verified<'a>(
+                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    entity: &'a Self,
+                    _exact: bool,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
                     ::std::boxed::Box::pin(#retention_queue_future)
                 }
@@ -626,13 +659,25 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
     schema_policy_read_only: bool,
     pk_id_for_entity: &proc_macro2::TokenStream,
     queue_changed_event_is_async: bool,
+    has_propagation: bool,
 ) -> SetDeleteAndBoundedEmission {
-    let set_delete_queue_future = queue_changed_event_future_expr(
-        queue_changed_event_is_async,
-        quote! { hook_ctx },
-        quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
-        quote! { self },
-    );
+    // Set delete revalidated the selected rows after all mutable hooks.
+    let set_delete_queue_future = if has_propagation {
+        quote! { async move {
+            let image = _exact.then_some(self);
+            Self::__gom_queue_changed_event_with_before(
+                hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Deleted,
+                image, self, ::std::option::Option::None, ::std::option::Option::None,
+            ).await
+        } }
+    } else {
+        queue_changed_event_future_expr(
+            queue_changed_event_is_async,
+            quote! { hook_ctx },
+            quote! { ::graphql_orm::graphql::orm::ChangeAction::Deleted },
+            quote! { self },
+        )
+    };
     let set_delete_model_impl = if (generates_standard_write_surface
         || composite_repository_mutations)
         && !entity_meta.dependent_deletes
@@ -663,6 +708,13 @@ pub(super) fn emit_set_delete_and_bounded_surfaces(
                 fn set_delete_queue_change<'a>(
                     &'a self,
                     hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
+                    <Self as ::graphql_orm::graphql::orm::SetDeleteModel<#backend_marker>>::set_delete_queue_verified(self, hook_ctx, false)
+                }
+                fn set_delete_queue_verified<'a>(
+                    &'a self,
+                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    _exact: bool,
                 ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
                     ::std::boxed::Box::pin(#set_delete_queue_future)
                 }

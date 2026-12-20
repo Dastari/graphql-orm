@@ -330,6 +330,38 @@ mod object_visibility_tests {
     use syn::parse::Parser;
 
     #[test]
+    fn hidden_source_pair_checks_every_backend() {
+        for backend in crate::backend::enabled_backends() {
+            let backend = backend.name();
+            let policy = if backend == "mssql" {
+                r#", schema_policy = "external_writable""#
+            } else {
+                ""
+            };
+            let input: syn::DeriveInput = syn::parse_str(&format!(r#"
+                #[graphql_entity(backend = "{backend}", table = "entries", plural = "Entries"{policy})]
+                struct Entry {{
+                    #[primary_key] #[sortable] id: i32,
+                    target_id: i32,
+                    #[graphql(skip)] #[graphql_orm(read = false, subscribe = false)]
+                    partition: String,
+                    #[graphql(skip)] #[graphql_orm(read = false)]
+                    #[relation(target = "Parent", from = ["target_id", "partition"], to = ["id", "tenant"],
+                               propagate_change = "up", emit_fk = false,
+                               hidden_source_key(from = "partition", to = "tenant"))]
+                    parent: Option<Parent>,
+                }}
+            "#)).unwrap();
+            let tokens = generate_entity_impl(&input, false, false)
+                .unwrap()
+                .to_string();
+            assert!(tokens.contains("RelationKeyVisibility :: Internal"));
+            assert!(tokens.contains("PROPAGATION_COLUMNS"));
+            assert!(tokens.contains("generated_propagation_column"));
+        }
+    }
+
+    #[test]
     fn unreadable_relation_keys_and_changed_keys_are_rejected_on_every_backend() {
         for backend in crate::backend::enabled_backends() {
             let backend = backend.name();

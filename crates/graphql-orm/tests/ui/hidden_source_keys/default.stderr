@@ -1,0 +1,9 @@
+error: propagate_change relation uses unreadable local key `partition`; remove private/input_only, #[graphql(skip)] and #[graphql(skip_output)] and set read = true. Use #[graphql_orm(skip_input)] for input exclusion only
+  --> tests/ui/hidden_source_keys/default.rs:24:5
+   |
+24 | /     #[graphql(skip)]
+25 | |     #[graphql_orm(read = false)]
+26 | |     #[relation(target = "Target", from = ["target_id", "partition"], to = ["id", "tenant"],
+27 | |         propagate_change = "up", emit_fk = false)]
+28 | |     target: Option<Target>,
+   | |__________________________^

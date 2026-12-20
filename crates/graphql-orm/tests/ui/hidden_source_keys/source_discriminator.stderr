@@ -1,0 +1,6 @@
+error: hidden_source_key requires an untransformed source_condition field
+  --> tests/ui/hidden_source_keys/source_discriminator.rs:20:5
+   |
+20 | /     #[transform(read = "lowercase")]
+21 | |     kind: String,
+   | |________________^

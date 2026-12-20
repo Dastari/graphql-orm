@@ -298,7 +298,9 @@ pub(crate) fn generate_graphql_relations(
     for parsed_field in &parsed_fields {
         let field = &parsed_field.field;
         let meta = &parsed_field.meta;
-        if !meta.is_relation || !meta.graphql_readable() {
+        if !meta.is_relation
+            || (!meta.graphql_readable() && meta.relation_hidden_source_keys.is_empty())
+        {
             continue;
         }
 
@@ -377,9 +379,13 @@ pub(crate) fn generate_graphql_relations(
             struct_name,
             field,
             meta,
+            &parsed_fields,
             &to_cols,
             &key_disclosures,
         )?);
+        if !meta.graphql_readable() {
+            continue;
+        }
         let mut source_field_idents = Vec::with_capacity(from_cols.len());
         let mut source_kinds = Vec::with_capacity(from_cols.len());
         let mut source_optional = Vec::with_capacity(from_cols.len());

@@ -18,6 +18,7 @@ fn emit_shared_entity_traits(
 ) -> SharedEntityTraits {
     let struct_name = ctx.struct_name;
     let backup_enabled = ctx.backup_enabled;
+    let private_delete = ctx.private_delete;
     let append_only = ctx.append_only;
     let retention_policy = &ctx.retention_policy;
     let backup_export_order = &ctx.backup_export_order;
@@ -184,6 +185,7 @@ fn emit_shared_entity_traits(
         }
 
         impl ::graphql_orm::graphql::orm::Entity for #struct_name {
+            const __GOM_PRIVATE_DELETE: bool = #private_delete;
             const POLICY_DECISION_DECLARED: bool = #policy_decision_declared;
 
             fn entity_name() -> &'static str {
@@ -296,6 +298,7 @@ pub(super) fn emit_full_entity_traits(
     let struct_name = ctx.struct_name;
     let backend_marker = &ctx.backend_marker;
     let row_type = &ctx.row_type;
+    let private_delete_check = &ctx.private_delete_check;
     let helper_import = &ctx.helper_import;
     let placeholder_body = &ctx.placeholder_body;
     let ci_like_body = &ctx.ci_like_body;
@@ -1511,6 +1514,7 @@ pub(super) fn emit_full_entity_traits(
         #sort_keyed_entity_impl
 
         impl ::graphql_orm::graphql::orm::FromSqlRow<#backend_marker> for #struct_name {
+            #private_delete_check
             fn from_row(row: &#row_type) -> ::graphql_orm::Result<Self> {
                 #helper_import
 

@@ -1,0 +1,10 @@
+error: hidden_source_key requires a GraphQL entity with its own write source
+  --> tests/ui/hidden_source_keys/repository.rs:24:5
+   |
+24 | /     #[graphql(skip)]
+25 | |     #[graphql_orm(read = false)]
+26 | |     #[relation(target = "Target", from = ["target_id", "partition"], to = ["id", "tenant"],
+27 | |         propagate_change = "up", emit_fk = false,
+28 | |         hidden_source_key(from = "partition", to = "tenant"))]
+29 | |     target: Option<Target>,
+   | |__________________________^

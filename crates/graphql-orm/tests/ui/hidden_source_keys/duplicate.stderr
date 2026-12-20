@@ -1,0 +1,5 @@
+error: duplicate hidden_source_key
+  --> tests/ui/hidden_source_keys/duplicate.rs:28:63
+   |
+28 |         hidden_source_key(from = "partition", to = "tenant"), hidden_source_key(from = "partition", to = "tenant"))]
+   |                                                               ^^^^^^^^^^^^^^^^^

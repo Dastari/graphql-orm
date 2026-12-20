@@ -474,7 +474,7 @@ where
     E: ChangedSubscriptionAdapter<B>,
 {
     let authorize_provenance = || {
-        witness.authorize_provenance(
+        witness.admitted_parent(
             db,
             ctx,
             view.source_entity,
@@ -484,7 +484,11 @@ where
         )
     };
     E::authorize_resolver(ctx)?;
-    authorize_provenance().await?;
+    let parent = authorize_provenance().await?;
+    // A snapshot-free direct delete must never release a replacement row.
+    if witness.trusted_delete && view.entity.is_none() {
+        return Err(OrmPublicError::forbidden().into_graphql_error());
+    }
     if witness.trusted_delete
         && view
             .entity
@@ -497,9 +501,20 @@ where
     } else {
         None
     };
-    let row = authorize_subscription_row::<E::Row, B>(db, ctx, &witness.keys, preimage)
+    // Keep the global PK visibility and uniqueness guard, even when
+    // a relation predicate would hide another row at that key.
+    let global = authorize_subscription_row::<E::Row, B>(db, ctx, &witness.keys, preimage)
         .await?
         .ok_or_else(|| OrmPublicError::forbidden().into_graphql_error())?;
+    // The final hidden hop applied global AND relation visibility, the
+    // whole tuple, conditions and both callbacks to this exact image.
+    // Use it for selection, Where and serialization on both passes.
+    let row = match parent {
+        Some(parent) => *parent
+            .downcast::<E::Row>()
+            .map_err(|_| OrmPublicError::forbidden().into_graphql_error())?,
+        None => global,
+    };
     if exact_key {
         authorize_subscription_keys::<E::Row, B>(db, ctx, &row).await?;
     }
@@ -1027,8 +1042,14 @@ where
     })
 }
 
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+mod hidden;
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+pub use hidden::HiddenSource;
+
 /// Static descriptor for one upward `Changed` propagation relation edge.
 #[doc(hidden)]
+#[derive(Clone, Copy)]
 pub struct PropagationEdge {
     pub relation: &'static str,
     pub parent_action: ChangeAction,
@@ -1058,12 +1079,14 @@ type PropagateTargetFn<T, B> = for<'b, 'tx> fn(
     &'b mut crate::graphql::orm::MutationContext<'tx, B>,
     ChangeAction,
     &'b T,
+    Option<&'b T>,
     &'b str,
     &'b str,
     Vec<String>,
     &'b mut std::collections::HashSet<String>,
     &'b [super::SubscriptionEventSource<B>],
     bool,
+    Option<&'b Context<'b>>,
 ) -> BoxFuture<'b, crate::Result<()>>;
 
 /// Entity-level function pointers for one hoisted upward propagation hop.
@@ -1093,6 +1116,30 @@ where
     B: crate::graphql::orm::WriteBackend,
     T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
 {
+    propagation_targets_for_edge::<T, B>(
+        false,
+        context,
+        fields,
+        values,
+        target_condition,
+        remaining,
+    )
+    .await
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
+async fn propagation_targets_for_edge<T, B>(
+    hidden: bool,
+    context: &mut crate::graphql::orm::MutationContext<'_, B>,
+    fields: &[&str],
+    values: &[SqlValue],
+    target_condition: Option<PropagationCondition>,
+    remaining: usize,
+) -> crate::Result<Vec<T>>
+where
+    B: crate::graphql::orm::WriteBackend,
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+{
     if fields.is_empty()
         || fields.len() != values.len()
         || remaining == 0
@@ -1104,7 +1151,12 @@ where
     }
     let mut query = crate::graphql::orm::EntityQuery::<T, B>::new();
     for (field, value) in fields.iter().zip(values) {
-        let column = find_target_join_column::<T, B>(field).ok_or_else(|| {
+        let column = if hidden {
+            find_target_condition_column::<T, B>(field)
+        } else {
+            find_target_join_column::<T, B>(field)
+        }
+        .ok_or_else(|| {
             sqlx::Error::Protocol("unknown generated propagation target column".into())
         })?;
         query = query.where_clause(
@@ -1124,15 +1176,18 @@ where
             condition.value.to_sql_value_for_column::<T, B>(column),
         );
     }
-    // One lookahead detects a fanout that cannot be represented completely.
+    // A hidden hop needs only a uniqueness check. A second match suppresses
+    // this hop without consuming an event or failing the originating write.
+    // Ordinary edges still need one lookahead beyond the remaining budget.
+    let limit = if hidden { 2 } else { remaining + 1 };
     let rows = query
         .paginate(&crate::graphql::orm::PageInput {
-            limit: Some(remaining.min(super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS) as i64 + 1),
+            limit: Some(limit as i64),
             offset: Some(0),
         })
         .fetch_all_in_transaction(context)
         .await?;
-    if rows.len() > remaining {
+    if !hidden && rows.len() > remaining {
         return Err(sqlx::Error::Protocol(
             "generated propagation target budget exceeded".into(),
         ));
@@ -1158,7 +1213,9 @@ pub async fn propagate_relation_hop<'a, S, T, K, B>(
     edge: &PropagationEdge,
     source_condition_value: Option<SqlValue>,
     bind_values: Option<Vec<SqlValue>>,
+    hidden: Option<HiddenSource<S>>,
     hooks: PropagationHooks<S, T, K, B>,
+    request: Option<&Context<'_>>,
 ) -> crate::Result<()>
 where
     B: crate::graphql::orm::WriteBackend,
@@ -1180,8 +1237,14 @@ where
     {
         return Ok(());
     }
+    // Companion projections have no writer request to forward. Do not
+    // silently downgrade an ancestor's hidden proof to repository access.
+    if hidden.is_some() && hooks.companion_origin {
+        return Ok(());
+    }
     let target_fields: Vec<&str> = edge.fields.iter().map(|(_, target)| *target).collect();
-    let parent_entities = propagation_targets_matching::<T, B>(
+    let parent_entities = propagation_targets_for_edge::<T, B>(
+        hidden.is_some(),
         hook_ctx,
         &target_fields,
         &bind_values,
@@ -1189,16 +1252,15 @@ where
         super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS - visited.len(),
     )
     .await?;
-    if parent_entities.is_empty() {
+    if parent_entities.is_empty() || (hidden.is_some() && parent_entities.len() != 1) {
         return Ok(());
     }
     let source_keys = (hooks.source_keys)(entity);
     let source_id_key = crate::graphql::orm::composite_key_id(&source_keys);
-    for parent_entity in parent_entities {
+    for mut parent_entity in parent_entities {
         if visited.len() >= super::MAX_SUBSCRIPTION_PROPAGATION_EVENTS {
             break;
         }
-        let parent_id = (hooks.target_key)(&parent_entity);
         let parent_keys = (hooks.target_keys)(&parent_entity);
         let parent_id_string = crate::graphql::orm::composite_key_id(&parent_keys);
         // Reject cycles within this path, without discarding a
@@ -1213,7 +1275,28 @@ where
         let mut next_path = path.to_vec();
         next_path.push(edge.relation.to_string());
         let mut next_provenance = provenance.to_vec();
-        if action == ChangeAction::Deleted && provenance.is_empty() {
+        if let Some(config) = &hidden {
+            let deleted =
+                (action == ChangeAction::Deleted && provenance.is_empty()).then_some(entity);
+            let Some((source, admitted)) = hidden::witness(
+                hook_ctx,
+                request,
+                edge,
+                config,
+                &hooks,
+                &source_keys,
+                &parent_keys,
+                deleted,
+            )
+            .await?
+            else {
+                continue;
+            };
+            // The first lookup established cardinality and identity only.
+            // Queue and recurse with the exact row admitted by the policy.
+            parent_entity = admitted;
+            next_provenance.push(source);
+        } else if action == ChangeAction::Deleted && provenance.is_empty() {
             // The FK tuple came from the deleted preimage inside this transaction.
             // Retain only the surviving parent's identity, conditions, and authority.
             next_provenance.push(
@@ -1253,7 +1336,7 @@ where
                 hook_ctx,
                 edge.parent_action,
                 action,
-                parent_id,
+                (hooks.target_key)(&parent_entity),
                 Some(&parent_entity),
                 source_entity,
                 source_id,
@@ -1265,12 +1348,14 @@ where
                 hook_ctx,
                 action,
                 &parent_entity,
+                None,
                 source_entity,
                 source_id,
                 next_path,
                 visited,
                 &next_provenance,
                 hooks.companion_origin,
+                request,
             )
             .await?;
         }
@@ -1295,6 +1380,7 @@ pub async fn propagate_relation_transition_hop<'a, S, T, K, B>(
     visited: &'a mut std::collections::HashSet<String>,
     edge: &PropagationEdge,
     hooks: PropagationHooks<S, T, K, B>,
+    request: Option<&Context<'_>>,
 ) -> crate::Result<()>
 where
     B: crate::graphql::orm::WriteBackend,
@@ -1404,12 +1490,14 @@ where
                 hook_ctx,
                 action,
                 &parent_entity,
+                None,
                 source_entity,
                 source_id,
                 next_path,
                 visited,
                 &next_provenance,
                 hooks.companion_origin,
+                request,
             )
             .await?;
         }

@@ -1,0 +1,5 @@
+error: hidden_source_key relations cannot declare `filter`: related-row filters would evaluate the server-only join from the parent's WhereInput
+  --> tests/ui/hidden_source_keys/filter.rs:28:17
+   |
+28 |         filter, hidden_source_key(from = "partition", to = "tenant"))]
+   |                 ^^^^^^^^^^^^^^^^^
