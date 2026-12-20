@@ -1466,6 +1466,33 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    async fn standalone_create_uses_the_writer_field_policy_before_queueing() {
+        let (db, _) = setup().await;
+        execute(
+            &db,
+            "CREATE TRIGGER assign_partition AFTER INSERT ON bound_children
+             BEGIN UPDATE bound_children SET partition='north' WHERE id=NEW.id; END",
+        )
+        .await;
+        let mut raw = db
+            .ensure_event_sender::<BoundParentChangedEvent>()
+            .subscribe();
+        for (id, actor, allowed) in [(10, "writer", false), (11, "other", true)] {
+            let call = format!(
+                r#"createBoundChild(input: {{id:{id}, parentId:1, kind:1, label:"private"}})"#
+            );
+            write(&db, &call, actor).await;
+            assert_eq!(
+                raw.try_recv().ok().map(|event| event.action),
+                allowed.then_some(ChangeAction::Created),
+                "{actor}"
+            );
+            assert!(raw.try_recv().is_err());
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
     async fn nested_and_bulk_writes_use_the_writer_field_policy() {
         for (actor, allowed) in [("writer", false), ("other", true)] {
             let (db, _) = setup().await;
