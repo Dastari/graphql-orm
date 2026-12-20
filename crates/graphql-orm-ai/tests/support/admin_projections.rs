@@ -817,7 +817,7 @@ async fn check_authority(
     if let AuthPrincipal::User(mut op) = user.clone() {
         op.token_claims.operation = Some(agql_auth::ExactOperationBinding::new(
             "Read",
-            "sha256:reviewed-document",
+            "ef1d58355a82b08676c7784e73dace5ddfd0c2f3cf7e7816414180f1ba8859e2",
         ));
         assert!(admin.bind(&AuthPrincipal::User(op), project()).is_err());
     }
