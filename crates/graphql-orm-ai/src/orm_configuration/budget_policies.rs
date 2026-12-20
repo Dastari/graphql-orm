@@ -1,12 +1,14 @@
 //! Budget policy reads, upserts, validation, and view mapping.
 
 use agql_auth::AuthPrincipal;
+use graphql_orm::db::Database;
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::StringFilter;
 use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
 
 use super::audit::{AuditFact, insert_audit, scope_key};
 use super::service::OrmAiConfigurationService;
+use super::{SCOPE_ROW_BOUND, ScopeReadError};
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_support::{map_transaction, principal_kind};
 use crate::persistence::{
@@ -14,7 +16,7 @@ use crate::persistence::{
     UpdateAiBudgetPolicyRecordInput,
 };
 use crate::{
-    AiBudgetAmounts, AiBudgetPolicyView, AiConfigurationAction, AiError, AiScope,
+    AiBudgetAmounts, AiBudgetPolicyView, AiConfigurationAction, AiError, AiOrmBackend, AiScope,
     UpsertAiBudgetPolicyInput,
 };
 
@@ -26,9 +28,16 @@ pub(super) async fn budget_policies(
     service
         .require_access(principal, &scope, AiConfigurationAction::ReadBudgetPolicies)
         .await?;
-    let exact_scope_key = scope_key(&scope);
-    let rows = service
-        .database
+    let rows = read_budget_rows(&service.database, &scope).await?;
+    Ok(rows.iter().map(budget_policy_view).collect())
+}
+
+pub(super) async fn read_budget_rows(
+    database: &Database<AiOrmBackend>,
+    scope: &AiScope,
+) -> Result<Vec<AiBudgetPolicyRecord>, ScopeReadError> {
+    let exact_scope_key = scope_key(scope);
+    let rows = database
         .transaction(TransactionMode::Default, move |tx| {
             Box::pin(async move {
                 tx.query::<AiBudgetPolicyRecord>()
@@ -40,17 +49,17 @@ pub(super) async fn budget_policies(
                         ..Default::default()
                     })
                     .default_order()
-                    .internal_limit(101)
+                    .internal_limit(SCOPE_ROW_BOUND + 1)
                     .fetch_all()
                     .await
                     .map_err(OrmPublicError::from)
             })
         })
         .await
-        .map_err(map_transaction)?;
-    if rows.len() > 100 {
-        return Err(AiError::InvalidConfiguration(
-            "budget-policy scope exceeds the bounded read limit".to_owned(),
+        .map_err(|error| ScopeReadError::Failed(map_transaction(error)))?;
+    if rows.len() > SCOPE_ROW_BOUND as usize {
+        return Err(ScopeReadError::Overflow(
+            "budget-policy scope exceeds the bounded read limit",
         ));
     }
     if rows.iter().any(|record| {
@@ -59,9 +68,9 @@ pub(super) async fn budget_policies(
             || record.scope_id != scope.id
             || record.tenant_id != scope.tenant_id
     }) {
-        return Err(AiError::PersistenceFailed);
+        return Err(ScopeReadError::Failed(AiError::PersistenceFailed));
     }
-    Ok(rows.iter().map(budget_policy_view).collect())
+    Ok(rows)
 }
 
 pub(super) async fn upsert_budget_policy(

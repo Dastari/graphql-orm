@@ -32,7 +32,12 @@ impl AiConfigurationAccessPolicy for Grants {
         scope: &AiScope,
         action: AiConfigurationAction,
     ) -> bool {
-        (scope == &project() || scope.id == "corrupt")
+        scope.kind == "project"
+            && scope.tenant_id.as_deref() == Some("tenant-a")
+            && matches!(
+                scope.id.as_str(),
+                "shared" | "corrupt" | "entity" | "row" | "policy"
+            )
             && match action {
                 AiConfigurationAction::ReadBudgetPolicies => self.0 & 1 != 0,
                 AiConfigurationAction::ReadProviderProfiles => self.0 & 2 != 0,
@@ -118,6 +123,50 @@ impl AiConfigurationAccessPolicy for Revoke {
     }
 }
 
+// Expire while the second (release) decision is pending. Both grants
+// succeed, so only the post-await principal check can refuse the result.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn admin_expiry_during_release_check() {
+    use std::sync::atomic::AtomicUsize;
+    use time::OffsetDateTime;
+
+    struct ExpireOnRelease(AtomicUsize);
+
+    #[async_trait]
+    impl AiConfigurationAccessPolicy for ExpireOnRelease {
+        async fn can_configure(
+            &self,
+            principal: &AuthPrincipal,
+            _: &AiScope,
+            _: AiConfigurationAction,
+        ) -> bool {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
+                let expiry = principal.reference().expires_at.unwrap();
+                while let Ok(remaining) = (expiry - OffsetDateTime::now_utc()).try_into() {
+                    tokio::time::sleep(remaining).await;
+                }
+            }
+            true
+        }
+    }
+
+    let mut db = super::migrated_database().await;
+    rows(&db, &project(), &ai_scope_key(&project()), 1, 0).await;
+    let grants = Arc::new(ExpireOnRelease(AtomicUsize::new(0)));
+    let admin = install(&mut db, Arc::new(SwitchableAccess::default()))
+        .with_budget_policies(grants.clone());
+    let lists = schema(db, admin.clone());
+    let AuthPrincipal::User(mut user) = tenant_principal("admin", "tenant-a") else {
+        unreachable!()
+    };
+    user.token_claims.expires_at = Some(OffsetDateTime::now_utc() + Duration::seconds(2));
+    let user = AuthPrincipal::User(user);
+    let request = as_principal(BUDGET, user.clone()).data(admin.bind(&user, project()).unwrap());
+    denied(lists.execute(request).await);
+    assert_eq!(grants.0.load(Ordering::SeqCst), 2);
+}
+
 struct RevokeAccess(AtomicBool);
 
 #[async_trait]
@@ -166,45 +215,61 @@ impl AiConfigurationAccessPolicy for ExactActionPolicy {
     }
 }
 
-#[derive(Clone, Copy)]
-struct DenyAllHostPolicies;
+fn backing_record(name: &str) -> bool {
+    matches!(name, "AiBudgetPolicyRecord" | "AiProviderProfileRecord")
+}
 
-impl EntityPolicy<AiOrmBackend> for DenyAllHostPolicies {
+#[derive(Clone, Copy)]
+struct DenyBackingEntities;
+
+impl EntityPolicy<AiOrmBackend> for DenyBackingEntities {
     fn can_access_entity<'a>(
         &'a self,
         _: Option<&'a Context<'_>>,
         _: &'a Db,
-        _: &'static str,
+        name: &'static str,
         _: Option<&'static str>,
         _: EntityAccessKind,
         _: EntityAccessSurface,
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
-        Box::pin(async { Ok(false) })
+        Box::pin(async move { Ok(!backing_record(name)) })
     }
 }
 
-impl RowPolicy<AiOrmBackend> for DenyAllHostPolicies {
+// The backing types are private. Admit just the first row of each ordered
+// repository read, with distinct sort keys and serial requests in this fixture.
+#[derive(Default)]
+struct FirstBackingRow(AtomicBool);
+
+impl RowPolicy<AiOrmBackend> for FirstBackingRow {
     fn read_visibility<'a>(
         &'a self,
         _: Option<&'a Context<'_>>,
         _: &'a Db,
-        _: &'static str,
+        name: &'static str,
         _: Option<&'static str>,
         _: EntityAccessSurface,
     ) -> BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
-        Box::pin(async { Ok(ReadVisibility::CallbackOnly) })
+        Box::pin(async move {
+            if backing_record(name) {
+                self.0.store(true, Ordering::SeqCst);
+                Ok(ReadVisibility::CallbackOnly)
+            } else {
+                Ok(ReadVisibility::Unrestricted)
+            }
+        })
     }
 
     fn can_read_row<'a>(
         &'a self,
         _: Option<&'a Context<'_>>,
         _: &'a Db,
-        _: &'static str,
+        name: &'static str,
         _: Option<&'static str>,
         _: EntityAccessSurface,
         _: &'a (dyn Any + Send + Sync),
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
-        Box::pin(async { Ok(false) })
+        Box::pin(async move { Ok(!backing_record(name) || self.0.swap(false, Ordering::SeqCst)) })
     }
 
     fn can_write_row<'a>(
@@ -220,7 +285,9 @@ impl RowPolicy<AiOrmBackend> for DenyAllHostPolicies {
     }
 }
 
-impl FieldPolicy<AiOrmBackend> for DenyAllHostPolicies {
+struct DenyHostFields;
+
+impl FieldPolicy<AiOrmBackend> for DenyHostFields {
     fn can_read_field<'a>(
         &'a self,
         _: &'a Context<'_>,
@@ -279,7 +346,7 @@ impl AiProviderEndpointPolicy for NoEndpoints {
     }
 }
 
-fn service(db: &Db) -> OrmAiConfigurationService {
+fn configuration_service(db: &Db) -> OrmAiConfigurationService {
     OrmAiConfigurationService::new(
         db.clone(),
         Arc::new(Grants(3)),
@@ -315,7 +382,10 @@ async fn rows(db: &Db, scope: &AiScope, key: &str, n: u128, personal: u8) {
                 .map_or(SqlValue::StringNull, text),
         ),
         ("enabled", SqlValue::Bool(n == 2)),
-        ("updated_at", SqlValue::Int(123)),
+        (
+            "updated_at",
+            SqlValue::Int(100_000 - i64::try_from(n).unwrap()),
+        ),
     ];
     let mut budget = common.to_vec();
     budget.extend([
@@ -338,13 +408,127 @@ async fn rows(db: &Db, scope: &AiScope, key: &str, n: u128, personal: u8) {
     let mut profile = common.to_vec();
     profile.extend([
         ("provider_kind", text("openai")),
-        ("display_name", text("private-label")),
+        ("display_name", text(&format!("private-label-{n}"))),
         ("base_url", text("https://private.invalid")),
     ]);
     if n == 2 {
         profile.push(("credential_reference", text("private-credential")));
     }
     insert(db, "graphql_orm_ai_provider_profiles", &profile).await;
+}
+
+pub(super) async fn check_backing_access(mut db: Db, deny_entity: bool) {
+    let (name, first) = if deny_entity {
+        ("entity", 12_001)
+    } else {
+        ("row", 13_001)
+    };
+    let scope = AiScope::new("project", name).with_tenant_id("tenant-a");
+    for n in [first, first + 1] {
+        rows(&db, &scope, &ai_scope_key(&scope), n, 0).await;
+    }
+    let config = AiProjectionPolicyConfig::new(Arc::new(SwitchableAccess::default()));
+    let admin = if deny_entity {
+        AiAdminProjection::install(&mut db, config, DenyBackingEntities, HostRowPolicy)
+    } else {
+        AiAdminProjection::install(
+            &mut db,
+            config,
+            HostEntityPolicy,
+            FirstBackingRow::default(),
+        )
+    }
+    .unwrap();
+    let service = configuration_service(&db);
+    let user = tenant_principal("admin", "tenant-a");
+    let budgets = service.budget_policies(&user, scope.clone()).await;
+    let providers = service.provider_profiles(&user, scope.clone()).await;
+    if deny_entity {
+        assert!(budgets.is_err() && providers.is_err());
+    } else {
+        let visible = [Uuid::from_u128(first)];
+        assert_eq!(
+            budgets.unwrap().iter().map(|p| p.id).collect::<Vec<_>>(),
+            visible
+        );
+        assert_eq!(
+            providers.unwrap().iter().map(|p| p.id).collect::<Vec<_>>(),
+            visible
+        );
+    }
+    let lists = schema(db, enable(admin.clone(), 3, Arc::new(Grants(3))));
+    let request =
+        |q: &str| as_principal(q, user.clone()).data(admin.bind(&user, scope.clone()).unwrap());
+    for root in ["aiBudgetPolicySummaries", "aiProviderProfileSummaries"] {
+        let all = format!("{{ {root} {{ id }} }}");
+        let hidden = format!(
+            "{{ {root}(first: 1, id: \"{}\") {{ id }} }}",
+            Uuid::from_u128(first + 1)
+        );
+        let all = lists.execute(request(&all)).await;
+        let hidden = lists.execute(request(&hidden)).await;
+        if deny_entity {
+            denied(all);
+            denied(hidden);
+        } else {
+            assert_eq!(ok_json(all)[root], json!([{"id": Uuid::from_u128(first)}]));
+            assert_eq!(ok_json(hidden)[root], json!([]));
+        }
+    }
+}
+
+pub(super) async fn check_provider_validation(mut db: Db) {
+    let scope = AiScope::new("project", "policy").with_tenant_id("tenant-a");
+    let admin = install(&mut db, Arc::new(SwitchableAccess::default()));
+    let service = configuration_service(&db);
+    let user = tenant_principal("admin", "tenant-a");
+    let lists = schema(db.clone(), enable(admin.clone(), 2, Arc::new(Grants(2))));
+    let request =
+        |q: &str| as_principal(q, user.clone()).data(admin.bind(&user, scope.clone()).unwrap());
+    let valid = Uuid::from_u128(14_001);
+    let narrow = format!(
+        "{{ aiProviderProfileSummaries(first: 1, enabled: true, id: \"{valid}\") {{ id }} }}"
+    );
+    for (id, kind, policy) in [
+        (valid, "openai_compatible", json!({})),
+        (Uuid::from_u128(14_002), "openai", json!({"private": true})),
+    ] {
+        insert(
+            &db,
+            "graphql_orm_ai_provider_profiles",
+            &[
+                ("id", SqlValue::Uuid(id)),
+                ("scope_key", SqlValue::String(ai_scope_key(&scope))),
+                ("scope_kind", SqlValue::String(scope.kind.clone())),
+                ("scope_id", SqlValue::String(scope.id.clone())),
+                ("tenant_id", SqlValue::String("tenant-a".into())),
+                ("provider_kind", SqlValue::String(kind.into())),
+                ("display_name", SqlValue::String(kind.into())),
+                ("enabled", SqlValue::Bool(id == valid)),
+                ("data_policy", SqlValue::Json(policy)),
+            ],
+        )
+        .await;
+        let profiles = service.provider_profiles(&user, scope.clone()).await;
+        let unfiltered = lists.execute(request(PROFILE)).await;
+        let filtered = lists.execute(request(&narrow)).await;
+        if id == valid {
+            let legacy = profiles.unwrap();
+            assert_eq!(legacy.len(), 1);
+            assert_eq!(legacy[0].id, valid);
+            assert!(legacy[0].openai_compatible.is_none());
+            for response in [unfiltered, filtered] {
+                assert_eq!(
+                    ok_json(response)["aiProviderProfileSummaries"],
+                    json!([{"id": valid}])
+                );
+            }
+        } else {
+            assert!(matches!(profiles, Err(AiError::InvalidConfiguration(_))));
+            denied(filtered);
+            denied(unfiltered);
+        }
+    }
 }
 
 pub(super) async fn check(mut db: Db) {
@@ -364,9 +548,9 @@ pub(super) async fn check(mut db: Db) {
     let mut corrupt_row = corrupt.clone();
     corrupt_row.tenant_id = None;
     rows(&db, &corrupt_row, &ai_scope_key(&corrupt), 11_002, 3).await;
-    let service = service(&db);
     let access = Arc::new(SwitchableAccess::default());
     let admin = install(&mut db, access.clone());
+    let service = configuration_service(&db);
     let user = tenant_principal("admin", "tenant-a");
     let request =
         |query: &str| as_principal(query, user.clone()).data(admin.bind(&user, project()).unwrap());
@@ -407,35 +591,20 @@ pub(super) async fn check(mut db: Db) {
     ok_json(split_schema.execute(request(BUDGET)).await);
     ok_json(split_schema.execute(request(PROFILE)).await);
 
-    // Strict default-deny host entity/row/field policies must not break authorized admin reads.
+    // Custody fields stay internal even under a strict host field policy.
     let mut strict_db = db.clone();
-    strict_db.set_field_policy(DenyAllHostPolicies);
-    let strict_admin = AiAdminProjection::install(
-        &mut strict_db,
-        AiProjectionPolicyConfig::new(access.clone()),
-        DenyAllHostPolicies,
-        DenyAllHostPolicies,
+    strict_db.set_field_policy(DenyHostFields);
+    let strict_schema = schema(
+        strict_db.clone(),
+        enable(admin.clone(), 3, Arc::new(Grants(3))),
+    );
+    check_service(
+        &strict_schema,
+        &request,
+        &configuration_service(&strict_db),
+        &user,
     )
-    .unwrap()
-    .with_budget_policies(Arc::new(Grants(1)))
-    .with_provider_profiles(Arc::new(Grants(2)));
-    let strict_schema = schema(strict_db, strict_admin.clone());
-    let strict_req =
-        |q: &str| as_principal(q, user.clone()).data(strict_admin.bind(&user, project()).unwrap());
-    assert_eq!(
-        ok_json(strict_schema.execute(strict_req(BUDGET)).await)["aiBudgetPolicySummaries"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        ok_json(strict_schema.execute(strict_req(PROFILE)).await)["aiProviderProfileSummaries"]
-            .as_array()
-            .unwrap()
-            .len(),
-        5
-    );
+    .await;
 
     let both = enable(admin.clone(), 3, Arc::new(Grants(3)));
     let lists = schema(db.clone(), both.clone());

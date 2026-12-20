@@ -1,13 +1,11 @@
 //! Independently mounted administrative lists. Keep admission in these roots:
 //! a generated connection would page and count before the scope overflow check.
 
-mod rows;
-
 use std::any::TypeId;
 use std::sync::Arc;
 
 use agql_auth::{AuthPrincipal, PrincipalReference};
-use async_graphql::{Context, Data, Object, Result, SimpleObject};
+use async_graphql::{Context, Data, Object, Result};
 use graphql_orm::db::{Database, MultiSourceBackend};
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::orm::{EntityPolicy, GraphqlRootSet, RootSetDatabase, RowPolicy};
@@ -20,7 +18,8 @@ use crate::{
     AiScope, AiSessionAction,
 };
 
-const SCOPE_ROW_BOUND: i64 = 100;
+use crate::orm_configuration::SCOPE_ROW_BOUND;
+use crate::orm_configuration::summaries::{self, AiBudgetPolicySummary, AiProviderProfileSummary};
 
 type Db = Database<AiOrmBackend>;
 type Policy = Arc<dyn AiConfigurationAccessPolicy>;
@@ -270,32 +269,6 @@ impl<'a> Read<'a> {
     }
 }
 
-/// Scope-wide configured ceilings.
-#[derive(SimpleObject)]
-#[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
-struct AiBudgetPolicySummary {
-    id: Uuid,
-    interval_kind: String,
-    enabled: bool,
-    updated_at: i64,
-    maximum_input_tokens: Option<i64>,
-    maximum_output_tokens: Option<i64>,
-    maximum_tool_units: Option<i64>,
-    maximum_image_units: Option<i64>,
-    maximum_cost_microunits: Option<i64>,
-    maximum_runs: Option<i64>,
-}
-
-/// Configured provider availability.
-#[derive(SimpleObject)]
-#[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
-struct AiProviderProfileSummary {
-    id: Uuid,
-    provider_kind: String,
-    enabled: bool,
-    updated_at: i64,
-}
-
 /// Optional list of scope-wide ceilings. Requires [`AiAdminProjection::with_budget_policies`].
 #[derive(Default, Clone, Copy)]
 pub struct AiBudgetPolicySummaryQueryRoot;
@@ -317,9 +290,16 @@ impl AiBudgetPolicySummaryQueryRoot {
     ) -> Result<Vec<AiBudgetPolicySummary>> {
         let read = Read::authorize(ctx, AiConfigurationAction::ReadBudgetPolicies).await?;
         let limit = read.limit(first)?;
-        let rows = rows::budgets(&read, id, enabled, limit).await;
+        let rows = summaries::budgets(read.db, &read.binding.scope).await;
         read.check(ctx).await?;
-        rows
+        let mut rows = rows.map_err(OrmPublicError::into_graphql_error)?;
+        rows.retain(|row| {
+            id.is_none_or(|value| row.id == value)
+                && enabled.is_none_or(|value| row.enabled == value)
+        });
+        rows.sort_by_key(|row| row.id);
+        rows.truncate(limit);
+        Ok(rows)
     }
 }
 
@@ -344,8 +324,15 @@ impl AiProviderProfileSummaryQueryRoot {
     ) -> Result<Vec<AiProviderProfileSummary>> {
         let read = Read::authorize(ctx, AiConfigurationAction::ReadProviderProfiles).await?;
         let limit = read.limit(first)?;
-        let rows = rows::profiles(&read, id, enabled, limit).await;
+        let rows = summaries::profiles(read.db, &read.binding.scope).await;
         read.check(ctx).await?;
-        rows
+        let mut rows = rows.map_err(OrmPublicError::into_graphql_error)?;
+        rows.retain(|row| {
+            id.is_none_or(|value| row.id == value)
+                && enabled.is_none_or(|value| row.enabled == value)
+        });
+        rows.sort_by_key(|row| row.id);
+        rows.truncate(limit);
+        Ok(rows)
     }
 }

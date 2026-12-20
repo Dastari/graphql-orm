@@ -2234,6 +2234,21 @@ async fn row_policy_sees_rehydrated_scopes_even_when_identity_is_unchanged() {
 }
 
 #[tokio::test]
+async fn admin_backing_entity_denial() {
+    admin_projections::check_backing_access(migrated_database().await, true).await;
+}
+
+#[tokio::test]
+async fn admin_backing_row_restriction() {
+    admin_projections::check_backing_access(migrated_database().await, false).await;
+}
+
+#[tokio::test]
+async fn admin_provider_policy_before_filtering() {
+    admin_projections::check_provider_validation(migrated_database().await).await;
+}
+
+#[tokio::test]
 async fn scoped_admin_lists() {
     admin_projections::check(migrated_database().await).await;
 }

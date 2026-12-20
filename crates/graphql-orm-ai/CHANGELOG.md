@@ -14,7 +14,9 @@ supersedes: []
 
 - **Added (#1657)** independent opt-ins for scope-wide budget ceilings and
   provider availability. The [administrative lists](docs/policy-safe-projections.md#administrative-lists)
-  require an exact host-bound scope and separate read permissions.
+  require an exact host-bound scope and separate read permissions. Both
+  honor host restrictions on the underlying configuration records. Provider
+  policy validation covers the full bounded list before client filtering.
 
 ## Unreleased - 0.429.3
 

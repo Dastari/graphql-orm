@@ -80,9 +80,10 @@ fields. Leave administrative details in the existing service views.
 
 ## Dependencies and non-goals
 
-Use the existing AI-owned tables through explicit column allowlists and
-`schema_policy = "external_read_only"`. Keep custody types private. Require
-both halves of the [projection policy](../../../../crates/graphql-orm-ai/src/projections/policy.rs)
+Use explicit field allowlists and set `schema_policy = "external_read_only"`
+on any projection entity mapping. The administrative lists reuse configuration
+reads and expose no backing entity. Keep custody types private. Require both
+halves of the [projection policy](../../../../crates/graphql-orm-ai/src/projections/policy.rs)
 and the correct per-entity database binding. Deny missing authority, delegated
 or expired principals, and unresolved tenant or scope. For each row, require
 `AiAccessPolicy::can_access_scope` with `AiSessionAction::Read` as well as the
@@ -120,8 +121,12 @@ revocation and replay before enabling any events.
 ## Current checkpoint
 
 AI 0.430.0 adds [two bounded query roots](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md#administrative-lists)
-using private read-only mappings. Each list requires a host-verified scope,
-a matching tenant and its own read permission. Both default to disabled.
+that share the configuration service's transaction reads. Both retain
+host entity and row restrictions on the installed handle. Configuration
+checks the exact stored scope and validates provider policies on the same
+bounded records before projecting the approved fields. Each list requires
+a host-verified scope, a matching tenant and its own read permission.
+Both default to disabled.
 Enabling one list gives no access to the other. Detail, aggregate and event
 roots are excluded. Keep #1657 open for the usage audience decision,
 capacity, quota and deferred tool-call work.

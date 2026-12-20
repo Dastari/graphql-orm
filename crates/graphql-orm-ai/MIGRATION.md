@@ -20,7 +20,10 @@ Mount only the required query roots, use `AiAdminProjection::install` in
 place of `AiProjectionPolicy::install_with`, and register each list's
 configuration policy separately. Pass a fresh binding for the authenticated
 principal and host-verified scope on every request. Composed schemas must
-select the AI root set. No usage, quota or subscription access is implied.
+select the AI root set. Host repository policies must permit the relevant
+configuration records. Both lists preserve the service's row restrictions.
+A malformed policy on any visible provider profile refuses the whole list,
+including filtered requests. No usage, quota or subscription access is implied.
 The control-plane inventory reserves `aiBudgetPolicySummaries` and
 `aiProviderProfileSummaries` for AI, so tool documents cannot select them
 even when the host omits the roots.

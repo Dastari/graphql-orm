@@ -484,16 +484,30 @@ query {
 Only `id` and `enabled` equality filters and an optional `first` from 1
 through 100 are accepted. An omitted `first` uses the host's default page
 size (50 by default, 100 when unset), capped at 100. The host's page maximum
-and oversized-limit refusal still apply to client requests. The internal
-overflow check always reads up to 101 rows, independently of these client
-limits. IDs sort in ascending UUID order. A scope over
-100 rows fails the whole list even with a filter or a smaller `first`.
-Personal budgets and incomplete principal pairs count toward that bound and
+and oversized-limit refusal still apply to client requests. IDs sort in
+ascending UUID order.
+
+Each list uses the configuration service's bounded transaction on the
+installed AI handle. Host repository entity and row policies apply to
+`AiBudgetPolicyRecord` and `AiProviderProfileRecord`. A denied entity
+refuses the list. Hidden rows stay hidden even on an exact ID lookup.
+The service's internal field policy keeps custody fields private and
+leaves the host's GraphQL field policy unchanged.
+
+The read requests up to 101 service-visible records for the scope.
+The list fails if the scope has more than 100 visible records, even with
+a narrow filter or a small page.
+Every candidate must match the stored scope key, kind, ID and tenant.
+A malformed provider data policy refuses the entire list, even when the
+client selects only a valid ID. Legacy compatible profiles with an empty
+policy remain visible. Only the summary fields above leave configuration.
+
+Personal budgets and incomplete principal pairs count toward the bound and
 never appear. A null tenant is a separate scope even when enforcement uses
 a budget as a wildcard. Ceiling values say nothing about remaining capacity.
 Provider availability reports the configured enabled flag only.
 
-The private `external_read_only` repository mappings generate no GraphQL
-operations. The two handwritten lists have no detail, count, page metadata,
-aggregate, relation, write or subscription fields. They do not change AI
-schema ownership or expose the wider configuration service views.
+Keep the composed AI root set `external_read_only`. These handwritten
+queries add no entity mapping, detail, count, page metadata, aggregate,
+relation, write or subscription fields. They do not change AI schema
+ownership or expose the wider configuration service views.
