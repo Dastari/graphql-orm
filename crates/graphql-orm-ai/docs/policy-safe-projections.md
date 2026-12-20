@@ -414,3 +414,100 @@ Server collation. These tests use the same bound fixtures as SQLite.
 All three backends exercise service writes, propagation, denial and rollback.
 SQLite also checks rehydration, failed commits, hard deletion, heartbeat
 suppression and propagation read counts.
+
+## Administrative lists
+
+Since 0.430.0, hosts can expose two additional query fields independently.
+Each field returns a list of summaries. Both are absent by default.
+Both names are reserved AI control-plane fields. Tool documents cannot
+select them, even through aliases or fragments.
+
+| Root type | GraphQL field | Required configuration action |
+| --- | --- | --- |
+| `AiBudgetPolicySummaryQueryRoot` | `aiBudgetPolicySummaries` | `ReadBudgetPolicies` |
+| `AiProviderProfileSummaryQueryRoot` | `aiProviderProfileSummaries` | `ReadProviderProfiles` |
+
+Add the chosen types to `extra_query_types` in the AI root set, or use them
+as ordinary async-graphql query objects. Install both projection policy halves
+once on the AI database. Use the returned handle as **schema data**. It
+retains the installed authorities and has no administrative reads enabled
+until the corresponding builder method is called.
+
+```rust,ignore
+let admin = AiAdminProjection::install(
+    &mut ai,
+    AiProjectionPolicyConfig::new(access),
+    host_entity_policy,
+    host_row_policy,
+)?
+.for_root_set::<composed::ai::RootSet>()
+.with_budget_policies(budget_policy)
+.with_provider_profiles(profile_policy);
+
+let schema = composed::try_schema_builder(composed::RootSetDatabases { host, ai })?
+    .data(admin.clone())
+    .finish();
+
+// In the authenticated request handler, after the host verifies this scope.
+let binding = admin.bind(&current_principal, verified_scope)?;
+let response = schema.execute(request.data(current_principal).data(binding)).await;
+```
+
+For a single database registered by `schema_roots!`, omit `for_root_set`.
+For one list, omit the other root type and builder call. To keep existing
+approval or subscription options, pass the same `AiProjectionPolicyConfig`
+you would use with `AiProjectionPolicy::install_with`. Replacing either
+installed policy requires reinstalling and rebuilding the schema.
+
+Authenticate each request and supply a current, non-delegated principal.
+Create the scope binding for that principal on the server. Never derive it
+from GraphQL arguments or reuse it across requests. A tenant claim requires
+an identical non-null tenant. A principal without a tenant still needs an
+explicit grant for the exact scope. Implement both host policies accordingly,
+including for null tenants. The resolver checks `AiSessionAction::Read` on
+the scope and the specific configuration action before lookup and again
+before returning data. No session membership or ownership confers either
+configuration permission.
+
+```graphql
+query {
+  aiBudgetPolicySummaries(enabled: true) {
+    id intervalKind enabled updatedAt maximumInputTokens maximumOutputTokens
+    maximumToolUnits maximumImageUnits maximumCostMicrounits maximumRuns
+  }
+  aiProviderProfileSummaries(first: 10) {
+    id providerKind enabled updatedAt
+  }
+}
+```
+
+Only `id` and `enabled` equality filters and an optional `first` from 1
+through 100 are accepted. An omitted `first` uses the host's default page
+size (50 by default, 100 when unset), capped at 100. The host's page maximum
+and oversized-limit refusal still apply to client requests. IDs sort in
+ascending UUID order.
+
+Each list uses the configuration service's bounded transaction on the
+installed AI handle. Host repository entity and row policies apply to
+`AiBudgetPolicyRecord` and `AiProviderProfileRecord`. A denied entity
+refuses the list. Hidden rows stay hidden even on an exact ID lookup.
+The service's internal field policy keeps custody fields private and
+leaves the host's GraphQL field policy unchanged.
+
+The read requests up to 101 service-visible records for the scope.
+The list fails if the scope has more than 100 visible records, even with
+a narrow filter or a small page.
+Every candidate must match the stored scope key, kind, ID and tenant.
+A malformed provider data policy refuses the entire list, even when the
+client selects only a valid ID. Legacy compatible profiles with an empty
+policy remain visible. Only the summary fields above leave configuration.
+
+Personal budgets and incomplete principal pairs count toward the bound and
+never appear. A null tenant is a separate scope even when enforcement uses
+a budget as a wildcard. Ceiling values say nothing about remaining capacity.
+Provider availability reports the configured enabled flag only.
+
+Keep the composed AI root set `external_read_only`. These handwritten
+queries add no entity mapping, detail, count, page metadata, aggregate,
+relation, write or subscription fields. They do not change AI schema
+ownership or expose the wider configuration service views.

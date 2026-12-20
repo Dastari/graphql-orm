@@ -132,6 +132,8 @@ mod transition_fixture {
 
 use transition_fixture::*;
 
+#[path = "support/admin_projections.rs"]
+mod admin_projections;
 #[path = "support/projection_changed.rs"]
 mod projection_changed;
 #[path = "support/projection_fixtures.rs"]
@@ -1135,6 +1137,10 @@ fn projections_are_not_part_of_the_ai_schema_module() {
         "AiMessageSummary",
         "AiAttachmentSummary",
         "AiApprovalSummary",
+        "AiAdminBudgetPolicyRow",
+        "AiAdminProviderProfileRow",
+        "AiBudgetPolicySummary",
+        "AiProviderProfileSummary",
     ] {
         assert!(!module_entities.contains(projection), "{projection}");
     }
@@ -2225,4 +2231,143 @@ async fn row_policy_sees_rehydrated_scopes_even_when_identity_is_unchanged() {
     resolver.callers.lock().unwrap()[0] = owner.clone();
     let visible = create(&sessions, &owner).await;
     assert_eq!(next(&mut stream).await["id"], visible.to_string());
+}
+
+#[tokio::test]
+async fn admin_backing_entity_denial() {
+    admin_projections::check_backing_access(migrated_database().await, true).await;
+}
+
+#[tokio::test]
+async fn admin_backing_row_restriction() {
+    admin_projections::check_backing_access(migrated_database().await, false).await;
+}
+
+#[tokio::test]
+async fn admin_provider_policy_before_filtering() {
+    admin_projections::check_provider_validation(migrated_database().await).await;
+}
+
+#[tokio::test]
+async fn scoped_admin_lists() {
+    admin_projections::check(migrated_database().await).await;
+}
+
+mod admin_composed {
+    use super::*;
+    graphql_orm::compose_schema_roots! {
+        root_sets: {
+            host: {
+                backend: "sqlite", source_label: "host", schema_policy: "managed",
+                generated_mutations: "none", generated_subscriptions: "none",
+                entities: [Note],
+            },
+            ai: {
+                backend: "sqlite", source_label: "ai", schema_policy: "external_read_only",
+                generated_mutations: "none", generated_subscriptions: "none",
+                entities: [AiSessionSummary, AiRunSummary, AiMessageSummary, AiAttachmentSummary],
+                extra_query_types: [AiBudgetPolicySummaryQueryRoot, AiProviderProfileSummaryQueryRoot],
+            },
+        },
+    }
+}
+
+#[tokio::test]
+async fn admin_composition_requires_the_named_ai_handle_and_both_policies() {
+    use admin_composed::*;
+    let mut host = migrated_database().await.with_source_label("host");
+    let mut ai = migrated_database()
+        .await
+        .with_source_label("ai")
+        .with_schema_policy(SchemaPolicy::ExternalReadOnly);
+    let config = || AiProjectionPolicyConfig::new(Arc::new(SwitchableAccess::default()));
+    let host_admin =
+        AiAdminProjection::install(&mut host, config(), HostEntityPolicy, HostRowPolicy).unwrap();
+    let admin = AiAdminProjection::install(&mut ai, config(), HostEntityPolicy, HostRowPolicy)
+        .unwrap()
+        .with_budget_policies(Arc::new(admin_projections::Grants(1)));
+    let user = tenant_principal("admin", "tenant-a");
+    let scope = AiScope::new("project", "shared").with_tenant_id("tenant-a");
+    let request = |source: &AiAdminProjection| {
+        as_principal("{ aiBudgetPolicySummaries { id } }", user.clone())
+            .data(source.bind(&user, scope.clone()).unwrap())
+    };
+    let make = |config| {
+        try_schema_builder(RootSetDatabases {
+            host: host.clone(),
+            ai: ai.clone(),
+        })
+        .unwrap()
+        .data(config)
+        .finish()
+    };
+    let correct = make(admin.clone().for_root_set::<ai::RootSet>());
+    ok_json(correct.execute(request(&admin)).await);
+    // Provider profiles are not opted in on this composed schema, so they fail closed.
+    assert!(
+        !correct
+            .execute(
+                as_principal("{ aiProviderProfileSummaries { id } }", user.clone())
+                    .data(admin.bind(&user, scope.clone()).unwrap())
+            )
+            .await
+            .errors
+            .is_empty()
+    );
+    // A second same-backend composed schema with opposite opt-ins stays independent.
+    let mut ai_profiles = migrated_database()
+        .await
+        .with_source_label("ai")
+        .with_schema_policy(SchemaPolicy::ExternalReadOnly);
+    let profiles_admin =
+        AiAdminProjection::install(&mut ai_profiles, config(), HostEntityPolicy, HostRowPolicy)
+            .unwrap()
+            .with_provider_profiles(Arc::new(admin_projections::Grants(2)));
+    let profiles_schema = try_schema_builder(RootSetDatabases {
+        host: host.clone(),
+        ai: ai_profiles,
+    })
+    .unwrap()
+    .data(profiles_admin.clone().for_root_set::<ai::RootSet>())
+    .finish();
+    ok_json(
+        profiles_schema
+            .execute(
+                as_principal("{ aiProviderProfileSummaries { id } }", user.clone())
+                    .data(profiles_admin.bind(&user, scope.clone()).unwrap()),
+            )
+            .await,
+    );
+    assert!(
+        !profiles_schema
+            .execute(request(&profiles_admin))
+            .await
+            .errors
+            .is_empty()
+    );
+    assert!(
+        !profiles_schema
+            .execute(
+                as_principal("{ aiProviderProfileSummaries { id } }", user.clone())
+                    .data(admin.bind(&user, scope.clone()).unwrap())
+            )
+            .await
+            .errors
+            .is_empty()
+    );
+    assert!(
+        !correct
+            .execute(request(&host_admin))
+            .await
+            .errors
+            .is_empty()
+    );
+    for wrong in [admin.clone(), admin.clone().for_root_set::<host::RootSet>()] {
+        assert!(!make(wrong).execute(request(&admin)).await.errors.is_empty());
+    }
+    let generated = graphql_orm_operation_catalog();
+    for operation in generated.operations() {
+        assert!(!operation.entity_name().contains("BudgetPolicy"));
+        assert!(!operation.entity_name().contains("ProviderProfile"));
+    }
 }

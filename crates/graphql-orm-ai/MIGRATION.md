@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.429.3 to 0.430.0 Administrative lists (#1657)
+
+**No action** and no data migration needed. The AI schema module remains at
+`0.95.0`. Existing schemas, grants and service reads are unchanged.
+
+To opt in, follow the [host wiring](docs/policy-safe-projections.md#administrative-lists).
+Mount only the required query roots, use `AiAdminProjection::install` in
+place of `AiProjectionPolicy::install_with`, and register each list's
+configuration policy separately. Pass a fresh binding for the authenticated
+principal and host-verified scope on every request. Composed schemas must
+select the AI root set. Host repository policies must permit the relevant
+configuration records. Both lists preserve the service's row restrictions.
+A malformed policy on any visible provider profile refuses the whole list,
+including filtered requests. No usage, quota or subscription access is implied.
+The control-plane inventory reserves `aiBudgetPolicySummaries` and
+`aiProviderProfileSummaries` for AI, so tool documents cannot select them
+even when the host omits the roots.
+
 ## 0.429.2 to 0.429.3 Antigravity stdio (#1240)
 
 **No action** and no data migration needed. The [private stdio transport](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)

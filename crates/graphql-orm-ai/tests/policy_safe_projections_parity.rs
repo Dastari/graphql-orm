@@ -8,6 +8,8 @@ use graphql_orm::graphql::orm::{AuthorizedScanConfig, OrmSchemaModule, SchemaPol
 use graphql_orm_ai::*;
 use uuid::Uuid;
 
+#[path = "support/admin_projections.rs"]
+mod admin_projections;
 #[path = "support/durable_database.rs"]
 mod durable_database;
 #[path = "support/projection_changed.rs"]
@@ -114,6 +116,10 @@ async fn owned_projection_reads_enforce_current_authority() {
         .expect("plan AI tables");
     apply_parity_migration(&server, &database, &plan).await;
     seed(&database).await;
+    admin_projections::check_backing_access(database.clone(), true).await;
+    admin_projections::check_backing_access(database.clone(), false).await;
+    admin_projections::check_provider_validation(database.clone()).await;
+    admin_projections::check(database.clone()).await;
     // SQL Server's default collation can admit this row to the SQL scan.
     // The exact Rust owner comparison must still exclude it and its children.
     let upper = Uuid::from_u128(0xc1);

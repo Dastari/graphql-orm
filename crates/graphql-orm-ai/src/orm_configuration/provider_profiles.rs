@@ -1,6 +1,7 @@
 //! Provider-profile listing, endpoint issue audits, and upsert mutations.
 
 use agql_auth::AuthPrincipal;
+use graphql_orm::db::Database;
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::StringFilter;
 use graphql_orm::graphql::orm::{ConditionalUpdateOutcome, TransactionMode};
@@ -13,6 +14,7 @@ use super::provider_profile_policy::{
 };
 use super::service::OrmAiConfigurationService;
 use super::types::AiProviderProfileEndpointIssue;
+use super::{SCOPE_ROW_BOUND, ScopeReadError};
 use crate::orm_read_bounds::InternalReadBound as _;
 use crate::orm_support::{map_transaction, principal_kind};
 use crate::persistence::{
@@ -20,7 +22,7 @@ use crate::persistence::{
     UpdateAiProviderProfileRecordInput,
 };
 use crate::{
-    AiConfigurationAction, AiError, AiProviderEndpointPathError, AiProviderKindInput,
+    AiConfigurationAction, AiError, AiOrmBackend, AiProviderEndpointPathError, AiProviderKindInput,
     AiProviderProfileView, AiScope, UpsertAiProviderProfileInput,
 };
 
@@ -77,35 +79,43 @@ impl OrmAiConfigurationService {
             AiConfigurationAction::ReadProviderProfiles,
         )
         .await?;
-        let scope_key = scope_key(scope);
-        let rows = self
-            .database
-            .transaction(TransactionMode::Default, move |tx| {
-                Box::pin(async move {
-                    tx.query::<AiProviderProfileRecord>()
-                        .filter(AiProviderProfileRecordWhereInput {
-                            scope_key: Some(StringFilter {
-                                eq: Some(scope_key),
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        })
-                        .default_order()
-                        .internal_limit(101)
-                        .fetch_all()
-                        .await
-                        .map_err(OrmPublicError::from)
-                })
-            })
+        read_provider_rows(&self.database, scope)
             .await
-            .map_err(map_transaction)?;
-        if rows.len() > 100 {
-            return Err(AiError::InvalidConfiguration(
-                "provider profile scope exceeds the bounded limit".to_owned(),
-            ));
-        }
-        Ok(rows)
+            .map_err(Into::into)
     }
+}
+
+pub(super) async fn read_provider_rows(
+    database: &Database<AiOrmBackend>,
+    scope: &AiScope,
+) -> Result<Vec<AiProviderProfileRecord>, ScopeReadError> {
+    let scope_key = scope_key(scope);
+    let rows = database
+        .transaction(TransactionMode::Default, move |tx| {
+            Box::pin(async move {
+                tx.query::<AiProviderProfileRecord>()
+                    .filter(AiProviderProfileRecordWhereInput {
+                        scope_key: Some(StringFilter {
+                            eq: Some(scope_key),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                    .default_order()
+                    .internal_limit(SCOPE_ROW_BOUND + 1)
+                    .fetch_all()
+                    .await
+                    .map_err(OrmPublicError::from)
+            })
+        })
+        .await
+        .map_err(|error| ScopeReadError::Failed(map_transaction(error)))?;
+    if rows.len() > SCOPE_ROW_BOUND as usize {
+        return Err(ScopeReadError::Overflow(
+            "provider profile scope exceeds the bounded limit",
+        ));
+    }
+    Ok(rows)
 }
 
 pub(super) async fn provider_profiles(

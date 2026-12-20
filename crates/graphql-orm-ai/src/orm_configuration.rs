@@ -11,6 +11,7 @@ mod provider_profiles;
 mod retention;
 mod secret_cleanup;
 mod service;
+pub(crate) mod summaries;
 mod types;
 
 #[cfg(all(test, feature = "sqlite"))]
@@ -29,3 +30,21 @@ pub use types::{
     AiBudgetPolicyManagementLimits, AiBudgetReclamationLimits, AiPendingSecretCleanup,
     AiPendingSecretCleanupPage, AiProviderProfileEndpointIssue,
 };
+
+// Keep overflow distinct from malformed configuration. The service retains
+// its existing diagnostic while the lists report PAGE_LIMIT_EXCEEDED.
+pub(crate) const SCOPE_ROW_BOUND: i64 = 100;
+
+enum ScopeReadError {
+    Overflow(&'static str),
+    Failed(crate::AiError),
+}
+
+impl From<ScopeReadError> for crate::AiError {
+    fn from(error: ScopeReadError) -> Self {
+        match error {
+            ScopeReadError::Overflow(message) => Self::InvalidConfiguration(message.to_owned()),
+            ScopeReadError::Failed(error) => error,
+        }
+    }
+}

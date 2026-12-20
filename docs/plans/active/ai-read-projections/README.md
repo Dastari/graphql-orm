@@ -3,7 +3,7 @@ title: "Read-only AI budget, usage and profile projections (#1657)"
 kind: plan
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-20
 review_by: 2027-06-18
 supersedes: []
 ---
@@ -16,8 +16,8 @@ supersedes: []
 additional AI reads a host could compose with its own generated schema. This
 proposal extends the [five existing summaries](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md)
 only where a durable row, a bounded query and an explicit read authority agree.
-The names and field lists below are proposals for review. They confer no access
-in the current release.
+The two administrative lists below are approved as separate opt-ins.
+Both remain off by default.
 
 ## Approved scope
 
@@ -27,7 +27,7 @@ and current principal before any lookup, including by ID. A client-supplied
 filter cannot establish authority. If a composed host cannot supply a trusted
 scope, keep the existing service read.
 
-| Candidate | Proposed output | Additional read authority |
+| List | Approved output | Additional read authority |
 | --- | --- | --- |
 | `AiBudgetPolicySummary` | ID, interval, enabled flag, update time and configured ceilings for input tokens, output tokens, tool units, image units, cost microunits and runs | `ReadBudgetPolicies` for the exact scope |
 | `AiProviderProfileSummary` | ID, provider kind, enabled flag and update time | `ReadProviderProfiles` for the exact scope |
@@ -80,9 +80,10 @@ fields. Leave administrative details in the existing service views.
 
 ## Dependencies and non-goals
 
-Use the existing AI-owned tables through explicit column allowlists and
-`schema_policy = "external_read_only"`. Keep custody types private. Require
-both halves of the [projection policy](../../../../crates/graphql-orm-ai/src/projections/policy.rs)
+Use explicit field allowlists and set `schema_policy = "external_read_only"`
+on any projection entity mapping. The administrative lists reuse configuration
+reads and expose no backing entity. Keep custody types private. Require both
+halves of the [projection policy](../../../../crates/graphql-orm-ai/src/projections/policy.rs)
 and the correct per-entity database binding. Deny missing authority, delegated
 or expired principals, and unresolved tenant or scope. For each row, require
 `AiAccessPolicy::can_access_scope` with `AiSessionAction::Read` as well as the
@@ -119,8 +120,13 @@ revocation and replay before enabling any events.
 
 ## Current checkpoint
 
-Hosts may opt into scope-wide budget ceilings and provider availability
-independently. Both lists default to disabled. Each requires a host-verified
-scope, a matching tenant and its own read permission. Enabling one list gives
-no access to the other. Implementation and parity checks are pending. Keep
-usage separate until its audience is confirmed.
+AI 0.430.0 adds [two bounded query roots](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md#administrative-lists)
+that share the configuration service's transaction reads. Both retain
+host entity and row restrictions on the installed handle. Configuration
+checks the exact stored scope and validates provider policies on the same
+bounded records before projecting the approved fields. Each list requires
+a host-verified scope, a matching tenant and its own read permission.
+Both default to disabled.
+Enabling one list gives no access to the other. Detail, aggregate and event
+roots are excluded. Keep #1657 open for the usage audience decision,
+capacity, quota and deferred tool-call work.

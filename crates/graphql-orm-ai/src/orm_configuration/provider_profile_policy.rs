@@ -84,9 +84,9 @@ pub(super) fn provider_data_policy(
     }
 }
 
-pub(super) fn provider_view(
+pub(super) fn compatible_profile(
     record: &AiProviderProfileRecord,
-) -> Result<AiProviderProfileView, AiError> {
+) -> Result<Option<AiOpenAiCompatibleProfileView>, AiError> {
     let openai_compatible = if record.provider_kind
         == AiProviderKindInput::OpenAiCompatible.as_str()
         || record.provider_kind == AiProviderKindInput::ChatCompletions.as_str()
@@ -139,6 +139,13 @@ pub(super) fn provider_view(
         }
         None
     };
+    Ok(openai_compatible)
+}
+
+pub(super) fn provider_view(
+    record: &AiProviderProfileRecord,
+) -> Result<AiProviderProfileView, AiError> {
+    let openai_compatible = compatible_profile(record)?;
     Ok(AiProviderProfileView {
         id: record.id,
         scope_kind: record.scope_kind.clone(),
