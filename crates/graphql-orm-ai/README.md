@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.429.1 adds [regression tests](CHANGELOG.md#unreleased---04291) only.
+Runtime behavior is unchanged.
+
 AI 0.429.0 adds [optional Claude Code quota observations](docs/local-harness.md#claude-code-quota-observations).
 The trusted factory can forward numeric five-hour and weekly windows to a
 bounded channel. Existing hosts need no changes.
