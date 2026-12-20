@@ -7,6 +7,36 @@ use super::sql_types::{
 use crate::backend::BackendKind;
 use quote::quote;
 
+// Wide unsigned integers are valid relation members, but not public cursor
+// values. Only attest to them when the signed SQL representation is exact.
+fn private_delete_value(ty: &syn::Type) -> Option<proc_macro2::TokenStream> {
+    let inner = option_inner_type(ty);
+    if !type_path_last_ident(inner.unwrap_or(ty))
+        .is_some_and(|name| name == "u64" || name == "usize")
+    {
+        return crate::operations::runtime_keyset_value(ty, &FieldMetadata::default());
+    }
+
+    let checked = quote! {{
+        let ::core::result::Result::Ok(integer) =
+            <::core::primitive::i64 as ::core::convert::TryFrom<_>>::try_from(*value)
+        else {
+            return false;
+        };
+        ::graphql_orm::graphql::pagination::KeysetValue::Int(integer)
+    }};
+    Some(if inner.is_some() {
+        quote! {
+            match value.as_ref() {
+                ::core::option::Option::Some(value) => #checked,
+                ::core::option::Option::None => ::graphql_orm::graphql::pagination::KeysetValue::Null,
+            }
+        }
+    } else {
+        checked
+    })
+}
+
 // Check the original cells while we still hold the driver's row. Like a
 // keyset cursor, a deleted tuple must compare exactly when rebound. Never
 // substitute a sort shadow or keep a second, raw copy in the witness.
@@ -43,9 +73,7 @@ pub(super) fn private_delete_check(
             backend,
             f.meta.db_column.as_deref().unwrap_or(&rust),
         );
-        let Some(decoded) =
-            crate::operations::runtime_keyset_value(&f.field.ty, &FieldMetadata::default())
-        else {
+        let Some(decoded) = private_delete_value(&f.field.ty) else {
             return Some(quote! { false });
         };
         Some(quote! {{

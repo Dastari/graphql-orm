@@ -328,6 +328,7 @@ mod tests {
                 #[cfg(feature = "sqlite")]
                 if row.is::<stored::BoolChild>()
                     || row.is::<stored::FloatChild>()
+                    || row.is::<stored::UnsignedChild>()
                     || row.is::<other_deletes::BoundPart>()
                     || row.is::<other_deletes::BoundLog>()
                 {
@@ -1239,7 +1240,112 @@ mod tests {
         }
         source!(BoolChild, "bool_children", "BoolChildren", bool, true);
         source!(FloatChild, "float_children", "FloatChildren", f32, 1.0);
-        schema_roots! { query_custom_ops: [], entities: [StoredTarget, BoolChild, FloatChild] }
+
+        #[derive(
+            GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+        )]
+        #[graphql_entity(table = "unsigned_children", plural = "UnsignedChildren")]
+        pub(super) struct UnsignedChild {
+            #[primary_key]
+            #[graphql_orm(auto_generated = false)]
+            #[sortable]
+            id: i32,
+            flag: u64,
+            #[graphql(skip)]
+            #[graphql_orm(read = false, subscribe = false)]
+            owner: u64,
+            #[graphql(skip)]
+            #[graphql_orm(read = false, subscribe = false)]
+            alternate: Option<u64>,
+            #[graphql(skip)]
+            #[graphql_orm(read = false)]
+            #[relation(
+                target = "StoredTarget",
+                from = "owner",
+                to = "id",
+                source_condition(field = "flag", equals = 1),
+                emit_fk = false,
+                propagate_change = "up",
+                hidden_source_key(from = "owner", to = "id")
+            )]
+            account: Option<StoredTarget>,
+            #[graphql(skip)]
+            #[graphql_orm(read = false)]
+            #[relation(
+                target = "StoredTarget",
+                from = "alternate",
+                to = "id",
+                emit_fk = false,
+                propagate_change = "up",
+                hidden_source_key(from = "alternate", to = "id")
+            )]
+            backup: Option<StoredTarget>,
+        }
+
+        schema_roots! { query_custom_ops: [], entities: [StoredTarget, BoolChild, FloatChild, UnsignedChild] }
+
+        #[tokio::test]
+        async fn unsigned_delete_checks_both_hidden_edges_before_propagating() {
+            let (db, _) = setup().await;
+            execute(
+                &db,
+                "CREATE TABLE stored_targets(id INTEGER PRIMARY KEY, code TEXT)",
+            )
+            .await;
+            execute(
+                &db,
+                "INSERT INTO stored_targets VALUES
+                (1,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+                (2,'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')",
+            )
+            .await;
+            execute(
+                &db,
+                "CREATE TABLE unsigned_children(id INTEGER PRIMARY KEY,
+                flag INTEGER, owner INTEGER, alternate INTEGER)",
+            )
+            .await;
+            execute(
+                &db,
+                "INSERT INTO unsigned_children VALUES(1,1,1,NULL),(2,0,1,2),(3,1,1,2)",
+            )
+            .await;
+            let mut observed = db
+                .ensure_event_sender::<StoredTargetChangedEvent>()
+                .subscribe();
+            for (id, expected) in [(1, vec![1]), (2, vec![2]), (3, vec![1, 2])] {
+                assert!(UnsignedChild::delete_by_id(&db, &id).await.unwrap());
+                let mut parents = Vec::new();
+                while let Ok(event) = observed.try_recv() {
+                    parents.push(event.id);
+                }
+                parents.sort_unstable();
+                assert_eq!(parents, expected);
+            }
+        }
+
+        #[tokio::test]
+        async fn unsigned_delete_rejects_overflow_instead_of_matching_a_negative_cell() {
+            use graphql_orm::graphql::orm::FromSqlRow;
+
+            let (db, _) = setup().await;
+            // SQLite cannot store u64::MAX as INTEGER. A wrapping cast would
+            // wrongly certify it against a stored -1.
+            let stored =
+                graphql_orm::sqlx::query("SELECT 1 AS id, 1 AS flag, 1 AS owner, -1 AS alternate")
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+            let child = UnsignedChild {
+                id: 1,
+                flag: 1,
+                owner: 1,
+                alternate: Some(u64::MAX),
+                account: None,
+                backup: None,
+            };
+            assert!(!child.__gom_delete_storage_matches(&stored));
+        }
 
         async fn stream(db: &Database, after: Option<&str>) -> Events {
             let args = after.map_or(String::new(), |c| format!("(after: \"{c}\")"));
