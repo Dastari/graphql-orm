@@ -15,7 +15,7 @@ mod policy;
 
 pub use admin::{
     AiAdminProjection, AiAdminProjectionScope, AiBudgetPolicySummaryQueryRoot,
-    AiProviderProfileSummaryQueryRoot,
+    AiProviderProfileSummaryQueryRoot, AiUsageSummaryQueryRoot,
 };
 pub use entities::*;
 pub use policy::{AiProjectionPolicy, AiProjectionPolicyConfig, AiProjectionPolicyError};

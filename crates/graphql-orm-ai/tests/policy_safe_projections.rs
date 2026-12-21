@@ -2253,6 +2253,14 @@ async fn scoped_admin_lists() {
     admin_projections::check(migrated_database().await).await;
 }
 
+struct PersonalUsage;
+#[async_trait::async_trait]
+impl AiUsageAccessPolicy for PersonalUsage {
+    async fn read_access(&self, _: &AuthPrincipal, _: &AiScope) -> AiUsageReadAccess {
+        AiUsageReadAccess::OwnPrincipal
+    }
+}
+
 mod admin_composed {
     use super::*;
     graphql_orm::compose_schema_roots! {
@@ -2266,7 +2274,10 @@ mod admin_composed {
                 backend: "sqlite", source_label: "ai", schema_policy: "external_read_only",
                 generated_mutations: "none", generated_subscriptions: "none",
                 entities: [AiSessionSummary, AiRunSummary, AiMessageSummary, AiAttachmentSummary],
-                extra_query_types: [AiBudgetPolicySummaryQueryRoot, AiProviderProfileSummaryQueryRoot],
+                extra_query_types: [
+                    AiBudgetPolicySummaryQueryRoot, AiProviderProfileSummaryQueryRoot,
+                    AiUsageSummaryQueryRoot,
+                ],
             },
         },
     }
@@ -2303,6 +2314,31 @@ async fn admin_composition_requires_the_named_ai_handle_and_both_policies() {
     };
     let correct = make(admin.clone().for_root_set::<ai::RootSet>());
     ok_json(correct.execute(request(&admin)).await);
+    let usage_request = |source: &AiAdminProjection| {
+        as_principal("{ aiUsageSummaries { createdAt } }", user.clone())
+            .data(source.bind(&user, scope.clone()).unwrap())
+    };
+    let usage = admin
+        .clone()
+        .for_root_set::<ai::RootSet>()
+        .with_usage_summaries(Arc::new(PersonalUsage));
+    // Request data cannot opt a schema into usage, even with the same installation.
+    assert!(
+        !correct
+            .execute(usage_request(&admin).data(usage.clone()))
+            .await
+            .errors
+            .is_empty()
+    );
+    let usage_schema = make(usage);
+    ok_json(usage_schema.execute(usage_request(&admin)).await);
+    assert!(
+        !usage_schema
+            .execute(usage_request(&host_admin))
+            .await
+            .errors
+            .is_empty()
+    );
     // Provider profiles are not opted in on this composed schema, so they fail closed.
     assert!(
         !correct
@@ -2369,5 +2405,80 @@ async fn admin_composition_requires_the_named_ai_handle_and_both_policies() {
     for operation in generated.operations() {
         assert!(!operation.entity_name().contains("BudgetPolicy"));
         assert!(!operation.entity_name().contains("ProviderProfile"));
+        assert!(!operation.entity_name().contains("Usage"));
     }
+}
+
+#[tokio::test]
+async fn usage_limits_apply_after_session_checks_within_the_personal_window() {
+    let mut db = migrated_database().await;
+    let caller = tenant_principal("reader", "tenant-1");
+    let scope = AiScope::new("project", "usage-window").with_tenant_id("tenant-1");
+    let access = Arc::new(SwitchableAccess::default());
+    let visible = Uuid::from_u128(1);
+    let hidden = Uuid::from_u128(2);
+    let oldest = Uuid::from_u128(3);
+    for id in [visible, hidden, oldest] {
+        session(&db, id, "reader", &scope.id, "active", None).await;
+    }
+    access.denied_sessions.lock().unwrap().insert(hidden);
+    for created in 1..=102 {
+        // The newest foreign fact must never displace a personal row.
+        // Rows 3..=101 are inaccessible, row 2 is the last candidate.
+        let (id, actor) = match created {
+            1 => (oldest, "reader"),
+            2 => (visible, "reader"),
+            102 => (visible, "other"),
+            _ => (hidden, "reader"),
+        };
+        insert(
+            &db,
+            "graphql_orm_ai_usage_entries",
+            &[
+                ("id", SqlValue::Uuid(Uuid::new_v4())),
+                ("budget_reservation_id", SqlValue::Uuid(Uuid::new_v4())),
+                ("principal_kind", SqlValue::String("user".into())),
+                ("principal_subject", SqlValue::String(actor.into())),
+                ("scope_kind", SqlValue::String(scope.kind.clone())),
+                ("scope_id", SqlValue::String(scope.id.clone())),
+                ("tenant_id", SqlValue::String("tenant-1".into())),
+                ("session_id", SqlValue::Uuid(id)),
+                ("created_at", SqlValue::Int(created)),
+            ],
+        )
+        .await;
+    }
+    let admin = AiAdminProjection::install(
+        &mut db,
+        AiProjectionPolicyConfig::new(access.clone()),
+        HostEntityPolicy,
+        HostRowPolicy,
+    )
+    .unwrap()
+    .with_usage_summaries(Arc::new(PersonalUsage));
+    let schema = async_graphql::Schema::build(
+        AiUsageSummaryQueryRoot,
+        async_graphql::EmptyMutation,
+        async_graphql::EmptySubscription,
+    )
+    .data(db)
+    .data(admin.clone())
+    .finish();
+    let request = || {
+        as_principal(
+            "{ aiUsageSummaries(first: 1) { createdAt } }",
+            caller.clone(),
+        )
+        .data(admin.bind(&caller, scope.clone()).unwrap())
+    };
+    assert_eq!(
+        ok_json(schema.execute(request()).await),
+        json!({"aiUsageSummaries": [{"createdAt": 2}]})
+    );
+    access.denied_sessions.lock().unwrap().insert(visible);
+    // No search beyond 100 to fill a short page.
+    assert_eq!(
+        ok_json(schema.execute(request()).await),
+        json!({"aiUsageSummaries": []})
+    );
 }

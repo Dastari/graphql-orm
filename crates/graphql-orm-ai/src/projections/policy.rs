@@ -71,7 +71,7 @@ impl Projection {
 
 /// Session lifecycle states a projection reader may see. Deleting and purged
 /// sessions are hidden, as on the existing session roots.
-const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
+pub(super) const VISIBLE_SESSION_STATES: [&str; 2] = ["active", "archived"];
 
 /// Host authorities shared by both halves of [`AiProjectionPolicy::install_with`].
 ///

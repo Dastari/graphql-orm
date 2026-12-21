@@ -9,7 +9,7 @@ use graphql_orm_ai::{
     AiHarnessMutationRoot, AiHarnessQueryRoot, AiMutationRoot, AiProposalMutationRoot,
     AiProposalQueryRoot, AiProviderProfileSummaryQueryRoot, AiQueryRoot, AiRuleMutationRoot,
     AiRuleQueryRoot, AiSkillMutationRoot, AiSkillQueryRoot, AiSubscriptionRoot, AiUsageQueryRoot,
-    AiUsageRollupQueryRoot,
+    AiUsageRollupQueryRoot, AiUsageSummaryQueryRoot,
 };
 
 fn assert_sdl_fields<T: GraphqlRootFieldNames>(sdl: &str, type_name: &str) {
@@ -82,6 +82,10 @@ fn declared_root_field_names_equal_sdl() {
         .finish()
         .sdl();
     assert_sdl_fields::<AiUsageRollupQueryRoot>(&sdl, "AiUsageRollupQueryRoot");
+    let sdl = Schema::build(AiUsageSummaryQueryRoot, EmptyMutation, EmptySubscription)
+        .finish()
+        .sdl();
+    assert_sdl_fields::<AiUsageSummaryQueryRoot>(&sdl, "AiUsageSummaryQueryRoot");
     let sdl = Schema::build(
         AiBudgetPolicySummaryQueryRoot,
         EmptyMutation,
@@ -130,6 +134,10 @@ fn configured_graphql_case_is_coherent_without_aliases() {
     let usage_rollup_sdl = Schema::build(AiUsageRollupQueryRoot, EmptyMutation, EmptySubscription)
         .finish()
         .sdl();
+    let usage_summary_sdl =
+        Schema::build(AiUsageSummaryQueryRoot, EmptyMutation, EmptySubscription)
+            .finish()
+            .sdl();
     let budget_summary_sdl = Schema::build(
         AiBudgetPolicySummaryQueryRoot,
         EmptyMutation,
@@ -218,6 +226,9 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(!usage_rollup_sdl.contains("AiUsageRollup("));
         assert!(!harness_sdl.contains("AiHarnesses("));
         assert!(!sdl.contains("AiSessions("));
+        assert!(usage_summary_sdl.contains("aiUsageSummaries(first: Int)"));
+        assert!(usage_summary_sdl.contains("cachedInputTokens: Int!"));
+        assert!(!usage_summary_sdl.contains("AiUsageSummaries("));
         assert!(budget_summary_sdl.contains("aiBudgetPolicySummaries("));
         assert!(budget_summary_sdl.contains("intervalKind: String!"));
         assert!(budget_summary_sdl.contains("maximumInputTokens: Int"));
@@ -305,6 +316,9 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(!rule_sdl.contains("aiRulePolicy("));
         assert!(!configuration_sdl.contains("LOCAL_HARNESS"));
         assert!(!sdl.contains("aiSessions("));
+        assert!(usage_summary_sdl.contains("AiUsageSummaries(First: Int)"));
+        assert!(usage_summary_sdl.contains("CachedInputTokens: Int!"));
+        assert!(!usage_summary_sdl.contains("aiUsageSummaries("));
         assert!(budget_summary_sdl.contains("AiBudgetPolicySummaries("));
         assert!(budget_summary_sdl.contains("IntervalKind: String!"));
         assert!(budget_summary_sdl.contains("MaximumInputTokens: Int"));

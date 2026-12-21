@@ -60,56 +60,8 @@ impl AiUsageService for OrmAiUsageService {
         if access == AiUsageReadAccess::Denied {
             return Err(AiError::Forbidden);
         }
-        let (principal_kind, principal_subject) = principal_identity(principal);
-        let created_at = match (filter.created_from(), filter.created_to()) {
-            (None, None) => None,
-            (from, to) => Some(Int64Filter {
-                gte: from,
-                lt: to,
-                ..Default::default()
-            }),
-        };
         let connection = {
-            let filter = AiUsageEntryRecordWhereInput {
-                scope_kind: Some(StringFilter {
-                    eq: Some(scope.kind),
-                    ..Default::default()
-                }),
-                scope_id: Some(StringFilter {
-                    eq: Some(scope.id),
-                    ..Default::default()
-                }),
-                tenant_id: Some(match scope.tenant_id {
-                    Some(tenant_id) => StringFilter {
-                        eq: Some(tenant_id),
-                        ..Default::default()
-                    },
-                    None => StringFilter {
-                        is_null: Some(true),
-                        ..Default::default()
-                    },
-                }),
-                principal_kind: (access == AiUsageReadAccess::OwnPrincipal).then(|| StringFilter {
-                    eq: Some(principal_kind),
-                    ..Default::default()
-                }),
-                principal_subject: (access == AiUsageReadAccess::OwnPrincipal).then(|| {
-                    StringFilter {
-                        eq: Some(principal_subject.to_owned()),
-                        ..Default::default()
-                    }
-                }),
-                provider_kind: filter.provider_kind().map(|value| StringFilter {
-                    eq: Some(value.to_owned()),
-                    ..Default::default()
-                }),
-                provider_model: filter.provider_model().map(|value| StringFilter {
-                    eq: Some(value.to_owned()),
-                    ..Default::default()
-                }),
-                created_at,
-                ..Default::default()
-            };
+            let filter = usage_filter(principal, scope, access, &filter);
             crate::orm_read_bounds::keyset_window(
                 self.database.pagination_config().max_limit,
                 page_input(&page, false),
@@ -135,6 +87,62 @@ impl AiUsageService for OrmAiUsageService {
                 .collect(),
             page_info: connection.page_info,
         })
+    }
+}
+
+/// Scope and audience restrictions shared by both settled usage reads.
+pub(crate) fn usage_filter(
+    principal: &AuthPrincipal,
+    scope: AiScope,
+    access: AiUsageReadAccess,
+    filter: &AiUsageFilter,
+) -> AiUsageEntryRecordWhereInput {
+    let (principal_kind, principal_subject) = principal_identity(principal);
+    let created_at = match (filter.created_from(), filter.created_to()) {
+        (None, None) => None,
+        (from, to) => Some(Int64Filter {
+            gte: from,
+            lt: to,
+            ..Default::default()
+        }),
+    };
+    AiUsageEntryRecordWhereInput {
+        scope_kind: Some(StringFilter {
+            eq: Some(scope.kind),
+            ..Default::default()
+        }),
+        scope_id: Some(StringFilter {
+            eq: Some(scope.id),
+            ..Default::default()
+        }),
+        tenant_id: Some(match scope.tenant_id {
+            Some(tenant_id) => StringFilter {
+                eq: Some(tenant_id),
+                ..Default::default()
+            },
+            None => StringFilter {
+                is_null: Some(true),
+                ..Default::default()
+            },
+        }),
+        principal_kind: (access != AiUsageReadAccess::WholeScope).then(|| StringFilter {
+            eq: Some(principal_kind),
+            ..Default::default()
+        }),
+        principal_subject: (access != AiUsageReadAccess::WholeScope).then(|| StringFilter {
+            eq: Some(principal_subject.to_owned()),
+            ..Default::default()
+        }),
+        provider_kind: filter.provider_kind().map(|value| StringFilter {
+            eq: Some(value.to_owned()),
+            ..Default::default()
+        }),
+        provider_model: filter.provider_model().map(|value| StringFilter {
+            eq: Some(value.to_owned()),
+            ..Default::default()
+        }),
+        created_at,
+        ..Default::default()
     }
 }
 
