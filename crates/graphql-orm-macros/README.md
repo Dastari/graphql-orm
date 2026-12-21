@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.351.0 keeps the macros aligned with the runtime for
+[commit gates on external creates](../../MIGRATION.md#commit-gates-for-external-receipts-1697)
+(#1697, **No action**).
+
 Version 0.350.0 uses [shared subscription dispatch](../../MIGRATION.md#shared-subscription-dispatch-677)
 to reduce generated code per entity (#677, **No action**).
 

@@ -626,6 +626,10 @@ events. Registration holds queued events through commit, even across
 transaction owner can register a gate. A duplicate registration, a hook or
 a read snapshot returns a conflict. A duplicate leaves the first gate intact.
 
+For a generated standalone create using an external journal, the ORM owns
+the transaction. Supply a [gate and watch handoff through the receipt](../../../crates/graphql-orm/README.md#supervising-a-fresh-external-create).
+A fresh claim may also request an asynchronous check before admission.
+
 For example, a supervisor can retain a `MssqlCommitWatch` by receiving it
 over a Tokio oneshot channel. Here `reservation.try_acquire()` synchronously
 checks expiry and returns an owned permit or `None`.

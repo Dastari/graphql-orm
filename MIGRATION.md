@@ -10,6 +10,17 @@ supersedes: []
 
 # Migration Guide
 
+## 0.351.0
+
+### Commit gates for external receipts (#1697)
+
+**No action** or database migration is required. Keep `graphql-orm` and
+`graphql-orm-macros` at 0.351.0 together. Existing `ExternalCreateReceipt`
+implementations retain their behavior. To opt in, implement
+[`commit_gate` and optionally `before_commit`](crates/graphql-orm/README.md#supervising-a-fresh-external-create)
+on the receipt. Keep the watch outside the request and use the separate
+completion evidence to reconcile the journal. The GraphQL shape is unchanged.
+
 ## 0.350.0
 
 ### Shared subscription dispatch (#677)

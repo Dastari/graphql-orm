@@ -2,7 +2,7 @@
 //! stand in for serialized, durable host transactions. A production host must
 //! retain pending claims across process loss and coordinate every writer.
 use super::owned_mssql::{OwnedSqlServer, execute_batch};
-use graphql_orm::db::mssql::MssqlPool;
+use graphql_orm::db::mssql::{MssqlCommitStatus, MssqlCommitWatch, MssqlPool};
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::prelude::*;
 use graphql_orm::tiberius::Config;
@@ -75,13 +75,50 @@ struct Journal {
     deny_receipt: AtomicBool,
     paused: Notify,
     resume: Notify,
-    lose_ack: AtomicBool,
+    hold_reply: AtomicBool,
+    reservations: Mutex<HashMap<String, Arc<Reservation>>>,
+}
+
+// The supervisor keeps the watch even when the request future is dropped.
+#[derive(Default)]
+struct Reservation {
+    watch: OnceLock<MssqlCommitWatch>,
+    revoked: AtomicBool,
+    checked: AtomicBool,
+    decided: AtomicBool,
+    held: AtomicBool,
+}
+
+impl Reservation {
+    fn status(&self) -> MssqlCommitStatus {
+        self.watch.get().unwrap().status()
+    }
+}
+
+struct Permit(Arc<Reservation>);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.held.store(false, SeqCst);
+    }
+}
+
+impl Journal {
+    fn reserve(&self, token: &str) -> Arc<Reservation> {
+        let reservation = Arc::new(Reservation::default());
+        self.reservations
+            .lock()
+            .unwrap()
+            .insert(token.into(), reservation.clone());
+        reservation
+    }
 }
 
 struct Claim {
     journal: Arc<Journal>,
     token: String,
     original: OnceLock<String>,
+    reservation: Option<Arc<Reservation>>,
     _guard: OwnedMutexGuard<()>,
 }
 
@@ -120,14 +157,65 @@ impl ExternalCreateReceipt<Line, CreateLineInput, Attempt> for Receipt {
         entries.insert(token.clone(), (binding, None));
         Ok(ExternalCreateDecision::Claimed(Claim {
             journal: journal.clone(),
+            reservation: journal.reservations.lock().unwrap().get(&token).cloned(),
             token,
             original: OnceLock::new(),
             _guard: guard,
         }))
     }
 
+    fn commit_gate(claim: &Claim) -> async_graphql::Result<Option<ExternalCreateCommitGate>> {
+        let Some(reservation) = claim.reservation.clone() else {
+            return Ok(None);
+        };
+        if claim.token == "setup" {
+            return Err("private gate setup".into());
+        }
+        let supervisor = reservation.clone();
+        let transfer_fails = claim.token == "transfer";
+        Ok(Some(ExternalCreateCommitGate::new(
+            move || {
+                assert!(reservation.checked.load(SeqCst));
+                assert!(!reservation.decided.swap(true, SeqCst));
+                if reservation.revoked.load(SeqCst) {
+                    return None;
+                }
+                reservation.held.store(true, SeqCst);
+                Some(Permit(reservation))
+            },
+            move |watch| {
+                assert_eq!(watch.status(), MssqlCommitStatus::Pending);
+                supervisor.watch.set(watch).unwrap();
+                if transfer_fails {
+                    return Err("private supervisor failure".into());
+                }
+                Ok(())
+            },
+        )))
+    }
+
+    async fn before_commit(claim: &Claim) -> async_graphql::Result<()> {
+        if let Some(reservation) = &claim.reservation {
+            assert!(claim.original.get().is_some(), "After hook must have run");
+            assert_eq!(reservation.status(), MssqlCommitStatus::Pending);
+            if matches!(claim.token.as_str(), "deny" | "cancel-check" | "fail-check") {
+                claim.journal.paused.notify_one();
+                claim.journal.resume.notified().await;
+            }
+            if claim.token == "fail-check" {
+                return Err("private final check failure".into());
+            }
+            reservation.checked.store(true, SeqCst);
+        }
+        Ok(())
+    }
+
     async fn finalize(claim: &Claim) -> async_graphql::Result<Self> {
         let journal = &claim.journal;
+        if let Some(reservation) = &claim.reservation {
+            assert_eq!(reservation.status(), MssqlCommitStatus::Acknowledged);
+            assert!(!reservation.held.load(SeqCst));
+        }
         assert!(journal.serial.try_lock().is_err());
         if claim.token == "lost" {
             return Err("private journal failure".into());
@@ -180,6 +268,8 @@ impl MutationHook for Hook {
         event: &'a MutationEvent,
     ) -> BoxFuture<'a, async_graphql::Result<()>> {
         Box::pin(async move {
+            // Hooks never gain owner authority, including in an ungated invocation.
+            assert!(tx.set_mssql_commit_gate(|| Some(())).is_err());
             if event.id == "nested" {
                 self.0.nested_hooks.fetch_add(1, SeqCst);
                 assert!(
@@ -197,6 +287,9 @@ impl MutationHook for Hook {
                 tx.run_mutation_hook(None, &nested).await?;
             }
             let claim = tx.external_create_claim::<Claim>().unwrap();
+            if let Some(reservation) = &claim.reservation {
+                assert_eq!(reservation.status(), MssqlCommitStatus::Pending);
+            }
             assert_eq!(claim.token, tx.transient_input::<Attempt>().unwrap().token);
             assert!(tx.extension::<Claim>().is_none());
             if let Some(row) = event.after::<Line>()? {
@@ -207,7 +300,7 @@ impl MutationHook for Hook {
                         self.0.paused.notify_one();
                         std::future::pending::<()>().await;
                     }
-                    "unknown" => self.0.lose_ack.store(true, SeqCst),
+                    "unknown" | "in-flight" => self.0.hold_reply.store(true, SeqCst),
                     _ => {}
                 }
             }
@@ -410,6 +503,10 @@ async fn external_journal_lifecycle() -> Result<(), Box<dyn std::error::Error>> 
     )
     .await?;
     let journal = Arc::new(Journal::default());
+    let first_gate = journal.reserve("one");
+    let detached = journal.reserve("detach");
+    let lost = journal.reserve("lost");
+    let unknown = journal.reserve("unknown");
     let config = Config::from_ado_string(dsn)?;
     let db = database(config.clone(), &journal);
     let mut events = db.ensure_event_sender::<LineChangedEvent>().subscribe();
@@ -419,6 +516,7 @@ async fn external_journal_lifecycle() -> Result<(), Box<dyn std::error::Error>> 
     let (a, b) = tokio::join!(first(), first());
     let (a, b) = (check(a), check(b));
     assert_ne!(a["replayed"], b["replayed"]);
+    assert_eq!(first_gate.status(), MssqlCommitStatus::Acknowledged);
     assert_eq!(a["receipt"], b["receipt"]);
     events.try_recv()?;
     assert!(events.try_recv().is_err());
@@ -449,6 +547,7 @@ async fn external_journal_lifecycle() -> Result<(), Box<dyn std::error::Error>> 
         }
         drop(pending);
         if token == "detach" {
+            assert_eq!(detached.status(), MssqlCommitStatus::Acknowledged);
             // The only connection has been released and the row is committed.
             assert_eq!(
                 tokio::time::timeout(
@@ -480,7 +579,10 @@ async fn external_journal_lifecycle() -> Result<(), Box<dyn std::error::Error>> 
     assert_eq!(check(run("hidden", "d", "secret").await)["replayed"], true);
     assert_eq!(journal.notifications.load(SeqCst), 2);
     assert!(events.try_recv().is_err());
-    lost_acknowledgement(config, &journal).await?;
+    assert_eq!(lost.status(), MssqlCommitStatus::Acknowledged);
+    commit_reply(config.clone(), &journal, None).await?;
+    assert_eq!(unknown.status(), MssqlCommitStatus::Unknown);
+    assert!(!unknown.held.load(SeqCst));
     refused(run("unknown", "e", "uncertain").await);
     assert_eq!(
         db.pool()
@@ -503,15 +605,90 @@ async fn external_journal_lifecycle() -> Result<(), Box<dyn std::error::Error>> 
             ("unknown".into(), Indeterminate),
         ]
     );
+    tokio::time::timeout(std::time::Duration::from_secs(30), gated_creates(config)).await??;
     server.cleanup()?;
     Ok(())
 }
 
-// Forward a single owned connection and discard the reply after the After
-// hook. The server completes COMMIT, but the driver cannot know that.
-async fn lost_acknowledgement(
+async fn gated_creates(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    use ExternalCreateOutcome::*;
+    let journal = Arc::new(Journal::default());
+    let db = database(config.clone(), &journal);
+    let mut events = db.ensure_event_sender::<LineChangedEvent>().subscribe();
+    let schema = schema_builder(db.clone()).data(journal.clone()).finish();
+    let run = |token| schema.execute(request(token, "gated", "fresh"));
+
+    let setup = journal.reserve("setup");
+    refused(run("setup").await);
+    assert!(setup.watch.get().is_none());
+    let transfer = journal.reserve("transfer");
+    refused(run("transfer").await);
+    assert_eq!(transfer.status(), MssqlCommitStatus::Prevented);
+    assert_eq!(journal.transforms.load(SeqCst), 0);
+    assert_eq!(journal.hooks.load(SeqCst), 0);
+
+    for token in ["fail-check", "deny", "cancel-check"] {
+        let reservation = journal.reserve(token);
+        let mut pending = Box::pin(run(token));
+        tokio::select! {
+            result = &mut pending => panic!("ended before final check: {result:?}"),
+            () = journal.paused.notified() => {}
+        }
+        assert_eq!(reservation.status(), MssqlCommitStatus::Pending);
+        assert!(!reservation.decided.load(SeqCst));
+        if token == "cancel-check" {
+            drop(pending);
+        } else {
+            // Even a successful asynchronous check cannot override revocation.
+            reservation.revoked.store(true, SeqCst);
+            journal.resume.notify_one();
+            refused(pending.await);
+        }
+        assert_eq!(reservation.decided.load(SeqCst), token == "deny");
+        assert_eq!(reservation.status(), MssqlCommitStatus::Prevented);
+    }
+    assert!(events.try_recv().is_err());
+    assert_eq!(journal.notifications.load(SeqCst), 0);
+    assert_eq!(
+        *journal.outcomes.lock().unwrap(),
+        [
+            ("setup".into(), RolledBack),
+            ("transfer".into(), RolledBack),
+            ("fail-check".into(), RolledBack),
+            ("deny".into(), RolledBack),
+            ("cancel-check".into(), NotSubmitted),
+        ]
+    );
+    // The same row key must still be available after all five refusals.
+    let success = journal.reserve("allowed");
+    assert_eq!(check(run("allowed").await)["replayed"], false);
+    events.try_recv()?;
+    assert_eq!(success.status(), MssqlCommitStatus::Acknowledged);
+    success.revoked.store(true, SeqCst);
+    assert_eq!(check(run("allowed").await)["replayed"], true);
+    assert!(events.try_recv().is_err());
+    assert_eq!(journal.notifications.load(SeqCst), 1);
+    assert_eq!(
+        journal.outcomes.lock().unwrap().last(),
+        Some(&("allowed".into(), Finalized))
+    );
+    let in_flight = journal.reserve("in-flight");
+    commit_reply(config, &journal, Some(&in_flight)).await?;
+    assert_eq!(in_flight.status(), MssqlCommitStatus::Acknowledged);
+    assert!(!in_flight.held.load(SeqCst));
+    assert_eq!(
+        journal.outcomes.lock().unwrap().last(),
+        Some(&("in-flight".into(), Finalized))
+    );
+    Ok(())
+}
+
+// Control the commit reply on a single owned connection. Either discard it
+// or hold it until the request is dropped, then let the detached driver finish.
+async fn commit_reply(
     mut config: Config,
     journal: &Arc<Journal>,
+    cancel: Option<&Reservation>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use graphql_orm::futures::io::{AsyncReadExt, AsyncWriteExt, copy};
     use graphql_orm::tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -534,22 +711,46 @@ async fn lost_acknowledgement(
                 loop {
                     let n = input.read(&mut buf).await?;
                     assert_ne!(n,0);
-                    if journal.lose_ack.load(SeqCst) {
-                        return Ok::<_,std::io::Error>(());
+                    if journal.hold_reply.swap(false, SeqCst) {
+                        if cancel.is_none() {
+                            return Ok::<_,std::io::Error>(());
+                        }
+                        journal.paused.notify_one();
+                        journal.resume.notified().await;
                     }
                     replies.write_all(&buf[..n]).await?;
                 }
             } => result,
         }
     };
-    let schema = schema_builder(database(config, journal))
-        .data(journal.clone())
-        .finish();
-    let (result, response) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        tokio::join!(proxy, schema.execute(request("unknown", "e", "uncertain")))
+    let db = database(config, journal);
+    let schema = schema_builder(db.clone()).data(journal.clone()).finish();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        if let Some(reservation) = cancel {
+            let caller = async {
+                let mut pending = Box::pin(schema.execute(request("in-flight", "f", "pending")));
+                tokio::select! {
+                    result = &mut pending => panic!("ended before cancellation: {result:?}"),
+                    () = journal.paused.notified() => {}
+                }
+                drop(pending);
+                assert_eq!(reservation.status(), MssqlCommitStatus::InFlight);
+                assert!(reservation.held.load(SeqCst));
+                journal.resume.notify_one();
+                db.drain_detached_writes().await;
+            };
+            tokio::select! {
+                result = proxy => panic!("connection ended early: {result:?}"),
+                () = caller => {}
+            }
+        } else {
+            let (result, response) =
+                tokio::join!(proxy, schema.execute(request("unknown", "e", "uncertain")));
+            result?;
+            refused(response);
+        }
+        Ok::<_, std::io::Error>(())
     })
-    .await?;
-    result?;
-    refused(response);
+    .await??;
     Ok(())
 }

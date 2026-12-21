@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.351.0 supports [commit gates for external SQL Server receipts](#supervising-a-fresh-external-create)
+(#1697, **No action**).
+
 Version 0.350.0 uses [shared subscription dispatch](../../MIGRATION.md#shared-subscription-dispatch-677)
 to reduce generated code per entity (#677, **No action**).
 
@@ -2192,6 +2195,48 @@ unresolved claims blocked until the host reconciles them using independent
 evidence. A mutable row key, timeout or missing response cannot establish
 the outcome. Retain bindings and receipts for the full replay window and
 prevent expired keys from silently becoming new operations.
+
+#### Supervising a fresh external create
+
+The generated create owns the transaction. To supervise it, implement either
+or both optional methods on `ExternalCreateReceipt`. The defaults install no
+gate and allow the transaction to proceed. Neither method runs on replay.
+
+```rust,ignore
+fn commit_gate(claim: &Claim) -> async_graphql::Result<Option<ExternalCreateCommitGate>> {
+    let reservation = claim.reservation.clone();
+    let supervisor = claim.supervisor.clone();
+    Ok(Some(ExternalCreateCommitGate::new(
+        move || reservation.try_acquire(),
+        move |watch| supervisor.try_send(watch).map_err(|_| "watch handoff failed".into()),
+    )))
+}
+
+async fn before_commit(claim: &Claim) -> async_graphql::Result<()> {
+    claim.check_current_revision().await
+}
+```
+
+1. After checkout, the ORM installs the gate and hands the watch to the
+   host before input transforms, hooks and event staging. Deliver it to an
+   independent supervisor, keyed to this invocation. Return an error if
+   preparation or transfer fails. The ORM requests rollback and refuses the
+   operation. Hooks still cannot install or replace a gate.
+2. After successful transactional work, `before_commit` can perform a
+   bounded asynchronous check. Failure requests rollback. The connection
+   and locks are still held, so avoid waits on the same pool and do not
+   finalize the journal here.
+3. After any waits and transaction checks, the synchronous decision must
+   recheck the reservation and return an owned permit or `None`. Keep it
+   free of I/O. The ORM hands commit to the driver without another await.
+   The permit lives through driver completion or disposal.
+
+Read the [watch status](../../docs/reference/graphql-orm/runtime-and-writes.md#sql-server-commit-gates)
+and `ExternalCreateOutcome` separately. A prevented submission can accompany
+either `NotSubmitted` or an acknowledged `RolledBack`. An acknowledged
+target commit can accompany either `Acknowledged` or `Finalized`. For
+example, dropping the caller after admission can leave the watch in
+`InFlight` while the driver finishes and the journal still needs attention.
 
 ### SQLite create preparation
 

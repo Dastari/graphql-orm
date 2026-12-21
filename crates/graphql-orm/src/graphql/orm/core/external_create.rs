@@ -32,6 +32,42 @@ pub enum ExternalCreateOutcome {
     Finalized,
 }
 
+type InstallGate =
+    Box<dyn FnOnce(&mut MutationContext<'_, MssqlBackend>) -> async_graphql::Result<()> + Send>;
+
+/// One fresh create's synchronous SQL Server decision and watch handoff.
+///
+/// The generated transaction owner installs the gate. Neither callback
+/// receives the transaction or can replace an existing gate.
+#[must_use]
+pub struct ExternalCreateCommitGate(InstallGate);
+
+impl ExternalCreateCommitGate {
+    /// Supply the decision for [`MutationContext::set_mssql_commit_gate`] and
+    /// a fallible handoff of its watch to an independent host supervisor.
+    /// Both callbacks must be bounded, nonblocking and free of I/O.
+    ///
+    /// Return an error from `transfer` if the supervisor cannot retain the watch.
+    /// This refuses the create before input transforms or mutation hooks run.
+    /// After all transactional work and [`ExternalCreateReceipt::before_commit`],
+    /// `decide` returns `None` to prevent submission or `Some(permit)` to admit it.
+    /// The permit follows the driver through completion or disposal. Its
+    /// destructor must be nonblocking. A watch never proves journal finalization.
+    pub fn new<P: Send + 'static>(
+        decide: impl FnOnce() -> Option<P> + Send + Sync + 'static,
+        transfer: impl FnOnce(crate::db::mssql::MssqlCommitWatch) -> async_graphql::Result<()>
+        + Send
+        + 'static,
+    ) -> Self {
+        Self(Box::new(move |tx| {
+            let watch = tx
+                .set_mssql_commit_gate(decide)
+                .map_err(crate::graphql::errors::OrmPublicError::into_graphql_error)?;
+            transfer(watch)
+        }))
+    }
+}
+
 /// A host journal outside SQL Server for a standalone generated create
 /// with `external_create_receipt = "Receipt"`. Use an owned GraphQL output
 /// containing only immutable, independently disclosable fields.
@@ -59,6 +95,36 @@ pub trait ExternalCreateReceipt<Row, Input, Transient = ()>:
     ) -> impl std::future::Future<
         Output = async_graphql::Result<ExternalCreateDecision<Self, Self::Claim>>,
     > + Send;
+
+    /// Optionally supply an invocation-specific gate after checkout, before
+    /// staging a fresh create. The default keeps ungated behavior. Never called
+    /// on replay. Setup must be synchronous, bounded and free of I/O.
+    ///
+    /// # Errors
+    ///
+    /// Return an error if a required gate cannot be prepared. Setup, registration
+    /// and watch handoff failures request rollback and refuse the create.
+    fn commit_gate(
+        _claim: &Self::Claim,
+    ) -> async_graphql::Result<Option<ExternalCreateCommitGate>> {
+        Ok(None)
+    }
+
+    /// Check a fresh claim after transactional work, before commit admission.
+    /// The target transaction still holds locks. Bound any wait and keep
+    /// journal writes in [`Self::finalize`]. For a condition that must hold
+    /// at submission, recheck it synchronously in [`Self::commit_gate`]'s
+    /// decision callback. The default succeeds immediately.
+    ///
+    /// # Errors
+    ///
+    /// An error refuses submission and requests rollback. Cancellation
+    /// while pending does not establish that rollback has finished.
+    fn before_commit(
+        _claim: &Self::Claim,
+    ) -> impl std::future::Future<Output = async_graphql::Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
 
     /// Persist the immutable receipt and return it only on confirmed local
     /// success. Runs as the first deferred action after target commit and
@@ -121,6 +187,10 @@ impl<C: Send + Sync + 'static> ExternalClaim<C> {
         })
     }
 
+    pub(crate) fn value(&self) -> &C {
+        &self.value
+    }
+
     pub(crate) fn attach<R, Input, Transient, Row>(
         self: Arc<Self>,
         tx: &mut MutationContext<'_, MssqlBackend>,
@@ -132,6 +202,9 @@ impl<C: Send + Sync + 'static> ExternalClaim<C> {
             return Err(crate::graphql::errors::OrmPublicError::forbidden().into_graphql_error());
         };
         driver.external_create = Some(self.clone());
+        if let Some(ExternalCreateCommitGate(install)) = R::commit_gate(&self.value)? {
+            install(tx)?;
+        }
         tx.insert_extension(self.clone())
             .map_err(crate::graphql::errors::OrmPublicError::into_graphql_error)?;
         tx.__hold_events_until_commit();
