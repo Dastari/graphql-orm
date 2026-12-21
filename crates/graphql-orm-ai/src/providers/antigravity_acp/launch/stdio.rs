@@ -22,10 +22,6 @@ impl LaunchedAntigravityProcess {
     /// The verified launcher must transfer exclusive ownership of the pipes
     /// and synchronous group terminator while still holding the user lease.
     /// Only the returned kill handle should be used after this point.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "pending verified descriptor launch")
-    )]
     pub(super) fn from_stdio(
         stdin: ChildStdin,
         stdout: ChildStdout,

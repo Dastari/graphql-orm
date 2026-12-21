@@ -3,7 +3,7 @@ title: "Installed Local Harness Boundary"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-21
 review_by: 2027-06-17
 supersedes: []
 ---
@@ -742,19 +742,32 @@ The opt-in `provider-antigravity-acp` feature supplies
   wire operations share one 64 KiB stderr discard budget. The first excess
   byte ends the transport, including delivery of buffered lines. No raw pipe
   bytes enter diagnostics. Shutdown joins the monitor without waiting for EOF.
-- **Child ownership during launch.** Only synthetic fixtures use the private
-  guard today. The launcher must arm it immediately after starting a fresh
-  child in its own process group under the OS-user lease. The guard checks
-  ownership and group leadership, extracts all three pipes and transfers
-  cleanup to the transport without suspending. From then on, callers use only
-  the returned termination handle. Setup failure, dropped launch and rejected
-  installation all run cleanup before lease release, even outside a runtime.
-  Cleanup targets the child's own group and waits for the direct child.
-  Descendants that leave the group escape that signal. Frame and startup
-  timeouts do not bound synchronous OS teardown.
-  Production still requires reviewed release evidence and a launcher that
-  executes the verified image by descriptor or from an immutable mount,
-  fences cancellation across spawn and supplies the frame timeout.
+- **Verified descriptor launch and child ownership.** Executable verification
+  opens the binary atomically with `O_NOFOLLOW | O_CLOEXEC` (ensuring
+  `fd >= 3`), checks regular-file, owner, mode, length, `ctime`, and `mtime`
+  invariants before and after hashing, rejects `#!` scripts, and retains that
+  verified descriptor across both `--version` probing and ACP process launch.
+  On Linux, both launches require kernel `procfs` mounted at `/proc` and
+  `/proc/self/fd` (`PROC_SUPER_MAGIC`), verify the descriptor still matches
+  the verified inode metadata, and execute through `/proc/self/fd/<fd>` with
+  `arg0` set to the verified path so a post-check unlink or atomic rename
+  cannot redirect execution to another inode. On macOS (source-reviewed; not
+  yet compiled or runtime-tested on a macOS host), production launches require
+  the verified binary and its parent directory to reside on a read-only
+  (`ST_RDONLY`) mount and re-verify non-symlink inode identity. The launcher
+  fences spawn cancellation across queued blocking workers, mid-spawn
+  `ChildGuard` arming, and post-transfer handoff before `.await` completion so
+  no queued worker or newly started child can outlive the OS-user lease. The
+  guard checks ownership and group leadership, extracts all three pipes, and
+  transfers cleanup to the stdio transport with the provider's `turn_timeout`
+  as the per-frame deadline without suspending. From then on, callers use only
+  the returned termination handle. Setup failure, dropped launch, and rejected
+  installation all run synchronous cleanup before lease release, even outside
+  a runtime. Cleanup targets the child's own group and waits for the direct
+  child; descendants that leave the group escape that signal, and frame/startup
+  timeouts do not bound synchronous OS teardown. Production launches remain
+  disabled until official reviewed release evidence populates
+  `REVIEWED_OFFICIAL_RELEASES`.
 - **Interactive human-only & mandatory cross-process OS-user lease:** Admission
   permits at most one foreground owner and one active process behind a mandatory
   nonblocking exclusive OS-level `flock` lease derived deterministically from

@@ -3,12 +3,17 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-21
 review_by: 2027-06-17
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.431.1 wires [Antigravity verified descriptor launch](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary),
+executing verified inodes via `/proc/self/fd/<fd>` on Linux (requiring mounted
+`procfs`; macOS read-only mount check is source-reviewed only) and fencing
+spawn cancellation under the OS-user lease. Production launches remain disabled.
 
 AI 0.431.0 adds [settled usage summaries](docs/policy-safe-projections.md#settled-usage).
 Hosts can enable timestamps and counts for the caller or grant whole-scope
