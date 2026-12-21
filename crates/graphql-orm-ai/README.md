@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.430.3 adds [Claude Code streaming tests](CHANGELOG.md#unreleased---04303)
+for interleaved text blocks and usage reporting.
+
 AI 0.430.2 keeps [Antigravity child cleanup](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
 under the OS-user lease during stdio setup. Production launches remain disabled.
 
