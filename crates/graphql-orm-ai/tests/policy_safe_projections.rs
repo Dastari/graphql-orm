@@ -138,6 +138,8 @@ mod admin_projections;
 mod projection_changed;
 #[path = "support/projection_fixtures.rs"]
 mod projection_fixtures;
+#[path = "support/usage_projections.rs"]
+mod usage_projections;
 use projection_fixtures::*;
 
 mod slice_one_schema {
@@ -1141,6 +1143,7 @@ fn projections_are_not_part_of_the_ai_schema_module() {
         "AiAdminProviderProfileRow",
         "AiBudgetPolicySummary",
         "AiProviderProfileSummary",
+        "AiUsageSummary",
     ] {
         assert!(!module_entities.contains(projection), "{projection}");
     }
@@ -2251,6 +2254,11 @@ async fn admin_provider_policy_before_filtering() {
 #[tokio::test]
 async fn scoped_admin_lists() {
     admin_projections::check(migrated_database().await).await;
+}
+
+#[tokio::test]
+async fn scoped_usage_summaries() {
+    usage_projections::check(migrated_database().await).await;
 }
 
 struct PersonalUsage;
