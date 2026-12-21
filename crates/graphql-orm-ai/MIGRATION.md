@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.430.2 to 0.430.3 Claude Code streaming tests (#1239)
+
+**No action** or data migration is needed. The new scripted transcripts
+exercise the existing adapter. Runtime behavior, public APIs and AI schema
+module `0.95.0` are unchanged.
+
 ## 0.430.1 to 0.430.2 Antigravity child ownership (#1240)
 
 **No action** and no data migration needed. Only synthetic launchers use the

@@ -70,9 +70,10 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.350.0**; **`graphql-orm-macros` 0.350.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.430.2**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.350.0**; **`graphql-orm-macros` 0.350.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.430.3**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
 
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.350.0, #677). [Shared subscription dispatch](../../MIGRATION.md#shared-subscription-dispatch-677) reduces generated code per entity while preserving the schema and catalogues.
+- **No action** (`graphql-orm-ai` 0.430.3, #1239). [Claude Code streaming tests](../../crates/graphql-orm-ai/MIGRATION.md#04302-to-04303-claude-code-streaming-tests-1239) cover text delivery and usage when assistant frames arrive between blocks.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.349.0, #1690). [External SQL Server create receipts](../../MIGRATION.md#external-sql-server-create-receipts-1690) support offline replay through a host journal.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.348.0, #1689). [SQL Server commit gates](../../MIGRATION.md#sql-server-commit-gates-1689) let the transaction owner reserve a local permit for commit and check its outcome after cancellation.
 - **No action** (`graphql-orm-ai` 0.430.2, #1240). [Antigravity child ownership](../../crates/graphql-orm-ai/MIGRATION.md#04301-to-04302-antigravity-child-ownership-1240) covers stdio setup under the OS-user lease. Production launches remain disabled.

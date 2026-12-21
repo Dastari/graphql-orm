@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.430.3
+
+- **Tests (#1239)** cover Claude Code assistant frames arriving between
+  streamed text blocks. The tests check that the adapter emits text once,
+  counts one usage total per message and refuses incomplete or inconsistent
+  results.
+
 ## Unreleased - 0.430.2
 
 - **Added (#1240)** a private guard for transferring an Antigravity child
