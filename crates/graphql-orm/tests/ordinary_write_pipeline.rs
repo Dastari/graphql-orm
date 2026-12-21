@@ -1362,7 +1362,10 @@ async fn failed_commit_after_cancellation_dispatches_nothing_and_is_logged() {
     );
     let errors = trace.errors();
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("did not commit"), "{errors:?}");
+    assert!(
+        errors[0].contains("commit was not acknowledged"),
+        "{errors:?}"
+    );
 }
 
 #[tokio::test]

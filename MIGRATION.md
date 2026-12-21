@@ -10,6 +10,18 @@ supersedes: []
 
 # Migration Guide
 
+## 0.348.0
+
+### SQL Server commit gates (#1689)
+
+**No action** for existing users of `graphql-orm` and `graphql-orm-macros` 0.348.0.
+No DDL, generated API or isolation change is required. To opt in, install
+[`set_mssql_commit_gate`](docs/reference/graphql-orm/runtime-and-writes.md#sql-server-commit-gates)
+once in the transaction owner before staging any events. Use a synchronous
+local decision. Capture the watch outside the callback if cancellation is
+possible. An admitted commit with no acknowledgement requires reconciliation
+before retry. Transaction extensions still drop before the decision.
+
 ## 0.347.0
 
 ### Hidden source keys for upward changes (#1655)

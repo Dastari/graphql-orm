@@ -30,11 +30,11 @@ pub enum TransactionOutcome {
     /// The transaction could not be opened, or could not take its write lock
     /// when it opened. Nothing ran.
     BeginFailed,
-    /// The transaction was dropped without a commit or explicit rollback:
-    /// its caller's future was cancelled, its setup failed, or a failed
-    /// standalone write on PostgreSQL or SQL Server was abandoned. Dropping it
-    /// rolls it back. A caller cancelled while the transaction was still
-    /// opening is reported this way too, with no hold duration.
+    /// Observation ended without a confirmed commit or explicit rollback.
+    /// This includes setup failure and caller cancellation. Before submission,
+    /// dropping the guard initiates cleanup. Cancellation during an inline
+    /// commit can leave the outcome unknown. Cancellation while opening a
+    /// transaction is reported here with no hold duration.
     Dropped,
 }
 

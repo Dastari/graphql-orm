@@ -1,3 +1,5 @@
+pub(crate) mod commit_gate;
+pub use commit_gate::{MssqlCommitStatus, MssqlCommitWatch};
 mod notifications;
 #[cfg(test)]
 #[allow(dead_code)]
@@ -1497,14 +1499,23 @@ impl MssqlTransaction {
         result.map_err(|failure| self.poison(failure))
     }
 
-    pub(crate) async fn commit(mut self) -> crate::Result<()> {
+    // Use the same predicate at local admission and in the driver. A
+    // callback may have caught a statement error and still returned Ok.
+    pub(crate) fn check_commit(&self) -> crate::Result<()> {
         if self.lease.is_none() {
             return Err(inactive_transaction());
         }
         if self.failed {
-            // Never commit the statements that ran before the failed one.
-            self.finish(SESSION_RESET).await?;
             return Err(failed_transaction());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn commit(mut self) -> crate::Result<()> {
+        if let Err(error) = self.check_commit() {
+            // Never commit the statements that ran before the failed one.
+            self.rollback().await?;
+            return Err(error);
         }
         self.finish(COMMIT_AND_RESET).await
     }

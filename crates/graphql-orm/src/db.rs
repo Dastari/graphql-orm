@@ -3087,8 +3087,9 @@ where
     /// Run ORM reads and mutations atomically without exposing a driver transaction.
     ///
     /// The callback must be boxed because its future borrows the transaction-bound
-    /// [`MutationContext`](crate::graphql::orm::MutationContext). On callback error it is rolled back; on cancellation the
-    /// transaction guard rolls back when dropped. Deferred events and actions run
+    /// [`MutationContext`](crate::graphql::orm::MutationContext). On callback error it is rolled back. Cancellation before
+    /// commit drops the transaction guard. Once commit starts, cancellation
+    /// alone cannot establish rollback. Deferred events and actions run
     /// only after a successful commit.
     ///
     /// With `TransactionMode::ReadSnapshot`, the callback runs on the same
