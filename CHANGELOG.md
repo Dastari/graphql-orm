@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,6 +13,13 @@ supersedes: []
 This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
+
+## 0.350.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.350.0.
+  [Shared subscription dispatch](MIGRATION.md#shared-subscription-dispatch-677)
+  reduces the amount of Rust generated for each entity. Subscription fields,
+  arguments and authorization checks are unchanged (#677).
 
 ## 0.349.0
 

@@ -3,12 +3,28 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.350.0
+
+### Shared subscription dispatch (#677)
+
+**No action** or database migration is needed. Keep `graphql-orm` and
+`graphql-orm-macros` at matching versions. The 0.350.0 derive uses
+subscription helpers introduced in the 0.350.0 runtime.
+
+`GraphQLOperations` now implements `SubscriptionType` directly for generated
+entity subscription roots. A static field table and shared runtime helpers
+handle registration, argument decoding, stream setup, extension callbacks
+and errors. This reduces repeated compiler work in applications with many
+entities. The shared code boxes each stream item and its resolution future.
+The schema, operation and semantic catalogues, public API, authorization
+order and handwritten `#[Subscription]` roots are unchanged.
 
 ## 0.349.0
 

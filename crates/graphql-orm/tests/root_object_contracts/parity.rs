@@ -1,4 +1,4 @@
-//! The generated roots against `#[async_graphql::Object]` twins.
+//! Compare generated roots with `#[Object]` and `#[Subscription]` twins.
 //!
 //! Each twin declares what the derive declares and calls the generated
 //! resolver, so only the glue around the resolvers differs: async-graphql's
@@ -14,18 +14,21 @@ use async_graphql::extensions::{
 };
 use async_graphql::{
     Context, EmptySubscription, ID, Object, ObjectType, PathSegment, Request, Response, Schema,
-    ServerError, ServerResult, ValidationMode, Value, Variables,
+    ServerError, ServerResult, Subscription, SubscriptionType, ValidationMode, Value, Variables,
 };
-use graphql_orm::graphql::federation::federation_authenticated;
+use graphql_orm::graphql::federation::{federation_authenticated, federation_requires_scopes};
 #[cfg(not(feature = "_mssql"))]
 use graphql_orm::graphql::filters::SearchInput;
 use graphql_orm::graphql::input_validation::GeneratedInputValidation;
 use graphql_orm::graphql::loaders::FederationKeyLoader;
 use graphql_orm::graphql::orm::{
     AuthorizedScanInput, BoundedTransientInput, GraphqlAggregateResultRow, PageInput,
-    transient_input_argument,
+    SubscriptionFilterInput, transient_input_argument,
 };
 use graphql_orm::graphql::pagination::KeysetPageInput;
+use graphql_orm::graphql::subscriptions::{
+    ChangedPayload, ChangedWhereInput, changed_where_directive,
+};
 use serde_json::json;
 
 const ID_A: &str = "11111111-1111-4111-8111-111111111111";
@@ -294,6 +297,121 @@ fn generated_roots_register_as_the_attribute_macro_does() {
     assert_eq!(
         schema::<RootItemQueries, RootItemMutations>(STRICT, None, None).sdl(),
         schema::<TwinQueries, TwinMutations>(STRICT, None, None).sdl(),
+    );
+}
+
+#[derive(Default)]
+struct TwinItemSubscriptions;
+
+#[Subscription(name = "RootItemSubscriptions")]
+impl TwinItemSubscriptions {
+    /// Observe changes to RootItem records Payload selections support persisted subscribable scalars only; relation/computed/custom selections are rejected. Subscriber authority is rechecked on an event-independent jittered timer: definite denial ends with FORBIDDEN and host failures with SUBSCRIPTION_CONTINUITY_LOST. Per-event denials silently suppress events. Select exactly one root occurrence per operation. Refresh authorized queries for richer data.
+    #[graphql(name = "rootItemChanged", directive = federation_authenticated::apply())]
+    async fn on_changed(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(name = "filter", desc = "Filter")] filter: Option<SubscriptionFilterInput>,
+        #[graphql(name = "key", desc = "Exact complete primary key to observe")] key: Option<
+            uuid::Uuid,
+        >,
+        #[graphql(
+            name = "keys",
+            desc = "Complete primary keys to observe, at most Database::subscription_key_limit (default 500); duplicates are ignored, an empty list matches nothing, and it cannot be combined with key"
+        )]
+        keys: Option<Vec<uuid::Uuid>>,
+    ) -> async_graphql::Result<
+        impl graphql_orm::futures::Stream<
+            Item = async_graphql::Result<ChangedPayload<RootItemChangedEvent>>,
+        >,
+    > {
+        RootItemSubscriptions
+            .on_changed(ctx, filter, key, keys)
+            .await
+    }
+}
+
+#[derive(Default)]
+struct TwinFeedSubscriptions;
+
+#[Subscription(name = "RootFeedSubscriptions")]
+impl TwinFeedSubscriptions {
+    /// Observe changes to RootFeed records Payload selections support persisted subscribable scalars only; relation/computed/custom selections are rejected. Subscriber authority is rechecked on an event-independent jittered timer: definite denial ends with FORBIDDEN and host failures with SUBSCRIPTION_CONTINUITY_LOST. Per-event denials silently suppress events. Select exactly one root occurrence per operation. Refresh authorized queries for richer data.
+    #[allow(clippy::too_many_arguments)]
+    #[graphql(
+        name = "rootFeedChanged",
+        directive = federation_requires_scopes::apply(vec![vec![String::from("feeds.read")]]),
+        directive = federation_authenticated::apply(),
+        directive = changed_where_directive::apply(
+            vec![String::from("channel:String")],
+            String::from("eq"),
+            String::from("in"),
+            graphql_orm::db::DEFAULT_SUBSCRIPTION_KEY_LIMIT as u32,
+        ),
+    )]
+    async fn on_changed(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(name = "filter", desc = "Filter")] filter: Option<SubscriptionFilterInput>,
+        #[graphql(name = "key", desc = "Exact complete primary key to observe")] key: Option<
+            String,
+        >,
+        #[graphql(
+            name = "keys",
+            desc = "Complete primary keys to observe, at most Database::subscription_key_limit (default 500); duplicates are ignored, an empty list matches nothing, and it cannot be combined with key"
+        )]
+        keys: Option<Vec<String>>,
+        #[graphql(
+            name = "started",
+            desc = "Send one frame with Started true once the stream is authorized and listening; every change committed after it is delivered"
+        )]
+        started: Option<bool>,
+        #[graphql(
+            name = "after",
+            desc = "Resume from an opaque Changed cursor on the same server"
+        )]
+        after: Option<String>,
+        #[graphql(
+            name = "where",
+            desc = "Restrict delivery by channel. Use eq or a list with in on each field. All predicates must match."
+        )]
+        where_input: Option<ChangedWhereInput>,
+    ) -> async_graphql::Result<
+        impl graphql_orm::futures::Stream<
+            Item = async_graphql::Result<ChangedPayload<RootFeedChangedFrame>>,
+        >,
+    > {
+        RootFeedSubscriptions
+            .on_changed(ctx, filter, key, keys, started, after, where_input)
+            .await
+    }
+}
+
+fn assert_subscription_registry_parity<Generated: SubscriptionType, Twin: SubscriptionType>() {
+    let mut generated = String::new();
+    subscription_registry_entry::<Generated>(&mut generated);
+    let mut twin = String::new();
+    subscription_registry_entry::<Twin>(&mut twin);
+    let twin = twin.replace(
+        std::any::type_name::<Twin>(),
+        std::any::type_name::<Generated>(),
+    );
+    for (generated, twin) in generated.lines().zip(twin.lines()) {
+        assert_eq!(generated, twin);
+    }
+    assert_eq!(generated, twin);
+}
+
+#[test]
+fn generated_subscription_roots_register_as_the_attribute_macro_does() {
+    assert_subscription_registry_parity::<RootItemSubscriptions, TwinItemSubscriptions>();
+    assert_subscription_registry_parity::<RootFeedSubscriptions, TwinFeedSubscriptions>();
+    assert_eq!(
+        Schema::build(RootFeedQueries, RootFeedMutations, RootFeedSubscriptions)
+            .finish()
+            .sdl(),
+        Schema::build(RootFeedQueries, RootFeedMutations, TwinFeedSubscriptions)
+            .finish()
+            .sdl(),
     );
 }
 
@@ -720,7 +838,8 @@ async fn a_single_query_root_refuses_a_representation_without_typename() {
 mod with_database {
     use super::super::dispatch::{Calls, ITEM, PolicyRefuses, database, subject};
     use super::*;
-    use graphql_orm::futures::future::BoxFuture;
+    use graphql_orm::futures::{StreamExt, future::BoxFuture};
+    use graphql_orm::graphql::subscriptions::GeneratedSubscriptionAdmission;
 
     const READ: &[&str] = &["items.read", "items.use"];
     const WRITE: &[&str] = &["items.write"];
@@ -948,5 +1067,249 @@ mod with_database {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    async fn feed_database(calls: &Calls) -> Database {
+        let mut database = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+        database.set_entity_policy(calls.clone());
+        database.set_row_policy(EveryRow);
+        graphql_orm::sqlx::query(
+            "CREATE TABLE root_feeds (\
+                id TEXT PRIMARY KEY NOT NULL, \
+                channel TEXT NOT NULL\
+            )",
+        )
+        .execute(database.pool())
+        .await
+        .unwrap();
+        database
+    }
+
+    fn feed_schema<S: SubscriptionType + Default + 'static>(
+        checks: Checks,
+        database: Option<Database>,
+        fields: Option<Fields>,
+    ) -> Schema<RootFeedQueries, RootFeedMutations, S> {
+        let mut builder = Schema::build(RootFeedQueries, RootFeedMutations, S::default())
+            .validation_mode(checks.mode)
+            .extension(GeneratedSubscriptionAdmission(vec!["rootFeedChanged"]));
+        if checks.inputs {
+            builder = builder.extension(GeneratedInputValidation);
+        }
+        if let Some(database) = database {
+            builder = builder.data(database);
+        }
+        if let Some(fields) = fields {
+            builder = builder.extension(fields);
+        }
+        builder.finish()
+    }
+
+    async fn next_frame(
+        stream: &mut (impl graphql_orm::futures::Stream<Item = Response> + Unpin),
+    ) -> serde_json::Value {
+        let response = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next())
+            .await
+            .expect("subscription frame timed out")
+            .expect("subscription ended before the expected frame");
+        serde_json::to_value(response).unwrap()
+    }
+
+    async fn first_subscription_frame<S: SubscriptionType + Default + 'static>(
+        checks: Checks,
+        database: Option<Database>,
+        request: Request,
+    ) -> (serde_json::Value, Vec<String>) {
+        let fields = Fields {
+            seen: Arc::default(),
+            failing: None,
+        };
+        let schema = feed_schema::<S>(checks, database, Some(fields.clone()));
+        let mut stream = schema.execute_stream(request);
+        let response = next_frame(&mut stream).await;
+        let seen = std::mem::take(&mut *fields.seen.lock().unwrap());
+        (response, seen)
+    }
+
+    #[tokio::test]
+    async fn generated_subscription_roots_stream_as_the_attribute_macro_does() {
+        const SUB: &str = "subscription { live: rootFeedChanged(started: true, where: { channel: { eq: \"alpha\" } }) { started action id rootFeed { id channel } } }";
+        const BAD_ARG: &str =
+            "subscription { live: rootFeedChanged(started: \"yes\") { started } }";
+        const UNKNOWN: &str = "subscription { rootMissingChanged { id } }";
+        let feed_scopes: &[&str] = &["feeds.read"];
+
+        // Error and authorization paths without a database or with a refusing policy.
+        for checks in [STRICT, FAST, DISPATCH_ONLY] {
+            for (name, doc, scopes, with_db, refuse_policy, expect) in [
+                (
+                    "invalid argument",
+                    BAD_ARG,
+                    Some(feed_scopes),
+                    true,
+                    false,
+                    "errors",
+                ),
+                ("unauthenticated", SUB, None, true, false, "UNAUTHENTICATED"),
+                (
+                    "missing scope",
+                    SUB,
+                    Some(&["other.read"][..]),
+                    true,
+                    false,
+                    "FORBIDDEN",
+                ),
+                (
+                    "policy refusal",
+                    SUB,
+                    Some(feed_scopes),
+                    true,
+                    true,
+                    "FORBIDDEN",
+                ),
+                (
+                    "missing database",
+                    SUB,
+                    Some(feed_scopes),
+                    false,
+                    false,
+                    "INTERNAL_ERROR",
+                ),
+                (
+                    "unknown field",
+                    UNKNOWN,
+                    Some(feed_scopes),
+                    false,
+                    false,
+                    "rootMissingChanged",
+                ),
+            ] {
+                let calls = [Calls::default(), Calls::default()];
+                let dbs = if with_db {
+                    [
+                        Some(feed_database(&calls[0]).await),
+                        Some(feed_database(&calls[1]).await),
+                    ]
+                } else {
+                    [None, None]
+                };
+                let make_request = || {
+                    let mut req = Request::new(doc);
+                    if let Some(scopes) = scopes {
+                        req = req.data(subject(scopes));
+                    }
+                    if refuse_policy {
+                        req = req.data(PolicyRefuses);
+                    }
+                    req
+                };
+                let generated = first_subscription_frame::<RootFeedSubscriptions>(
+                    checks,
+                    dbs[0].clone(),
+                    make_request(),
+                )
+                .await;
+                let twin = first_subscription_frame::<TwinFeedSubscriptions>(
+                    checks,
+                    dbs[1].clone(),
+                    make_request(),
+                )
+                .await;
+                assert_eq!(generated, twin, "{name} ({checks:?})");
+                assert_eq!(calls[0].take(), calls[1].take(), "{name} ({checks:?})");
+                let body = generated.0.to_string();
+                assert!(
+                    generated.0["errors"].is_array(),
+                    "{name} ({checks:?}): {body}"
+                );
+                if matches!(checks.mode, ValidationMode::Strict)
+                    || (checks.inputs && name != "unknown field")
+                    || (!checks.inputs && name == "unknown field")
+                {
+                    assert!(body.contains(expect), "{name} ({checks:?}): {body}");
+                }
+            }
+        }
+
+        // Live stream: started frame, committed change frame, and injected resolve failure.
+        for failing in [None, Some("live")] {
+            let calls = [Calls::default(), Calls::default()];
+            let dbs = [
+                feed_database(&calls[0]).await,
+                feed_database(&calls[1]).await,
+            ];
+            let fields = [
+                Fields {
+                    seen: Arc::default(),
+                    failing,
+                },
+                Fields {
+                    seen: Arc::default(),
+                    failing,
+                },
+            ];
+            let generated_schema = feed_schema::<RootFeedSubscriptions>(
+                STRICT,
+                Some(dbs[0].clone()),
+                Some(fields[0].clone()),
+            );
+            let twin_schema = feed_schema::<TwinFeedSubscriptions>(
+                STRICT,
+                Some(dbs[1].clone()),
+                Some(fields[1].clone()),
+            );
+            let mut generated_stream =
+                generated_schema.execute_stream(Request::new(SUB).data(subject(feed_scopes)));
+            let mut twin_stream =
+                twin_schema.execute_stream(Request::new(SUB).data(subject(feed_scopes)));
+
+            let g_started = next_frame(&mut generated_stream).await;
+            let t_started = next_frame(&mut twin_stream).await;
+            assert_eq!(g_started, t_started, "started frame failing={failing:?}");
+            assert_eq!(
+                std::mem::take(&mut *fields[0].seen.lock().unwrap()),
+                std::mem::take(&mut *fields[1].seen.lock().unwrap()),
+                "started ResolveInfo failing={failing:?}"
+            );
+            if failing.is_none() {
+                assert!(
+                    g_started.to_string().contains("\"started\":true"),
+                    "{g_started}"
+                );
+                for db in &dbs {
+                    RootFeed::insert(
+                        db,
+                        CreateRootFeedInput {
+                            id: "f-1".into(),
+                            channel: "alpha".into(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+                let g_event = next_frame(&mut generated_stream).await;
+                let t_event = next_frame(&mut twin_stream).await;
+                assert_eq!(g_event, t_event, "live event frame");
+                assert!(
+                    g_event.to_string().contains("\"channel\":\"alpha\""),
+                    "{g_event}"
+                );
+                assert_eq!(
+                    std::mem::take(&mut *fields[0].seen.lock().unwrap()),
+                    std::mem::take(&mut *fields[1].seen.lock().unwrap()),
+                    "live ResolveInfo"
+                );
+            } else {
+                assert!(
+                    g_started.to_string().contains("injected failure"),
+                    "{g_started}"
+                );
+            }
+            assert_eq!(
+                calls[0].take(),
+                calls[1].take(),
+                "callbacks failing={failing:?}"
+            );
+        }
     }
 }

@@ -3,12 +3,15 @@ title: "graphql-orm-macros"
 kind: reference
 status: active
 owner: graphql-orm-macros-maintainers
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm-macros`
+
+Version 0.350.0 uses [shared subscription dispatch](../../MIGRATION.md#shared-subscription-dispatch-677)
+to reduce generated code per entity (#677, **No action**).
 
 Version 0.349.0 supports `external_create_receipt` for
 [standalone SQL Server creates](../graphql-orm/README.md#external-sql-server-create-receipts)

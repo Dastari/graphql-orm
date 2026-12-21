@@ -488,8 +488,10 @@ pub mod __private {
     #[doc(hidden)]
     pub mod root_object {
         pub use crate::graphql::root_object::{
-            GeneratedRootObject, RootArgument, RootEntityKey, RootEntityKeyArgument, RootField,
-            RootResolution, argument, create_type_info, representation, resolve, resolve_field,
+            GeneratedRootObject, GeneratedSubscriptionRoot, RootArgument, RootEntityKey,
+            RootEntityKeyArgument, RootField, RootResolution, argument,
+            create_subscription_type_info, create_type_info, representation, resolve,
+            resolve_field, subscription_argument, subscription_stream,
         };
     }
 

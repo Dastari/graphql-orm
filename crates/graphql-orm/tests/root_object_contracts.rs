@@ -34,13 +34,13 @@
 //! path and code. `UPDATE_ROOT_OBJECT_GOLDENS=1` rewrites them.
 //!
 //! The goldens are a recording. [`parity`] compares the generated roots with
-//! real `#[Object]` twins built from the resolved async-graphql, so a change
-//! in the attribute macro fails here.
+//! `#[Object]` and `#[Subscription]` twins built with the resolved async-graphql.
+//! Subscription comparisons cover registration, setup and event delivery.
 
 use std::fmt::Write as _;
 
 use async_graphql::registry::{MetaDirectiveInvocation, MetaType, Registry};
-use async_graphql::{InputObject, OutputType};
+use async_graphql::{InputObject, OutputType, SubscriptionType};
 use graphql_orm::prelude::*;
 
 // A `#[path]` module, so the contract keeps one target for CI to name.
@@ -150,12 +150,42 @@ backend_entity! {
     }
 }
 
-/// Every registry value of one object type. The exhaustive patterns make a
-/// new async-graphql field a compile error rather than an unchecked value.
-fn object_registry_entry<T: OutputType>(out: &mut String) {
-    let mut registry = Registry::default();
-    let qualified = T::create_type_info(&mut registry);
-    let type_name = T::type_name();
+backend_entity! {
+    /// Subscription root exercising started frames, replay cursors, scopes,
+    /// authenticated directive and parameterized `@changedWhere` directive.
+    #[graphql_orm(operation_authorization(
+        categories = ["subscription"],
+        all_scopes = ["feeds.read"]
+    ))]
+    (
+        "root_feeds",
+        "RootFeeds",
+        auth = "required",
+        read_policy = "feed.read",
+        changed_started = true,
+        changed_replay = true
+    )
+    pub struct RootFeed {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+        #[filterable(type = "string")]
+        #[subscription_filterable]
+        pub channel: String,
+    }
+}
+
+/// Every registry value of one object or subscription type. The exhaustive
+/// patterns make a new async-graphql field a compile error rather than an
+/// unchecked value.
+fn format_registry_entry(
+    out: &mut String,
+    qualified: String,
+    type_name: std::borrow::Cow<'static, str>,
+    registry: &Registry,
+) {
     let MetaType::Object {
         name,
         description,
@@ -254,6 +284,18 @@ fn object_registry_entry<T: OutputType>(out: &mut String) {
             writeln!(out, "  keys {name} {keys:?}").unwrap();
         }
     }
+}
+
+fn object_registry_entry<T: OutputType>(out: &mut String) {
+    let mut registry = Registry::default();
+    let qualified = T::create_type_info(&mut registry);
+    format_registry_entry(out, qualified, T::type_name(), &registry);
+}
+
+fn subscription_registry_entry<T: SubscriptionType>(out: &mut String) {
+    let mut registry = Registry::default();
+    let qualified = T::create_type_info(&mut registry);
+    format_registry_entry(out, qualified, T::type_name(), &registry);
 }
 
 fn directives(invocations: &[MetaDirectiveInvocation]) -> String {
