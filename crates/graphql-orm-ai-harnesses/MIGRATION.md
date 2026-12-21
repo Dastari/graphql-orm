@@ -3,12 +3,21 @@ title: "graphql-orm-ai-harnesses migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-21
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.12.0 to 0.12.1: re-verify Claude Code CLI commands for 2.1.353 (#1239)
+
+**No action** and no database or data migration is needed.
+`CLAUDE_CODE_REVIEWED_COMMANDS.verified_cli_version` advances from
+`2.1.336 (Claude Code)` to `2.1.353 (Claude Code)` after re-verifying
+`--version`, `update`, `auth status --json`, and `auth logout` against
+`2.1.353 (Claude Code)`. No subcommand arguments, authorization checks, or
+GraphQL SDL shapes changed.
 
 ## 0.11.0 to 0.12.0: strict Antigravity single-instance and fail-closed control-plane restrictions (#1240)
 

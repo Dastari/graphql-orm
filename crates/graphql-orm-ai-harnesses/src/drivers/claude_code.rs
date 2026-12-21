@@ -1,7 +1,7 @@
 //! Local-CLI control-plane driver for Claude Code (`claude`).
 //!
 //! Reviewed CLI subcommands verified via `claude --help` against
-//! **`2.1.336 (Claude Code)`**:
+//! **`2.1.353 (Claude Code)`**:
 //! - `claude --version`
 //! - `claude update`
 //! - `claude auth status --json`
@@ -37,9 +37,9 @@ const CLAUDE_AUTH_FILE: &str = ".credentials.json";
 const CLAUDE_FINGERPRINT_FILES: &[&str] = &[".credentials.json"];
 const CLAUDE_MISE_TOOL: &str = "npm:@anthropic-ai/claude-code";
 
-/// Reviewed, `--help`-verified subcommands for `2.1.336 (Claude Code)`.
+/// Reviewed, `--help`-verified subcommands for `2.1.353 (Claude Code)`.
 pub const CLAUDE_CODE_REVIEWED_COMMANDS: ReviewedCliCommands = ReviewedCliCommands {
-    verified_cli_version: "2.1.336 (Claude Code)",
+    verified_cli_version: "2.1.353 (Claude Code)",
     version: &["--version"],
     native_update: Some(&["update"]),
     auth_status: Some(&["auth", "status", "--json"]),

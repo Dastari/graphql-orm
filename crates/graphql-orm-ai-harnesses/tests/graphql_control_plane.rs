@@ -91,7 +91,7 @@ impl AiHarnessCommandRunner for MockCliRunner {
             return Ok(AiHarnessCommandOutput {
                 exit_code: Some(0),
                 success: true,
-                stdout: "2.1.336 (Claude Code)\n".to_owned(),
+                stdout: "2.1.353 (Claude Code)\n".to_owned(),
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,

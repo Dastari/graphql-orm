@@ -3,12 +3,21 @@ title: "graphql-orm-ai-harnesses changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-21
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.12.1
+
+- **Changed (#1239):** Re-verified `ClaudeCodeHarnessDriver` reviewed CLI
+  commands (`--version`, `update`, `auth status --json`, `auth logout`)
+  against `2.1.353 (Claude Code)` (including offline signed-out
+  `claude auth status --json` schema coverage) and updated
+  `CLAUDE_CODE_REVIEWED_COMMANDS.verified_cli_version` from
+  `2.1.336 (Claude Code)` to `2.1.353 (Claude Code)`.
 
 ## Unreleased - 0.12.0
 
