@@ -1853,6 +1853,127 @@ async fn r2_2_system_status_handles_written_at_and_validates_status_strictly() {
 }
 
 #[tokio::test]
+async fn interleaved_assistant_frames_match_closed_blocks_and_settle_usage_once() {
+    // Synthetic orderings. A per-block assistant frame can follow its own
+    // block stop even while the message is still streaming.
+    let registration = Arc::new(golden_registration("claude-interleaved", vec![], true));
+    let event =
+        |event: Value| json!({"type": "stream_event", "parent_tool_use_id": null, "event": event});
+    let block = |index: usize, text: &str| {
+        [
+            event(json!({"type": "content_block_start", "index": index,
+                     "content_block": {"type": "text", "text": ""}})),
+            event(json!({"type": "content_block_delta", "index": index,
+                     "delta": {"type": "text_delta", "text": text}})),
+        ]
+    };
+    let stop = |index: usize| event(json!({"type": "content_block_stop", "index": index}));
+    let assistant = |text: &str, output| {
+        let mut frame = golden_assistant_text("msg_split", GOLDEN_MODEL, text, 10, 0, 0, output);
+        frame["message"]["content"] = json!([{"type": "text", "text": text}]);
+        frame
+    };
+    let mut frames = vec![
+        golden_init_response("init-1"),
+        golden_system_init(&registration),
+        golden_user_replay_for_plain("hi"),
+        event(
+            json!({"type": "message_start", "message": {"id": "msg_split", "model": GOLDEN_MODEL}}),
+        ),
+    ];
+    frames.extend(block(0, "Hello"));
+    let mut first = assistant("Hello", 3);
+    first["message"]["stop_reason"] = Value::Null;
+    frames.extend([stop(0), first]);
+    frames.extend(block(1, " world"));
+
+    let last = assistant(" world", 5);
+    let end = event(json!({"type": "message_stop"}));
+    for (case, tail, failure) in [
+        (
+            "both interleaved",
+            vec![stop(1), last.clone(), end.clone()],
+            None,
+        ),
+        (
+            "last after message stop",
+            vec![stop(1), end.clone(), last.clone()],
+            None,
+        ),
+        (
+            "block still open",
+            vec![last.clone(), stop(1), end.clone()],
+            Some(Failure::ProtocolViolation),
+        ),
+        (
+            "missing message stop",
+            vec![stop(1), last],
+            Some(Failure::ProtocolViolation),
+        ),
+        (
+            "different text",
+            vec![stop(1), assistant(" changed", 5), end.clone()],
+            Some(Failure::ProtocolViolation),
+        ),
+        (
+            "regressive usage",
+            vec![stop(1), assistant(" world", 2), end.clone()],
+            Some(Failure::UsageInvalid),
+        ),
+        (
+            "result disagrees",
+            vec![stop(1), assistant(" world", 4), end],
+            Some(Failure::UsageInvalid),
+        ),
+    ] {
+        let mut transcript = frames.clone();
+        transcript.extend(tail);
+        transcript.push(golden_result_success(GOLDEN_MODEL, 10, 0, 0, 5, 1));
+        let transport = Arc::new(ScriptedTransport::new(transcript));
+        let process = AiClaudeCodeWireProcess::new(registration.clone(), transport).unwrap();
+        process.initialize().await.unwrap();
+        let stream = process.prompt(vec!["hi".into()], None).await.unwrap();
+        let events = stream.collect::<Vec<_>>().await;
+
+        let [
+            Ok(ProviderEvent::ResponseStarted { .. }),
+            Ok(ProviderEvent::TextDelta { text: a }),
+            Ok(ProviderEvent::TextDelta { text: b }),
+            rest @ ..,
+        ] = events.as_slice()
+        else {
+            panic!("{case}: expected a response start and two text deltas");
+        };
+        assert_eq!((a.as_str(), b.as_str()), ("Hello", " world"), "{case}");
+        if let Some(expected) = failure {
+            assert!(
+                matches!(rest, [Err(ProviderError::Classified(actual))] if *actual == expected),
+                "{case}"
+            );
+            assert!(process.take_turn_usage().is_none(), "{case}");
+        } else {
+            assert!(
+                matches!(
+                    rest,
+                    [
+                        Ok(ProviderEvent::Usage {
+                            input_tokens: 10,
+                            output_tokens: 5,
+                            cached_input_tokens: 0
+                        }),
+                        Ok(ProviderEvent::ResponseCompleted { .. }),
+                    ]
+                ),
+                "{case}"
+            );
+            let usage = process.take_turn_usage().expect("settled usage");
+            assert_eq!((usage.input_tokens, usage.output_tokens), (10, 5), "{case}");
+            assert!(process.take_turn_usage().is_none(), "{case}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn r2_3_multi_frame_assistant_messages_accumulate_blocks_and_reject_conflicts() {
     let partial_reg = Arc::new(golden_registration("claude-r2-3-partial", vec![], true));
     let default_reg = Arc::new(golden_registration("claude-r2-3-default", vec![], false));

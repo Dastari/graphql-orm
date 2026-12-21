@@ -3,7 +3,7 @@ title: "Claude Code local harness provider (#1239)"
 kind: plan
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-21
 review_by: 2027-06-17
 supersedes: []
 ---
@@ -157,7 +157,11 @@ Verified observations across all four profiles:
 
 ## Current checkpoint
 
-- **2026-12-18:** Slice A and the optional [Slice B quota observer](../../../../crates/graphql-orm-ai/docs/local-harness.md#claude-code-quota-observations)
-  are implemented behind `provider-claude-code`. Retained sessions, approval
-  park/resume, deletion, transcript exclusions and harness CLI re-verification
-  remain open under #1239.
+Slice A and the optional [Slice B quota observer](../../../../crates/graphql-orm-ai/docs/local-harness.md#claude-code-quota-observations)
+are implemented behind `provider-claude-code`. AI 0.430.3 tests interleaved
+assistant frames with scripted transcripts. A matching frame after its block
+closes can precede `message_stop`. The adapter rejects frames for a still-open
+block and refuses to settle inconsistent usage. Actual CLI frame order and
+usage snapshots still need confirmation from a sanitized authenticated
+transcript. Retained sessions, approval park/resume, deletion, transcript
+exclusions and harness CLI re-verification remain open under #1239.
