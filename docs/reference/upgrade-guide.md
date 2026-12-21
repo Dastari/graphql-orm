@@ -70,8 +70,9 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.351.0**; **`graphql-orm-macros` 0.351.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.431.0**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.351.0**; **`graphql-orm-macros` 0.351.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.431.1**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
 
+- **No action** (`graphql-orm-ai` 0.431.1, #1240). [Antigravity verified descriptor launch](../../crates/graphql-orm-ai/MIGRATION.md#04310-to-04311-antigravity-verified-descriptor-launch-1240) executes verified images by descriptor on Linux (or read-only mount on macOS) and fences spawn cancellation under the OS-user lease. Production launches remain disabled.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.351.0, #1697). [SQL Server external create receipts](../../MIGRATION.md#commit-gates-for-external-receipts-1697) can provide a commit gate and an asynchronous check before submission.
 - **No action** (`graphql-orm-ai` 0.431.0, #1657). Hosts can enable [settled usage summaries](../../crates/graphql-orm-ai/MIGRATION.md#04303-to-04310-settled-usage-summaries-1657) with separate personal and whole-scope grants.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.350.0, #677). [Shared subscription dispatch](../../MIGRATION.md#shared-subscription-dispatch-677) reduces generated code per entity while preserving the schema and catalogues.

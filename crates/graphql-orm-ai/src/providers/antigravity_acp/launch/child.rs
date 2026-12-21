@@ -52,10 +52,6 @@ pub(in crate::providers::antigravity_acp) struct ChildGuard {
     pub(in crate::providers::antigravity_acp) before_cleanup: Option<Box<dyn Fn(Pid) + Send>>,
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "pending verified descriptor launch")
-)]
 impl ChildGuard {
     pub(in crate::providers::antigravity_acp) fn new(child: Child) -> Self {
         Self {

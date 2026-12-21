@@ -5641,38 +5641,32 @@ async fn r5_r3_provider_replacement_cannot_replay_completed_run_key() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod version_probe {
     use super::super::launch::{VerifiedExecutableImage, probe_verified_version_output};
+    use super::verified_fd_launch::install_verified_binary_fixture;
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
-    // Exercise only the post-verification probe with a test-owned stand-in.
-    // Scripts remain forbidden by the executable verifier.
-    fn fixture(body: &str) -> (tempfile::TempDir, VerifiedExecutableImage) {
-        let dir = safe_test_lock_dir();
-        let path = dir.path().join("antigravity-acp");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        (
-            dir,
-            VerifiedExecutableImage {
-                path,
-                sha256: SYNTHETIC_SHA.to_owned(),
-                dev: 0,
-                ino: 0,
-            },
-        )
+    // Exercise the real post-verification descriptor probe with a compiled
+    // test-owned native binary. Scripts remain forbidden by the verifier.
+    fn fixture(
+        version_mode: &str,
+    ) -> (
+        tempfile::TempDir,
+        PathBuf,
+        VerifiedExecutableImage,
+        AiAntigravityAcpReleaseManifestEntry,
+    ) {
+        let (dir, bin_path, cwd_dir, manifest) = install_verified_binary_fixture();
+        fs::write(cwd_dir.join("version_mode"), version_mode).unwrap();
+        let image = verify_executable_before_probe(&bin_path, &manifest, true)
+            .expect("compiled test binary must verify");
+        (dir, cwd_dir, image, manifest)
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn inherited_stdout_cannot_extend_version_deadline() {
         // On Linux exercise a writer outside the original process group too.
-        let (dir, image) = fixture(
-            "if [ -x /usr/bin/setsid ]; then /usr/bin/setsid /bin/sleep 8 & else /bin/sleep 8 & fi
-             echo 'antigravity-acp 1.0.0'",
-        );
+        let (_dir, cwd, image, manifest) = fixture("setsid_sleep");
         let started = Instant::now();
-        let result =
-            probe_verified_version_output(&image, &synthetic_manifest(SYNTHETIC_SHA), dir.path())
-                .await;
+        let result = probe_verified_version_output(&image, &manifest, &cwd, true).await;
         assert!(matches!(
             result,
             Err(ProviderError::LaunchRefused(
@@ -5684,11 +5678,9 @@ mod version_probe {
 
     #[tokio::test]
     async fn closed_stdout_cannot_waive_the_exit_deadline() {
-        let (dir, image) = fixture("echo 'antigravity-acp 1.0.0'; exec 1>&-; exec /bin/sleep 10");
+        let (_dir, cwd, image, manifest) = fixture("close_stdout_sleep");
         let started = Instant::now();
-        let result =
-            probe_verified_version_output(&image, &synthetic_manifest(SYNTHETIC_SHA), dir.path())
-                .await;
+        let result = probe_verified_version_output(&image, &manifest, &cwd, true).await;
         assert!(matches!(
             result,
             Err(ProviderError::LaunchRefused(
@@ -5700,19 +5692,14 @@ mod version_probe {
 
     #[tokio::test]
     async fn exact_version_requires_fixed_arguments_clean_environment_and_success() {
-        let manifest = synthetic_manifest(SYNTHETIC_SHA);
-        let (dir, image) = fixture(
-            r#"[ "$#" = 1 ] && [ "$1" = --version ] && [ "$NO_COLOR" = 1 ] &&
-               [ -z "${HOME+x}" ] && [ -z "${CARGO_TARGET_DIR+x}" ] || exit 1
-               printf 'antigravity-acp 1.0.0\r\n'"#,
-        );
-        probe_verified_version_output(&image, &manifest, dir.path())
+        let (_dir, cwd, image, manifest) = fixture("ok");
+        probe_verified_version_output(&image, &manifest, &cwd, true)
             .await
             .unwrap();
 
-        let (dir, image) = fixture("echo 'antigravity-acp 1.0.0'; exit 1");
+        let (_dir, cwd, image, manifest) = fixture("exit_1");
         assert!(matches!(
-            probe_verified_version_output(&image, &manifest, dir.path()).await,
+            probe_verified_version_output(&image, &manifest, &cwd, true).await,
             Err(ProviderError::LaunchRefused(
                 AiProviderLaunchRefusal::ProbeFailed
             ))
@@ -5721,13 +5708,9 @@ mod version_probe {
 
     #[tokio::test]
     async fn mismatch_and_oversize_are_redacted_and_rejected_without_waiting_for_exit() {
-        let manifest = synthetic_manifest(SYNTHETIC_SHA);
-        for body in [
-            "echo 'antigravity-acp 1.0.0 synthetic-private-suffix'",
-            "printf '%0129d' 0; exec /bin/sleep 10",
-        ] {
-            let (dir, image) = fixture(body);
-            let error = probe_verified_version_output(&image, &manifest, dir.path())
+        for mode in ["mismatch", "oversize"] {
+            let (dir, cwd, image, manifest) = fixture(mode);
+            let error = probe_verified_version_output(&image, &manifest, &cwd, true)
                 .await
                 .unwrap_err();
             assert!(matches!(
@@ -5743,19 +5726,18 @@ mod version_probe {
     #[tokio::test(flavor = "current_thread")]
     async fn timer_runs_during_probe_and_drop_reaps_before_lease_release() {
         use rustix::process::{Pid, WaitOptions, waitpid};
-        let (dir, image) = fixture("echo $$ > pid; exec /bin/sleep 10");
-        let manifest = synthetic_manifest(SYNTHETIC_SHA);
+        let (dir, cwd, image, manifest) = fixture("write_pid_sleep");
         let lock = dir.path().canonicalize().unwrap().join("probe.lock");
         let user = "agy_probe_drop";
         let lease = AntigravityUserLeaseGuard::try_acquire(user, &lock).unwrap();
-        let mut probe = Box::pin(probe_verified_version_output(&image, &manifest, dir.path()));
+        let mut probe = Box::pin(probe_verified_version_output(&image, &manifest, &cwd, true));
         let pid = tokio::select! {
             biased;
             result = &mut probe => panic!("probe finished before cancellation: {result:?}"),
             pid = tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
                     tokio::time::sleep(Duration::from_millis(10)).await;
-                    if let Ok(text) = fs::read_to_string(dir.path().join("pid"))
+                    if let Ok(text) = fs::read_to_string(cwd.join("pid"))
                         && let Ok(pid) = text.trim().parse::<i32>() {
                         break Pid::from_raw(pid).unwrap();
                     }
@@ -5779,7 +5761,7 @@ mod version_probe {
             .enable_time()
             .build()
             .unwrap();
-        let (dir, image) = fixture("echo started > marker");
+        let (_dir, cwd, image, manifest) = fixture("write_marker");
         runtime.block_on(async {
             // Occupy the only blocking worker until after cancellation.
             let (release, wait) = std::sync::mpsc::channel();
@@ -5789,8 +5771,7 @@ mod version_probe {
                 wait.recv_timeout(Duration::from_secs(5)).unwrap();
             });
             started.await.unwrap();
-            let manifest = synthetic_manifest(SYNTHETIC_SHA);
-            let mut probe = Box::pin(probe_verified_version_output(&image, &manifest, dir.path()));
+            let mut probe = Box::pin(probe_verified_version_output(&image, &manifest, &cwd, true));
             assert!(futures::poll!(&mut probe).is_pending());
             drop(probe);
             release.send(()).unwrap();
@@ -5798,7 +5779,7 @@ mod version_probe {
             tokio::task::spawn_blocking(|| {}).await.unwrap();
         });
         drop(runtime);
-        assert!(!dir.path().join("marker").exists());
+        assert!(!cwd.join("marker").exists());
     }
 }
 
@@ -5816,3 +5797,6 @@ fn stderr_flood_reads_only_one_byte_beyond_the_budget() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod child_transfer;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod verified_fd_launch;

@@ -6,8 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::{Command, Stdio};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -20,6 +24,8 @@ use super::registration::{
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 use crate::AiProviderFailureCategory as Failure;
 use crate::providers::acp::AcpWireTransport;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::providers::acp::classified;
 use crate::{AiProviderLaunchRefusal, ProviderError};
 
 /// Maximum official binary size hashed before probing (512 MiB).
@@ -120,9 +126,10 @@ pub(crate) fn build_minimal_child_environment(
     Ok(env)
 }
 
-/// Verified on-disk executable inode identity captured before probing so any
-/// swap between verification, `--version` probe, and spawn is detected.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Verified on-disk executable inode identity and pinned `O_NOFOLLOW | O_CLOEXEC`
+/// file descriptor captured before probing so execution uses the exact verified
+/// image rather than re-opening by path.
+#[derive(Clone)]
 pub(crate) struct VerifiedExecutableImage {
     pub(crate) path: PathBuf,
     pub(crate) sha256: String,
@@ -130,7 +137,39 @@ pub(crate) struct VerifiedExecutableImage {
     pub(crate) dev: u64,
     #[cfg(unix)]
     pub(crate) ino: u64,
+    #[cfg(unix)]
+    pub(crate) file: Arc<File>,
 }
+
+impl std::fmt::Debug for VerifiedExecutableImage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = formatter.debug_struct("VerifiedExecutableImage");
+        debug
+            .field("path", &self.path)
+            .field("sha256", &self.sha256);
+        #[cfg(unix)]
+        debug.field("dev", &self.dev).field("ino", &self.ino);
+        debug.finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for VerifiedExecutableImage {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.path == other.path
+                && self.sha256 == other.sha256
+                && self.dev == other.dev
+                && self.ino == other.ino
+        }
+        #[cfg(not(unix))]
+        {
+            self.path == other.path && self.sha256 == other.sha256
+        }
+    }
+}
+
+impl Eq for VerifiedExecutableImage {}
 
 /// Verifies an executable image on disk BEFORE running `--version` or spawning.
 ///
@@ -173,8 +212,34 @@ pub(crate) fn verify_executable_before_probe(
         ));
     }
 
-    let mut file = File::open(path)
-        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+    let mut open_options = OpenOptions::new();
+    open_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = open_options.open(path).map_err(|err| {
+        #[cfg(unix)]
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return ProviderError::LaunchRefused(AiProviderLaunchRefusal::IdentityMismatch);
+        }
+        let _ = err;
+        ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed)
+    })?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut file = {
+        use std::os::fd::AsRawFd;
+        if file.as_raw_fd() < 3 {
+            let dup = rustix::io::fcntl_dupfd_cloexec(&file, 3)
+                .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+            File::from(dup)
+        } else {
+            file
+        }
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let mut file = file;
     let fd_meta = file
         .metadata()
         .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
@@ -185,7 +250,7 @@ pub(crate) fn verify_executable_before_probe(
     }
 
     #[cfg(unix)]
-    let (dev, ino) = {
+    let (dev, ino, mode, uid) = {
         use std::os::unix::fs::MetadataExt;
         if link_meta.dev() != fd_meta.dev() || link_meta.ino() != fd_meta.ino() {
             return Err(ProviderError::LaunchRefused(
@@ -200,7 +265,7 @@ pub(crate) fn verify_executable_before_probe(
             ));
         }
         verify_safe_unix_owner(fd_meta.uid())?;
-        (fd_meta.dev(), fd_meta.ino())
+        (fd_meta.dev(), fd_meta.ino(), mode, fd_meta.uid())
     };
 
     // Hash the exact opened file descriptor BEFORE running --version, and
@@ -242,6 +307,27 @@ pub(crate) fn verify_executable_before_probe(
             AiProviderLaunchRefusal::IdentityMismatch,
         ));
     }
+    let post_meta = file
+        .metadata()
+        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+    if !post_meta.is_file() || post_meta.len() != total {
+        return Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::IdentityMismatch,
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if post_meta.dev() != dev
+            || post_meta.ino() != ino
+            || post_meta.mode() != mode
+            || post_meta.uid() != uid
+        {
+            return Err(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::IdentityMismatch,
+            ));
+        }
+    }
     let sha256 = hex::encode(hasher.finalize());
     if sha256 != manifest.executable_sha256 {
         return Err(ProviderError::LaunchRefused(
@@ -256,6 +342,8 @@ pub(crate) fn verify_executable_before_probe(
         dev,
         #[cfg(unix)]
         ino,
+        #[cfg(unix)]
+        file: Arc::new(file),
     })
 }
 
@@ -286,32 +374,198 @@ mod stdio;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) mod child;
 
-/// Probe only the hash-verified path with fixed arguments and environment.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy)]
+enum VerifiedStdioMode {
+    VersionProbe,
+    AcpPiped,
+}
+
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
+pub(super) fn ensure_readonly_mount_flags(
+    flags: rustix::fs::StatVfsMountFlags,
+) -> Result<(), ProviderError> {
+    if flags.contains(rustix::fs::StatVfsMountFlags::RDONLY) {
+        Ok(())
+    } else {
+        Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::IdentityMismatch,
+        ))
+    }
+}
+
+/// Builds a sanitized `Command` that executes the exact verified binary image.
+///
+/// On Linux this executes directly through `/proc/self/fd/<fd>` after proving
+/// `/proc` and `/proc/self/fd` are kernel `procfs` (`PROC_SUPER_MAGIC`) and
+/// that the descriptor still resolves to the verified `(dev, ino)` with safe
+/// mode and owner. The caller **must** keep `verified` alive across
+/// `Command::spawn()`.
+///
+/// On macOS, which has no descriptor-based `execve`, production launches
+/// require the verified image and its parent directory to reside on a
+/// read-only (`ST_RDONLY`) mount and re-verify non-symlink inode identity.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn build_verified_command(
+    verified: &VerifiedExecutableImage,
+    args: &[&str],
+    empty_cwd: &Path,
+    stdio_mode: VerifiedStdioMode,
+    allow_writable_mount_for_test: bool,
+) -> Result<Command, ProviderError> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt;
+
+    let cwd_meta = fs::symlink_metadata(empty_cwd)
+        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+    if cwd_meta.file_type().is_symlink() || !cwd_meta.file_type().is_dir() {
+        return Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::IdentityMismatch,
+        ));
+    }
+
+    let fd_meta = verified
+        .file
+        .metadata()
+        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+    if !fd_meta.is_file()
+        || fd_meta.dev() != verified.dev
+        || fd_meta.ino() != verified.ino
+        || (fd_meta.mode() & 0o111) == 0
+        || (fd_meta.mode() & 0o022) != 0
+        || (fd_meta.mode() & 0o6000) != 0
+    {
+        return Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::IdentityMismatch,
+        ));
+    }
+    verify_safe_unix_owner(fd_meta.uid())?;
+
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        use std::os::fd::AsRawFd;
+        let _ = allow_writable_mount_for_test;
+
+        let proc_meta = fs::symlink_metadata("/proc")
+            .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+        if proc_meta.file_type().is_symlink() || !proc_meta.file_type().is_dir() {
+            return Err(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::IdentityMismatch,
+            ));
+        }
+        let proc_fs = rustix::fs::statfs("/proc")
+            .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+        let proc_fd_fs = rustix::fs::statfs("/proc/self/fd")
+            .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+        if proc_fs.f_type != rustix::fs::PROC_SUPER_MAGIC
+            || proc_fd_fs.f_type != rustix::fs::PROC_SUPER_MAGIC
+        {
+            return Err(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::IdentityMismatch,
+            ));
+        }
+
+        let raw_fd = verified.file.as_raw_fd();
+        if raw_fd < 3 {
+            return Err(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::ProbeFailed,
+            ));
+        }
+        let fd_path = PathBuf::from(format!("/proc/self/fd/{raw_fd}"));
+        let resolved_meta = fs::metadata(&fd_path)
+            .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+        if !resolved_meta.is_file()
+            || resolved_meta.dev() != verified.dev
+            || resolved_meta.ino() != verified.ino
+        {
+            return Err(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::IdentityMismatch,
+            ));
+        }
+
+        let mut command = Command::new(&fd_path);
+        command.arg0(&verified.path);
+        command
+    };
+
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        if !allow_writable_mount_for_test {
+            let fd_vfs = rustix::fs::fstatvfs(&*verified.file)
+                .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+            ensure_readonly_mount_flags(fd_vfs.f_flag)?;
+            let parent = verified.path.parent().ok_or(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::IdentityMismatch,
+            ))?;
+            let parent_vfs = rustix::fs::statvfs(parent)
+                .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+            ensure_readonly_mount_flags(parent_vfs.f_flag)?;
+        }
+        let link_meta = fs::symlink_metadata(&verified.path)
+            .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+        if link_meta.file_type().is_symlink()
+            || !link_meta.file_type().is_file()
+            || link_meta.dev() != verified.dev
+            || link_meta.ino() != verified.ino()
+        {
+            return Err(ProviderError::LaunchRefused(
+                AiProviderLaunchRefusal::IdentityMismatch,
+            ));
+        }
+        Command::new(&verified.path)
+    };
+
+    command
+        .args(args)
+        .env_clear()
+        .envs(build_minimal_child_environment(&BTreeMap::new())?)
+        .current_dir(empty_cwd)
+        .process_group(0);
+    match stdio_mode {
+        VerifiedStdioMode::VersionProbe => {
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+        }
+        VerifiedStdioMode::AcpPiped => {
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        }
+    }
+    Ok(command)
+}
+
+/// Probe only the verified executable descriptor with fixed arguments and environment.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) async fn probe_verified_version_output(
     verified: &VerifiedExecutableImage,
     manifest: &AiAntigravityAcpReleaseManifestEntry,
     empty_cwd: &Path,
+    allow_writable_mount_for_test: bool,
 ) -> Result<(), ProviderError> {
-    let mut command = Command::new(&verified.path);
-    command
-        .arg("--version")
-        .env_clear()
-        .envs(build_minimal_child_environment(&BTreeMap::new())?)
-        .current_dir(empty_cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    return version::run(command, manifest.exact_version_output).await;
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = manifest;
-        Err(ProviderError::LaunchRefused(
-            AiProviderLaunchRefusal::VersionUnsupported,
-        ))
-    }
+    let verified = verified.clone();
+    let empty_cwd = empty_cwd.to_path_buf();
+    version::run(
+        move || {
+            let mut command = build_verified_command(
+                &verified,
+                &["--version"],
+                &empty_cwd,
+                VerifiedStdioMode::VersionProbe,
+                allow_writable_mount_for_test,
+            )?;
+            let child = command
+                .spawn()
+                .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+            drop(verified);
+            Ok(child)
+        },
+        manifest.exact_version_output,
+    )
+    .await
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", all(unix, test)))]
@@ -322,23 +576,201 @@ pub(super) fn kill_process_group(pid: rustix::process::Pid) {
     }
 }
 
-/// Hash workers never spawn processes. Dropping either await therefore cannot
-/// leave a queued worker able to launch after the OS-user lease is released.
-async fn verify_launch_image(
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct SpawnState {
+    cancelled: AtomicBool,
+    // Held across spawn(), ChildGuard arming, into_stdio() transfer, and
+    // teardown so dropping the launch future synchronously blocks until any
+    // in-flight child is reaped and prevents any queued worker from starting.
+    slot: Mutex<Option<LaunchedAntigravityProcess>>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct CancelSpawn(Arc<SpawnState>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for CancelSpawn {
+    fn drop(&mut self) {
+        self.0.cancelled.store(true, Ordering::Release);
+        let launched = self.0.slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(process) = launched {
+            process.kill.terminate();
+            drop(process);
+        }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[derive(Default)]
+pub(super) struct SpawnTestHooks {
+    pub(super) after_guard_armed: Option<Box<dyn FnOnce(rustix::process::Pid) + Send>>,
+    pub(super) after_slot_stored: Option<Box<dyn FnOnce(rustix::process::Pid) + Send>>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) async fn spawn_verified_child(
+    verified: &VerifiedExecutableImage,
+    manifest: &AiAntigravityAcpReleaseManifestEntry,
+    empty_cwd: &Path,
+    frame_timeout: Duration,
+    allow_writable_mount_for_test: bool,
+) -> Result<LaunchedAntigravityProcess, ProviderError> {
+    spawn_verified_child_inner(
+        verified,
+        manifest,
+        empty_cwd,
+        frame_timeout,
+        allow_writable_mount_for_test,
+        #[cfg(test)]
+        SpawnTestHooks::default(),
+    )
+    .await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) async fn spawn_verified_child_inner(
+    verified: &VerifiedExecutableImage,
+    manifest: &AiAntigravityAcpReleaseManifestEntry,
+    empty_cwd: &Path,
+    frame_timeout: Duration,
+    allow_writable_mount_for_test: bool,
+    #[cfg(test)] hooks: SpawnTestHooks,
+) -> Result<LaunchedAntigravityProcess, ProviderError> {
+    if frame_timeout.is_zero() || frame_timeout > Duration::from_secs(3600) {
+        return Err(ProviderError::InvalidRequest);
+    }
+    let verified = verified.clone();
+    let manifest = *manifest;
+    let empty_cwd = empty_cwd.to_path_buf();
+    let state = Arc::new(SpawnState {
+        cancelled: AtomicBool::new(false),
+        slot: Mutex::new(None),
+    });
+    let guard = CancelSpawn(Arc::clone(&state));
+    let worker_state = Arc::clone(&state);
+
+    let spawn_result = tokio::task::spawn_blocking(move || -> Result<(), ProviderError> {
+        let mut slot = worker_state
+            .slot
+            .lock()
+            .map_err(|_| classified(Failure::TransportUnavailable))?;
+        if worker_state.cancelled.load(Ordering::Acquire) {
+            return Err(ProviderError::Cancelled);
+        }
+        let mut command = build_verified_command(
+            &verified,
+            manifest.fixed_argv,
+            &empty_cwd,
+            VerifiedStdioMode::AcpPiped,
+            allow_writable_mount_for_test,
+        )?;
+        let child = command
+            .spawn()
+            .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
+        #[cfg(test)]
+        let pid = rustix::process::Pid::from_child(&child);
+        let child_guard = child::ChildGuard::new(child);
+        drop(verified);
+        #[cfg(test)]
+        if let Some(hook) = hooks.after_guard_armed {
+            hook(pid);
+        }
+        if worker_state.cancelled.load(Ordering::Acquire) {
+            drop(child_guard);
+            return Err(ProviderError::Cancelled);
+        }
+        let process = child_guard.into_stdio(frame_timeout)?;
+        if worker_state.cancelled.load(Ordering::Acquire) {
+            process.kill.terminate();
+            drop(process);
+            return Err(ProviderError::Cancelled);
+        }
+        *slot = Some(process);
+        drop(slot);
+        #[cfg(test)]
+        if let Some(hook) = hooks.after_slot_stored {
+            hook(pid);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| classified(Failure::TransportUnavailable))?;
+
+    spawn_result?;
+
+    let mut slot = state
+        .slot
+        .lock()
+        .map_err(|_| classified(Failure::TransportUnavailable))?;
+    let process = slot
+        .take()
+        .ok_or_else(|| classified(Failure::TransportUnavailable))?;
+    drop(slot);
+    drop(guard);
+    Ok(process)
+}
+
+/// Verifies an official binary image, probes `--version` via the verified
+/// descriptor, re-verifies no on-disk swap occurred, and spawns the isolated
+/// ACP process into [`child::ChildGuard`] + private stdio transport under the
+/// caller's OS-user lease.
+///
+/// Hash workers never spawn processes, and both `--version` and ACP spawn are
+/// fenced so dropping this future at any suspension point synchronously
+/// prevents queued launches and reaps any started child before returning.
+pub(super) async fn launch_verified_binary(
     path: &Path,
     manifest: AiAntigravityAcpReleaseManifestEntry,
     empty_cwd: &Path,
-) -> Result<(), ProviderError> {
-    let path = path.to_owned();
-    let verified = tokio::task::spawn_blocking(move || {
-        verify_executable_before_probe(&path, &manifest, false)
-    })
-    .await
-    .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))??;
-    probe_verified_version_output(&verified, &manifest, empty_cwd).await?;
-    tokio::task::spawn_blocking(move || reverify_executable_unchanged(&verified, &manifest, false))
+    frame_timeout: Duration,
+    allow_temp_ancestors_for_test: bool,
+) -> Result<LaunchedAntigravityProcess, ProviderError> {
+    if frame_timeout.is_zero() || frame_timeout > Duration::from_secs(3600) {
+        return Err(ProviderError::InvalidRequest);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let path = path.to_owned();
+        let verified = tokio::task::spawn_blocking(move || {
+            verify_executable_before_probe(&path, &manifest, allow_temp_ancestors_for_test)
+        })
         .await
-        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?
+        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))??;
+        probe_verified_version_output(
+            &verified,
+            &manifest,
+            empty_cwd,
+            allow_temp_ancestors_for_test,
+        )
+        .await?;
+        let verified_for_reverify = verified.clone();
+        tokio::task::spawn_blocking(move || {
+            reverify_executable_unchanged(
+                &verified_for_reverify,
+                &manifest,
+                allow_temp_ancestors_for_test,
+            )
+        })
+        .await
+        .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))??;
+        spawn_verified_child(
+            &verified,
+            &manifest,
+            empty_cwd,
+            frame_timeout,
+            allow_temp_ancestors_for_test,
+        )
+        .await
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (path, manifest, empty_cwd, allow_temp_ancestors_for_test);
+        Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::VersionUnsupported,
+        ))
+    }
 }
 
 /// Discard currently available stderr. Only the first excess byte is read.
@@ -628,8 +1060,16 @@ pub(in crate::providers) trait AntigravityLauncher: Send + Sync {
 }
 
 /// Private production launcher whose official release allowlist is **empty**
-/// in Slice A (`REVIEWED_OFFICIAL_RELEASES = &[]`).
-pub(crate) struct AntigravityProductionLauncher;
+/// (`REVIEWED_OFFICIAL_RELEASES = &[]`) until audited release evidence lands.
+pub(crate) struct AntigravityProductionLauncher {
+    frame_timeout: Duration,
+}
+
+impl AntigravityProductionLauncher {
+    pub(crate) const fn new(frame_timeout: Duration) -> Self {
+        Self { frame_timeout }
+    }
+}
 
 #[async_trait]
 impl AntigravityLauncher for AntigravityProductionLauncher {
@@ -662,15 +1102,13 @@ impl AntigravityLauncher for AntigravityProductionLauncher {
                 AiProviderLaunchRefusal::IdentityMismatch,
             ));
         }
-        verify_launch_image(
+        launch_verified_binary(
             registration.executable_path(),
             checked,
             registration.empty_cwd(),
+            self.frame_timeout,
+            false,
         )
-        .await?;
-        // Unreachable in Slice A while `REVIEWED_OFFICIAL_RELEASES` is empty.
-        Err(ProviderError::LaunchRefused(
-            AiProviderLaunchRefusal::VersionUnsupported,
-        ))
+        .await
     }
 }

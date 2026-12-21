@@ -3,12 +3,22 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-21
 review_by: 2027-06-17
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.431.0 to 0.431.1 Antigravity verified descriptor launch (#1240)
+
+**No action** and no data migration needed. `AntigravityProductionLauncher`
+now wires verified descriptor-based execution (Linux `/proc/self/fd/<fd>`
+with `PROC_SUPER_MAGIC` verification; macOS read-only `ST_RDONLY` mount
+check), spawn cancellation fencing, and `ChildGuard` stdio handoff with the
+provider's `turn_timeout` frame deadline. Production launches remain
+disabled (`REVIEWED_OFFICIAL_RELEASES` is still empty). Public APIs,
+configuration, and AI schema module `0.95.0` are unchanged.
 
 ## 0.430.3 to 0.431.0 Settled usage summaries (#1657)
 

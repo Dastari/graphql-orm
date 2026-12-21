@@ -3,7 +3,7 @@ title: "Antigravity ACP agent and control-plane support (#1240)"
 kind: plan
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_by: 2027-06-17
 supersedes: []
 ---
@@ -111,12 +111,9 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
 - Official reviewed `antigravity-acp` release artifact evidence for binary
   digest, argv, `BrokerOnly` isolation, `oauth-personal`, and authoritative
   usage.
-- Execute the verified binary via OS file descriptor (`fexecve` or an
-  immutable mount) rather than re-opening by path after verification.
-- Connect verified execution to the private child guard under the OS-user
-  lease. Fence cancellation across spawn, set frame deadlines and verify
-  that no queued worker or newly started child outlives the lease. Use only
-  the returned termination handle after transfer.
+- Verified macOS runtime execution of the read-only mount (`ST_RDONLY`) path
+  (implemented and source-reviewed in AI `0.431.1`; Linux `/proc/self/fd/<fd>`
+  path is runtime-verified with compiled native binaries).
 - Verified resume + authoritative idempotent deletion / confirmed absence proof
   before enabling retained sessions (`provider_session/*`) or parked broker
   approvals.
@@ -126,13 +123,19 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
 
 ## Current checkpoint
 
-- **2026-12-20** — Slice A was implemented in AI `0.426.0` and harnesses `0.12.0`.
-  Slice B now has asynchronous image verification and a bounded version
-  probe. AI `0.429.3` adds private child stdio with a 16 MiB line cap,
-  resumable reads, fenced writes and concurrent 64 KiB stderr discard.
-  AI `0.430.2` transfers a freshly started child to that transport. Synthetic
-  launchers exercise setup failures, dropped launches, timeouts, disconnect
-  and late installation while checking both lease locks during cleanup.
-  Production wiring and the other Slice B gates remain open under #1240.
+- **2026-12-21** — Slice A was implemented in AI `0.426.0` and harnesses `0.12.0`.
+  Slice B added asynchronous image verification and a bounded version probe
+  (`0.429.2`), private child stdio with a 16 MiB line cap, resumable reads,
+  fenced writes and concurrent 64 KiB stderr discard (`0.429.3`), and private
+  child-guard transfer (`0.430.2`). AI `0.431.1` wires verified
+  descriptor-based execution (Linux `/proc/self/fd/<fd>` with `PROC_SUPER_MAGIC`
+  verification; macOS `ST_RDONLY` mount check), fences spawn cancellation
+  across queued, in-flight, and post-transfer handoff under the OS-user lease,
+  and connects `AntigravityProductionLauncher` to `ChildGuard` with the
+  provider's `turn_timeout` frame deadline. Compiled native binary tests on
+  Linux prove unlink/swap FD immunity, clean `argv[0]`/env/no-leaked-FD,
+  frame timeout reaping, spawn cancellation fencing, and provider disconnect
+  cleanup. Official release evidence, macOS runtime verification, verified
+  retention/deletion, and management probes remain open under #1240.
   `REVIEWED_OFFICIAL_RELEASES` remains empty, production launches still
-  return `VersionUnsupported` and `AI_SCHEMA_MODULE_VERSION` stays at `"0.95.0"`.
+  return `VersionUnsupported`, and `AI_SCHEMA_MODULE_VERSION` stays at `"0.95.0"`.

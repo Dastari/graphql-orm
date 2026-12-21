@@ -1,8 +1,7 @@
 //! Cancellation-safe version check for an already hash-verified executable.
 
 use std::io::{ErrorKind, Read};
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,8 +34,10 @@ impl Drop for CancelProbe {
     }
 }
 
-pub(super) async fn run(mut command: Command, expected: &'static str) -> Result<(), ProviderError> {
-    command.process_group(0);
+pub(super) async fn run(
+    spawn_command: impl FnOnce() -> Result<Child, ProviderError> + Send + 'static,
+    expected: &'static str,
+) -> Result<(), ProviderError> {
     let state = Arc::new(ProbeState::default());
     let _guard = CancelProbe(Arc::clone(&state));
     tokio::task::spawn_blocking(move || {
@@ -44,7 +45,8 @@ pub(super) async fn run(mut command: Command, expected: &'static str) -> Result<
         if state.cancelled.load(Ordering::Acquire) {
             return Err(ProviderError::Cancelled);
         }
-        let mut probe = Probe(Some(command.spawn().map_err(|_| PROBE_FAILED)?));
+        let child = spawn_command()?;
+        let mut probe = Probe(Some(child));
         probe.check(expected, &state.cancelled)?;
         probe.cleanup()
     })

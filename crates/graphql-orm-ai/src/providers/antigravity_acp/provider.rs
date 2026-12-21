@@ -865,7 +865,7 @@ impl AiAntigravityAcpProvider {
         Self::with_launcher(
             registration,
             interactive_authorizer,
-            Arc::new(AntigravityProductionLauncher),
+            Arc::new(AntigravityProductionLauncher::new(turn_timeout)),
             turn_timeout,
         )
     }
