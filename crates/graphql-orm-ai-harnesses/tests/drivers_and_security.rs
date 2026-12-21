@@ -2674,3 +2674,100 @@ async fn antigravity_control_plane_enforces_single_instance_no_aliases_no_overri
         );
     }
 }
+
+/// Regression test (#1239): verifies `CLAUDE_CODE_REVIEWED_COMMANDS` matches
+/// `2.1.353 (Claude Code)` and `ClaudeCodeHarnessDriver::probe_account`
+/// handles both signed-out and signed-in `claude auth status --json` payloads
+/// with extra informational fields (`projectsDirectory`, `configDirectory`,
+/// `authMethod`, `apiProvider`, etc.) without leaking local paths.
+#[tokio::test]
+async fn claude_code_2_1_353_auth_status_json_handles_extra_fields_without_leaking_paths() {
+    assert_eq!(
+        CLAUDE_CODE_REVIEWED_COMMANDS.verified_cli_version,
+        "2.1.353 (Claude Code)"
+    );
+
+    let dir = tempdir().expect("tempdir");
+    let claude_bin = dir.path().join("claude");
+    let profile_dir = dir.path().join("claude-profile");
+    fs::create_dir_all(&profile_dir).expect("profile dir");
+    write_fake_elf_binary(&claude_bin, b"claude-2.1.353");
+
+    let cfg = AiHarnessInstanceConfig::new(
+        AiHarnessInstanceId::new("claude-21353").unwrap(),
+        AiHarnessDriverKind::claude_code(),
+        "Claude Code",
+    )
+    .unwrap()
+    .with_executable_path(&claude_bin)
+    .with_profile_dir(&profile_dir);
+
+    struct FixedAuthStatusRunner(String);
+
+    #[async_trait]
+    impl AiHarnessCommandRunner for FixedAuthStatusRunner {
+        async fn run(
+            &self,
+            request: AiHarnessCommandRequest,
+        ) -> Result<AiHarnessCommandOutput, AiError> {
+            assert_eq!(request.args, ["auth", "status", "--json"]);
+            Ok(AiHarnessCommandOutput {
+                exit_code: Some(0),
+                success: true,
+                stdout: self.0.clone(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            })
+        }
+    }
+
+    let driver = ClaudeCodeHarnessDriver::new();
+    let limits = AiHarnessCommandLimits::default();
+
+    // 1. Offline signed-out `2.1.353 (Claude Code)` shape (captured under
+    //    network-isolated empty CLAUDE_CONFIG_DIR).
+    let signed_out_runner = FixedAuthStatusRunner(
+        r#"{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty","analyticsDisabled":false,"projectsDirectory":"/tmp/isolated/projects","configDirectory":"/tmp/isolated","loginExpiresAt":null,"consoleProfileSignInOffered":true}"#
+            .to_owned(),
+    );
+    let signed_out = driver
+        .probe_account(&cfg, &signed_out_runner, &limits)
+        .await
+        .expect("signed-out probe");
+    assert!(!signed_out.signed_in);
+    assert_eq!(signed_out.account_label, None);
+    assert_eq!(signed_out.plan_tier, None);
+    assert_eq!(signed_out.credential_fingerprint, None);
+
+    // 2. Signed-in shape carrying extra `2.1.353` fields preserves clean
+    //    email/subscriptionType while never leaking local paths.
+    let signed_in_runner = FixedAuthStatusRunner(
+        r#"{"loggedIn":true,"email":"ops@example.com","subscriptionType":"max","authMethod":"oauth","apiProvider":"firstParty","projectsDirectory":"/tmp/isolated/projects","configDirectory":"/tmp/isolated"}"#
+            .to_owned(),
+    );
+    let signed_in = driver
+        .probe_account(&cfg, &signed_in_runner, &limits)
+        .await
+        .expect("signed-in probe");
+    assert!(signed_in.signed_in);
+    assert_eq!(signed_in.account_label.as_deref(), Some("ops@example.com"));
+    assert_eq!(signed_in.plan_tier.as_deref(), Some("max"));
+    assert!(
+        !format!("{signed_in:?}").contains("/tmp/isolated"),
+        "local config/project directories must never appear in DriverAccountProbe"
+    );
+
+    // 3. Control-bearing display labels fail closed to `None`.
+    let control_runner = FixedAuthStatusRunner(
+        r#"{"loggedIn":true,"email":"ops\u001b[31m@example.com","subscriptionType":"max\u0007"}"#
+            .to_owned(),
+    );
+    let control_probe = driver
+        .probe_account(&cfg, &control_runner, &limits)
+        .await
+        .expect("control-bearing probe");
+    assert!(control_probe.signed_in);
+    assert_eq!(control_probe.account_label, None);
+    assert_eq!(control_probe.plan_tier, None);
+}

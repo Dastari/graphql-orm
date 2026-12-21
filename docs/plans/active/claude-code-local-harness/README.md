@@ -153,7 +153,7 @@ Verified observations across all four profiles:
 - Retained cursor binding with `--session-id` / `--resume`, per-session private
   cwd, `AiClaudeCodeDeletionService` with authoritative absence proof,
   `excluded_session_ids` accessor, quota observer, and `graphql-orm-ai-harnesses`
-  CLI verification (`2.1.351`).
+  CLI verification (`2.1.353` verified in `graphql-orm-ai-harnesses` `0.12.1`).
 
 ## Current checkpoint
 
@@ -161,7 +161,10 @@ Slice A and the optional [Slice B quota observer](../../../../crates/graphql-orm
 are implemented behind `provider-claude-code`. AI 0.430.3 tests interleaved
 assistant frames with scripted transcripts. A matching frame after its block
 closes can precede `message_stop`. The adapter rejects frames for a still-open
-block and refuses to settle inconsistent usage. Actual CLI frame order and
-usage snapshots still need confirmation from a sanitized authenticated
-transcript. Retained sessions, approval park/resume, deletion, transcript
-exclusions and harness CLI re-verification remain open under #1239.
+block and refuses to settle inconsistent usage. `graphql-orm-ai-harnesses`
+`0.12.1` re-verified the reviewed `claude` control-plane subcommands
+(`--version`, `update`, `auth status --json`, `auth logout`) and offline
+signed-out `auth status --json` schema against `2.1.353 (Claude Code)`. Actual
+CLI frame order and usage snapshots still need confirmation from a sanitized
+authenticated transcript. Retained sessions, approval park/resume, deletion,
+and transcript exclusions remain open under #1239.

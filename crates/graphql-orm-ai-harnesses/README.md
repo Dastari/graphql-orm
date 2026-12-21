@@ -3,12 +3,18 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-21
 review_by: 2027-06-10
 supersedes: []
 ---
 
 # `graphql-orm-ai-harnesses`
+
+Version 0.12.1 (**No action**, #1239) re-verifies `ClaudeCodeHarnessDriver`
+reviewed subcommands (`--version`, `update`, `auth status --json`,
+`auth logout`) against `2.1.353 (Claude Code)` and adds offline
+`auth status --json` schema/redaction coverage.
+[Migration guide](MIGRATION.md#0120-to-0121-re-verify-claude-code-cli-commands-for-21353-1239).
 
 Version 0.12.0 (**Action needed** for hosts configuring `antigravity` instances;
 follows `graphql-orm-ai` `0.426.0`, #1240) enforces strict Google Antigravity
@@ -86,7 +92,7 @@ capability is not verified or implemented rather than faking success.
 | Driver | Verified CLI version | Discovery & `--version` | Reviewed auto-update (`NativeInstaller` / `Mise`) | Read-only account & SHA-256 fingerprint | Vendor `logout` | Interactive login, standalone CLI models & standalone CLI quota | Opt-in `local-transcript-scan` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `codex` | `codex-cli 0.174.0` | Supported | `codex update` / `mise upgrade npm:@openai/codex` (`Npm` manual-only) | Supported (`CODEX_HOME/auth.json` + `codex login status`) | `codex logout` | Unsupported (fail-closed; in-band quota ticks supported via host API) | Real Codex rollout JSONL (`session_meta`/`turn_context`/`token_count`), exact OpenAI cached-token math and `total_tokens`-derived reasoning accounting (inclusive default); hosts must pass `excluded_session_ids` |
-| `claude_code` | `2.1.336 (Claude Code)` | Supported | `claude update` / `mise upgrade npm:@anthropic-ai/claude-code` (`Npm` manual-only) | Supported (`CLAUDE_CONFIG_DIR/.credentials.json` + `claude auth status --json`) | `claude auth logout` | Unsupported (fail-closed; in-band quota ticks supported via host API) | Real Claude Code JSONL (`type: "assistant"`, `message.usage`, RFC 3339 timestamps); hosts must pass `excluded_session_ids` |
+| `claude_code` | `2.1.353 (Claude Code)` | Supported | `claude update` / `mise upgrade npm:@anthropic-ai/claude-code` (`Npm` manual-only) | Supported (`CLAUDE_CONFIG_DIR/.credentials.json` + `claude auth status --json`) | `claude auth logout` | Unsupported (fail-closed; in-band quota ticks supported via host API) | Real Claude Code JSONL (`type: "assistant"`, `message.usage`, RFC 3339 timestamps); hosts must pass `excluded_session_ids` |
 | `grok_acp` | `grok 1.0.100` | Supported | `grok update` | Supported (`GROK_HOME/auth.json` `"<issuer>::<uuid>"` entries; signed in only with non-empty `key` or `refresh_token`, sanitized `email` label) | `grok logout` | Unsupported (fail-closed) | Unsupported (fail-closed) |
 | `antigravity` | unverified (production allowlist closed in Slice A) | Disabled (fail-closed; zero generic `--version` probing) | Prohibited (`allow_auto_update` rejected at validation) | Prohibited (zero credential-file inspection) | Unsupported (fail-closed) | Prohibited (single-instance only; quota pooling/reads/updates hard-refused) | Prohibited (hard-refused even with `local-transcript-scan`) |
 
