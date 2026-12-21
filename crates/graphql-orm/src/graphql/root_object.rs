@@ -1,16 +1,18 @@
-//! Shared glue for the generated query and mutation root objects.
+//! Shared glue for the generated query, mutation and subscription roots.
 //!
 //! The operations derive used to put `#[async_graphql::Object]` on each
-//! entity's query and mutation root. That expansion emits two nested `async`
+//! entity's query and mutation root and `#[async_graphql::Subscription]` on
+//! each entity's subscription root. Those expansions emit nested `async`
 //! bodies per field plus the registry literals, all type- and borrow-checked
 //! in the host crate once per entity. The derive now emits a static field
-//! table and one synchronous dispatch per root, and the helpers here do the
-//! rest, so that glue is type-checked once, in this crate.
+//! table and thin dispatch per root, and the helpers here do the rest, so
+//! that glue is type-checked once, in this crate.
 //!
-//! The helpers reproduce what `#[Object]` emits for the attributes generated
-//! roots use: field `name`, `visible = false`, `directive`, `requires_scopes`
-//! and `entity`, and argument `name`, `desc`, `secret` and `directive`. Every
-//! other registry value is the attribute macro's default.
+//! The helpers reproduce what `#[Object]` and `#[Subscription]` emit for the
+//! attributes generated roots use: field `name`, `visible = false`,
+//! `directive`, `requires_scopes` and `entity`, and argument `name`, `desc`,
+//! `secret` and `directive`. Every other registry value is the attribute
+//! macro's default.
 //!
 //! Nothing here authorizes. An argument is parsed before its resolver runs,
 //! exactly as before, and every authentication, scope, assurance and policy
@@ -18,15 +20,21 @@
 
 use std::borrow::Cow;
 use std::future::Future;
+use std::sync::Arc;
 
+use async_graphql::extensions::ResolveInfo;
 use async_graphql::indexmap::IndexMap;
+use async_graphql::parser::types::Field;
 use async_graphql::registry::{
     Deprecation, MetaDirectiveInvocation, MetaField, MetaInputValue, MetaType, MetaTypeId, Registry,
 };
 use async_graphql::{
-    CacheControl, Context, InputType, Name, OutputType, ServerError, ServerResult, Value,
+    CacheControl, Context, ContextSelectionSet, Data, InputType, Name, OutputType, PathSegment,
+    Positioned, QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult,
+    SubscriptionType, Value,
 };
 use futures::future::BoxFuture;
+use futures::stream::{self, BoxStream, Stream, StreamExt, TryStreamExt};
 
 /// Registers a type-system directive and returns its invocation.
 pub type RootDirective = fn(&mut Registry) -> MetaDirectiveInvocation;
@@ -98,6 +106,14 @@ pub trait GeneratedRootObject: OutputType + Sized {
     fn start<'a>(&'a self, ctx: &'a Context<'a>) -> RootResolution<'a>;
 }
 
+/// Static description of one generated subscription root.
+pub trait GeneratedSubscriptionRoot: SubscriptionType + Sized {
+    /// GraphQL type name.
+    const NAME: &'static str;
+    /// Fields in declaration order.
+    const FIELDS: &'static [RootField];
+}
+
 const DEFAULT_CACHE_CONTROL: CacheControl = CacheControl {
     public: true,
     max_age: 0,
@@ -106,10 +122,31 @@ const DEFAULT_CACHE_CONTROL: CacheControl = CacheControl {
 /// Register a generated root object as `#[Object]` would.
 pub fn create_type_info<T: GeneratedRootObject>(registry: &mut Registry) -> String {
     let ty = registry.create_output_type::<T, _>(MetaTypeId::Object, |registry| {
-        meta_object(registry, T::NAME, std::any::type_name::<T>(), T::FIELDS)
+        meta_object(
+            registry,
+            T::NAME,
+            std::any::type_name::<T>(),
+            T::FIELDS,
+            false,
+        )
     });
     register_entities(registry, T::ENTITIES);
     ty
+}
+
+/// Register a generated subscription root as `#[Subscription]` would.
+pub fn create_subscription_type_info<T: GeneratedSubscriptionRoot>(
+    registry: &mut Registry,
+) -> String {
+    registry.create_subscription_type::<T, _>(|registry| {
+        meta_object(
+            registry,
+            T::NAME,
+            std::any::type_name::<T>(),
+            T::FIELDS,
+            true,
+        )
+    })
 }
 
 fn meta_object(
@@ -117,6 +154,7 @@ fn meta_object(
     name: &'static str,
     rust_typename: &'static str,
     fields: &[RootField],
+    is_subscription: bool,
 ) -> MetaType {
     MetaType::Object {
         name: name.to_owned(),
@@ -134,7 +172,7 @@ fn meta_object(
         tags: Vec::new(),
         keys: None,
         visible: None,
-        is_subscription: false,
+        is_subscription,
         rust_typename: Some(rust_typename),
         directive_invocations: Vec::new(),
         requires_scopes: Vec::new(),
@@ -252,6 +290,152 @@ where
             .await
             .map(Some)
     })
+}
+
+/// Parse one subscription field argument without attaching the error path yet;
+/// [`subscription_stream`] applies `ctx.set_error_path` uniformly on failure.
+pub fn subscription_argument<T: InputType>(ctx: &Context<'_>, name: &str) -> ServerResult<T> {
+    ctx.param_value::<T>(name, None).map(|(_, value)| value)
+}
+
+trait ErasedSubscriptionItem: Send + Sync {
+    fn resolve_erased<'a>(
+        &'a self,
+        ctx: &'a ContextSelectionSet<'a>,
+        field: &'a Positioned<Field>,
+    ) -> BoxFuture<'a, ServerResult<Value>>;
+}
+
+impl<T: OutputType> ErasedSubscriptionItem for T {
+    fn resolve_erased<'a>(
+        &'a self,
+        ctx: &'a ContextSelectionSet<'a>,
+        field: &'a Positioned<Field>,
+    ) -> BoxFuture<'a, ServerResult<Value>> {
+        Box::pin(OutputType::resolve(self, ctx, field))
+    }
+}
+
+type ErasedItemStream<'a> = BoxStream<'a, Box<dyn ErasedSubscriptionItem>>;
+type OpenSubscription<'a> = BoxFuture<'a, ServerResult<ErasedItemStream<'a>>>;
+
+/// Run a generated subscription resolver and turn its item stream into
+/// GraphQL responses, matching `#[async_graphql::Subscription]`.
+pub fn subscription_stream<'a, 'ctx, T, S, F, Start>(
+    ctx: &'a Context<'ctx>,
+    parent_type: &'static str,
+    start: Start,
+) -> BoxStream<'a, Response>
+where
+    T: OutputType + 'static,
+    S: Stream<Item = T> + Send + 'a,
+    F: Future<Output = async_graphql::Result<S>> + Send + 'a,
+    Start: FnOnce() -> ServerResult<F> + Send + 'a,
+{
+    let open: OpenSubscription<'a> = Box::pin(async move {
+        let field_name = ctx.item.node.response_key().node.clone();
+        let stream = match start() {
+            Ok(fut) => fut.await.map_err(|err| {
+                err.into_server_error(ctx.item.pos)
+                    .with_path(vec![PathSegment::Field(field_name.to_string())])
+            }),
+            Err(err) => Err(err),
+        }
+        .map_err(|err| ctx.set_error_path(err))?;
+        Ok(
+            Box::pin(stream.map(|item| Box::new(item) as Box<dyn ErasedSubscriptionItem>))
+                as ErasedItemStream<'a>,
+        )
+    });
+    run_subscription_stream(ctx, parent_type, T::qualified_type_name(), open)
+}
+
+fn run_subscription_stream<'a, 'ctx>(
+    ctx: &'a Context<'ctx>,
+    parent_type: &'static str,
+    return_type: String,
+    open: OpenSubscription<'a>,
+) -> BoxStream<'a, Response> {
+    let stream = stream::once(async move {
+        let field_name = ctx.item.node.response_key().node.clone();
+        let field = Arc::new(ctx.item.clone());
+        let stream = open.await?;
+        let schema_env = ctx.schema_env.clone();
+        let query_env = ctx.query_env.clone();
+        let return_type = Arc::new(return_type);
+        let stream = stream.then({
+            let field_name = field_name.clone();
+            move |msg| {
+                let schema_env = schema_env.clone();
+                let query_env = query_env.clone();
+                let field = field.clone();
+                let field_name = field_name.clone();
+                let return_type = return_type.clone();
+                async move {
+                    let f = |execute_data: Option<Data>| {
+                        let schema_env = schema_env.clone();
+                        let query_env = query_env.clone();
+                        async move {
+                            let ctx_selection_set = query_env.create_context(
+                                &schema_env,
+                                Some(QueryPathNode {
+                                    parent: None,
+                                    segment: QueryPathSegment::Name(&field_name),
+                                }),
+                                &field.node.selection_set,
+                                execute_data.as_ref(),
+                            );
+                            let parent_type = Cow::Borrowed(parent_type);
+                            let ri = ResolveInfo {
+                                path_node: ctx_selection_set
+                                    .path_node
+                                    .as_ref()
+                                    .expect("subscription selection context has a path node"),
+                                parent_type: &parent_type,
+                                return_type: &return_type,
+                                name: field.node.name.node.as_str(),
+                                alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
+                                is_for_introspection: false,
+                                field: &field.node,
+                            };
+                            let resolve_fut = async {
+                                msg.resolve_erased(&ctx_selection_set, &field)
+                                    .await
+                                    .map(Some)
+                            };
+                            let mut resolve_fut = std::pin::pin!(resolve_fut);
+                            let mut resp = query_env
+                                .extensions
+                                .resolve(ri, &mut resolve_fut)
+                                .await
+                                .map(|value| {
+                                    let mut map = IndexMap::new();
+                                    map.insert(field_name.clone(), value.unwrap_or_default());
+                                    Response::new(Value::Object(map))
+                                })
+                                .unwrap_or_else(|err| Response::from_errors(vec![err]));
+                            resp.errors
+                                .extend(std::mem::take(&mut *query_env.errors.lock().unwrap()));
+                            resp
+                        }
+                    };
+                    ServerResult::Ok(
+                        query_env
+                            .extensions
+                            .execute(query_env.operation_name.as_deref(), f)
+                            .await,
+                    )
+                }
+            }
+        });
+        ServerResult::Ok(stream)
+    })
+    .try_flatten()
+    .map(|res| match res {
+        Ok(resp) => resp,
+        Err(err) => Response::from_errors(vec![err]),
+    });
+    Box::pin(stream)
 }
 
 /// A Federation `_entities` representation with a `__typename`.
