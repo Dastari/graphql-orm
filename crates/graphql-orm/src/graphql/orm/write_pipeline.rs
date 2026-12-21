@@ -1335,7 +1335,10 @@ pub(crate) mod standalone_create {
             ExternalCreateDecision::Claimed(claim) => {
                 let state = ExternalClaim::new(claim, R::completed);
                 let mut tx = admitted.write.begin(TransactionMode::Default).await?;
-                let receipt = state.attach::<R, T::Input, I, T::Row>(&mut tx)?;
+                let Ok(receipt) = state.clone().attach::<R, T::Input, I, T::Row>(&mut tx) else {
+                    crate::db::log_failed_rollback(tx.rollback().await);
+                    return Err(OrmPublicError::forbidden().into_graphql_error());
+                };
                 let mut tx = Some(tx);
                 let result = execute_create(
                     ctx,
@@ -1358,6 +1361,11 @@ pub(crate) mod standalone_create {
                         return Err(other.err().unwrap_or_else(mismatch));
                     }
                 };
+                if R::before_commit(state.value()).await.is_err() {
+                    crate::db::log_failed_rollback(tx.rollback().await);
+                    return Err(OrmPublicError::forbidden().into_graphql_error());
+                }
+                drop(state);
                 tx.commit_and_emit_tracked(Some(outcome))
                     .await
                     .map_err(graphql_error_from_sqlx)?;

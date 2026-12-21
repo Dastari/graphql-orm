@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.351.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.351.0.
+  [SQL Server external receipts](MIGRATION.md#commit-gates-for-external-receipts-1697)
+  can supply a commit gate, hand off its watch and run a final asynchronous
+  check before submission. Replays skip all three steps (#1697).
+
 ## 0.350.0
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.350.0.
