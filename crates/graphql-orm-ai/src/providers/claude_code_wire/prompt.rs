@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 
 use super::notifications::{
-    TurnMessageState, attest_system_init, handle_assistant_frame, handle_stream_event,
-    handle_system_non_init, handle_user_frame, ignore_unknown_notification,
-    validate_rate_limit_event, validate_result_envelope, validate_stream_reconciliation,
+    TurnMessageState, handle_assistant_frame, handle_stream_event, handle_system_non_init,
+    handle_user_frame, ignore_unknown_notification, validate_rate_limit_event,
+    validate_result_envelope, validate_stream_reconciliation,
 };
 use super::process::AiClaudeCodeWireProcess;
 use crate::providers::claude_code::{
@@ -136,6 +136,7 @@ impl AiClaudeCodeWireProcess {
         let interrupted = self.interrupted.clone();
         let interrupt_wake = self.interrupt_wake.clone();
         let last_usage = self.last_usage.clone();
+        let known_session = self.known_session.clone();
         let quota_observer = self.quota_observer.clone();
 
         Ok(Box::pin(async_stream::try_stream! {
@@ -252,11 +253,12 @@ impl AiClaudeCodeWireProcess {
                         }
                     }
                     Some("system") if value["subtype"].as_str() == Some("init") => {
-                        if state.system_init_verified {
-                            Err(rejected())?;
-                        }
-                        attest_system_init(&value, &registration, &mut state.session_id)?;
-                        state.system_init_verified = true;
+                        Self::accept_system_init(
+                            &value,
+                            &registration,
+                            &mut state,
+                            &known_session,
+                        )?;
                     }
                     Some("system") => {
                         let mut unknown = state.unknown_notifications;

@@ -168,9 +168,10 @@ pub use claude_code::{AiClaudeCodeSdkBroker, AiClaudeCodeSdkInbound, AiClaudeCod
 mod claude_code_provider;
 #[cfg(feature = "provider-claude-code")]
 pub use claude_code_provider::{
-    AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
-    AiClaudeCodePromptInput, AiClaudeCodeProvider, AiClaudeCodeRegistration,
-    AiClaudeCodeRunProcess, AiClaudeCodeSupportedVersions, AiClaudeCodeVersionObservation,
+    AiClaudeCodeDeletionService, AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess,
+    AiClaudeCodeProcessFactory, AiClaudeCodePromptInput, AiClaudeCodeProvider,
+    AiClaudeCodeRegistration, AiClaudeCodeRetainedSessions, AiClaudeCodeRunProcess,
+    AiClaudeCodeSessionLaunch, AiClaudeCodeSupportedVersions, AiClaudeCodeVersionObservation,
     AiClaudeCodeVersionReadiness,
 };
 
@@ -179,6 +180,16 @@ mod claude_code_wire;
 #[cfg(feature = "provider-claude-code")]
 pub use claude_code_wire::{AiClaudeCodeWireProcess, AiClaudeCodeWireTransport};
 
+#[cfg(all(
+    test,
+    unix,
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code",
+    feature = "provider-antigravity-acp",
+    feature = "sqlite"
+))]
+pub(crate) use claude_code_provider::tests_retained_support as claude_retained_support;
 #[cfg(all(test, feature = "provider-claude-code", feature = "sqlite"))]
 pub(crate) use claude_code_wire::tests::{ClaudeExecutorWireFactory, ClaudeReferenceWireFactory};
 #[cfg(all(test, feature = "provider-claude-code", feature = "sqlite"))]

@@ -10,6 +10,18 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.432.0
+
+- **Added (#1239)** opt-in [retained Claude Code sessions](docs/local-harness.md#claude-code-retained-sessions).
+  `with_retained_sessions` creates a session with `--session-id` and continues
+  it with `--resume`, each in its own working directory. A resume is refused on
+  any mismatch of registration, storage, account, principal or run. Run-scoped
+  registrations keep their identity, arguments and behavior.
+- **Added (#1239)** `AiClaudeCodeDeletionService`, which deletes the files of
+  one retained session and proves their absence without starting `claude`.
+- **Added (#1239)** `AiClaudeCodeProvider::excluded_session_ids`, so a local
+  transcript scan does not count this provider's turns twice.
+
 ## Unreleased - 0.431.1
 
 - **Added (#1240)** verified descriptor-based launch and spawn cancellation

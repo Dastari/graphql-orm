@@ -8,6 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::Notify;
 
+use super::provider::Launch;
 use super::{
     AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
     AiClaudeCodeProvider, AiClaudeCodeRegistration, AiClaudeCodeRunProcess,
@@ -339,7 +340,7 @@ fn custody_redaction_sentinel_credential_and_secrets_never_appear_in_debug_or_er
 }
 
 #[test]
-fn capabilities_declare_no_provider_retained_continuation_in_slice_a() {
+fn run_scoped_capabilities_declare_no_provider_retained_continuation() {
     struct AdmittingFactory;
     #[async_trait]
     impl AiClaudeCodeProcessFactory for AdmittingFactory {
@@ -401,7 +402,7 @@ fn capabilities_declare_no_provider_retained_continuation_in_slice_a() {
     assert!(caps.custom_tools);
     assert!(
         !caps.provider_retained_continuation,
-        "Slice A must declare no provider-retained continuation so supervised park/resume is refused at plan time"
+        "run-scoped registrations must declare no provider-retained continuation so supervised park/resume is refused at plan time"
     );
 }
 
@@ -492,7 +493,7 @@ async fn cancel_launch_race_never_installs_process_and_interrupt_kills_tree() {
     // 1. Cancel/launch race: interrupting while launch is in progress cancels
     //    without installing the process into `entries`.
     let p_clone = provider.clone();
-    let launch_task = tokio::spawn(async move { p_clone.entry(binding).await });
+    let launch_task = tokio::spawn(async move { p_clone.entry(binding, Launch::RunScoped).await });
     launch_entered.notified().await;
     let outcome = provider.interrupt_run(&binding).await.unwrap();
     assert_eq!(outcome, AiProviderRunInterruptOutcome::Requested);
@@ -515,7 +516,7 @@ async fn cancel_launch_race_never_installs_process_and_interrupt_kills_tree() {
     )
     .unwrap();
     release_launch.notify_one();
-    let _entry = provider.entry(binding2).await.unwrap();
+    let _entry = provider.entry(binding2, Launch::RunScoped).await.unwrap();
     let outcome2 = provider.interrupt_run(&binding2).await.unwrap();
     assert_eq!(outcome2, AiProviderRunInterruptOutcome::Requested);
     assert!(interrupted.load(Ordering::SeqCst));
@@ -532,7 +533,7 @@ async fn cancel_launch_race_never_installs_process_and_interrupt_kills_tree() {
     )
     .unwrap();
     release_launch.notify_one();
-    let guard = provider.activate(binding3).await.unwrap();
+    let guard = provider.activate(binding3, None).await.unwrap();
     assert_eq!(killed.load(Ordering::SeqCst), 1);
     drop(guard);
     assert_eq!(killed.load(Ordering::SeqCst), 2);
@@ -638,7 +639,7 @@ async fn capacity_one_reaps_dropped_launch_initialize_and_unpolled_stream_future
     // 1. Drop an in-flight `entry()` launch future -> capacity must be freed immediately.
     let p1 = provider.clone();
     let b1 = make_binding(11);
-    let task1 = tokio::spawn(async move { p1.entry(b1).await });
+    let task1 = tokio::spawn(async move { p1.entry(b1, Launch::RunScoped).await });
     launch_entered.notified().await;
     task1.abort();
     let _ = task1.await;
@@ -648,7 +649,7 @@ async fn capacity_one_reaps_dropped_launch_initialize_and_unpolled_stream_future
     factory.hang_init.store(true, Ordering::SeqCst);
     let p2 = provider.clone();
     let b2 = make_binding(12);
-    let task2 = tokio::spawn(async move { p2.activate(b2).await });
+    let task2 = tokio::spawn(async move { p2.activate(b2, None).await });
     init_entered.notified().await;
     task2.abort();
     let _ = task2.await;
@@ -662,7 +663,7 @@ async fn capacity_one_reaps_dropped_launch_initialize_and_unpolled_stream_future
     factory.hang_init.store(false, Ordering::SeqCst);
     let b3 = make_binding(13);
     let guard3 = provider
-        .activate(b3)
+        .activate(b3, None)
         .await
         .expect("capacity 1 must be available immediately after dropped initialize future");
     drop(guard3);
@@ -675,7 +676,7 @@ async fn capacity_one_reaps_dropped_launch_initialize_and_unpolled_stream_future
     // 4. Immediately claim another binding after dropped guard -> must succeed at capacity 1!
     let b4 = make_binding(14);
     let guard4 = provider
-        .activate(b4)
+        .activate(b4, None)
         .await
         .expect("capacity 1 must be available immediately after dropped TurnGuard");
     drop(guard4);

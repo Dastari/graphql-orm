@@ -26,7 +26,8 @@ pub use binding::{
 #[cfg(any(
     test,
     feature = "provider-codex-app-server",
-    feature = "provider-grok-acp"
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code"
 ))]
 pub(crate) use claim::AiProviderSessionActivation;
 pub(crate) use claim::interrupted_turn_transcript_fingerprint;

@@ -9,6 +9,7 @@ use super::prompt_input::AiClaudeCodePromptInput;
 #[cfg(doc)]
 use super::provider::AiClaudeCodeProvider;
 use super::registration::AiClaudeCodeRegistration;
+use super::retained::AiClaudeCodeSessionLaunch;
 use super::version_readiness::AiClaudeCodeVersionObservation;
 use crate::providers::claude_code::AiClaudeCodeUsage;
 use crate::{ProviderDynamicToolResponder, ProviderError, ProviderEventStream};
@@ -83,6 +84,18 @@ pub trait AiClaudeCodeRunProcess: Send + Sync {
     /// `cache_write_input_tokens` and harness attribution through the
     /// crate-private usage-details channel.
     fn take_turn_usage(&self) -> Option<AiClaudeCodeUsage> {
+        None
+    }
+
+    /// Claude Code session ID of this process.
+    ///
+    /// A process launched for a retained session returns the ID it was
+    /// launched for from the start, and must fail when Claude Code reports any
+    /// other session or working directory. A run-scoped process returns the ID
+    /// once Claude Code has attested it.
+    ///
+    /// Defaults to `None`, with which every retained launch is refused.
+    fn session_id(&self) -> Option<String> {
         None
     }
 }
@@ -184,4 +197,42 @@ pub trait AiClaudeCodeProcessFactory: Send + Sync {
         &self,
         registration: Arc<AiClaudeCodeRegistration>,
     ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError>;
+
+    /// True only when, beyond everything [`Self::admits`] covers, this factory
+    /// implements [`Self::launch_retained`] and meets its requirements.
+    ///
+    /// Defaults to `false`, which keeps retained registrations disabled.
+    fn admits_retained_sessions(&self, _registration: &AiClaudeCodeRegistration) -> bool {
+        false
+    }
+
+    /// Launches one process for one retained session, without business input.
+    ///
+    /// All requirements of this trait apply, with these differences:
+    /// - pass [`AiClaudeCodeSessionLaunch::arguments`] verbatim instead of the
+    ///   registration's run-scoped arguments;
+    /// - start in [`AiClaudeCodeSessionLaunch::working_directory`] and set
+    ///   `CLAUDE_CONFIG_DIR` to
+    ///   [`super::AiClaudeCodeRetainedSessions::config_root`]. A sandbox must
+    ///   show both roots at these same paths, and should expose no other
+    ///   session's working directory;
+    /// - run as the host's own user with a umask that denies group and other
+    ///   writes, or later resumes and deletions refuse the files;
+    /// - build the process with
+    ///   [`crate::AiClaudeCodeWireProcess::new_retained`];
+    /// - the kill callback must end the whole tree before it returns, without
+    ///   first closing stdin for a graceful exit. The tree must not outlive the
+    ///   host process, because a deletion may follow at once.
+    ///
+    /// # Errors
+    ///
+    /// The default returns [`ProviderError::Unsupported`]. Implementations
+    /// reject the same conditions as [`Self::launch`].
+    async fn launch_retained(
+        &self,
+        _registration: Arc<AiClaudeCodeRegistration>,
+        _launch: AiClaudeCodeSessionLaunch,
+    ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
 }

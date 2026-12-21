@@ -493,8 +493,9 @@ none permits replay or synthesizes zero usage.
 The opt-in `provider-claude-code` feature supplies `AiClaudeCodeProvider`,
 immutable `AiClaudeCodeRegistration`, `AiClaudeCodeLaunchProfile`,
 `AiClaudeCodeSupportedVersions`, `AiClaudeCodeWireProcess`,
-`AiClaudeCodeSdkBroker`, and `AiClaudeCodeUsage` (Slice A: run-scoped
-`BrokerOnly` using `--no-session-persistence`). The host supplies a bounded
+`AiClaudeCodeSdkBroker`, and `AiClaudeCodeUsage`. It is `BrokerOnly` and
+run-scoped (`--no-session-persistence`) unless a registration opts in to
+[retained sessions](#claude-code-retained-sessions). The host supplies a bounded
 `AiClaudeCodeWireTransport`, an isolated `AiClaudeCodeProcessFactory`, and a
 synchronous whole-tree kill closure. The crate owns zero subprocess spawning
 (`tokio/process` is not enabled), zero Node/Python sidecars, and zero
@@ -645,11 +646,138 @@ admission proof for resolved entity data.
   `harness_kind = "claude_code"`, and optional `provider_instance_id`
   atomically via `AiBudgetService::reconcile_with_usage_details` without
   changing `ProviderEvent::Usage` or `AI_SCHEMA_MODULE_VERSION` (`"0.95.0"`).
-- **Slice A scope:** `capabilities().provider_retained_continuation` is `false`
-  and `AiProviderCallExecutor` enforces that capability before any session
-  claim, budget reservation, or process launch, returning a typed pre-transport
-  refusal. Retained sessions and deletion remain pending in Slice B.
-  `SandboxedWorkspace` remains a separate follow-up.
+- **Run-scoped by default:** without retained sessions,
+  `capabilities().provider_retained_continuation` is `false` and
+  `AiProviderCallExecutor` enforces that capability before any session claim,
+  budget reservation, or process launch, returning a typed pre-transport
+  refusal. `SandboxedWorkspace` remains a separate follow-up.
+
+### Claude Code retained sessions
+
+`AiClaudeCodeRegistration::with_retained_sessions` keeps one Claude Code
+session per provider session. Each turn still gets its own process: the first
+launch passes `--session-id <uuid>`, later ones `--resume <uuid>`, and
+`--no-session-persistence` is left out. Everything else in the argument vector
+is the same, and a registration without the opt-in is unchanged.
+
+Prompts, answers, tool results and resolved entity references then stay in
+Claude Code's transcript until the session is deleted.
+
+#### Storage
+
+`AiClaudeCodeRetainedSessions::new(config_root, working_root, account_namespace)`
+names two private directories and the signed-in account:
+
+- the config root is the process's `CLAUDE_CONFIG_DIR`;
+- the working root holds one empty working directory per session.
+
+Create both directories, owned by the host's user and closed to group and other
+writes. Then call `provision` **once per storage, not on every start**. It marks
+both roots, and every later operation requires the marks. An unmounted or
+swapped root is then an error, not a root whose sessions are gone.
+
+`account_namespace` is a SHA-256 digest the host computes. Change it when the
+login or the storage changes, not with the model or effort. The digest and both
+paths form the cursor kind (`claude.code.session.v1.<digest>`), so drain and
+delete the old sessions before changing any of them.
+
+The process must see both roots at these exact paths. Claude Code names a
+transcript directory after the working directory, so the paths may contain only
+ASCII letters, digits, `.`, `_` and `-`, and the working root is limited to 163
+bytes. Retained sessions are available on Unix only.
+
+#### Factory
+
+A factory opts in with `admits_retained_sessions` and implements
+`launch_retained`, which receives an `AiClaudeCodeSessionLaunch` with the exact
+arguments, working directory and session ID. Build the process with
+`AiClaudeCodeWireProcess::new_retained`. Run it as the host's user with a umask
+that denies group and other writes. The kill callback must end the whole tree
+before it returns and must not close stdin first. The tree must not outlive the
+host process.
+
+#### Resume checks
+
+A resume is refused before launch unless all of these match:
+
+- the profile, model, protocol and registration fingerprint. The fingerprint
+  covers the executable digest and version, effort, tools, storage namespace
+  and any capability binding;
+- the cursor kind, with a canonical UUID as its value. `--resume` also accepts
+  names and search terms, so no other form reaches it;
+- the claim's session, run, attempt, lease generation and principal;
+- the marked storage, the session's own empty working directory, and a
+  non-empty transcript that is a regular file with a single link.
+
+The provider holds an exclusive lock on the session's working directory while
+its process lives. A second turn or a deletion gets `RateLimited`.
+
+Claude Code resumes a session from any directory and does not check it. The
+wire process therefore requires `system/init` to report the expected session ID
+and working directory. On a resume that frame arrives after the prompt was
+sent. A mismatch ends the turn before any output or tool call is accepted, but
+Claude Code has already received the prompt. The turn is then settled as
+uncertain.
+
+#### Deletion
+
+`AiClaudeCodeDeletionService` works on the files and never starts `claude`, so
+sessions stay deletable after an upgrade. Get it from
+`AiClaudeCodeProvider::deletion_service` or build it from the registration, and
+register it with `AiProviderSessionDeletionRouter`.
+
+It removes, for the one session in the cursor:
+
+- `projects/<directory name>/` with the transcript and the session's attachments;
+- `tasks/<uuid>/`, `file-history/<uuid>/` and `session-env/<uuid>/`;
+- `debug/<uuid>.txt`;
+- last, the session's working directory.
+
+It returns an absence proof only when all of these are gone and no name in the
+first three levels of the config root contains the session ID. Deleting an
+absent session succeeds. It never follows a symbolic link and never opens a
+transcript, `.claude.json` or `.credentials.json`.
+
+A symbolic link, a second hard link, a foreign owner, an unknown file, unmarked
+storage or a session in use is an error. Known files are still removed where
+that is safe, the session stays pending, and a later call continues.
+
+These stay behind, because they are Claude Code's own bookkeeping and hold no
+conversation in the tested version: the working directory's path in
+`.claude.json` and its copies under `backups/`, and `sessions/<pid>.json`, which
+a killed process may leave with the session ID and path. Snapshots and backups
+the host takes of the storage are outside this deletion.
+
+#### Usage scans
+
+A local transcript scan of the same config root would count retained turns a
+second time. Take `AiClaudeCodeProvider::excluded_session_ids()` immediately
+before each scan and pass it as `excluded_session_ids` to
+`graphql-orm-ai-harnesses`. Combine the sets of all providers that share the
+config root. Retained IDs come from the storage and are complete after a
+restart. Recent run-scoped IDs are included as a precaution. If the call fails,
+skip the scan.
+
+#### What was checked, and what was not
+
+The layout, argument and resume behavior above was observed on
+`2.1.351 (Claude Code)`, signed out, without network, with empty synthetic
+directories. All tests use scripted transports.
+
+Not verified against an authenticated session:
+
+- the order of frames and the usage figures of a resumed turn. Claude Code can
+  restore cumulative totals into `result.modelUsage` after a graceful exit.
+  Turn usage must equal the turn's own messages exactly, so restored totals fail
+  the turn as `UsageInvalid` and are never recorded;
+- which further files a signed-in session writes. Any name containing the
+  session ID in the first three levels blocks the absence proof. Data stored
+  without the ID in its name, or deeper, would not be noticed;
+- Claude Code's own removal of old transcripts. A session whose transcript is
+  gone cannot be resumed.
+
+Keep the factory's `admits_retained_sessions` off in production until these
+have been checked on the exact release you pin.
 
 ### Claude Code quota observations
 

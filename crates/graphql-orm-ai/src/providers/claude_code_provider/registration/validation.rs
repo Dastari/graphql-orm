@@ -1,7 +1,24 @@
 use super::AiClaudeCodeRegistration;
-use crate::{ModelContinuationMode, ModelInputBlock, ModelRequest, ProviderError};
+use super::types::PROTOCOL;
+use crate::{
+    AiProviderSessionDescriptor, ModelContinuationMode, ModelInputBlock, ModelRequest,
+    ProviderError, ProviderKind,
+};
 
 impl AiClaudeCodeRegistration {
+    /// Whether a durable session belongs to this exact retained registration.
+    pub(in crate::providers::claude_code_provider) fn matches(
+        &self,
+        descriptor: &AiProviderSessionDescriptor,
+    ) -> bool {
+        self.retained_sessions.is_some()
+            && descriptor.provider_kind() == &ProviderKind::LocalHarness
+            && descriptor.provider_profile_id() == self.profile_id
+            && descriptor.provider_model() == self.model
+            && descriptor.protocol_version() == PROTOCOL
+            && descriptor.registration_fingerprint() == self.session_fingerprint()
+    }
+
     pub(in crate::providers::claude_code_provider) fn validate_request(
         &self,
         request: &ModelRequest,

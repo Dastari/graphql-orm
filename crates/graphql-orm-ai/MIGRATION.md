@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.431.1 to 0.432.0 Claude Code retained sessions (#1239)
+
+**No action** or data migration is needed. Retained sessions are off by
+default, and run-scoped registrations keep their identity, launch arguments and
+behavior. Existing `AiClaudeCodeProcessFactory` and `AiClaudeCodeRunProcess`
+implementations compile unchanged; the new trait methods have refusing
+defaults. The AI schema module stays at `0.95.0`: retained sessions use the
+existing provider-session records.
+
+To opt in, follow the [storage and factory requirements](docs/local-harness.md#claude-code-retained-sessions),
+register the deletion service with `AiProviderSessionDeletionRouter`, and pass
+`excluded_session_ids()` to every local transcript scan of the same config root.
+Use a separate profile to keep offering run-scoped turns. Turning the option on
+for an existing profile changes its registration identity.
+
+Claude Code then keeps prompts, answers and resolved entity references on disk
+until the session is deleted. Review the [unverified behavior](docs/local-harness.md#what-was-checked-and-what-was-not)
+before enabling this in production.
+
 ## 0.431.0 to 0.431.1 Antigravity verified descriptor launch (#1240)
 
 **No action** and no data migration needed. `AntigravityProductionLauncher`
