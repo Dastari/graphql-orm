@@ -16,6 +16,8 @@ mod durable_database;
 mod projection_changed;
 #[path = "support/projection_fixtures.rs"]
 mod projection_fixtures;
+#[path = "support/usage_projections.rs"]
+mod usage_projections;
 use durable_database::{apply_parity_migration, owned_database};
 use projection_fixtures::*;
 
@@ -120,6 +122,7 @@ async fn owned_projection_reads_enforce_current_authority() {
     admin_projections::check_backing_access(database.clone(), false).await;
     admin_projections::check_provider_validation(database.clone()).await;
     admin_projections::check(database.clone()).await;
+    usage_projections::check(database.clone()).await;
     // SQL Server's default collation can admit this row to the SQL scan.
     // The exact Rust owner comparison must still exclude it and its children.
     let upper = Uuid::from_u128(0xc1);

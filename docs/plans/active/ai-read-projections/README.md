@@ -3,7 +3,7 @@ title: "Read-only AI budget, usage and profile projections (#1657)"
 kind: plan
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_by: 2027-06-18
 supersedes: []
 ---
@@ -16,13 +16,12 @@ supersedes: []
 additional AI reads a host could compose with its own generated schema. This
 proposal extends the [five existing summaries](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md)
 only where a durable row, a bounded query and an explicit read authority agree.
-The two administrative lists below are approved as separate opt-ins.
-Both remain off by default.
+All three approved lists are independent opt-ins and remain off by default.
 
 ## Approved scope
 
-Start with two independently enabled administrative lists. Each request must
-carry one exact scope validated by the host. Bind that scope to the AI handle
+Each request must carry one exact scope validated by the host.
+Bind that scope to the AI handle
 and current principal before any lookup, including by ID. A client-supplied
 filter cannot establish authority. If a composed host cannot supply a trusted
 scope, keep the existing service read.
@@ -31,8 +30,9 @@ scope, keep the existing service read.
 | --- | --- | --- |
 | `AiBudgetPolicySummary` | ID, interval, enabled flag, update time and configured ceilings for input tokens, output tokens, tool units, image units, cost microunits and runs | `ReadBudgetPolicies` for the exact scope |
 | `AiProviderProfileSummary` | ID, provider kind, enabled flag and update time | `ReadProviderProfiles` for the exact scope |
+| `AiUsageSummary` | Creation time, input, cached input and output token counts, image and tool counts | `OwnPrincipal` or separate `WholeScope` grant plus current session access |
 
-Use the [configuration policy](../../../../crates/graphql-orm-ai/src/configuration/access.rs)
+For budgets and profiles use the [configuration policy](../../../../crates/graphql-orm-ai/src/configuration/access.rs)
 for these actions, alongside the common checks below. Begin with scope-wide
 budget policies only. Exclude principal-specific policies, inconsistent
 principal pairs and provisioner metadata. A null tenant on a budget policy can
@@ -44,24 +44,21 @@ and [profile](../../../../crates/graphql-orm-ai/src/orm_configuration/provider_p
 read bounds of 100 rows per scope, including their overflow refusal. A client
 page size must not bypass that check.
 
-Limit filters to ID and enabled state, and use a stable ID order. Do not map
+For these two lists limit filters to ID and enabled state, and use a stable ID order. Do not map
 display names, endpoints, credentials or their presence, data policies, limits
 blobs, routing settings, key references, content-protection state or audit
 fields. Leave administrative details in the existing service views.
 
+For [settled usage](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md#settled-usage),
+apply the usage service's exact scope and audience restrictions before
+reading the newest 100 internal facts. Require an exact principal kind and
+subject in SQL and on returned facts for `OwnPrincipal`. Only an explicit
+`WholeScope` decision permits other principals' counts. Both require a
+currently readable, matching session for each fact. Exclude identifiers,
+billing, external usage and rollups.
+
 ## Other reads
 
-- **Usage.** Evaluate a separate `AiUsageSummary` over settled internal usage
-  only. Start with ID, creation time and token, image and tool counts. Omit
-  billing amounts until the intended audience is confirmed. Intersect
-  [usage authority](../../../../crates/graphql-orm-ai/src/usage.rs) with scope
-  access. `Denied` returns no data. `OwnPrincipal` requires an exact principal
-  kind and subject match in SQL and on every returned row. `WholeScope` still
-  requires the same scope and tenant. Preserve the
-  [existing read bounds](../../../../crates/graphql-orm-ai/src/orm_usage.rs).
-  For session-linked facts, also require a currently readable owning session.
-  Keep reservation, run, session, principal, model and instance identifiers
-  private. Leave external ingestion and rollups on their dedicated services.
 - **Capacity and quota.** A ceiling cannot tell a caller how much is left.
   Keep [capacity calculations](../../../../crates/graphql-orm-ai/src/orm_configuration/budget_capacity.rs)
   with the service that accounts for reservations, committed usage and
@@ -81,7 +78,7 @@ fields. Leave administrative details in the existing service views.
 ## Dependencies and non-goals
 
 Use explicit field allowlists and set `schema_policy = "external_read_only"`
-on any projection entity mapping. The administrative lists reuse configuration
+on any projection entity mapping. The administrative lists reuse configuration and usage
 reads and expose no backing entity. Keep custody types private. Require both
 halves of the [projection policy](../../../../crates/graphql-orm-ai/src/projections/policy.rs)
 and the correct per-entity database binding. Deny missing authority, delegated
@@ -120,13 +117,8 @@ revocation and replay before enabling any events.
 
 ## Current checkpoint
 
-AI 0.430.0 adds [two bounded query roots](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md#administrative-lists)
-that share the configuration service's transaction reads. Both retain
-host entity and row restrictions on the installed handle. Configuration
-checks the exact stored scope and validates provider policies on the same
-bounded records before projecting the approved fields. Each list requires
-a host-verified scope, a matching tenant and its own read permission.
-Both default to disabled.
-Enabling one list gives no access to the other. Detail, aggregate and event
-roots are excluded. Keep #1657 open for the usage audience decision,
-capacity, quota and deferred tool-call work.
+AI 0.430.0 added budget and provider lists. AI 0.431.0 adds the
+[settled usage list](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md#settled-usage)
+under its own host grant. Each list retains the installed entity and row
+policies. Detail, aggregate and event roots are excluded. Keep #1657 open
+for capacity, quota and deferred tool-call work.

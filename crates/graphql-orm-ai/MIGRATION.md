@@ -10,6 +10,19 @@ supersedes: []
 
 # Migration Guide
 
+## 0.430.3 to 0.431.0 Settled usage summaries (#1657)
+
+**No action** or data migration is needed. The AI schema module stays at
+`0.95.0`. Existing detailed usage queries and their grants are unchanged.
+
+To opt in, mount `AiUsageSummaryQueryRoot` and call
+`AiAdminProjection::with_usage_summaries` with a dedicated host policy.
+Grant `OwnPrincipal` for personal counts. Grant `WholeScope` only where
+the host permits reading other principals' counts. Both require a verified
+request binding and current scope and session access. Review the
+[visible fields and read window](docs/policy-safe-projections.md#settled-usage).
+AI tools cannot select the new root, even if a host uses the same field name.
+
 ## 0.430.2 to 0.430.3 Claude Code streaming tests (#1239)
 
 **No action** or data migration is needed. The new scripted transcripts

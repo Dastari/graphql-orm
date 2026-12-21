@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.431.0 adds [settled usage summaries](docs/policy-safe-projections.md#settled-usage).
+Hosts can enable timestamps and counts for the caller or grant whole-scope
+access separately. The list is off by default.
+
 AI 0.430.3 adds [Claude Code streaming tests](CHANGELOG.md#unreleased---04303)
 for interleaved text blocks and usage reporting.
 

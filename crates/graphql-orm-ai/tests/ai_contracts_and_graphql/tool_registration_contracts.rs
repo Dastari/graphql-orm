@@ -250,6 +250,7 @@ const KNOWN_CONTROL_PLANE_ROOTS: &[&str] = &[
     "aiProviderProfileSummaries",
     "reclaimAiBudgetReservation",
     "aiUsage",
+    "aiUsageSummaries",
     "aiSessionEvents",
 ];
 

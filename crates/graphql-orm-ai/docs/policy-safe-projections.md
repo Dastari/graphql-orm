@@ -417,15 +417,17 @@ suppression and propagation read counts.
 
 ## Administrative lists
 
-Since 0.430.0, hosts can expose two additional query fields independently.
-Each field returns a list of summaries. Both are absent by default.
-Both names are reserved AI control-plane fields. Tool documents cannot
-select them, even through aliases or fragments.
+Hosts can enable budget and provider lists since 0.430.0 and
+[settled usage](#settled-usage) since 0.431.0. Each field returns a list
+of summaries and is absent by default. All three names are reserved AI
+control-plane fields. Tool documents cannot select them, even through
+aliases or fragments.
 
-| Root type | GraphQL field | Required configuration action |
+| Root type | GraphQL field | Required host grant |
 | --- | --- | --- |
 | `AiBudgetPolicySummaryQueryRoot` | `aiBudgetPolicySummaries` | `ReadBudgetPolicies` |
 | `AiProviderProfileSummaryQueryRoot` | `aiProviderProfileSummaries` | `ReadProviderProfiles` |
+| `AiUsageSummaryQueryRoot` | `aiUsageSummaries` | `OwnPrincipal` or `WholeScope` from the usage policy |
 
 Add the chosen types to `extra_query_types` in the AI root set, or use them
 as ordinary async-graphql query objects. Install both projection policy halves
@@ -442,7 +444,8 @@ let admin = AiAdminProjection::install(
 )?
 .for_root_set::<composed::ai::RootSet>()
 .with_budget_policies(budget_policy)
-.with_provider_profiles(profile_policy);
+.with_provider_profiles(profile_policy)
+.with_usage_summaries(usage_policy);
 
 let schema = composed::try_schema_builder(composed::RootSetDatabases { host, ai })?
     .data(admin.clone())
@@ -454,7 +457,7 @@ let response = schema.execute(request.data(current_principal).data(binding)).awa
 ```
 
 For a single database registered by `schema_roots!`, omit `for_root_set`.
-For one list, omit the other root type and builder call. To keep existing
+Omit unused root types and their builder calls. To keep existing
 approval or subscription options, pass the same `AiProjectionPolicyConfig`
 you would use with `AiProjectionPolicy::install_with`. Replacing either
 installed policy requires reinstalling and rebuilding the schema.
@@ -463,11 +466,14 @@ Authenticate each request and supply a current, non-delegated principal.
 Create the scope binding for that principal on the server. Never derive it
 from GraphQL arguments or reuse it across requests. A tenant claim requires
 an identical non-null tenant. A principal without a tenant still needs an
-explicit grant for the exact scope. Implement both host policies accordingly,
-including for null tenants. The resolver checks `AiSessionAction::Read` on
-the scope and the specific configuration action before lookup and again
-before returning data. No session membership or ownership confers either
-configuration permission.
+explicit grant for the exact scope, including for null tenants. The resolver
+checks `AiSessionAction::Read` on the scope and the list-specific grant
+before lookup and again before returning data.
+
+### Budget ceilings and provider availability
+
+The budget and provider lists require separate configuration actions.
+Session membership and ownership confer neither permission.
 
 ```graphql
 query {
@@ -511,3 +517,40 @@ Keep the composed AI root set `external_read_only`. These handwritten
 queries add no entity mapping, detail, count, page metadata, aggregate,
 relation, write or subscription fields. They do not change AI schema
 ownership or expose the wider configuration service views.
+
+### Settled usage
+
+Pass an `Arc<dyn AiUsageAccessPolicy>` to `with_usage_summaries`. The host
+decides the audience for each request and exact scope. Neither a configuration
+permission nor mounting the detailed usage service enables this list.
+
+- `Denied` refuses the query.
+- `OwnPrincipal` restricts the database query to the current principal's
+  kind and subject. Both values are checked again on each returned fact.
+- `WholeScope` is a separate host grant to include other principals' counts
+  in this exact scope. Grant it only to authorized readers. It confers no
+  access to the sessions themselves.
+
+For either audience, each fact must match the current scope kind, ID and
+tenant. Its linked session must match those same values, belong to the
+principal recorded on the fact, be active or archived and pass the host's
+current `can_access_session` check for `AiSessionAction::Read`. Missing,
+unlinked, deleted and inaccessible sessions contribute no rows. Repository
+entity and row restrictions apply to both reads. A change of audience
+during the request refuses the entire result.
+
+```graphql
+query {
+  aiUsageSummaries(first: 10) {
+    createdAt inputTokens cachedInputTokens outputTokens toolUnits imageUnits
+  }
+}
+```
+
+The only argument is `first` with the limits and defaults above. The query
+examines the newest 100 matching settled internal facts in descending
+creation time and ID order. It applies the session checks before taking
+the requested number of results. A short or empty list says nothing about
+older facts. The timestamp is in Unix seconds. No identifiers, provider
+metadata, billing amounts, cursors or totals are exposed. External usage,
+rollups and quota observations stay on their existing services.

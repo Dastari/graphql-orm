@@ -1,6 +1,9 @@
 //! Independently mounted administrative lists. Keep admission in these roots:
 //! a generated connection would page and count before the scope overflow check.
 
+mod usage;
+pub use usage::AiUsageSummaryQueryRoot;
+
 use std::any::TypeId;
 use std::sync::Arc;
 
@@ -15,7 +18,7 @@ use super::policy::{forbidden, misconfigured, permissive};
 use super::{AiProjectionPolicy, AiProjectionPolicyConfig, AiProjectionPolicyError};
 use crate::{
     AiAccessPolicy, AiConfigurationAccessPolicy, AiConfigurationAction, AiError, AiOrmBackend,
-    AiScope, AiSessionAction,
+    AiScope, AiSessionAction, AiUsageAccessPolicy,
 };
 
 use crate::orm_configuration::SCOPE_ROW_BOUND;
@@ -48,6 +51,7 @@ pub struct AiAdminProjection {
     database: fn(&Data) -> Option<&Db>,
     budgets: Option<Policy>,
     profiles: Option<Policy>,
+    usage: Option<Arc<dyn AiUsageAccessPolicy>>,
 }
 
 impl std::fmt::Debug for AiAdminProjection {
@@ -56,6 +60,7 @@ impl std::fmt::Debug for AiAdminProjection {
             .debug_struct("AiAdminProjection")
             .field("budgets_enabled", &self.budgets.is_some())
             .field("profiles_enabled", &self.profiles.is_some())
+            .field("usage_enabled", &self.usage.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -80,7 +85,7 @@ impl std::fmt::Debug for AiAdminProjectionScope {
 
 impl AiAdminProjection {
     /// Installs both halves of [`AiProjectionPolicy`] and captures their identities.
-    /// Replaces [`AiProjectionPolicy::install_with`] for this handle. Both
+    /// Replaces [`AiProjectionPolicy::install_with`] for this handle. All
     /// administrative lists are disabled until explicitly configured.
     ///
     /// # Errors
@@ -113,6 +118,7 @@ impl AiAdminProjection {
             },
             budgets: None,
             profiles: None,
+            usage: None,
         })
     }
 
@@ -137,6 +143,16 @@ impl AiAdminProjection {
     #[must_use]
     pub fn with_provider_profiles(mut self, policy: Arc<dyn AiConfigurationAccessPolicy>) -> Self {
         self.profiles = Some(policy);
+        self
+    }
+
+    /// Enables [`AiUsageSummaryQueryRoot`] for settled internal usage. Grant
+    /// [`crate::AiUsageReadAccess::WholeScope`] only to readers authorized to
+    /// see other principals' counts. Both audiences still require current
+    /// scope and session read access. This does not enable detailed usage.
+    #[must_use]
+    pub fn with_usage_summaries(mut self, policy: Arc<dyn AiUsageAccessPolicy>) -> Self {
+        self.usage = Some(policy);
         self
     }
 
@@ -181,41 +197,35 @@ fn current(principal: &PrincipalReference) -> bool {
             .is_none_or(|expiry| expiry > time::OffsetDateTime::now_utc())
 }
 
-struct Read<'a> {
+struct Read<'a, P> {
     db: &'a Db,
     binding: &'a AiAdminProjectionScope,
-    policy: &'a Policy,
-    action: AiConfigurationAction,
+    policy: P,
 }
 
-impl<'a> Read<'a> {
-    async fn authorize(ctx: &'a Context<'_>, action: AiConfigurationAction) -> Result<Self> {
+impl<'a, P> Read<'a, P> {
+    fn new(
+        ctx: &'a Context<'_>,
+        select: impl FnOnce(&'a AiAdminProjection) -> Option<P>,
+    ) -> Result<Self> {
         // Never take policies or a replacement database from request data.
         let data = &ctx.schema_env.data;
         let config = get::<AiAdminProjection>(data).ok_or_else(misconfigured)?;
-        let policy = match action {
-            AiConfigurationAction::ReadBudgetPolicies => config.budgets.as_ref(),
-            AiConfigurationAction::ReadProviderProfiles => config.profiles.as_ref(),
-            _ => None,
-        }
-        .ok_or_else(misconfigured)?;
+        let policy = select(config).ok_or_else(misconfigured)?;
         let db = (config.database)(data).ok_or_else(misconfigured)?;
         let binding =
             get::<AiAdminProjectionScope>(&ctx.query_env.query_data).ok_or_else(forbidden)?;
         if !Arc::ptr_eq(&config.installation, &binding.installation) {
             return Err(forbidden());
         }
-        let read = Self {
+        Ok(Self {
             db,
             binding,
             policy,
-            action,
-        };
-        read.check(ctx).await?;
-        Ok(read)
+        })
     }
 
-    async fn check(&self, ctx: &Context<'_>) -> Result<()> {
+    async fn principal(&self, ctx: &Context<'_>) -> Result<AuthPrincipal> {
         let installed = &self.binding.installation;
         if permissive(self.db)
             || self.db.source_label() != installed.source.as_deref()
@@ -239,15 +249,11 @@ impl<'a> Read<'a> {
                 .can_access_scope(&principal, scope, AiSessionAction::Read)
                 .await
                 .is_allowed()
-            || !self
-                .policy
-                .can_configure(&principal, scope, self.action)
-                .await
             || !current(&self.binding.principal)
         {
             return Err(forbidden());
         }
-        Ok(())
+        Ok(principal)
     }
 
     fn limit(&self, first: Option<i32>) -> Result<usize> {
@@ -266,6 +272,34 @@ impl<'a> Read<'a> {
         let clamped =
             crate::orm_read_bounds::client_page_limit(pagination, requested.min(SCOPE_ROW_BOUND));
         Ok(usize::try_from(clamped).unwrap_or(0))
+    }
+}
+
+impl<'a> Read<'a, (&'a Policy, AiConfigurationAction)> {
+    async fn authorize(ctx: &'a Context<'_>, action: AiConfigurationAction) -> Result<Self> {
+        let read = Self::new(ctx, |config| {
+            let policy = match action {
+                AiConfigurationAction::ReadBudgetPolicies => config.budgets.as_ref(),
+                AiConfigurationAction::ReadProviderProfiles => config.profiles.as_ref(),
+                _ => None,
+            }?;
+            Some((policy, action))
+        })?;
+        read.check(ctx).await?;
+        Ok(read)
+    }
+
+    async fn check(&self, ctx: &Context<'_>) -> Result<()> {
+        let principal = self.principal(ctx).await?;
+        let (policy, action) = self.policy;
+        if !policy
+            .can_configure(&principal, &self.binding.scope, action)
+            .await
+            || !current(&self.binding.principal)
+        {
+            return Err(forbidden());
+        }
+        Ok(())
     }
 }
 

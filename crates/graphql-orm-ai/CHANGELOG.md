@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.431.0
+
+- **Added (#1657)** an optional list of settled usage timestamps and counts.
+  Hosts can authorize personal or whole-scope reads. Both require current
+  access to the bound scope and each included session.
+
 ## Unreleased - 0.430.3
 
 - **Tests (#1239)** cover Claude Code assistant frames arriving between
