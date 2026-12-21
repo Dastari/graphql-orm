@@ -506,11 +506,11 @@ impl AiContentProtector for CheckpointRaceProtector {
     }
 }
 
-struct MixedPlanner {
-    fixture: Arc<Fixture>,
-    descriptor: AiProviderSessionDescriptor,
-    broker: bool,
-    brokered_mutations: bool,
+pub(super) struct MixedPlanner {
+    pub(super) fixture: Arc<Fixture>,
+    pub(super) descriptor: AiProviderSessionDescriptor,
+    pub(super) broker: bool,
+    pub(super) brokered_mutations: bool,
 }
 
 impl MixedPlanner {
@@ -547,6 +547,18 @@ impl MixedPlanner {
         base.budget.lease_generation = lease.lease_generation();
         base.budget.idempotency_key = format!("mixed-native:{}", lease.attempt_id());
         base.transfers[0].estimated_bytes = 16_384;
+        if self.descriptor.provider_kind() == &ProviderKind::LocalHarness {
+            // A harness fixes its instructions and effort at registration.
+            base.request.instructions.clear();
+            base.request.reasoning_effort = ModelReasoningEffort::Low;
+            base.request.model = self.descriptor.provider_model().to_owned();
+            base.provider_kind = ProviderKind::LocalHarness;
+            base.budget.provider_kind = ProviderKind::LocalHarness;
+            base.budget.model = base.request.model.clone();
+            base.budget.reasoning_effort = ModelReasoningEffort::Low;
+            base.transfers[0].provider_kind = ProviderKind::LocalHarness.as_str().to_owned();
+            base.transfers[0].model = base.request.model.clone();
+        }
         let delivery = self.broker.then(|| {
             if self.brokered_mutations {
                 mixed_broker_delivery_with_mutations(&self.fixture, base.request.tools.clone())
@@ -944,85 +956,34 @@ async fn assert_retry_does_not_complete(
     ));
 }
 
-async fn native_coordinator_lifecycle(scenario: CallbackScenario) {
-    let provider = Arc::new(MixedRetainedProvider {
-        scenario,
-        ..Default::default()
-    });
-    let fixture = Arc::new(
-        Box::pin(
-            fixture_with_optional_provider_and_automatic_static_with_start(
-                MockProvider::new(Vec::new()),
-                Arc::new(AllowAccess),
-                (scenario == CallbackScenario::BrokeredMutationCompleted)
-                    .then_some(AiMutationExecutionPolicy::Automatic),
-                Some(provider.clone()),
-                true,
-                false,
-            ),
-        )
-        .await,
-    );
-    if scenario == CallbackScenario::RefusedAutomaticCompleted {
-        fixture.refusal.store(1, Ordering::SeqCst);
-    }
-    *provider.database.lock().unwrap() = Some(fixture.database.clone());
-    let session = AiSessionRecord::find_by_id(&fixture.database, &fixture.lease.session_id().0)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        AiSessionRecord::compare_and_swap(
-            &fixture.database,
-            &session.id,
-            session.row_version,
-            AiSessionRecordWhereInput::default(),
-            UpdateAiSessionRecordInput {
-                message_head: Some(1),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap(),
-        ConditionalUpdateOutcome::Updated(_)
-    ));
-    AiMessageRecord::insert(
-        &fixture.database,
-        CreateAiMessageRecordInput {
-            id: fixture.lease.input_message_id(),
-            session_id: session.id,
-            sequence: 1,
-            message_role: "user".to_owned(),
-            author_principal_kind: Some("user".to_owned()),
-            author_subject: Some(fixture.principal.subject().to_owned()),
-            client_message_id: Some(Uuid::new_v4()),
-            content_hash: Some("c".repeat(64)),
-            run_id: Some(fixture.lease.run_id().0),
-            provider_kind: None,
-            provider_model: None,
-            protected_preview: None,
-            block_count: 1,
-            completion_state: "complete".to_owned(),
-            finalized_at: Some(OffsetDateTime::now_utc().unix_timestamp()),
-            content_purged_at: None,
-        },
-    )
-    .await
-    .unwrap();
+pub(super) struct NativeCoordinator {
+    pub(super) coordinator: AiSupervisedAgentCoordinator,
+    pub(super) approvals: OrmAiApprovalService,
+    pub(super) checkpoints: Arc<OrmAiCoordinatorCheckpointService>,
+}
+
+/// A supervised coordinator with native tools and retained sessions over the
+/// fixture, whose session, checkpoint and output services use `resolver`.
+pub(super) fn native_coordinator(
+    fixture: &Arc<Fixture>,
+    resolver: Arc<dyn CurrentPrincipalResolver>,
+    checkpoint_protector: Arc<dyn AiContentProtector>,
+    planner: Arc<dyn AiSupervisedAgentTurnPlanner>,
+) -> NativeCoordinator {
     let sessions = Arc::new(
         OrmAiProviderSessionService::new(
             fixture.database.clone(),
             Arc::new(AllowAccess),
             Arc::new(ProtectionPolicy),
             Arc::new(DatabaseManagedContentProtector),
-            Arc::new(Resolver(fixture.principal.clone())),
+            resolver.clone(),
             Arc::new(SystemClock),
             AiProviderSessionLimits::default(),
             Duration::minutes(5),
         )
         .unwrap(),
     );
-    let (_, approvals) = consequential_test_service(&fixture);
+    let (_, approvals) = consequential_test_service(fixture);
     let consequential = OrmAiConsequentialToolCallService::new(
         fixture.run_service.clone(),
         fixture.runtime.clone(),
@@ -1064,13 +1025,10 @@ async fn native_coordinator_lifecycle(scenario: CallbackScenario) {
     ));
     let checkpoints = Arc::new(OrmAiCoordinatorCheckpointService::new(
         fixture.run_service.clone(),
-        Arc::new(Resolver(fixture.principal.clone())),
+        resolver.clone(),
         Arc::new(AllowAccess),
         Arc::new(ProtectionPolicy),
-        Arc::new(CheckpointRaceProtector {
-            scenario,
-            database: fixture.database.clone(),
-        }),
+        checkpoint_protector,
         Arc::new(NativeTestRuleResolver),
         Arc::new(SystemClock),
         AiCoordinatorCheckpointLimits::new(256 * 1024, Duration::seconds(30)).unwrap(),
@@ -1085,7 +1043,7 @@ async fn native_coordinator_lifecycle(scenario: CallbackScenario) {
     ));
     let output = Arc::new(OrmAiProviderOutputService::new(
         fixture.run_service.clone(),
-        Arc::new(Resolver(fixture.principal.clone())),
+        resolver.clone(),
         Arc::new(AllowAccess),
         Arc::new(ProtectionPolicy),
         Arc::new(DatabaseManagedContentProtector),
@@ -1097,20 +1055,6 @@ async fn native_coordinator_lifecycle(scenario: CallbackScenario) {
         checkpoints.clone(),
         consequential.clone(),
     ));
-    let planner = Arc::new(MixedPlanner {
-        fixture: fixture.clone(),
-        broker: scenario.broker(),
-        brokered_mutations: scenario == CallbackScenario::BrokeredMutationCompleted,
-        descriptor: AiProviderSessionDescriptor::new(
-            ProviderKind::OpenAiCompatible,
-            "mock-profile",
-            "mock-model",
-            "a".repeat(64),
-            "mock/v1",
-            "b".repeat(64),
-        )
-        .unwrap(),
-    });
     let coordinator = AiSupervisedAgentCoordinator::new(
         Arc::new(fixture.run_service.clone()),
         executor,
@@ -1133,6 +1077,64 @@ async fn native_coordinator_lifecycle(scenario: CallbackScenario) {
     )
     .with_provider_session_service(sessions)
     .with_classified_native_tools(applications, consequential, checkpoints.clone());
+    NativeCoordinator {
+        coordinator,
+        approvals,
+        checkpoints,
+    }
+}
+
+async fn native_coordinator_lifecycle(scenario: CallbackScenario) {
+    let provider = Arc::new(MixedRetainedProvider {
+        scenario,
+        ..Default::default()
+    });
+    let fixture = Arc::new(
+        Box::pin(
+            fixture_with_optional_provider_and_automatic_static_with_start(
+                MockProvider::new(Vec::new()),
+                Arc::new(AllowAccess),
+                (scenario == CallbackScenario::BrokeredMutationCompleted)
+                    .then_some(AiMutationExecutionPolicy::Automatic),
+                Some(provider.clone()),
+                true,
+                false,
+            ),
+        )
+        .await,
+    );
+    if scenario == CallbackScenario::RefusedAutomaticCompleted {
+        fixture.refusal.store(1, Ordering::SeqCst);
+    }
+    *provider.database.lock().unwrap() = Some(fixture.database.clone());
+    super::parked_supervised_resume_tests::insert_input_message(&fixture).await;
+    let planner = Arc::new(MixedPlanner {
+        fixture: fixture.clone(),
+        broker: scenario.broker(),
+        brokered_mutations: scenario == CallbackScenario::BrokeredMutationCompleted,
+        descriptor: AiProviderSessionDescriptor::new(
+            ProviderKind::OpenAiCompatible,
+            "mock-profile",
+            "mock-model",
+            "a".repeat(64),
+            "mock/v1",
+            "b".repeat(64),
+        )
+        .unwrap(),
+    });
+    let NativeCoordinator {
+        coordinator,
+        approvals,
+        checkpoints,
+    } = native_coordinator(
+        &fixture,
+        Arc::new(Resolver(fixture.principal.clone())),
+        Arc::new(CheckpointRaceProtector {
+            scenario,
+            database: fixture.database.clone(),
+        }),
+        planner,
+    );
     let waiting = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         Box::pin(coordinator.execute_claimed(&fixture.lease)),

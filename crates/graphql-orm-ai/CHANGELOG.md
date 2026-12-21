@@ -17,6 +17,9 @@ supersedes: []
   it with `--resume`, each in its own working directory. A resume is refused on
   any mismatch of registration, storage, account, principal or run. Run-scoped
   registrations keep their identity, arguments and behavior.
+- **Added (#1239)** approval park and resume for retained Claude Code sessions
+  through `OrmAiApprovalService`. The resumed process receives only the approved
+  outcome, and no tool call is repeated.
 - **Added (#1239)** `AiClaudeCodeDeletionService`, which deletes the files of
   one retained session and proves their absence without starting `claude`.
 - **Added (#1239)** `AiClaudeCodeProvider::excluded_session_ids`, so a local

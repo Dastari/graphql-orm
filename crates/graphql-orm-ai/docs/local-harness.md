@@ -719,6 +719,22 @@ sent. A mismatch ends the turn before any output or tool call is accepted, but
 Claude Code has already received the prompt. The turn is then settled as
 uncertain.
 
+#### Approvals
+
+A retained session can wait for an approval. The tool that needs review answers
+`ApprovalPending`, further mutations of that turn answer
+`ConsequentialCallsPaused`, and the turn ends without running either. The
+binding is parked and the process is killed.
+
+After the approval, the framework resolves the current principal again, runs the
+call once and starts a new process with `--resume`. The prompt is only the
+approved outcome. Earlier tool calls are not sent or run again. A denied,
+revoked or expired approval closes the wait without starting Claude Code.
+
+The adapter accepts an approval continuation only for a retained session that
+already had a turn. Run-scoped registrations refuse it, so they still cannot
+park.
+
 #### Deletion
 
 `AiClaudeCodeDeletionService` works on the files and never starts `claude`, so
@@ -766,6 +782,9 @@ directories. All tests use scripted transports.
 
 Not verified against an authenticated session:
 
+- how the model answers `ApprovalPending`, or a resumed prompt that holds only
+  an approved outcome. The framework does not rely on the answer: calls are
+  admitted and approvals consumed on the host side;
 - the order of frames and the usage figures of a resumed turn. Claude Code can
   restore cumulative totals into `result.modelUsage` after a graceful exit.
   Turn usage must equal the turn's own messages exactly, so restored totals fail

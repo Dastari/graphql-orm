@@ -16,11 +16,11 @@ use super::{
     AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory, AiClaudeCodeRegistration,
     AiClaudeCodeRetainedSessions, AiClaudeCodeSessionLaunch, AiClaudeCodeVersionObservation,
 };
-use crate::ProviderError;
 use crate::providers::claude_code_wire::tests_support::{
     FakeClaudeTransport, GOLDEN_SESSION_ID, golden_registration,
 };
 use crate::providers::claude_code_wire::{AiClaudeCodeWireProcess, AiClaudeCodeWireTransport};
+use crate::{ModelToolDefinition, ProviderError};
 
 pub(crate) const PROFILE: &str = "claude-retained";
 const GOLDEN_CWD: &str = "/tmp/claude-service-isolated";
@@ -84,7 +84,15 @@ pub(crate) fn storage() -> Storage {
 
 impl Storage {
     pub(crate) fn registration(&self) -> AiClaudeCodeRegistration {
-        golden_registration(PROFILE, vec![], false).with_retained_sessions(self.retained.clone())
+        self.registration_for(PROFILE, vec![])
+    }
+
+    pub(crate) fn registration_for(
+        &self,
+        profile: &str,
+        tools: Vec<ModelToolDefinition>,
+    ) -> AiClaudeCodeRegistration {
+        golden_registration(profile, tools, false).with_retained_sessions(self.retained.clone())
     }
 
     pub(crate) fn project(&self, id: Uuid) -> PathBuf {
@@ -138,6 +146,8 @@ pub(crate) struct Behaviour {
     pub(crate) stall_turn: bool,
     /// Never finishes writing a prompt.
     pub(crate) stall_write: bool,
+    /// Tool calls of a session's first turn; a resumed turn makes none.
+    pub(crate) calls: Vec<(String, Value)>,
 }
 
 /// The run-scoped fake with the launch's own session and directory, writing a
@@ -294,7 +304,14 @@ impl AiClaudeCodeProcessFactory for Factory {
         let retained = registration.retained_sessions().unwrap();
         let id: Uuid = launch.session_id().parse().unwrap();
         let transport = RetainedTransport {
-            inner: FakeClaudeTransport::new(registration.clone(), false, false, 1),
+            inner: FakeClaudeTransport::with_calls(
+                registration.clone(),
+                if launch.resumes() {
+                    Vec::new()
+                } else {
+                    behaviour.calls.clone()
+                },
+            ),
             transcript: Path::new(retained.config_root())
                 .join("projects")
                 .join(retained.project_directory(id))

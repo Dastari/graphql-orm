@@ -29,8 +29,11 @@ impl AiClaudeCodeRegistration {
             || request.tools != self.tools
             || !request.instructions.is_empty()
             || request.continuation_mode != ModelContinuationMode::ProviderRetained
-            || request.continuation.is_some()
-            || request.native_approved_outcome_hash().is_some()
+            // The only continuation is one approved outcome for a retained
+            // session; tool results never come back through a new prompt.
+            || (request.continuation.is_some()
+                && (self.retained_sessions.is_none()
+                    || request.native_approved_outcome_hash().is_none()))
             || !request.builtin_tools.is_empty()
             || request.output_schema.is_some()
             || request.maximum_builtin_tool_calls.is_some()

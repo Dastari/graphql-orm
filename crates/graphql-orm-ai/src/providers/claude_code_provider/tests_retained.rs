@@ -31,8 +31,9 @@ use crate::{
     AiProviderCapabilitySessionBinding, AiProviderDispatchOutcome, AiProviderRunBinding,
     AiProviderRunCloseReason, AiProviderSessionCursor, AiProviderSessionDeletionRequest,
     AiProviderSessionDeletionService, AiProviderSessionDescriptor, AiRunId, AiSessionId,
-    ModelContinuationMode, ModelInputBlock, ModelReasoningEffort, ModelReasoningSummaryRequest,
-    ModelRequest, ProviderError, ProviderEvent, ProviderKind, ProviderRequestContext,
+    ModelContinuation, ModelContinuationMode, ModelInputBlock, ModelReasoningEffort,
+    ModelReasoningSummaryRequest, ModelRequest, ProviderError, ProviderEvent, ProviderKind,
+    ProviderRequestContext,
 };
 
 fn provider(
@@ -616,6 +617,65 @@ async fn neither_mode_serves_the_other() {
         Err(ProviderError::Unsupported)
     ));
     assert_eq!(factory.launch_count() + unreviewed.launch_count(), 0);
+}
+
+/// An approved outcome may only continue a session that already had a turn.
+#[tokio::test]
+async fn approved_outcomes_only_continue_an_existing_session() {
+    let mut approved = request();
+    approved.continuation = Some(ModelContinuation::ProviderResponse {
+        response_id: "claude-parked".to_owned(),
+    });
+    approved.input = vec![ModelInputBlock::Json {
+        value: serde_json::json!({
+            "formatVersion": 1,
+            "kind": "FrameworkApprovedToolOutcome",
+            "toolCallId": Uuid::new_v4(),
+            "providerCallId": "call-1",
+            "toolId": "records.update",
+            "state": "completed",
+            "output": {},
+        }),
+    }];
+    let storage = storage();
+    let retained = storage.registration();
+    retained.validate_request(&approved).unwrap();
+    let plain = golden_registration(PROFILE, vec![], false);
+    assert!(plain.validate_request(&approved).is_err());
+    plain.validate_request(&request()).unwrap();
+
+    // Any other continuation stays refused.
+    let mut other = approved.clone();
+    other.input = request().input;
+    assert!(retained.validate_request(&other).is_err());
+
+    let factory = Factory::new(Behaviour::default());
+    let provider = provider(retained, &factory);
+    let run = run();
+    let descriptor = descriptor(provider.registration());
+    let cursor = provider
+        .create_empty_session(&run.binding, &descriptor, &request())
+        .await
+        .unwrap();
+    let session = run
+        .session(descriptor, cursor.clone())
+        .activate_newly_bound_empty(run.binding, &cursor)
+        .unwrap();
+    // `Rejected` is this check; a missing approval receipt is `EgressDenied`.
+    assert!(matches!(
+        provider
+            .dispatch(approved.into(), run.context(Some(session)))
+            .await,
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
+    ));
+    assert!(
+        factory
+            .written
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|f| f["type"] != "user")
+    );
 }
 
 #[tokio::test]

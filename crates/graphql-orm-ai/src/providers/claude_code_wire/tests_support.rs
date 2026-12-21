@@ -395,9 +395,9 @@ pub(crate) struct FakeClaudeTransport {
     written: Mutex<Vec<Value>>,
     outbound: Mutex<VecDeque<Vec<u8>>>,
     step: AtomicUsize,
-    invalid_first: bool,
     over_estimate_usage: bool,
-    multi_call_count: usize,
+    /// `tools/call` name and arguments, sent one after the other.
+    calls: Vec<(String, Value)>,
 }
 
 impl FakeClaudeTransport {
@@ -407,14 +407,36 @@ impl FakeClaudeTransport {
         over_estimate_usage: bool,
         multi_call_count: usize,
     ) -> Self {
+        let calls = registration.tools().first().map_or_else(Vec::new, |tool| {
+            (0..multi_call_count.max(1))
+                .map(|index| {
+                    let arguments = match index {
+                        0 if invalid_first => json!({"unexpected": 123}),
+                        0 => json!({"recordId": "54"}),
+                        _ => json!({"recordId": format!("{}", index + 1)}),
+                    };
+                    (tool.provider_name.clone(), arguments)
+                })
+                .collect()
+        });
+        Self {
+            over_estimate_usage,
+            ..Self::with_calls(registration, calls)
+        }
+    }
+
+    /// A turn that makes exactly these tool calls, or none, and then answers.
+    pub(crate) fn with_calls(
+        registration: Arc<AiClaudeCodeRegistration>,
+        calls: Vec<(String, Value)>,
+    ) -> Self {
         Self {
             registration,
             written: Mutex::new(Vec::new()),
             outbound: Mutex::new(VecDeque::new()),
             step: AtomicUsize::new(0),
-            invalid_first,
-            over_estimate_usage,
-            multi_call_count,
+            over_estimate_usage: false,
+            calls,
         }
     }
 
@@ -509,13 +531,7 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                         // Echo host's MCP tool response cleanly before continuing.
                         queue.push_back(ndjson(&value));
                         let current = self.step.fetch_add(1, Ordering::SeqCst) + 1;
-                        let tool_name = self
-                            .registration
-                            .tools()
-                            .first()
-                            .map(|t| t.provider_name.clone())
-                            .unwrap_or_default();
-                        if current < self.multi_call_count {
+                        if let Some((tool_name, arguments)) = self.calls.get(current) {
                             queue.push_back(ndjson(&json!({
                                 "type": "control_request",
                                 "request_id": format!("mcp-call-{}", current + 1),
@@ -529,7 +545,7 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                                         "method": "tools/call",
                                         "params": {
                                             "name": tool_name,
-                                            "arguments": {"recordId": format!("{}", current + 1)}
+                                            "arguments": arguments
                                         }
                                     }
                                 }
@@ -581,12 +597,7 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                     "message": value["message"].clone()
                 })));
                 queue.push_back(ndjson(&golden_rate_limit_event()));
-                if let Some(tool) = self.registration.tools().first() {
-                    let args = if self.invalid_first {
-                        json!({"unexpected": 123})
-                    } else {
-                        json!({"recordId": "54"})
-                    };
+                if let Some((tool_name, args)) = self.calls.first() {
                     queue.push_back(ndjson(&json!({
                         "type": "assistant",
                         "session_id": GOLDEN_SESSION_ID,
@@ -601,8 +612,8 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                             "content": [{
                                 "type": "tool_use",
                                 "id": "toolu_01",
-                                "name": broker_tool_name(&tool.provider_name),
-                                "input": args.clone()
+                                "name": broker_tool_name(tool_name),
+                                "input": args
                             }],
                             "usage": {
                                 "input_tokens": 20,
@@ -624,7 +635,7 @@ impl AiClaudeCodeWireTransport for FakeClaudeTransport {
                                 "id": 100,
                                 "method": "tools/call",
                                 "params": {
-                                    "name": tool.provider_name,
+                                    "name": tool_name,
                                     "arguments": args
                                 }
                             }

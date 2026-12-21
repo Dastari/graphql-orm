@@ -25,6 +25,9 @@ register the deletion service with `AiProviderSessionDeletionRouter`, and pass
 Use a separate profile to keep offering run-scoped turns. Turning the option on
 for an existing profile changes its registration identity.
 
+Retained sessions can also [wait for an approval](docs/local-harness.md#approvals).
+Run-scoped registrations still refuse approval continuations.
+
 Claude Code then keeps prompts, answers and resolved entity references on disk
 until the session is deleted. Review the [unverified behavior](docs/local-harness.md#what-was-checked-and-what-was-not)
 before enabling this in production.

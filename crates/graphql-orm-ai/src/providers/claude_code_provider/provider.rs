@@ -466,6 +466,14 @@ impl AiClaudeCodeProvider {
             return Err(ProviderError::Unsupported);
         }
         self.registration.validate_request(request)?;
+        // An approved outcome continues the session that asked for it.
+        if request.native_approved_outcome_hash().is_some()
+            && context.provider_session().is_none_or(|session| {
+                session.activation() != AiProviderSessionActivation::ExistingRetained
+            })
+        {
+            return Err(rejected());
+        }
         context.validate_request(&ProviderKind::LocalHarness, request)?;
         context.validate_provider_profile(
             &ProviderKind::LocalHarness,
