@@ -342,7 +342,7 @@ impl TwinFeedSubscriptions {
         directive = federation_requires_scopes::apply(vec![vec![String::from("feeds.read")]]),
         directive = federation_authenticated::apply(),
         directive = changed_where_directive::apply(
-            vec![String::from("channel:String")],
+            vec![format!("channel:{}", <String as OutputType>::type_name())],
             String::from("eq"),
             String::from("in"),
             graphql_orm::db::DEFAULT_SUBSCRIPTION_KEY_LIMIT as u32,
