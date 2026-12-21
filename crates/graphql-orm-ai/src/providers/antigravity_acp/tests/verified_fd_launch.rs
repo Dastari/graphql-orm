@@ -10,9 +10,9 @@ use std::thread;
 use rustix::process::{Pid, WaitOptions, getpgid, waitpid};
 
 use super::super::launch::{
-    AntigravityProductionLauncher, SpawnTestHooks, ensure_readonly_mount_flags,
-    launch_verified_binary, probe_verified_version_output, spawn_verified_child,
-    spawn_verified_child_inner,
+    AntigravityProductionLauncher, SpawnTestHooks, VerifiedStdioMode, build_verified_command,
+    ensure_readonly_mount_flags, launch_verified_binary, probe_verified_version_output,
+    spawn_verified_child, spawn_verified_child_inner,
 };
 use super::*;
 
@@ -285,54 +285,83 @@ async fn descriptor_execution_survives_path_unlink_and_atomic_swap() {
     let (_dir, bin_path, cwd_dir, manifest) = install_verified_binary_fixture();
     let verified = verify_executable_before_probe(&bin_path, &manifest, true).expect("verify ELF");
 
-    // 1. Unlink after verification: both version probe and ACP child spawn
-    //    still execute the original verified inode via `/proc/self/fd/<fd>`.
+    // 1. Build the Linux `/proc/self/fd/<fd>` command, then unlink the path
+    //    before `spawn()` to prove the final build->spawn window still executes
+    //    the pinned original inode rather than re-opening by path.
+    let mut fd_cmd = build_verified_command(
+        &verified,
+        &["--version"],
+        &cwd_dir,
+        VerifiedStdioMode::VersionProbe,
+        true,
+    )
+    .expect("build FD command");
+    assert!(
+        fd_cmd
+            .get_program()
+            .to_string_lossy()
+            .starts_with("/proc/self/fd/"),
+        "Linux verified command must execute via /proc/self/fd/<fd>"
+    );
     fs::remove_file(&bin_path).expect("unlink path");
     assert!(!bin_path.exists());
-    probe_verified_version_output(&verified, &manifest, &cwd_dir, true)
-        .await
-        .expect("FD version probe survives unlink");
-
-    fs::write(cwd_dir.join("acp_mode"), "echo").unwrap();
-    let proc = spawn_verified_child(&verified, &manifest, &cwd_dir, LIMIT, true)
-        .await
-        .expect("FD child spawn survives unlink");
-    let pid = wait_for_pid_file(&cwd_dir);
-    proc.transport
-        .write_frame(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".to_vec())
-        .await
-        .expect("write echo frame");
-    let reply = proc.transport.read_frame().await.expect("read echo frame");
+    let out = fd_cmd.output().expect("FD command survives unlink");
+    assert!(out.status.success());
     assert_eq!(
-        reply,
-        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "antigravity-acp 1.0.0"
     );
-    proc.kill.terminate();
-    assert!(proc.kill.is_killed());
-    assert_reaped(pid);
+    // Unlinking updates ctime on the inode, so any subsequent pre-spawn check
+    // refuses the altered inode with IdentityMismatch.
+    assert!(matches!(
+        probe_verified_version_output(&verified, &manifest, &cwd_dir, true).await,
+        Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::IdentityMismatch
+        ))
+    ));
 
-    // 2. Atomic swap with a distinct ELF after verification:
-    //    - Direct FD execution on the already-verified handle STILL runs the
-    //      original binary and never executes the swapped binary.
-    //    - Full `launch_verified_binary` / `reverify_executable_unchanged`
-    //      detects the swap and fails closed with `IdentityMismatch`.
+    // 2. Atomic swap with a distinct ELF after `build_verified_command`:
+    //    - Spawning the already-built `/proc/self/fd/<fd>` command STILL runs
+    //      the original verified inode (never the swapped binary).
+    //    - Re-entering `probe_verified_version_output`, `reverify_executable_unchanged`,
+    //      or `launch_verified_binary` fails closed with `IdentityMismatch`.
     let (_dir2, bin_path2, cwd_dir2, manifest2) = install_verified_binary_fixture();
     let verified2 =
         verify_executable_before_probe(&bin_path2, &manifest2, true).expect("verify ELF 2");
+    let mut fd_swap_cmd = build_verified_command(
+        &verified2,
+        &["--version"],
+        &cwd_dir2,
+        VerifiedStdioMode::VersionProbe,
+        true,
+    )
+    .expect("build FD command 2");
+
     let (evil_bytes, _) = compiled_evil_binary();
     let swap_path = bin_path2.with_file_name("antigravity-acp.swap");
     fs::write(&swap_path, evil_bytes).expect("write evil binary");
     fs::set_permissions(&swap_path, fs::Permissions::from_mode(0o755)).expect("chmod evil");
     fs::rename(&swap_path, &bin_path2).expect("atomic swap");
 
-    probe_verified_version_output(&verified2, &manifest2, &cwd_dir2, true)
-        .await
-        .expect("FD version probe executes original inode after swap");
+    let swap_out = fd_swap_cmd
+        .output()
+        .expect("FD command executes original inode after swap");
+    assert!(swap_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&swap_out.stdout).trim(),
+        "antigravity-acp 1.0.0"
+    );
     assert!(
         !cwd_dir2.join("evil_marker").exists(),
         "swapped binary must never execute through verified FD"
     );
 
+    assert!(matches!(
+        probe_verified_version_output(&verified2, &manifest2, &cwd_dir2, true).await,
+        Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::IdentityMismatch
+        ))
+    ));
     assert!(matches!(
         reverify_executable_unchanged(&verified2, &manifest2, true),
         Err(ProviderError::LaunchRefused(
@@ -349,6 +378,30 @@ async fn descriptor_execution_survives_path_unlink_and_atomic_swap() {
         !cwd_dir2.join("evil_marker").exists(),
         "launch_verified_binary must refuse swapped binary before spawn"
     );
+
+    // 3. In-place metadata/content mutation on the same inode (same dev/ino/len,
+    //    updated mtime/ctime) is rejected before spawn.
+    let (_dir3, bin_path3, cwd_dir3, manifest3) = install_verified_binary_fixture();
+    let verified3 =
+        verify_executable_before_probe(&bin_path3, &manifest3, true).expect("verify ELF 3");
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut writable = fs::OpenOptions::new()
+            .write(true)
+            .open(&bin_path3)
+            .expect("open writable");
+        writable.seek(SeekFrom::Start(0)).unwrap();
+        writable.write_all(&[0x7f]).unwrap();
+        writable
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
+            .expect("advance mtime");
+    }
+    assert!(matches!(
+        probe_verified_version_output(&verified3, &manifest3, &cwd_dir3, true).await,
+        Err(ProviderError::LaunchRefused(
+            AiProviderLaunchRefusal::IdentityMismatch
+        ))
+    ));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -376,13 +429,16 @@ async fn verified_child_receives_clean_arg0_minimal_env_own_pgid_and_no_leaked_b
         "child must lead its own process group"
     );
 
-    let extra_fds = info["extra_fds"].as_array().unwrap();
-    for entry in extra_fds {
-        let text = entry.as_str().unwrap();
-        assert!(
-            !text.contains("antigravity-acp"),
-            "verified executable descriptor leaked across exec: {text}"
-        );
+    #[cfg(target_os = "linux")]
+    {
+        let extra_fds = info["extra_fds"].as_array().unwrap();
+        for entry in extra_fds {
+            let text = entry.as_str().unwrap();
+            assert!(
+                !text.contains("antigravity-acp"),
+                "verified executable descriptor leaked across exec: {text}"
+            );
+        }
     }
 
     proc.kill.terminate();
@@ -392,6 +448,28 @@ async fn verified_child_receives_clean_arg0_minimal_env_own_pgid_and_no_leaked_b
 
 #[tokio::test(flavor = "current_thread")]
 async fn launch_verified_binary_enforces_frame_timeout_validates_inputs_and_reaps_fast_exit() {
+    // 0. End-to-end verified launch round-trips a JSON-RPC frame over private
+    //    stdio and synchronously reaps on terminate().
+    let (_dir0, bin_path0, cwd_dir0, manifest0) = install_verified_binary_fixture();
+    fs::write(cwd_dir0.join("acp_mode"), "echo").unwrap();
+    let proc0 = launch_verified_binary(&bin_path0, manifest0, &cwd_dir0, LIMIT, true)
+        .await
+        .expect("launch echo binary");
+    let pid0 = wait_for_pid_file(&cwd_dir0);
+    proc0
+        .transport
+        .write_frame(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".to_vec())
+        .await
+        .expect("write echo frame");
+    let reply = proc0.transport.read_frame().await.expect("read echo frame");
+    assert_eq!(
+        reply,
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"
+    );
+    proc0.kill.terminate();
+    assert!(proc0.kill.is_killed());
+    assert_reaped(pid0);
+
     // 1. Frame timeout expires, terminates, and synchronously reaps the child.
     let (_dir, bin_path, cwd_dir, manifest) = install_verified_binary_fixture();
     fs::write(cwd_dir.join("acp_mode"), "silent").unwrap();
@@ -543,7 +621,8 @@ fn spawn_cancellation_fences_queued_mid_spawn_and_post_transfer_under_lease() {
         });
         let pid = pid_rx.recv_timeout(LIMIT).expect("child spawned");
 
-        // Lease must stay locked while CancelSpawn::drop waits for reaping.
+        // Confirm the lease is still held before dropping the launch future,
+        // and that drop(fut) synchronously reaps the child before drop(lease).
         assert!(matches!(
             AntigravityUserLeaseGuard::try_acquire(&user, &lock_path),
             Err(ProviderError::RateLimited)

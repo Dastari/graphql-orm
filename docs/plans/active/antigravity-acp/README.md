@@ -111,9 +111,9 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
 - Official reviewed `antigravity-acp` release artifact evidence for binary
   digest, argv, `BrokerOnly` isolation, `oauth-personal`, and authoritative
   usage.
-- Verified macOS runtime execution of the read-only mount (`ST_RDONLY`) path
-  (implemented and source-reviewed in AI `0.431.1`; Linux `/proc/self/fd/<fd>`
-  path is runtime-verified with compiled native binaries).
+- Compile and runtime verification of the macOS read-only mount (`ST_RDONLY`)
+  launch path on a macOS host (source-reviewed in AI `0.431.1`; Linux
+  `/proc/self/fd/<fd>` path is runtime-verified with compiled native binaries).
 - Verified resume + authoritative idempotent deletion / confirmed absence proof
   before enabling retained sessions (`provider_session/*`) or parked broker
   approvals.
@@ -128,14 +128,15 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
   (`0.429.2`), private child stdio with a 16 MiB line cap, resumable reads,
   fenced writes and concurrent 64 KiB stderr discard (`0.429.3`), and private
   child-guard transfer (`0.430.2`). AI `0.431.1` wires verified
-  descriptor-based execution (Linux `/proc/self/fd/<fd>` with `PROC_SUPER_MAGIC`
-  verification; macOS `ST_RDONLY` mount check), fences spawn cancellation
+  descriptor-based execution (Linux `/proc/self/fd/<fd>` requiring kernel
+  `procfs` with `PROC_SUPER_MAGIC` verification and inode metadata checks;
+  source-reviewed macOS `ST_RDONLY` mount check), fences spawn cancellation
   across queued, in-flight, and post-transfer handoff under the OS-user lease,
   and connects `AntigravityProductionLauncher` to `ChildGuard` with the
   provider's `turn_timeout` frame deadline. Compiled native binary tests on
-  Linux prove unlink/swap FD immunity, clean `argv[0]`/env/no-leaked-FD,
+  Linux prove unlink/swap inode immunity, clean `argv[0]`/env/no-leaked-FD,
   frame timeout reaping, spawn cancellation fencing, and provider disconnect
-  cleanup. Official release evidence, macOS runtime verification, verified
-  retention/deletion, and management probes remain open under #1240.
+  cleanup. Official release evidence, macOS compile/runtime verification,
+  verified retention/deletion, and management probes remain open under #1240.
   `REVIEWED_OFFICIAL_RELEASES` remains empty, production launches still
   return `VersionUnsupported`, and `AI_SCHEMA_MODULE_VERSION` stays at `"0.95.0"`.

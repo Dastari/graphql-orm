@@ -128,7 +128,7 @@ pub(crate) fn build_minimal_child_environment(
 
 /// Verified on-disk executable inode identity and pinned `O_NOFOLLOW | O_CLOEXEC`
 /// file descriptor captured before probing so execution uses the exact verified
-/// image rather than re-opening by path.
+/// inode rather than re-opening by path.
 #[derive(Clone)]
 pub(crate) struct VerifiedExecutableImage {
     pub(crate) path: PathBuf,
@@ -137,6 +137,16 @@ pub(crate) struct VerifiedExecutableImage {
     pub(crate) dev: u64,
     #[cfg(unix)]
     pub(crate) ino: u64,
+    #[cfg(unix)]
+    pub(crate) len: u64,
+    #[cfg(unix)]
+    pub(crate) ctime: i64,
+    #[cfg(unix)]
+    pub(crate) ctime_nsec: i64,
+    #[cfg(unix)]
+    pub(crate) mtime: i64,
+    #[cfg(unix)]
+    pub(crate) mtime_nsec: i64,
     #[cfg(unix)]
     pub(crate) file: Arc<File>,
 }
@@ -148,7 +158,10 @@ impl std::fmt::Debug for VerifiedExecutableImage {
             .field("path", &self.path)
             .field("sha256", &self.sha256);
         #[cfg(unix)]
-        debug.field("dev", &self.dev).field("ino", &self.ino);
+        debug
+            .field("dev", &self.dev)
+            .field("ino", &self.ino)
+            .field("len", &self.len);
         debug.finish_non_exhaustive()
     }
 }
@@ -161,6 +174,11 @@ impl PartialEq for VerifiedExecutableImage {
                 && self.sha256 == other.sha256
                 && self.dev == other.dev
                 && self.ino == other.ino
+                && self.len == other.len
+                && self.ctime == other.ctime
+                && self.ctime_nsec == other.ctime_nsec
+                && self.mtime == other.mtime
+                && self.mtime_nsec == other.mtime_nsec
         }
         #[cfg(not(unix))]
         {
@@ -170,6 +188,23 @@ impl PartialEq for VerifiedExecutableImage {
 }
 
 impl Eq for VerifiedExecutableImage {}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn metadata_matches_verified_inode(
+    meta: &fs::Metadata,
+    verified: &VerifiedExecutableImage,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file()
+        && meta.nlink() > 0
+        && meta.dev() == verified.dev
+        && meta.ino() == verified.ino
+        && meta.len() == verified.len
+        && meta.ctime() == verified.ctime
+        && meta.ctime_nsec() == verified.ctime_nsec
+        && meta.mtime() == verified.mtime
+        && meta.mtime_nsec() == verified.mtime_nsec
+}
 
 /// Verifies an executable image on disk BEFORE running `--version` or spawning.
 ///
@@ -250,7 +285,7 @@ pub(crate) fn verify_executable_before_probe(
     }
 
     #[cfg(unix)]
-    let (dev, ino, mode, uid) = {
+    let (dev, ino, mode, uid, ctime, ctime_nsec, mtime, mtime_nsec) = {
         use std::os::unix::fs::MetadataExt;
         if link_meta.dev() != fd_meta.dev() || link_meta.ino() != fd_meta.ino() {
             return Err(ProviderError::LaunchRefused(
@@ -265,7 +300,16 @@ pub(crate) fn verify_executable_before_probe(
             ));
         }
         verify_safe_unix_owner(fd_meta.uid())?;
-        (fd_meta.dev(), fd_meta.ino(), mode, fd_meta.uid())
+        (
+            fd_meta.dev(),
+            fd_meta.ino(),
+            mode,
+            fd_meta.uid(),
+            fd_meta.ctime(),
+            fd_meta.ctime_nsec(),
+            fd_meta.mtime(),
+            fd_meta.mtime_nsec(),
+        )
     };
 
     // Hash the exact opened file descriptor BEFORE running --version, and
@@ -322,6 +366,10 @@ pub(crate) fn verify_executable_before_probe(
             || post_meta.ino() != ino
             || post_meta.mode() != mode
             || post_meta.uid() != uid
+            || post_meta.ctime() != ctime
+            || post_meta.ctime_nsec() != ctime_nsec
+            || post_meta.mtime() != mtime
+            || post_meta.mtime_nsec() != mtime_nsec
         {
             return Err(ProviderError::LaunchRefused(
                 AiProviderLaunchRefusal::IdentityMismatch,
@@ -342,6 +390,16 @@ pub(crate) fn verify_executable_before_probe(
         dev,
         #[cfg(unix)]
         ino,
+        #[cfg(unix)]
+        len: total,
+        #[cfg(unix)]
+        ctime,
+        #[cfg(unix)]
+        ctime_nsec,
+        #[cfg(unix)]
+        mtime,
+        #[cfg(unix)]
+        mtime_nsec,
         #[cfg(unix)]
         file: Arc::new(file),
     })
@@ -376,7 +434,7 @@ pub(super) mod child;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy)]
-enum VerifiedStdioMode {
+pub(super) enum VerifiedStdioMode {
     VersionProbe,
     AcpPiped,
 }
@@ -406,7 +464,7 @@ pub(super) fn ensure_readonly_mount_flags(
 /// require the verified image and its parent directory to reside on a
 /// read-only (`ST_RDONLY`) mount and re-verify non-symlink inode identity.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn build_verified_command(
+pub(super) fn build_verified_command(
     verified: &VerifiedExecutableImage,
     args: &[&str],
     empty_cwd: &Path,
@@ -428,9 +486,7 @@ fn build_verified_command(
         .file
         .metadata()
         .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
-    if !fd_meta.is_file()
-        || fd_meta.dev() != verified.dev
-        || fd_meta.ino() != verified.ino
+    if !metadata_matches_verified_inode(&fd_meta, verified)
         || (fd_meta.mode() & 0o111) == 0
         || (fd_meta.mode() & 0o022) != 0
         || (fd_meta.mode() & 0o6000) != 0
@@ -474,10 +530,7 @@ fn build_verified_command(
         let fd_path = PathBuf::from(format!("/proc/self/fd/{raw_fd}"));
         let resolved_meta = fs::metadata(&fd_path)
             .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
-        if !resolved_meta.is_file()
-            || resolved_meta.dev() != verified.dev
-            || resolved_meta.ino() != verified.ino
-        {
+        if !metadata_matches_verified_inode(&resolved_meta, verified) {
             return Err(ProviderError::LaunchRefused(
                 AiProviderLaunchRefusal::IdentityMismatch,
             ));
@@ -504,9 +557,7 @@ fn build_verified_command(
         let link_meta = fs::symlink_metadata(&verified.path)
             .map_err(|_| ProviderError::LaunchRefused(AiProviderLaunchRefusal::ProbeFailed))?;
         if link_meta.file_type().is_symlink()
-            || !link_meta.file_type().is_file()
-            || link_meta.dev() != verified.dev
-            || link_meta.ino() != verified.ino()
+            || !metadata_matches_verified_inode(&link_meta, verified)
         {
             return Err(ProviderError::LaunchRefused(
                 AiProviderLaunchRefusal::IdentityMismatch,

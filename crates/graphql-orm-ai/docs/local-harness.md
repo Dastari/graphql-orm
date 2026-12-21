@@ -744,16 +744,18 @@ The opt-in `provider-antigravity-acp` feature supplies
   bytes enter diagnostics. Shutdown joins the monitor without waiting for EOF.
 - **Verified descriptor launch and child ownership.** Executable verification
   opens the binary atomically with `O_NOFOLLOW | O_CLOEXEC` (ensuring
-  `fd >= 3`), checks regular-file/owner/mode invariants before and after
-  hashing, rejects `#!` scripts, and retains that verified descriptor across
-  both `--version` probing and ACP process launch. On Linux, both launches
-  execute through `/proc/self/fd/<fd>` with `arg0` set to the verified path
-  after verifying `/proc` and `/proc/self/fd` are genuine kernel `procfs`
-  (`PROC_SUPER_MAGIC`) and match the verified `(dev, ino)` so a post-check
-  unlink or atomic rename cannot redirect execution. On macOS, production
-  launches require the verified binary and its parent directory to reside on a
-  read-only (`ST_RDONLY`) mount and re-verify non-symlink inode identity. The
-  launcher fences spawn cancellation across queued blocking workers, mid-spawn
+  `fd >= 3`), checks regular-file, owner, mode, length, `ctime`, and `mtime`
+  invariants before and after hashing, rejects `#!` scripts, and retains that
+  verified descriptor across both `--version` probing and ACP process launch.
+  On Linux, both launches require kernel `procfs` mounted at `/proc` and
+  `/proc/self/fd` (`PROC_SUPER_MAGIC`), verify the descriptor still matches
+  the verified inode metadata, and execute through `/proc/self/fd/<fd>` with
+  `arg0` set to the verified path so a post-check unlink or atomic rename
+  cannot redirect execution to another inode. On macOS (source-reviewed; not
+  yet compiled or runtime-tested on a macOS host), production launches require
+  the verified binary and its parent directory to reside on a read-only
+  (`ST_RDONLY`) mount and re-verify non-symlink inode identity. The launcher
+  fences spawn cancellation across queued blocking workers, mid-spawn
   `ChildGuard` arming, and post-transfer handoff before `.await` completion so
   no queued worker or newly started child can outlive the OS-user lease. The
   guard checks ownership and group leadership, extracts all three pipes, and

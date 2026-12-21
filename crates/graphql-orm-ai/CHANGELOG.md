@@ -14,13 +14,15 @@ supersedes: []
 
 - **Added (#1240)** verified descriptor-based launch and spawn cancellation
   fencing for Antigravity ACP. Executable verification now retains an
-  `O_NOFOLLOW | O_CLOEXEC` descriptor (`fd >= 3`), runs both `--version`
+  `O_NOFOLLOW | O_CLOEXEC` descriptor (`fd >= 3`) with inode metadata checks
+  (`dev`, `ino`, length, mode, owner, `ctime`, `mtime`), runs both `--version`
   probing and ACP child launch from `/proc/self/fd/<fd>` after checking
-  `PROC_SUPER_MAGIC` on Linux (or requires a read-only `ST_RDONLY` mount on
-  macOS), fences queued/in-flight/post-transfer spawn cancellation under the
-  OS-user lease, and transfers the child into `ChildGuard` with the
-  provider's `turn_timeout` frame deadline. Production admission remains
-  closed (`REVIEWED_OFFICIAL_RELEASES` is empty).
+  `PROC_SUPER_MAGIC` on Linux (requiring mounted `procfs`; macOS `ST_RDONLY`
+  mount check is source-reviewed only and not yet compiled/tested on macOS),
+  fences queued/in-flight/post-transfer spawn cancellation under the OS-user
+  lease, and transfers the child into `ChildGuard` with the provider's
+  `turn_timeout` frame deadline. Production admission remains closed
+  (`REVIEWED_OFFICIAL_RELEASES` is empty).
 
 ## Unreleased - 0.431.0
 
