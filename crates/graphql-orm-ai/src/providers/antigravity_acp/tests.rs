@@ -5813,3 +5813,6 @@ fn stderr_flood_reads_only_one_byte_beyond_the_budget() {
     ));
     assert_eq!(flood.len() - reader.len(), MAX_STDERR_DRAIN_BYTES + 1);
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod child_transfer;

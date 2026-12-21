@@ -70,8 +70,9 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.347.0**; **`graphql-orm-macros` 0.347.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.430.1**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.347.0**; **`graphql-orm-macros` 0.347.0**; `graphql-orm-operation-catalog` 0.25.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.430.2**; `graphql-orm-ai-harnesses` 0.12.0; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.39.0**.
 
+- **No action** (`graphql-orm-ai` 0.430.2, #1240). [Antigravity child ownership](../../crates/graphql-orm-ai/MIGRATION.md#04301-to-04302-antigravity-child-ownership-1240) covers stdio setup under the OS-user lease. Production launches remain disabled.
 - **No action** (`graphql-orm-ai` 0.430.1, #1686). [Harness quota tests](../../crates/graphql-orm-ai/MIGRATION.md#04300-to-04301-quota-query-tests-1686) cover both GraphQL naming conventions.
 - **No action** (`graphql-orm-ai` 0.430.0, #1657). Hosts can independently enable [budget ceiling and provider availability lists](../../crates/graphql-orm-ai/MIGRATION.md#04293-to-04300-administrative-lists-1657) under existing configuration record policies.
 - **No action** (`graphql-orm-ai` 0.429.3, #1240). [Private Antigravity stdio](../../crates/graphql-orm-ai/MIGRATION.md#04292-to-04293-antigravity-stdio-1240) bounds child pipes. Production launches remain disabled.

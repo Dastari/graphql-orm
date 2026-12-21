@@ -3,9 +3,10 @@
 use std::io::{PipeReader, PipeWriter, Read, pipe};
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::super::child::ChildGuard;
 use super::*;
 use crate::entity_references::ResolvedWrite;
 use crate::providers::acp::{AcpWireCounters, FencedTransport};
@@ -382,25 +383,9 @@ async fn stderr_error_and_setup_failure_are_closed() {
     }
 }
 
-struct TestChild(Mutex<Option<Child>>);
-
-impl AntigravityKillHandle for TestChild {
-    fn terminate(&self) {
-        let mut guard = self.0.lock().unwrap();
-        if let Some(mut child) = guard.take() {
-            super::super::kill_process_group(rustix::process::Pid::from_child(&child));
-            child.wait().unwrap();
-        }
-    }
-
-    fn is_killed(&self) -> bool {
-        self.0.lock().unwrap().is_none()
-    }
-}
-
 #[test]
 fn exact_limit_round_trip_and_synchronous_reap_outside_runtime() {
-    let mut child = Command::new("/bin/cat")
+    let child = Command::new("/bin/cat")
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -408,20 +393,11 @@ fn exact_limit_round_trip_and_synchronous_reap_outside_runtime() {
         .process_group(0)
         .spawn()
         .unwrap();
-    let (stdin, stdout, stderr) = (
-        child.stdin.take().unwrap(),
-        child.stdout.take().unwrap(),
-        child.stderr.take().unwrap(),
-    );
-    let owner = Arc::new(TestChild(Mutex::new(Some(child))));
-    let process = LaunchedAntigravityProcess::from_stdio(
-        stdin,
-        stdout,
-        stderr,
-        owner.clone(),
-        Duration::from_secs(30),
-    )
-    .unwrap();
+    let pid = rustix::process::Pid::from_child(&child);
+    let process = ChildGuard::new(child)
+        .into_stdio(Duration::from_secs(30))
+        .unwrap();
+    let owner = process.kill.clone();
     let fence = FencedTransport::new(process.transport.clone());
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -439,4 +415,8 @@ fn exact_limit_round_trip_and_synchronous_reap_outside_runtime() {
     assert!(!owner.is_killed());
     drop(process);
     assert!(owner.is_killed());
+    assert_eq!(
+        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG).unwrap_err(),
+        rustix::io::Errno::CHILD
+    );
 }

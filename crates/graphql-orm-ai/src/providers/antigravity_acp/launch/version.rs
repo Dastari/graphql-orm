@@ -7,9 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-
-use super::{AiProviderLaunchRefusal, ProviderError, kill_process_group};
+use super::child::GroupChild;
+use super::{AiProviderLaunchRefusal, ProviderError};
 
 const MAX_VERSION_STDOUT_BYTES: usize = 128;
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -53,32 +52,9 @@ pub(super) async fn run(mut command: Command, expected: &'static str) -> Result<
     .map_err(|_| PROBE_FAILED)?
 }
 
-// A host must leave reaping of this child to the launcher. WNOWAIT keeps
-// the leader PID reserved until group teardown, but cannot exclude a host
-// that concurrently waits on arbitrary children.
-trait ProbeChild {
-    fn observe_exit(&self) -> rustix::io::Result<Option<bool>>;
-    fn terminate_and_reap(&mut self) -> std::io::Result<()>;
-}
+struct Probe<C: GroupChild>(Option<C>);
 
-impl ProbeChild for Child {
-    fn observe_exit(&self) -> rustix::io::Result<Option<bool>> {
-        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        let pid = Pid::from_child(self);
-        rustix::io::retry_on_intr(|| waitid(WaitId::Pid(pid), options))
-            .map(|status| status.map(|s| s.exit_status() == Some(0)))
-    }
-
-    fn terminate_and_reap(&mut self) -> std::io::Result<()> {
-        kill_process_group(Pid::from_child(self));
-        let _ = self.kill();
-        self.wait().map(|_| ())
-    }
-}
-
-struct Probe<C: ProbeChild>(Option<C>);
-
-impl<C: ProbeChild> Probe<C> {
+impl<C: GroupChild> Probe<C> {
     fn exited_at_eof(
         &mut self,
         deadline: Instant,
@@ -99,14 +75,13 @@ impl<C: ProbeChild> Probe<C> {
     }
 
     fn cleanup(&mut self) -> Result<(), ProviderError> {
-        let mut child = self.0.take().ok_or(PROBE_FAILED)?;
+        let child = self.0.take().ok_or(PROBE_FAILED)?;
         // Also check on cancellation and timeout, even if stdout never closed.
-        child.observe_exit().map_err(|_| PROBE_FAILED)?;
-        child.terminate_and_reap().map_err(|_| PROBE_FAILED)
+        child.cleanup().map_err(|_| PROBE_FAILED)
     }
 }
 
-impl<C: ProbeChild> Drop for Probe<C> {
+impl<C: GroupChild> Drop for Probe<C> {
     fn drop(&mut self) {
         if self.0.is_some() {
             let _ = self.cleanup();
@@ -173,7 +148,7 @@ mod tests {
         signals: &'a Cell<usize>,
     }
 
-    impl ProbeChild for TestChild<'_> {
+    impl GroupChild for TestChild<'_> {
         fn observe_exit(&self) -> rustix::io::Result<Option<bool>> {
             self.status.get()
         }

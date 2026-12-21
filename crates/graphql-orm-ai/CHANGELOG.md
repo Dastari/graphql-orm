@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.430.2
+
+- **Added (#1240)** a private guard for transferring an Antigravity child
+  and its three pipes to the stdio transport. Setup failure, cancellation
+  and disconnect trigger synchronous cleanup under the OS-user lease.
+  Production admission remains closed.
+
 ## Unreleased - 0.430.1
 
 - **Tests (#1686)** run harness quota queries under both camelCase and

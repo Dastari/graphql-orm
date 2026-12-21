@@ -727,11 +727,11 @@ The opt-in `provider-antigravity-acp` feature supplies
   child exited successfully. Cancellation prevents queued probes from starting
   and synchronously kills the running probe group and reaps its leader before
   lease release. A descendant that leaves the group cannot extend the drain.
-- **Exclusive child reaping.** The host must leave the probe child for the
-  launcher to reap. Do not ignore `SIGCHLD`, enable `SA_NOCLDWAIT` or run a
+- **Exclusive child reaping.** Only the launcher may reap the version probe
+  or ACP child. Do not ignore `SIGCHLD`, enable `SA_NOCLDWAIT` or run a
   competing waiter that can reap this child. The launcher checks ownership
   before signalling, including on timeout and cancellation. If it cannot
-  confirm ownership, it refuses the probe without signalling the numeric ID.
+  confirm ownership, it stops without signalling the numeric ID.
   A competing waiter could still reap the child between that check and the
   signal, allowing the OS to reuse the ID.
 - **Private child stdio.** On Linux and macOS the transport takes ownership of
@@ -742,11 +742,19 @@ The opt-in `provider-antigravity-acp` feature supplies
   wire operations share one 64 KiB stderr discard budget. The first excess
   byte ends the transport, including delivery of buffered lines. No raw pipe
   bytes enter diagnostics. Shutdown joins the monitor without waiting for EOF.
-  Only synthetic fixtures attach these pipes today. Production still needs
-  reviewed release evidence, descriptor-based or immutable-image execution,
-  and a verified launcher that transfers pipes and exclusive group cleanup
-  under the user lease, sets frame deadlines and uses the returned termination
-  handle for every cancellation path.
+- **Child ownership during launch.** Only synthetic fixtures use the private
+  guard today. The launcher must arm it immediately after starting a fresh
+  child in its own process group under the OS-user lease. The guard checks
+  ownership and group leadership, extracts all three pipes and transfers
+  cleanup to the transport without suspending. From then on, callers use only
+  the returned termination handle. Setup failure, dropped launch and rejected
+  installation all run cleanup before lease release, even outside a runtime.
+  Cleanup targets the child's own group and waits for the direct child.
+  Descendants that leave the group escape that signal. Frame and startup
+  timeouts do not bound synchronous OS teardown.
+  Production still requires reviewed release evidence and a launcher that
+  executes the verified image by descriptor or from an immutable mount,
+  fences cancellation across spawn and supplies the frame timeout.
 - **Interactive human-only & mandatory cross-process OS-user lease:** Admission
   permits at most one foreground owner and one active process behind a mandatory
   nonblocking exclusive OS-level `flock` lease derived deterministically from

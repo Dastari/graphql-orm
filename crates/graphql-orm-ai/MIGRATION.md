@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.430.1 to 0.430.2 Antigravity child ownership (#1240)
+
+**No action** and no data migration needed. Only synthetic launchers use the
+[private child guard](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary).
+Production launches remain disabled. Public APIs, configuration and AI schema
+module `0.95.0` are unchanged.
+
 ## 0.430.0 to 0.430.1 Quota query tests (#1686)
 
 **No action** or data migration is needed. Only the tests and CI coverage
