@@ -109,6 +109,7 @@ pub(crate) struct EntityMetadata {
     pub(crate) create_acknowledge: Option<proc_macro2::Span>,
     /// Application-owned, authorized create receipt output type.
     pub(crate) create_receipt: Option<syn::Path>,
+    pub(crate) external_create_receipt: bool,
     /// `changed_companions = ["ProjectionType", ...]`: same-table read-only
     /// companion projections that receive trusted `Changed` witnesses from
     /// this writable entity's generated writes. Codegen-only; never enters

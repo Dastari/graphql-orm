@@ -3,12 +3,24 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-20
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.349.0
+
+### External SQL Server create receipts (#1690)
+
+**No action** for existing users of `graphql-orm` and `graphql-orm-macros`
+0.349.0. No target DDL is required. Opting into
+[`external_create_receipt`](crates/graphql-orm/README.md#external-sql-server-create-receipts)
+changes the selected create result to `receipt` and `replayed`. Update its
+clients and implement the host journal, disclosure, reconciliation and
+retention policies before enabling it. A pending claim must survive process
+loss. Same-store `create_receipt` still requires atomic persistence.
 
 ## 0.348.0
 

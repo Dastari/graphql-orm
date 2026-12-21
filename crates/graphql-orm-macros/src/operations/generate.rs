@@ -178,6 +178,12 @@ fn generate_graphql_operations_unfiltered(
         struct_name.span(),
         "graphql_entity",
     )?;
+    if entity_meta.external_create_receipt && backend != BackendKind::Mssql {
+        return Err(syn::Error::new(
+            struct_name.span(),
+            "external_create_receipt requires SQL Server",
+        ));
+    }
     let prepare_create = entity_meta
         .transient_input
         .as_ref()
@@ -1077,7 +1083,7 @@ fn generate_graphql_operations_unfiltered(
         shared_create_fields,
         update_input_checks,
         upsert_unsigned_checks,
-        create_temporal_checks,
+        create_input_checks,
         upsert_temporal_checks,
         repository_create_temporal_checks,
         create_client_supplied,
@@ -1121,6 +1127,7 @@ fn generate_graphql_operations_unfiltered(
         serde_rename_all,
         auto_generated_pk,
         mssql_identity_pk,
+        external_create_receipt: entity_meta.external_create_receipt,
         pk_field: &pk_field,
         pk_type_ty: &pk_type_ty,
         pk_column,
@@ -1695,6 +1702,11 @@ fn generate_graphql_operations_unfiltered(
             input_arg_description: &create_input_arg_description,
             result_type: &create_result_type,
             create_receipt: entity_meta.create_receipt.as_ref(),
+            external_create_receipt: entity_meta.external_create_receipt,
+            transient_required: entity_meta
+                .transient_input
+                .as_ref()
+                .is_some_and(|arg| arg.required),
             create_scope_arguments: &create_scope_arguments,
             create_key_type: &key_type,
             backend_marker: &backend_marker,
@@ -1702,7 +1714,7 @@ fn generate_graphql_operations_unfiltered(
             create_client_supplied: &create_client_supplied,
             created_key_init: &created_key_init,
             insert_sql: &insert_sql,
-            pre_transform_checks: &graphql_input_checks(&create_temporal_checks),
+            pre_transform_checks: &graphql_input_checks(&create_input_checks),
             post_transform_checks: &graphql_input_checks(&repository_create_temporal_checks),
             prepend_pk_bind: &prepend_pk_bind,
             insert_binds_graphql: &insert_binds_graphql,

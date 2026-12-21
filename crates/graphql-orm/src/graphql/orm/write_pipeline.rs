@@ -1105,6 +1105,8 @@ pub(crate) mod standalone_create {
     }
 
     use crate::graphql::orm::CreateReceipt;
+    #[cfg(feature = "_mssql")]
+    use crate::graphql::orm::MssqlBackend;
 
     /// The same transform, field checks, INSERT, hooks and event queue for
     /// both result contracts. The caller owns transaction completion.
@@ -1290,6 +1292,86 @@ pub(crate) mod standalone_create {
                 .map_err(graphql_error_from_sqlx)?;
         }
         Ok((row, changes, values, sql, key, false))
+    }
+
+    /// Host-owned external journal. No target access on a replay or refusal.
+    #[cfg(feature = "_mssql")]
+    #[doc(hidden)]
+    pub async fn __run_generated_external_receipt_create<'ctx, T, R, I>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> T::Input + Send,
+        transient: Option<I>,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(R, Option<T::Row>, &'ctx Database<MssqlBackend>)>
+    where
+        T: GeneratedCreate<MssqlBackend>,
+        T::Input: Clone,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+        I: Send + Sync + 'static,
+        R: crate::graphql::orm::ExternalCreateReceipt<T::Row, T::Input, I>,
+    {
+        use crate::graphql::orm::{ExternalClaim, ExternalCreateDecision};
+        let mut admitted =
+            admit_create::<T, MssqlBackend>(ctx, scope_arguments, make_input).await?;
+        let db = admitted.write.db();
+        __apply_generated_create_fields(
+            db,
+            ctx,
+            GeneratedWriteEntity::of::<T::Row>().entity_name(),
+            &mut admitted.input,
+            &admitted.client_supplied,
+            T::__GOM_CREATE_FIELDS,
+            GeneratedCreateFieldMode::ReceiptLookup,
+        )
+        .await?;
+        let original = admitted.input.clone();
+        let refuse = |_| OrmPublicError::forbidden().into_graphql_error();
+        let decision = R::admit(ctx, &original, transient.as_ref())
+            .await
+            .map_err(refuse)?;
+        let (receipt, row) = match decision {
+            ExternalCreateDecision::Replay(receipt) => (receipt, None),
+            ExternalCreateDecision::Claimed(claim) => {
+                let state = ExternalClaim::new(claim, R::completed);
+                let mut tx = admitted.write.begin(TransactionMode::Default).await?;
+                let receipt = state.attach::<R, T::Input, I, T::Row>(&mut tx)?;
+                let mut tx = Some(tx);
+                let result = execute_create(
+                    ctx,
+                    &mut admitted,
+                    &mut tx,
+                    Some(move |tx: &mut MutationContext<'_, MssqlBackend>| {
+                        if let Some(value) = transient {
+                            tx.__set_transient_input(value)?;
+                        }
+                        Ok(())
+                    }),
+                    outcome,
+                )
+                .await;
+                let tx = tx.ok_or_else(mismatch)?;
+                let row = match result {
+                    Ok((row, _, _, _, _, false)) => row,
+                    other => {
+                        crate::db::log_failed_rollback(tx.rollback().await);
+                        return Err(other.err().unwrap_or_else(mismatch));
+                    }
+                };
+                tx.commit_and_emit_tracked(Some(outcome))
+                    .await
+                    .map_err(graphql_error_from_sqlx)?;
+                let receipt = receipt
+                    .await
+                    .map_err(|_| OrmPublicError::forbidden().into_graphql_error())?;
+                (receipt, Some(row))
+            }
+        };
+        receipt
+            .authorize_read(ctx, &original)
+            .await
+            .map_err(refuse)?;
+        Ok((receipt, row, db))
     }
 
     /// Begin the journal lookup under writer serialization, including for

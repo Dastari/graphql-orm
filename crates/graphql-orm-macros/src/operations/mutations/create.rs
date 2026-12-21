@@ -42,6 +42,8 @@ pub(in crate::operations) struct CreateInput<'a> {
     /// `create_acknowledge = true`: the `Before` hook may acknowledge without
     /// writing and the result reports `replayed` (#1618).
     pub(in crate::operations) create_acknowledge: bool,
+    pub(in crate::operations) external_create_receipt: bool,
+    pub(in crate::operations) transient_required: bool,
     pub(in crate::operations) create_receipt: Option<&'a syn::Path>,
     /// `auto_generated = "mssql_identity"`: SQL Server assigns the integer primary key.
     pub(in crate::operations) mssql_identity_pk: bool,
@@ -95,6 +97,8 @@ pub(in crate::operations) fn create(
         create_replayed_output_authorization,
         create_acknowledge,
         create_receipt,
+        external_create_receipt,
+        transient_required,
         mssql_identity_pk,
         result_error_code_none,
         notify_on_created,
@@ -439,7 +443,24 @@ pub(in crate::operations) fn create(
             }
         };
         if has_transient_input || create_receipt.is_some() {
-            let run = if let Some((prepare, required)) = prepare_create {
+            let run = if external_create_receipt {
+                let transient = if !has_transient_input {
+                    quote! { ::std::option::Option::<()>::None }
+                } else if transient_required {
+                    quote! { ::std::option::Option::Some(__gom_transient.0) }
+                } else {
+                    quote! { __gom_transient.map(|arg| arg.0) }
+                };
+                quote! {
+                    ::graphql_orm::__private::write_pipeline::__run_generated_external_receipt_create::<#adapter_name, #create_receipt, _>(
+                        ctx,
+                        #create_scope_arguments,
+                        || input.into(),
+                        #transient,
+                        &__gom_outcome,
+                    )
+                }
+            } else if let Some((prepare, required)) = prepare_create {
                 let runner = if let Some(receipt) = create_receipt {
                     quote! { __run_generated_prepared_receipt_create::<#adapter_name, #receipt, _, _> }
                 } else {

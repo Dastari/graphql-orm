@@ -207,6 +207,9 @@ pub(super) fn generated_resolver_schema_signature(
         signature.push_str("upsert_acknowledge=true\n");
     }
     if let Some(receipt) = &entity_meta.create_receipt {
+        if entity_meta.external_create_receipt {
+            signature.push_str("external_");
+        }
         signature.push_str(&format!("create_receipt={}\n", quote!(#receipt)));
     }
     if entity_meta.create_acknowledge.is_some() {
