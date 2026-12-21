@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.351.0"
+version = "0.352.0"
 dependencies = [
  "async-graphql",
  "base64",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.351.0"
+version = "0.352.0"
 dependencies = [
  "convert_case",
  "proc-macro2",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-operation-catalog"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "serde",
  "serde_json",

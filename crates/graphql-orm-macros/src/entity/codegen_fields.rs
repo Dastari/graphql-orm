@@ -278,35 +278,11 @@ fn collect_persisted_field(
         );
         let is_float = matches!(type_name.as_str(), "f32" | "f64");
         let is_decimal = type_name == "Decimal";
-        let filter_input = if field_meta.filter_exposure().is_public() {
-            match field_meta.filterable.as_deref() {
-                Some(_) if field_meta.enum_text => {
-                    let filter = super::enum_text::filter_type(field_type);
-                    quote! { ::core::option::Option::Some(#filter::graphql_semantic_filter_input()) }
-                }
-                Some(kind) => {
-                    let helper = match kind {
-                        "string" => "StringFilter",
-                        "uuid" => "UuidFilter",
-                        "number" => "IntFilter",
-                        "int64" => "Int64Filter",
-                        "decimal" => "DecimalFilter",
-                        "boolean" | "bool" => "BoolFilter",
-                        "bytes" => "BytesFilter",
-                        "date" => "DateFilter",
-                        "spatial" => "SpatialFilter",
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                field,
-                                "unsupported canonical filter type",
-                            ));
-                        }
-                    };
-                    let helper = syn::Ident::new(helper, field.span());
-                    quote! { ::core::option::Option::Some(::graphql_orm::graphql::filters::#helper::graphql_semantic_filter_input()) }
-                }
-                None => quote! { ::core::option::Option::None },
-            }
+        let filter_input = if field_meta.filter_exposure().is_public()
+            && let Some(kind) = field_meta.filterable.as_deref()
+        {
+            let filter = super::filters::semantic_filter_type(field, &field_meta, kind)?;
+            quote! { ::core::option::Option::Some(#filter::graphql_semantic_filter_input()) }
         } else {
             quote! { ::core::option::Option::None }
         };

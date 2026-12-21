@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.352.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
+(#1649, **Action needed** for Rust struct literals).
+The entity derive uses the same typed filter contract for readable fields
+and host-only `Where` members.
+
 Version 0.351.0 keeps the macros aligned with the runtime for
 [commit gates on external creates](../../MIGRATION.md#commit-gates-for-external-receipts-1697)
 (#1697, **No action**).
