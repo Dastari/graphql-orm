@@ -27,7 +27,7 @@ use crate::providers::harness_tolerance::{
     MAXIMUM_UNKNOWN_NOTIFICATIONS, tolerates_unknown_fields, tolerates_unknown_notification,
 };
 use crate::{
-    AiProviderFailureCategory as Failure, ModelInputBlock, ModelRequest,
+    AiNativeToolControlKind, AiProviderFailureCategory as Failure, ModelInputBlock, ModelRequest,
     ProviderDynamicToolResponder, ProviderError, ProviderEvent, ProviderEventStream,
 };
 
@@ -765,6 +765,11 @@ impl AntigravityWireSession {
                                 tool_id: call.tool_id().to_owned(),
                             };
                             let result = responder.reject_invalid_arguments(call).await?;
+                            // This adapter cannot hold a turn for an approval.
+                            if AiNativeToolControlKind::is_control_reply(result.output()) {
+                                kill.terminate();
+                                Err(ProviderError::Unsupported)?;
+                            }
                             let encoded = state
                                 .broker
                                 .tool_response(&result)
@@ -780,12 +785,7 @@ impl AntigravityWireSession {
                                 tool_id: call.tool_id().to_owned(),
                             };
                             let result = responder.respond(call).await?;
-                            // Slice A: never execute or replay approval-required work.
-                            if result.output().get("status").and_then(Value::as_str)
-                                == Some("approval_required")
-                                || result.output().get("approvalRequired")
-                                    == Some(&Value::Bool(true))
-                            {
+                            if AiNativeToolControlKind::is_control_reply(result.output()) {
                                 kill.terminate();
                                 Err(ProviderError::Unsupported)?;
                             }
@@ -1063,6 +1063,13 @@ impl AntigravityWireSession {
                         && update.get("model").and_then(Value::as_str) != Some(expected_model)
                     {
                         return Err(classified(Failure::ProtocolModelMismatch));
+                    }
+                    // Confirming the pinned model must not hide another change.
+                    if !tolerates_unknown_fields(obj, &["jsonrpc", "method", "params"])
+                        || !tolerates_unknown_fields(params, &["sessionId", "update"])
+                        || !tolerates_unknown_fields(update, &["sessionUpdate", "model"])
+                    {
+                        return Err(rejected());
                     }
                     return Ok(None);
                 }

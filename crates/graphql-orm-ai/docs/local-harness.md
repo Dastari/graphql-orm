@@ -810,8 +810,13 @@ The opt-in `provider-antigravity-acp` feature supplies
   and background work before `session/new`. Only the exact three canonical
   Fixed Broker definitions (`discover`, `describe`, `execute`) are exposed over
   a per-run bound channel; `session/request_permission`, sampling, fs/terminal,
-  native tools, hidden tools, and Slice A approval-required tool results fail
-  closed. Every frame uses a strict duplicate-key rejecting JSON parser,
+  native tools, and hidden tools fail closed. The provider retains no session
+  in which to resume, so a runtime control reply (`FrameworkToolControl`)
+  terminates the process before the model receives it, whatever its status
+  (`ApprovalPending`, `ConsequentialCallsPaused` or an unrecognized one).
+  An application result that merely mentions approval is delivered normally.
+  Configuration updates may only confirm the pinned model. Any other changed
+  setting is refused. Every frame uses a strict duplicate-key rejecting JSON parser,
   rejects `"id": null`, enforces 16 MiB/frame, 64 MiB cumulative wire, 65,536
   frames, bounded stderr drain, and `harness_tolerance` (8 KiB and 256
   informational notification caps), serializes writes via shared

@@ -16,6 +16,8 @@ mod durable_database;
 mod projection_changed;
 #[path = "support/projection_fixtures.rs"]
 mod projection_fixtures;
+#[path = "support/projection_surfaces.rs"]
+mod projection_surfaces;
 #[path = "support/usage_projections.rs"]
 mod usage_projections;
 use durable_database::{apply_parity_migration, owned_database};
@@ -179,6 +181,13 @@ async fn owned_projection_reads_enforce_current_authority() {
     let schema = composed::try_schema_builder(composed::RootSetDatabases { host, ai })
         .unwrap()
         .finish();
+    projection_surfaces::check(
+        &schema,
+        &composed::ai::graphql_orm_entity_metadata(),
+        composed::graphql_orm_operation_catalog(),
+        composed::graphql_orm_semantic_catalog(),
+    )
+    .await;
     check_approvals(&schema, &access).await;
 
     let query = format!(

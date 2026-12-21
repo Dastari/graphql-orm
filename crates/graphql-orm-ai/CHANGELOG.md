@@ -10,6 +10,27 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.433.0
+
+- **Fixed (#1240)** the Antigravity ACP approval gate. It compared tool results
+  with a status the runtime never sends, so pending approvals and paused calls
+  were forwarded to the model. The provider now recognizes the runtime's control
+  replies by their shared kind and terminates the process before delivery,
+  including for a status it does not know. Application results that contain
+  similar text are delivered.
+- **Fixed (#1240)** Antigravity configuration updates that name the pinned model
+  while changing another setting. They are now refused.
+- **Tests (#1240)** cover Antigravity refusal of sampling, permission, file and
+  terminal requests, background work, compaction, and session, model and
+  configuration mismatches. Production admission remains closed
+  (`REVIEWED_OFFICIAL_RELEASES` is empty).
+- **Tests (#184)** assert the exact columns of the session, run, message,
+  attachment and approval summaries on every generated surface.
+- **Tests (#1657)** cover usage summaries for a caller without a tenant and for a
+  host policy that denies fields. The projection plan is complete. A tool-call
+  summary is deferred until a consumer identifies a lifecycle read the existing
+  summaries cannot answer.
+
 ## Unreleased - 0.431.1
 
 - **Added (#1240)** verified descriptor-based launch and spawn cancellation

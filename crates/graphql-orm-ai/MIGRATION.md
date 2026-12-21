@@ -10,6 +10,19 @@ supersedes: []
 
 # Migration Guide
 
+## 0.432.0 to 0.433.0 Antigravity approval replies (#1240)
+
+**No action** or data migration is needed. The Antigravity adapter now ends the
+turn when a tool call returns a runtime approval or pause reply, and when a
+configuration update changes anything besides the pinned model. Production
+launches remain disabled (`REVIEWED_OFFICIAL_RELEASES` is still empty), so no
+deployed host reaches this path. Other providers, public APIs, configuration and
+AI schema module `0.95.0` are unchanged.
+
+The release also adds tests for the
+[policy-safe projections](docs/policy-safe-projections.md#tests) (#184, #1657).
+Their columns and access rules are unchanged.
+
 ## 0.431.0 to 0.431.1 Antigravity verified descriptor launch (#1240)
 
 **No action** and no data migration needed. `AntigravityProductionLauncher`

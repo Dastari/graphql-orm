@@ -136,7 +136,7 @@ fn launch_and_install_keep_both_lease_locks_until_synchronous_cleanup() {
         let mut dispatch = provider.dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(request),
             context,
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
