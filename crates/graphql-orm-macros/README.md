@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.353.0 uses [shared relation resolvers](../../MIGRATION.md#shared-relation-resolvers-677)
+to reduce compiler memory for entities with relations (#677, **No action**).
+
 Version 0.351.0 keeps the macros aligned with the runtime for
 [commit gates on external creates](../../MIGRATION.md#commit-gates-for-external-receipts-1697)
 (#1697, **No action**).

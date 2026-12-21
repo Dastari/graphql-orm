@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.353.0
+
+### Shared relation resolvers (#677)
+
+**No action** or database migration is needed. Keep `graphql-orm` and
+`graphql-orm-macros` at matching versions. The 0.353.0 derive uses relation
+helpers introduced in the 0.353.0 runtime.
+
+`GraphQLRelations` used to write the whole authorization and loading sequence
+into every relation field, and async-graphql's attribute macros expanded the
+field glue around it. The runtime now holds the sequence once, and hosts
+compile one copy per target entity instead of one per relation. A static field
+table and shared helpers replace the expanded glue, as for the generated roots.
+This lowers peak compiler memory in crates with many relations. The schema,
+catalogues, public API, order of policy checks, relation batching, paging and
+errors are unchanged. Schema-only entities keep async-graphql's `#[Object]`.
+
 ## 0.351.0
 
 ### Commit gates for external receipts (#1697)

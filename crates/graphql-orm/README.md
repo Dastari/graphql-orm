@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.353.0 uses [shared relation resolvers](../../MIGRATION.md#shared-relation-resolvers-677)
+to reduce compiler memory for entities with relations (#677, **No action**).
+
 Version 0.351.0 supports [commit gates for external SQL Server receipts](#supervising-a-fresh-external-create)
 (#1697, **No action**).
 
