@@ -1631,7 +1631,15 @@ impl MssqlTransaction {
         }
         let proven = self.finish(COMMIT_AND_RESET, IDENTIFIED_COMMIT).await?;
         if let Some(state) = &self.external_create {
-            state.publish(ExternalCreateOutcome::Acknowledged);
+            if proven {
+                state.publish(ExternalCreateOutcome::Acknowledged);
+            } else if self.begun.is_some() {
+                // Whatever this committed, it was not the create. Finalizing
+                // the claim could record a row that does not exist.
+                return Err(replaced_transaction());
+            }
+            // A server without transaction ids cannot tell. The commit stands
+            // and the claim stays indeterminate.
         }
         if let Some(outcome) = self.outcome.take().filter(|_| proven) {
             outcome.publish(MssqlTransactionOutcome::Committed);
@@ -1655,9 +1663,31 @@ impl MssqlTransaction {
             outcome.publish(MssqlTransactionOutcome::RolledBack);
         }
         if let Some(state) = &self.external_create {
-            state.publish(ExternalCreateOutcome::RolledBack);
+            // A trigger or other SQL may have committed the row first.
+            state.publish(if proven {
+                ExternalCreateOutcome::RolledBack
+            } else {
+                ExternalCreateOutcome::Indeterminate
+            });
         }
         Ok(())
+    }
+
+    /// Read the id of the transaction the ORM just began, so that its end can
+    /// be proven. Call this before any host SQL runs.
+    pub(crate) async fn identify(&mut self) -> crate::Result<()> {
+        let lease = self.lease.as_mut().ok_or_else(inactive_transaction)?;
+        match self
+            .pool
+            .bounded(run_batch(&mut lease.client, IDENTIFY_BEGUN))
+            .await
+        {
+            Ok(results) => {
+                self.begun = begun_transaction(&results);
+                Ok(())
+            }
+            Err(failure) => Err(self.poison(failure)),
+        }
     }
 
     /// End the transaction and reset the session in one batch, then return
@@ -1721,6 +1751,12 @@ fn classify_read_snapshot_start_error(
 
 fn inactive_transaction() -> sqlx::Error {
     sqlx::Error::Protocol("SQL Server transaction is no longer active".to_string())
+}
+
+fn replaced_transaction() -> sqlx::Error {
+    sqlx::Error::Protocol(
+        "SQL Server committed another transaction than the one that ran this create".to_string(),
+    )
 }
 
 fn failed_transaction() -> sqlx::Error {

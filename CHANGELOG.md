@@ -20,6 +20,12 @@ for historical context.
   opt-in [`Database::transaction_with_outcome`](MIGRATION.md#sql-server-transaction-outcomes-1716)
   reports whether SQL Server confirmed the commit or rollback of that exact
   callback transaction. Existing transaction APIs are unchanged (#1716).
+- **Action needed** for hosts that use `external_create_receipt` on SQL Server.
+  [`ExternalCreateOutcome`](MIGRATION.md#external-create-outcomes-on-sql-server-1722)
+  reports `RolledBack`, `Acknowledged` or `Finalized` only when the server
+  confirms that the transaction that ended is the one the create began.
+  Previously, `RolledBack` could be reported although a trigger had committed
+  the row. These cases are now `Indeterminate` (#1722).
 
 ## 0.353.0
 

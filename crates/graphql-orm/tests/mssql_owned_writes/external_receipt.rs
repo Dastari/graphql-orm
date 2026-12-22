@@ -605,7 +605,9 @@ async fn external_journal_lifecycle() -> Result<(), Box<dyn std::error::Error>> 
             ("unknown".into(), Indeterminate),
         ]
     );
-    tokio::time::timeout(std::time::Duration::from_secs(30), gated_creates(config)).await??;
+    let limit = std::time::Duration::from_secs(30);
+    tokio::time::timeout(limit, gated_creates(config.clone())).await??;
+    tokio::time::timeout(limit, transaction_ended_by_a_trigger(dsn, config)).await??;
     server.cleanup()?;
     Ok(())
 }
@@ -680,6 +682,55 @@ async fn gated_creates(config: Config) -> Result<(), Box<dyn std::error::Error>>
         journal.outcomes.lock().unwrap().last(),
         Some(&("in-flight".into(), Finalized))
     );
+    Ok(())
+}
+
+/// A trigger that ends the create's transaction leaves nothing to confirm,
+/// whether the create is then refused or committed.
+async fn transaction_ended_by_a_trigger(
+    dsn: &str,
+    config: Config,
+) -> Result<(), Box<dyn std::error::Error>> {
+    execute_batch(
+        dsn,
+        "CREATE TRIGGER lines_end ON lines AFTER INSERT AS BEGIN \
+         DECLARE @line NVARCHAR(40) = (SELECT line_no FROM inserted); \
+         IF @line LIKE N'commits%' COMMIT TRANSACTION; \
+         IF @line LIKE N'replaces%' BEGIN COMMIT TRANSACTION; BEGIN TRANSACTION; END; \
+         IF @line LIKE N'reverts%' ROLLBACK TRANSACTION; \
+         END",
+    )
+    .await?;
+    let journal = Arc::new(Journal::default());
+    let db = database(config, &journal);
+    let mut events = db.ensure_event_sender::<LineChangedEvent>().subscribe();
+    let schema = schema_builder(db.clone()).data(journal.clone()).finish();
+    let replaced = journal.reserve("replaced");
+    use ExternalCreateOutcome::*;
+    for (token, line, outcome, durable) in [
+        // The server raises error 3609, which refuses the create.
+        ("committed", "commits", Indeterminate, true),
+        ("reverted", "reverts", Indeterminate, false),
+        // No error: the After hook refuses, then nothing does.
+        ("rollback", "replaces-1", Indeterminate, true),
+        ("replaced", "replaces-2", Indeterminate, true),
+        // The same hook and an untouched transaction.
+        ("rollback", "keeps", RolledBack, false),
+    ] {
+        journal.entries.lock().unwrap().remove(token);
+        refused(schema.execute(request(token, line, "x")).await);
+        let last = journal.outcomes.lock().unwrap().last().cloned();
+        assert_eq!(last, Some((token.into(), outcome)), "{line}");
+        let sql = format!("SELECT note FROM lines WHERE line_no = '{line}'");
+        let rows = db.pool().fetch_rows(&sql, &[]).await?;
+        assert_eq!(rows.len(), usize::from(durable), "{line}");
+        // The claim stays pending: no receipt was finalized.
+        assert!(journal.entries.lock().unwrap()[token].1.is_none(), "{line}");
+    }
+    assert_eq!(replaced.status(), MssqlCommitStatus::Unknown);
+    assert!(events.try_recv().is_err());
+    assert_eq!(journal.notifications.load(SeqCst), 0);
+    execute_batch(dsn, "DROP TRIGGER lines_end").await?;
     Ok(())
 }
 

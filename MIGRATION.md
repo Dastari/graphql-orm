@@ -41,6 +41,35 @@ that started is `Unknown`.
 or statement ended the transaction and began another one, which SQL Server does
 not report as an error.
 
+### External create outcomes on SQL Server (#1722)
+
+**Action needed** only for hosts that use `external_create_receipt`. No source
+change or database migration is needed.
+
+`ExternalCreateOutcome::RolledBack` used to be reported whenever the cleanup
+batch succeeded, even if an insert trigger had already committed the row. A host
+that released its claim could then create the row twice. `RolledBack`,
+`Acknowledged` and `Finalized` now need the server's confirmation that the
+transaction that ended is the one the create began. Everything else is
+`Indeterminate`.
+
+1. Check how `ExternalCreateReceipt::completed` handles `Indeterminate`. Keep
+   the claim and reconcile it by looking the row up. Do not release it.
+2. Expect `Indeterminate` where you used to see `RolledBack` when the server
+   ended the transaction itself: a trigger that commits or rolls back, a
+   deadlock, a conversion error, or an error under `SET XACT_ABORT ON`. An
+   ordinary refusal, constraint violation or hook error still reports
+   `RolledBack`.
+3. If a trigger ends the transaction and begins another one, the create is now
+   refused and its claim is not finalized. It used to succeed. Remove
+   transaction control from that trigger.
+4. Review claims that were released on `RolledBack` for tables with such
+   triggers.
+
+A fresh external create makes one more round trip, which reads the transaction's
+id. Before SQL Server 2016 there is no such id, so the evidence there is never
+better than `Indeterminate`. The create itself still works.
+
 ## 0.353.0
 
 ### Shared relation resolvers (#677)

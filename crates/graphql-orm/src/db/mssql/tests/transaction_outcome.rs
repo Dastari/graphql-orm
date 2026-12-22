@@ -18,6 +18,8 @@ enum Step {
     /// The session reset of a new connection, or of a plain rollback.
     Reset,
     Begin,
+    /// Reading the id of a transaction that has already begun.
+    Identify,
     /// A callback's statement.
     Statement,
     Rollback,
@@ -74,6 +76,8 @@ fn classify(packet: u8, body: &[u8]) -> Step {
         Step::Commit
     } else if carries(body, open_column!()) {
         Step::Rollback
+    } else if carries(body, transaction_column!()) {
+        Step::Identify
     } else {
         assert!(carries(body, SESSION_RESET), "unexpected batch");
         Step::Reset
@@ -301,6 +305,7 @@ fn healthy(request: &Request) -> Answer {
         Step::Begin if carries(&request.body, transaction_column!()) => {
             Answer::Begun(Some(request.transaction))
         }
+        Step::Identify => Answer::Begun(Some(request.transaction)),
         Step::Rollback | Step::Commit if carries(&request.body, open_column!()) => {
             Answer::Ended(Some(request.transaction), 0)
         }
@@ -857,6 +862,66 @@ async fn ordinary_transactions_send_the_batches_they_always_sent() {
     let headers = rolled_back.len() - utf16(SESSION_RESET).len();
     assert_eq!(committed[headers..], utf16(COMMIT_AND_RESET));
     assert_eq!(sent(Step::Rollback).len(), 1);
+}
+
+/// Every state an external create's driver transaction published.
+#[derive(Default)]
+struct Evidence(Mutex<Vec<ExternalCreateOutcome>>);
+
+impl ExternalProgress for Evidence {
+    fn publish(&self, outcome: ExternalCreateOutcome) {
+        self.0.lock().unwrap().push(outcome);
+    }
+}
+
+/// End an external create's transaction against a script.
+async fn external(
+    commit: bool,
+    script: impl Fn(&Request) -> Answer + Send + Sync + 'static,
+) -> (crate::Result<()>, Vec<ExternalCreateOutcome>) {
+    let endpoint = Endpoint::start(script).await;
+    let database = endpoint.database();
+    let begun = database
+        .pool()
+        .begin_transaction(TransactionMode::Default, None);
+    let mut transaction = begun.await.unwrap();
+    transaction.identify().await.unwrap();
+    let evidence = Arc::new(Evidence::default());
+    transaction.external_create = Some(evidence.clone());
+    transaction.execute(WRITE, &[]).await.unwrap();
+    let ended = if commit {
+        transaction.commit().await
+    } else {
+        transaction.rollback().await
+    };
+    let evidence = evidence.0.lock().unwrap().clone();
+    (ended, evidence)
+}
+
+#[tokio::test]
+async fn an_external_create_claims_only_the_transaction_it_began() {
+    use ExternalCreateOutcome::{Acknowledged, Indeterminate, RolledBack};
+    let (ended, evidence) = external(false, healthy).await;
+    assert_eq!((ended.is_ok(), evidence), (true, vec![RolledBack]));
+    let (ended, evidence) = external(true, healthy).await;
+    let committed = vec![Indeterminate, Acknowledged];
+    assert_eq!((ended.is_ok(), evidence), (true, committed));
+
+    for (answer, _) in UNPROVEN {
+        let (ended, evidence) = external(false, only(Step::Rollback, answer)).await;
+        assert_eq!(evidence, [Indeterminate], "{answer:?}");
+        assert!(ended.is_ok(), "{answer:?}");
+        // An error keeps the claim from being finalized.
+        let (ended, evidence) = external(true, only(Step::Commit, answer)).await;
+        assert_eq!(evidence, [Indeterminate], "{answer:?}");
+        assert!(ended.is_err(), "{answer:?}");
+    }
+
+    // Without transaction ids the work stands and nothing is claimed.
+    for commit in [false, true] {
+        let (ended, evidence) = external(commit, only(Step::Identify, Answer::Begun(None))).await;
+        assert_eq!((ended.is_ok(), evidence), (true, vec![Indeterminate]));
+    }
 }
 
 async fn answer(client: &mut MssqlClient, sql: &str) -> crate::Result<Vec<Vec<tiberius::Row>>> {

@@ -19,13 +19,20 @@ pub enum ExternalCreateDecision<R, C> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExternalCreateOutcome {
-    /// No COMMIT was submitted. Statements may have run and locks may remain.
+    /// The ORM submitted no COMMIT. Statements may have run and locks may
+    /// remain. This does not confirm a rollback.
     NotSubmitted,
-    /// SQL Server acknowledged the rollback/reset batch.
+    /// SQL Server confirmed that it rolled back the transaction this create
+    /// began, and that no transaction remained open.
     RolledBack,
-    /// COMMIT may have been submitted. No acknowledgement was observed.
+    /// The create may be committed. Either COMMIT was submitted without an
+    /// acknowledgement, or the server did not confirm that the transaction
+    /// that ended is the one this create began. A trigger, or other SQL that
+    /// the create ran, may have ended that one first. Reconcile before
+    /// releasing the claim.
     Indeterminate,
-    /// SQL Server acknowledged commit. Journal finalization was not confirmed.
+    /// SQL Server acknowledged the commit of the transaction this create
+    /// began. Journal finalization was not confirmed.
     /// The local write may itself have succeeded. Reconcile both stores.
     Acknowledged,
     /// SQL Server acknowledged commit and the host confirmed finalization.
@@ -191,7 +198,18 @@ impl<C: Send + Sync + 'static> ExternalClaim<C> {
         &self.value
     }
 
-    pub(crate) fn attach<R, Input, Transient, Row>(
+    /// Keep evidence that never confirmed the commit as it is.
+    fn finalized(&self) {
+        let mut outcome = self
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *outcome == ExternalCreateOutcome::Acknowledged {
+            *outcome = ExternalCreateOutcome::Finalized;
+        }
+    }
+
+    pub(crate) async fn attach<R, Input, Transient, Row>(
         self: Arc<Self>,
         tx: &mut MutationContext<'_, MssqlBackend>,
     ) -> async_graphql::Result<tokio::sync::oneshot::Receiver<R>>
@@ -201,6 +219,10 @@ impl<C: Send + Sync + 'static> ExternalClaim<C> {
         let WriteTransaction::Owned(driver) = &mut tx.tx else {
             return Err(crate::graphql::errors::OrmPublicError::forbidden().into_graphql_error());
         };
+        // No host SQL has run, so this is the transaction the create began.
+        driver.identify().await.map_err(|_| {
+            crate::graphql::errors::OrmPublicError::forbidden().into_graphql_error()
+        })?;
         driver.external_create = Some(self.clone());
         if let Some(ExternalCreateCommitGate(install)) = R::commit_gate(&self.value)? {
             install(tx)?;
@@ -212,7 +234,7 @@ impl<C: Send + Sync + 'static> ExternalClaim<C> {
         tx.defer(move |_| async move {
             // Never forward journal diagnostics to post-commit logging.
             if let Ok(receipt) = R::finalize(&self.value).await {
-                self.publish(ExternalCreateOutcome::Finalized);
+                self.finalized();
                 let _ = sender.send(receipt);
             }
             Ok::<_, String>(())
@@ -231,5 +253,29 @@ impl MutationContext<'_, MssqlBackend> {
         }
         self.extension::<Arc<ExternalClaim<C>>>()
             .map(|state| &state.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finalization_never_upgrades_evidence_that_is_not_a_confirmed_commit() {
+        use ExternalCreateOutcome::*;
+        for (reached, reported) in [
+            (Acknowledged, Finalized),
+            (Indeterminate, Indeterminate),
+            (NotSubmitted, NotSubmitted),
+        ] {
+            let seen = Arc::new(Mutex::new(None));
+            let claim = ExternalClaim::new(seen.clone(), |seen, outcome| {
+                *seen.lock().unwrap() = Some(outcome);
+            });
+            claim.publish(reached);
+            claim.finalized();
+            drop(claim);
+            assert_eq!(*seen.lock().unwrap(), Some(reported));
+        }
     }
 }

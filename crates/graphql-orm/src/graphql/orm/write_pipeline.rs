@@ -1335,7 +1335,8 @@ pub(crate) mod standalone_create {
             ExternalCreateDecision::Claimed(claim) => {
                 let state = ExternalClaim::new(claim, R::completed);
                 let mut tx = admitted.write.begin(TransactionMode::Default).await?;
-                let Ok(receipt) = state.clone().attach::<R, T::Input, I, T::Row>(&mut tx) else {
+                let attached = state.clone().attach::<R, T::Input, I, T::Row>(&mut tx);
+                let Ok(receipt) = attached.await else {
                     crate::db::log_failed_rollback(tx.rollback().await);
                     return Err(OrmPublicError::forbidden().into_graphql_error());
                 };
