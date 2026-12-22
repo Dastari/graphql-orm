@@ -20,7 +20,8 @@ for historical context.
   copies of one entity keeps the host-only input members of whichever copy has
   them. Previously, a copy read back from a serialized catalogue dropped the
   live producer's members when it came first. Copies that describe the same
-  input object differently are now refused (#1706).
+  input object differently are now refused (#1706). **Action needed** only if you
+  compose one entity from two in-memory producers that disagree.
   [Migration](MIGRATION.md#operation-catalogue-0261-host-only-members-of-repeated-entities-1706).
 
 ## 0.352.0 (Breaking)

@@ -16,6 +16,9 @@ supersedes: []
 serialized catalogues, equality, fingerprints and SDL are unchanged, so nothing
 needs to be regenerated, approved again or migrated.
 
+**Action needed** only if you compose one entity from two in-memory producers
+that disagree: compose it from the live producer alone.
+
 A host may compose the same entity more than once, for example from a
 deserialized catalogue and from the live producer. The copies are equal,
 because equality ignores the host-only `generated_input_members`. Composition
@@ -29,7 +32,9 @@ compositions.
 Members are compared per input object:
 
 - An input object listed by only one copy is taken from that copy. Copies that
-  describe different input objects are combined.
+  describe different input objects are combined. If a stale in-memory copy lists
+  an input object that the live producer no longer has, composition succeeds and
+  the later SDL check refuses it.
 - An input object listed by both copies must have the same members with the
   same types, in any order. A `filter_input` contract that one copy omits is
   taken from the other.
