@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.352.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
+(#1649, **Action needed** for Rust struct literals).
+Generated and runtime schemas now describe the operators of host-only
+`Where` members even when the corresponding output field is hidden.
+
 Version 0.351.0 supports [commit gates for external SQL Server receipts](#supervising-a-fresh-external-create)
 (#1697, **No action**).
 

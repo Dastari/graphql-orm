@@ -85,6 +85,7 @@ pub struct InputInventoryRecord {
     #[graphql(skip)]
     #[graphql_orm(json)]
     pub document: Option<serde_json::Value>,
+    // Keep this the only spatial filter so a readable field cannot supply its contract.
     #[cfg(feature = "spatial")]
     #[graphql(skip)]
     #[graphql_orm(
@@ -140,12 +141,6 @@ pub struct InputInventoryChild {
     pub id: String,
     #[filterable(type = "string")]
     pub record_id: String,
-    // The readable field owns SpatialFilter's operators. The record's skipped
-    // location exercises the hidden WhereInput member contract.
-    #[cfg(feature = "spatial")]
-    #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
-    #[filterable(type = "spatial")]
-    pub location: Option<serde_json::Value>,
 }
 impl BatchLoadEntity for InputInventoryChild {
     fn batch_column() -> &'static str {
@@ -312,6 +307,18 @@ async fn every_generated_input_member_has_an_owner_contract() {
                     assert_eq!(hidden.kind, kind, "{name}.{member}");
                     assert_eq!(render(&hidden.type_ref), ty, "{name}.{member}");
                     assert_eq!(hidden.required, ty.ends_with('!'), "{name}.{member}");
+                    assert_eq!(
+                        hidden.filter_input.is_some(),
+                        kind == GraphqlGeneratedInputKind::Where,
+                        "{name}.{member}"
+                    );
+                    #[cfg(feature = "spatial")]
+                    if ty == "SpatialFilter" {
+                        assert_eq!(
+                            hidden.filter_input.as_ref(),
+                            Some(&SpatialFilter::graphql_semantic_filter_input())
+                        );
+                    }
                 } else if kind == GraphqlGeneratedInputKind::Where
                     && matches!(normalized(&member).as_str(), "and" | "or" | "not")
                 {
@@ -333,34 +340,42 @@ async fn every_generated_input_member_has_an_owner_contract() {
             }
         }
         // Derived filter/operand helpers carry their own typed catalogue contracts.
-        for field in &entity.fields {
-            if let Some(filter) = &field.filter_input {
-                let GraphqlSemanticTypeRef::Named { name, .. } = &filter.type_ref else {
-                    panic!("named filter")
-                };
-                if let Some(fields) = inputs.remove(name) {
+        for filter in entity
+            .fields
+            .iter()
+            .filter_map(|f| f.filter_input.as_ref())
+            .chain(
+                entity
+                    .generated_input_members
+                    .iter()
+                    .filter_map(|m| m.filter_input.as_ref()),
+            )
+        {
+            let GraphqlSemanticTypeRef::Named { name, .. } = &filter.type_ref else {
+                panic!("named filter")
+            };
+            if let Some(fields) = inputs.remove(name) {
+                assert_eq!(
+                    fields,
+                    filter
+                        .operators
+                        .iter()
+                        .map(|op| (op.graphql_name.clone(), render(&op.operand_type)))
+                        .collect()
+                );
+                audited.insert(name.clone());
+            }
+            for object in &filter.input_objects {
+                if let Some(fields) = inputs.remove(&object.graphql_name) {
                     assert_eq!(
                         fields,
-                        filter
-                            .operators
+                        object
+                            .fields
                             .iter()
-                            .map(|op| (op.graphql_name.clone(), render(&op.operand_type)))
+                            .map(|field| (field.graphql_name.clone(), render(&field.type_ref)))
                             .collect()
                     );
-                    audited.insert(name.clone());
-                }
-                for object in &filter.input_objects {
-                    if let Some(fields) = inputs.remove(&object.graphql_name) {
-                        assert_eq!(
-                            fields,
-                            object
-                                .fields
-                                .iter()
-                                .map(|field| (field.graphql_name.clone(), render(&field.type_ref)))
-                                .collect()
-                        );
-                        audited.insert(object.graphql_name.clone());
-                    }
+                    audited.insert(object.graphql_name.clone());
                 }
             }
         }

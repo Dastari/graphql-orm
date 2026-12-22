@@ -10,6 +10,36 @@ supersedes: []
 
 # Migration Guide
 
+## 0.352.0 (Breaking)
+
+### Host-only filter contracts (#1649)
+
+**Action needed — Breaking** in `graphql-orm-operation-catalog` 0.26.0 for
+Rust code that constructs or exhaustively matches
+`GraphqlGeneratedInputMember`, including through its re-export at
+`graphql_orm::graphql::orm`. Other hosts only rebind.
+
+1. Update `graphql-orm` and `graphql-orm-macros` to 0.352.0 and
+   `graphql-orm-operation-catalog` to 0.26.0 together.
+2. Add `filter_input: None` to existing struct literals. Include the field
+   or `..` in patterns.
+3. Optionally, supply `Some(contract)` for a `Where` member when the
+   producer knows the operator grammar. Validation requires the contract to
+   match the member's exact GraphQL type and rejects a contract on any other
+   input family.
+4. Review host code that compares `GraphqlGeneratedInputMember` values.
+   Equality now includes the contract.
+
+The derives and runtime schema now supply this contract for a hidden field
+with `filter = "public"`, even when no readable field uses the same filter
+input. Hosts comparing an SDL with a live semantic catalogue can inspect both
+`entity.fields` and `entity.generated_input_members`. The latter remains
+host-only and is absent from a deserialized catalogue.
+
+Serialized catalogues, public fingerprints, catalogue wire versions, model
+access and the GraphQL schema are unchanged, so nothing needs to be
+regenerated or approved again for this change. No data migration is needed.
+
 ## 0.351.0
 
 ### Commit gates for external receipts (#1697)

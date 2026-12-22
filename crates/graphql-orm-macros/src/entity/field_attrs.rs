@@ -1398,6 +1398,7 @@ pub(super) fn generated_hidden_input_members(
                     "OrderDirection", ::graphql_orm::graphql::orm::GraphqlSemanticTypeKind::Enum, true,
                 ),
                 required: false,
+                filter_input: ::core::option::Option::None,
             }
         });
     }
@@ -1418,6 +1419,7 @@ pub(super) fn generated_hidden_input_members(
                             "OrderDirection", ::graphql_orm::graphql::orm::GraphqlSemanticTypeKind::Enum, true,
                         ),
                         required: false,
+                        filter_input: ::core::option::Option::None,
                     }
                 });
             }
@@ -1445,6 +1447,14 @@ pub(super) fn generated_hidden_input_members(
             } else {
                 quote! { parse_graphql_type }
             };
+            let (ty, filter_input) = if kind == "Where" {
+                (
+                    quote! { ::core::option::Option<#ty> },
+                    quote! { ::core::option::Option::Some(#ty::graphql_semantic_filter_input()) },
+                )
+            } else {
+                (ty, quote! { ::core::option::Option::None })
+            };
             let kind = syn::Ident::new(kind, field.span());
             members.push(quote! {
                 ::graphql_orm::graphql::orm::GraphqlGeneratedInputMember {
@@ -1454,6 +1464,7 @@ pub(super) fn generated_hidden_input_members(
                     type_ref: ::graphql_orm::graphql::orm::#parser(
                         &<#ty as ::graphql_orm::async_graphql::InputType>::qualified_type_name(),
                     ).expect("generated input member has a valid GraphQL type"),
+                    filter_input: #filter_input,
                     required: <#ty as ::graphql_orm::async_graphql::InputType>::qualified_type_name().ends_with('!'),
                 }
             });
@@ -1480,34 +1491,8 @@ pub(super) fn generated_hidden_input_members(
         if meta.filter_exposure().is_public()
             && let Some(kind) = meta.filterable.as_deref()
         {
-            let filter = if meta.enum_text {
-                super::enum_text::filter_type(&field.ty)
-            } else {
-                let helper = match kind {
-                    "string" => "StringFilter",
-                    "uuid" => "UuidFilter",
-                    "number" => "IntFilter",
-                    "int64" => "Int64Filter",
-                    "decimal" => "DecimalFilter",
-                    "boolean" | "bool" => "BoolFilter",
-                    "bytes" => "BytesFilter",
-                    "date" => "DateFilter",
-                    "spatial" => "SpatialFilter",
-                    _ => {
-                        return Err(syn::Error::new_spanned(
-                            field,
-                            "unsupported canonical filter type",
-                        ));
-                    }
-                };
-                let helper = syn::Ident::new(helper, field.span());
-                quote! { ::graphql_orm::graphql::filters::#helper }
-            };
-            append(
-                "Where",
-                format!("{struct_name}WhereInput"),
-                quote! { ::core::option::Option<#filter> },
-            );
+            let filter = super::filters::semantic_filter_type(field, &meta, kind)?;
+            append("Where", format!("{struct_name}WhereInput"), filter);
         }
         if meta.order_exposure().is_public() {
             append(
