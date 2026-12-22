@@ -190,12 +190,17 @@ async fn settings_beyond_the_registered_ones_are_refused() {
 #[tokio::test]
 async fn unexpected_configuration_options_are_refused() {
     type Change = fn(&mut Value);
-    let changes: [(&str, Change); 9] = [
+    let changes: [(&str, Change); 10] = [
         ("extra option", |options| {
             options.as_array_mut().unwrap().push(
                 json!({ "id": "permission_mode", "name": "Mode", "category": "mode",
                     "type": "select", "currentValue": "unrestricted", "options": [] }),
             );
+        }),
+        ("second model option", |options| {
+            let mut second = options[0].clone();
+            second["currentValue"] = json!("other");
+            options.as_array_mut().unwrap().push(second);
         }),
         ("extra option field", |options| {
             options[0]["isolation"] = json!("none");
