@@ -9,6 +9,7 @@ use super::constants::MAXIMUM_FRAME_BYTES;
 use super::registration::AiCodexAppServerRegistration;
 use super::run_pool::{AiCodexAppServerRunPool, retained_session_matches_effort};
 use super::turn_input::{AiCodexAppServerTurnDispatch, AiCodexAppServerTurnInput};
+use crate::providers::admission::AdmissionRefusal;
 use crate::{
     AiProvider, AiProviderDispatchOutcome, AiProviderRunBinding, AiProviderRunCloseOutcome,
     AiProviderRunCloseReason, AiProviderRunInterruptOutcome, ModelBuiltinTool, ModelRequest,
@@ -17,16 +18,21 @@ use crate::{
 };
 
 pub(super) fn codex_dispatch_outcome(
-    result: Result<ProviderEventStream, ProviderError>,
+    result: Result<ProviderEventStream, AdmissionRefusal>,
 ) -> AiProviderDispatchOutcome {
     match result {
         Ok(stream) => AiProviderDispatchOutcome::Dispatched(stream),
-        Err(
+        Err(refusal @ AdmissionRefusal::SessionUnused(_)) => {
+            AiProviderDispatchOutcome::RejectedBeforeDispatch(refusal.into())
+        }
+        Err(AdmissionRefusal::Other(
             error @ (ProviderError::LaunchRefused(_)
             | ProviderError::NewlyBoundTurnRejected(_)
             | ProviderError::RetainedTurnRejected(_)),
-        ) => AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
-        Err(error) => AiProviderDispatchOutcome::FailedAfterPossibleDispatch(error),
+        )) => AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
+        Err(AdmissionRefusal::Other(error)) => {
+            AiProviderDispatchOutcome::FailedAfterPossibleDispatch(error)
+        }
     }
 }
 
@@ -127,6 +133,156 @@ impl crate::AiProviderSessionDeletionService for AiCodexAppServerProviderSession
     }
 }
 
+impl AiCodexAppServerProvider {
+    async fn start_turn(
+        &self,
+        dispatch: crate::ModelDispatchRequest,
+        context: ProviderRequestContext,
+    ) -> Result<ProviderEventStream, AdmissionRefusal> {
+        let (request, references) = dispatch.into_unavailable_parts();
+        self.capabilities()
+            .validate_reasoning_effort(&request.model, request.reasoning_effort)?;
+        context.validate_request(&ProviderKind::LocalHarness, &request)?;
+        context.validate_provider_profile(
+            &ProviderKind::LocalHarness,
+            &request,
+            self.registration.provider_profile_id(),
+        )?;
+        validate_registration_web_search(&self.registration, &request)?;
+        let binding = context.run_binding().ok_or(ProviderError::Rejected)?;
+        let retained = context.provider_session().cloned();
+        if retained.as_ref().is_some_and(|session| {
+            !retained_session_matches_effort(&self.registration, session, request.reasoning_effort)
+        }) {
+            return Err(ProviderError::Rejected.into());
+        }
+        let resolved =
+            AiCodexAppServerTurnDispatch::resolve_input(&self.registration, &request, references);
+        let input = if retained.is_some() {
+            AiCodexAppServerTurnInput::try_from_retained_model_request(
+                request,
+                self.registration.bootstrap_instructions(),
+            )?
+        } else {
+            AiCodexAppServerTurnInput::try_from_model_request(request)?
+        }
+        .with_tool_result_context(&context)?;
+        context.authorize_tool_source_delivery().await?;
+        let input = AiCodexAppServerTurnDispatch {
+            input,
+            resolved,
+            scope: None,
+        };
+        if let Some(session) = retained {
+            match session.activation() {
+                crate::AiProviderSessionActivation::NewlyBoundEmpty => self
+                    .pool
+                    .start_bound_turn(binding, self.registration.clone(), session, input)
+                    .await
+                    .map_err(Into::into),
+                crate::AiProviderSessionActivation::ExistingRetained => {
+                    self.pool
+                        .start_retained_turn(binding, self.registration.clone(), session, input)
+                        .await
+                }
+            }
+        } else {
+            self.pool
+                .start_fresh_turn(binding, self.registration.clone(), input)
+                .await
+                .map_err(Into::into)
+        }
+    }
+
+    async fn start_dynamic_turn(
+        &self,
+        dispatch: crate::ModelDispatchRequest,
+        context: ProviderRequestContext,
+        responder: Arc<dyn ProviderDynamicToolResponder>,
+    ) -> Result<ProviderEventStream, AdmissionRefusal> {
+        let (request, references) = dispatch.into_unavailable_parts();
+        if !self.registration.experimental_dynamic_tools()
+            || !self
+                .pool
+                .supports_launch_profile(self.registration.launch_profile())
+        {
+            return Err(ProviderError::Unsupported.into());
+        }
+        self.capabilities()
+            .validate_reasoning_effort(&request.model, request.reasoning_effort)?;
+        context.validate_request(&ProviderKind::LocalHarness, &request)?;
+        context.validate_provider_profile(
+            &ProviderKind::LocalHarness,
+            &request,
+            self.registration.provider_profile_id(),
+        )?;
+        validate_registration_web_search(&self.registration, &request)?;
+        let binding = context.run_binding().ok_or(ProviderError::Rejected)?;
+        let retained = context.provider_session().cloned();
+        if request.native_approved_outcome_hash().is_some()
+            && retained.as_ref().is_none_or(|session| {
+                session.activation() != crate::AiProviderSessionActivation::ExistingRetained
+            })
+        {
+            return Err(ProviderError::Rejected.into());
+        }
+
+        if retained.as_ref().is_some_and(|session| {
+            !retained_session_matches_effort(&self.registration, session, request.reasoning_effort)
+        }) {
+            return Err(ProviderError::Rejected.into());
+        }
+        let resolved =
+            AiCodexAppServerTurnDispatch::resolve_input(&self.registration, &request, references);
+        let input = if retained.is_some() {
+            AiCodexAppServerTurnInput::try_from_retained_dynamic_request(
+                request,
+                self.registration.bootstrap_instructions(),
+            )?
+        } else {
+            AiCodexAppServerTurnInput::try_from_dynamic_request(request)?
+        }
+        .with_tool_result_context(&context)?;
+        context.authorize_tool_source_delivery().await?;
+        let input = AiCodexAppServerTurnDispatch {
+            input,
+            resolved,
+            scope: None,
+        };
+        if let Some(session) = retained {
+            match session.activation() {
+                crate::AiProviderSessionActivation::NewlyBoundEmpty => self
+                    .pool
+                    .start_bound_dynamic_turn(
+                        binding,
+                        self.registration.clone(),
+                        session,
+                        input,
+                        responder,
+                    )
+                    .await
+                    .map_err(Into::into),
+                crate::AiProviderSessionActivation::ExistingRetained => {
+                    self.pool
+                        .start_retained_dynamic_turn(
+                            binding,
+                            self.registration.clone(),
+                            session,
+                            input,
+                            responder,
+                        )
+                        .await
+                }
+            }
+        } else {
+            self.pool
+                .start_dynamic_turn(binding, self.registration.clone(), input, responder)
+                .await
+                .map_err(Into::into)
+        }
+    }
+}
+
 #[async_trait]
 impl AiProvider for AiCodexAppServerProvider {
     fn adapter_id(&self) -> crate::ProviderAdapterId {
@@ -217,58 +373,7 @@ impl AiProvider for AiCodexAppServerProvider {
         dispatch: crate::ModelDispatchRequest,
         context: ProviderRequestContext,
     ) -> Result<ProviderEventStream, ProviderError> {
-        let (request, references) = dispatch.into_unavailable_parts();
-        self.capabilities()
-            .validate_reasoning_effort(&request.model, request.reasoning_effort)?;
-        context.validate_request(&ProviderKind::LocalHarness, &request)?;
-        context.validate_provider_profile(
-            &ProviderKind::LocalHarness,
-            &request,
-            self.registration.provider_profile_id(),
-        )?;
-        validate_registration_web_search(&self.registration, &request)?;
-        let binding = context.run_binding().ok_or(ProviderError::Rejected)?;
-        let retained = context.provider_session().cloned();
-        if retained.as_ref().is_some_and(|session| {
-            !retained_session_matches_effort(&self.registration, session, request.reasoning_effort)
-        }) {
-            return Err(ProviderError::Rejected);
-        }
-        let resolved =
-            AiCodexAppServerTurnDispatch::resolve_input(&self.registration, &request, references);
-        let input = if retained.is_some() {
-            AiCodexAppServerTurnInput::try_from_retained_model_request(
-                request,
-                self.registration.bootstrap_instructions(),
-            )?
-        } else {
-            AiCodexAppServerTurnInput::try_from_model_request(request)?
-        }
-        .with_tool_result_context(&context)?;
-        context.authorize_tool_source_delivery().await?;
-        let input = AiCodexAppServerTurnDispatch {
-            input,
-            resolved,
-            scope: None,
-        };
-        if let Some(session) = retained {
-            match session.activation() {
-                crate::AiProviderSessionActivation::NewlyBoundEmpty => {
-                    self.pool
-                        .start_bound_turn(binding, self.registration.clone(), session, input)
-                        .await
-                }
-                crate::AiProviderSessionActivation::ExistingRetained => {
-                    self.pool
-                        .start_retained_turn(binding, self.registration.clone(), session, input)
-                        .await
-                }
-            }
-        } else {
-            self.pool
-                .start_fresh_turn(binding, self.registration.clone(), input)
-                .await
-        }
+        self.start_turn(dispatch, context).await.map_err(Into::into)
     }
 
     async fn dispatch(
@@ -279,7 +384,7 @@ impl AiProvider for AiCodexAppServerProvider {
         if let Err(error) = self.prepare_dispatch(request.request(), &context).await {
             return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
         }
-        codex_dispatch_outcome(self.stream(request, context).await)
+        codex_dispatch_outcome(self.start_turn(request, context).await)
     }
 
     async fn stream_with_dynamic_tools(
@@ -288,85 +393,9 @@ impl AiProvider for AiCodexAppServerProvider {
         context: ProviderRequestContext,
         responder: Arc<dyn ProviderDynamicToolResponder>,
     ) -> Result<ProviderEventStream, ProviderError> {
-        let (request, references) = dispatch.into_unavailable_parts();
-        if !self.registration.experimental_dynamic_tools()
-            || !self
-                .pool
-                .supports_launch_profile(self.registration.launch_profile())
-        {
-            return Err(ProviderError::Unsupported);
-        }
-        self.capabilities()
-            .validate_reasoning_effort(&request.model, request.reasoning_effort)?;
-        context.validate_request(&ProviderKind::LocalHarness, &request)?;
-        context.validate_provider_profile(
-            &ProviderKind::LocalHarness,
-            &request,
-            self.registration.provider_profile_id(),
-        )?;
-        validate_registration_web_search(&self.registration, &request)?;
-        let binding = context.run_binding().ok_or(ProviderError::Rejected)?;
-        let retained = context.provider_session().cloned();
-        if request.native_approved_outcome_hash().is_some()
-            && retained.as_ref().is_none_or(|session| {
-                session.activation() != crate::AiProviderSessionActivation::ExistingRetained
-            })
-        {
-            return Err(ProviderError::Rejected);
-        }
-
-        if retained.as_ref().is_some_and(|session| {
-            !retained_session_matches_effort(&self.registration, session, request.reasoning_effort)
-        }) {
-            return Err(ProviderError::Rejected);
-        }
-        let resolved =
-            AiCodexAppServerTurnDispatch::resolve_input(&self.registration, &request, references);
-        let input = if retained.is_some() {
-            AiCodexAppServerTurnInput::try_from_retained_dynamic_request(
-                request,
-                self.registration.bootstrap_instructions(),
-            )?
-        } else {
-            AiCodexAppServerTurnInput::try_from_dynamic_request(request)?
-        }
-        .with_tool_result_context(&context)?;
-        context.authorize_tool_source_delivery().await?;
-        let input = AiCodexAppServerTurnDispatch {
-            input,
-            resolved,
-            scope: None,
-        };
-        if let Some(session) = retained {
-            match session.activation() {
-                crate::AiProviderSessionActivation::NewlyBoundEmpty => {
-                    self.pool
-                        .start_bound_dynamic_turn(
-                            binding,
-                            self.registration.clone(),
-                            session,
-                            input,
-                            responder,
-                        )
-                        .await
-                }
-                crate::AiProviderSessionActivation::ExistingRetained => {
-                    self.pool
-                        .start_retained_dynamic_turn(
-                            binding,
-                            self.registration.clone(),
-                            session,
-                            input,
-                            responder,
-                        )
-                        .await
-                }
-            }
-        } else {
-            self.pool
-                .start_dynamic_turn(binding, self.registration.clone(), input, responder)
-                .await
-        }
+        self.start_dynamic_turn(dispatch, context, responder)
+            .await
+            .map_err(Into::into)
     }
 
     async fn dispatch_with_dynamic_tools(
@@ -378,10 +407,7 @@ impl AiProvider for AiCodexAppServerProvider {
         if let Err(error) = self.prepare_dispatch(request.request(), &context).await {
             return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
         }
-        codex_dispatch_outcome(
-            self.stream_with_dynamic_tools(request, context, responder)
-                .await,
-        )
+        codex_dispatch_outcome(self.start_dynamic_turn(request, context, responder).await)
     }
 
     async fn interrupt_run(

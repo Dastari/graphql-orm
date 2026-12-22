@@ -66,6 +66,20 @@ pub enum ProviderError {
     /// session or model operation. Carries only a closed content-free reason.
     #[error("provider launch refused: {0}")]
     LaunchRefused(AiProviderLaunchRefusal),
+    /// The adapter refused to resume a stored provider session before it
+    /// started a process for the turn or sent anything, and it did not change
+    /// the stored session. A later turn can resume the same session.
+    ///
+    /// The executor honours this only inside
+    /// [`AiProviderDispatchOutcome::RejectedBeforeDispatch`], and only for a
+    /// turn that resumed an idle session. The binding then stays active
+    /// instead of being cleaned up. Return it only where all of the above is
+    /// certain. Return [`Self::RateLimited`], or the error that applies, in
+    /// every other case, also when a launch was attempted and failed.
+    ///
+    /// [`AiProviderDispatchOutcome::RejectedBeforeDispatch`]: crate::AiProviderDispatchOutcome::RejectedBeforeDispatch
+    #[error("provider refused before using the retained session: {0}")]
+    RetainedSessionUnused(AiProviderUnusedSessionReason),
     /// No registered adapter serves the requested provider kind and profile.
     /// Nothing was sent, and no other adapter was tried.
     #[error("provider adapter is not registered")]
@@ -100,7 +114,9 @@ impl ProviderError {
             | Self::StatelessNativeItemRejected
             | Self::NewlyBoundTurnRejected(_) => AiProviderFailureCategory::ProviderRejection,
             Self::RetainedTurnRejected(_) => AiProviderFailureCategory::RetainedResumeRejection,
-            Self::RateLimited => AiProviderFailureCategory::RateLimit,
+            Self::RateLimited | Self::RetainedSessionUnused(_) => {
+                AiProviderFailureCategory::RateLimit
+            }
             Self::Unavailable => AiProviderFailureCategory::TransportUnavailable,
             Self::Cancelled => AiProviderFailureCategory::Cancellation,
             Self::Classified(category) => *category,
@@ -336,6 +352,35 @@ impl AiProviderRetainedTurnRejection {
 }
 
 impl fmt::Display for AiProviderRetainedTurnRejection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Why an adapter refused a resume without using the stored session.
+///
+/// Carried by [`ProviderError::RetainedSessionUnused`]. The value is
+/// content-free and safe for host metrics and ordinary errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AiProviderUnusedSessionReason {
+    /// Every process slot, or every slot of this owner, was in use.
+    AtCapacity,
+    /// Another process or a deletion held the stored session for a moment.
+    SessionBusy,
+}
+
+impl AiProviderUnusedSessionReason {
+    /// Stable bounded machine code.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AtCapacity => "provider_session_unused_at_capacity",
+            Self::SessionBusy => "provider_session_unused_session_busy",
+        }
+    }
+}
+
+impl fmt::Display for AiProviderUnusedSessionReason {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }

@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.435.0
+
+- **Fixed (#1707)** a refused resume no longer ends a retained conversation when
+  the provider never used the session. Claude Code, Codex app-server and Grok
+  ACP [keep the session](docs/local-harness.md#refusals-that-keep-a-retained-session)
+  when no process slot is free, when the owner already has its processes, or
+  when another turn holds the Claude Code session. Every other refusal and
+  failure still requires cleanup.
+- **Fixed (#1707)** such a refusal by Codex app-server or Grok ACP now releases
+  its budget reservation. It was held as uncertain, although nothing had started.
+- **Added (#1707)** `ProviderError::RetainedSessionUnused` with
+  `AiProviderUnusedSessionReason`, by which a provider states this, and the
+  default-deny `AiProviderSessionService::release_unused_claim`. Existing
+  providers and session services keep their behavior.
+
 ## Unreleased - 0.434.0
 
 - **Changed, Security (#184)** the session, run, message and attachment

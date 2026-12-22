@@ -543,9 +543,11 @@ impl MixedPlanner {
                 defer_loading: false,
             });
         }
+        base.budget.run_id = lease.run_id();
         base.budget.attempt_id = lease.attempt_id();
         base.budget.lease_generation = lease.lease_generation();
         base.budget.idempotency_key = format!("mixed-native:{}", lease.attempt_id());
+        base.transfers[0].run_id = Some(lease.run_id());
         base.transfers[0].estimated_bytes = 16_384;
         if self.descriptor.provider_kind() == &ProviderKind::LocalHarness {
             // A harness fixes its instructions and effort at registration.

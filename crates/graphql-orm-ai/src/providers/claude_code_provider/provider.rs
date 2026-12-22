@@ -16,6 +16,7 @@ use super::registration::AiClaudeCodeRegistration;
 use super::retained::AiClaudeCodeSessionLaunch;
 use super::retained_store::{self, SessionLock};
 use super::version_readiness::AiClaudeCodeVersionReadiness;
+use crate::providers::admission::AdmissionRefusal;
 use crate::{
     AiOpenedProviderSession, AiProviderRunBinding, AiProviderSessionActivation, ModelRequest,
     ProviderError, ProviderKind, ProviderRequestContext,
@@ -289,8 +290,11 @@ impl AiClaudeCodeProvider {
         &self,
         binding: AiProviderRunBinding,
         launch: Launch,
-    ) -> Result<Arc<Entry>, ProviderError> {
+    ) -> Result<Arc<Entry>, AdmissionRefusal> {
         self.check_admission()?;
+        // Both capacity checks come before the binding is entered in `table`,
+        // the storage is opened or a process is launched.
+        let full = || AdmissionRefusal::at_capacity(matches!(launch, Launch::ResumeRetained(_)));
 
         // Single linearized admission check + pending reservation under `table`.
         let (pending, mut launch_guard) = {
@@ -300,14 +304,14 @@ impl AiClaudeCodeProvider {
                     BindingSlot::Installed(entry) => {
                         if entry.is_terminated() {
                             map.remove(&binding);
-                            Err(rejected())
+                            Err(rejected().into())
                         } else if !matches!(launch, Launch::RunScoped) {
-                            Err(rejected())
+                            Err(rejected().into())
                         } else {
                             Ok(entry.clone())
                         }
                     }
-                    BindingSlot::Launching(_) => Err(rejected()),
+                    BindingSlot::Launching(_) => Err(rejected().into()),
                 };
             }
             if map.len() >= self.maximum_processes
@@ -315,13 +319,9 @@ impl AiClaudeCodeProvider {
                     .keys()
                     .any(|b| b.owner_fingerprint() == binding.owner_fingerprint())
             {
-                return Err(ProviderError::RateLimited);
+                return Err(full());
             }
-            let permit = self
-                .slots
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| ProviderError::RateLimited)?;
+            let permit = self.slots.clone().try_acquire_owned().map_err(|_| full())?;
             let pending = Arc::new(PendingLaunch {
                 cancelled: AtomicBool::new(false),
                 wake: Notify::new(),
@@ -338,11 +338,11 @@ impl AiClaudeCodeProvider {
 
         let notified = pending.wake.notified();
         if pending.cancelled.load(Ordering::Acquire) {
-            return Err(ProviderError::Cancelled);
+            return Err(ProviderError::Cancelled.into());
         }
         let (process, retained) = tokio::select! {
             biased;
-            () = notified => return Err(ProviderError::Cancelled),
+            () = notified => return Err(ProviderError::Cancelled.into()),
             result = tokio::time::timeout(self.startup_timeout, self.launch(launch))
                 => result.map_err(|_| timeout())??,
         };
@@ -360,7 +360,7 @@ impl AiClaudeCodeProvider {
         if pending.cancelled.load(Ordering::Acquire) || !still_ours {
             drop(map);
             process.terminate();
-            return Err(ProviderError::Cancelled);
+            return Err(ProviderError::Cancelled.into());
         }
         let permit = launch_guard.slot.take().ok_or_else(|| {
             process.terminate();
@@ -383,7 +383,7 @@ impl AiClaudeCodeProvider {
     async fn launch(
         &self,
         launch: Launch,
-    ) -> Result<(AiClaudeCodeLaunchedProcess, Option<RetainedEntry>), ProviderError> {
+    ) -> Result<(AiClaudeCodeLaunchedProcess, Option<RetainedEntry>), AdmissionRefusal> {
         let (session_id, resumes) = match launch {
             Launch::RunScoped => {
                 let process = self.factory.launch(self.registration.clone()).await?;
@@ -402,7 +402,7 @@ impl AiClaudeCodeProvider {
             if resumes {
                 retained_store::open(&storage, session_id)
             } else {
-                retained_store::create(&storage, session_id)
+                retained_store::create(&storage, session_id).map_err(AdmissionRefusal::from)
             }
         })
         .await?;
@@ -415,7 +415,7 @@ impl AiClaudeCodeProvider {
         // Claude Code continuing a different one.
         if process.process().session_id().as_deref() != Some(expected.as_str()) {
             process.terminate();
-            return Err(rejected());
+            return Err(rejected().into());
         }
         Ok((
             process,
@@ -544,7 +544,7 @@ impl AiClaudeCodeProvider {
         &self,
         binding: AiProviderRunBinding,
         session: Option<&AiOpenedProviderSession>,
-    ) -> Result<TurnGuard, ProviderError> {
+    ) -> Result<TurnGuard, AdmissionRefusal> {
         let (entry, initialized) = match session {
             None => (self.entry(binding, Launch::RunScoped).await?, false),
             Some(session) => {
@@ -562,7 +562,7 @@ impl AiClaudeCodeProvider {
             }
         };
         if entry.is_terminated() || entry.active.swap(true, Ordering::AcqRel) {
-            return Err(rejected());
+            return Err(rejected().into());
         }
         // Dropping `guard` kills the tree and removes the exact entry from `table`.
         let guard = self.guard(binding, entry.clone());

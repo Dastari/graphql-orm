@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
+use super::dispatch::TurnProviderSession;
 use crate::orm_support::heap_future;
 use crate::{
     AiBudgetReservationRequest, AiEgressCapability, AiError, AiProviderCallExecutor,
@@ -298,7 +299,13 @@ impl AiProviderCallExecutor {
         drop(current);
         let shared_claim = Arc::new(Mutex::new(fresh_claim.clone()));
         let outcome = heap_future(|| {
-            self.execute_inner(lease_state, safe, None, Some(opened), Some(shared_claim), 0)
+            self.execute_inner(
+                lease_state,
+                safe,
+                None,
+                Some(TurnProviderSession::new(opened, shared_claim)),
+                0,
+            )
         })
         .await;
         match outcome {

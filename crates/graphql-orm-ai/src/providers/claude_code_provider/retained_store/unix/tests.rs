@@ -381,7 +381,7 @@ fn a_hold_is_refused_on_a_directory_that_was_replaced() {
         Err(ProviderError::Rejected)
     ));
     let current = open_dir(working.as_fd(), &name).unwrap();
-    assert!(lock(&working, current, &name).is_ok());
+    assert!(matches!(lock(&working, current, &name), Ok(Some(_))));
 }
 
 /// A child that another thread is just spawning holds a copy of every
@@ -394,7 +394,9 @@ fn a_hold_ends_even_while_a_copy_of_its_descriptor_is_open() {
     let copy = held._directory.0.try_clone().unwrap();
     assert!(matches!(
         super::open(&storage.retained, id),
-        Err(ProviderError::RateLimited)
+        Err(AdmissionRefusal::SessionUnused(
+            crate::AiProviderUnusedSessionReason::SessionBusy
+        ))
     ));
     drop(held);
     super::open(&storage.retained, id).unwrap();

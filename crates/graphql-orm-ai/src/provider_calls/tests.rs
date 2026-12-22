@@ -55,6 +55,8 @@ mod pre_execution_rejection_tests;
 #[cfg(feature = "sqlite")]
 mod read_capabilities_tests;
 #[cfg(feature = "sqlite")]
+mod retained_refusal_tests;
+#[cfg(feature = "sqlite")]
 mod retained_session_tests;
 mod run_takeover_tests;
 #[cfg(feature = "sqlite")]

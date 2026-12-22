@@ -90,10 +90,12 @@ pub enum AiReadOnlyAgentRunOutcome {
         /// Durably resolved application-tool call count.
         total_tool_calls: u32,
     },
-    /// The retained provider session is cleaning up or waiting to rebind.
+    /// The retained provider session is cleaning up, waiting to rebind, or was
+    /// refused by its provider without being used.
     ///
     /// The failed run is not terminal. The application session remains
-    /// readable and a later run may continue after exact provider absence.
+    /// readable and a later run may continue after exact provider absence, or
+    /// in the same provider session if it was not used.
     Deferred {
         /// Closed reason the provider session cannot be used yet.
         reason: AiProviderSessionDeferralReason,
@@ -110,6 +112,10 @@ pub enum AiReadOnlyAgentRunOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AiProviderSessionDeferralReason {
-    /// The previous cursor is quarantined and has not yet been proven absent.
+    /// The previous cursor is quarantined and has not yet been proven absent,
+    /// or the provider could not take the session's turn yet
+    /// ([`ProviderError::RetainedSessionUnused`]).
+    ///
+    /// [`ProviderError::RetainedSessionUnused`]: crate::ProviderError::RetainedSessionUnused
     CleanupPending,
 }

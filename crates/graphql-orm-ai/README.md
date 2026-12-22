@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.435.0 [keeps a retained session](docs/local-harness.md#refusals-that-keep-a-retained-session)
+when a local harness refuses its resume before starting a process, for example
+at full process capacity.
+
 AI 0.434.0 (**Action needed** for hosts with tenant claims) applies one
 [tenant rule](docs/policy-safe-projections.md#tenant-isolation) to all five
 summaries. A caller with a tenant claim no longer sees their own sessions from

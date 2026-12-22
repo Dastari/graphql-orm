@@ -185,7 +185,7 @@ fn ignored_read_state_cannot_replace_outstanding_effect_or_outcome() {
             .is_err()
     );
     assert!(matches!(
-        codex_dispatch_outcome(Err(ProviderError::Rejected)),
+        codex_dispatch_outcome(Err(ProviderError::Rejected.into())),
         AiProviderDispatchOutcome::FailedAfterPossibleDispatch(_)
     ));
 }

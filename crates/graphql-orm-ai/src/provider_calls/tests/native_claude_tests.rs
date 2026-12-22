@@ -72,6 +72,26 @@ async fn claude_fixture(provider: Option<Arc<dyn crate::AiProvider>>) -> Fixture
     .await
 }
 
+fn planner(
+    fixture: &Arc<Fixture>,
+    registration: &crate::AiClaudeCodeRegistration,
+) -> Arc<MixedPlanner> {
+    Arc::new(MixedPlanner {
+        fixture: fixture.clone(),
+        broker: false,
+        brokered_mutations: false,
+        descriptor: AiProviderSessionDescriptor::new(
+            ProviderKind::LocalHarness,
+            registration.provider_profile_id(),
+            registration.model(),
+            registration.session_fingerprint(),
+            registration.protocol_version(),
+            "b".repeat(64),
+        )
+        .unwrap(),
+    })
+}
+
 /// Runs the first turn: one effect, one call that needs review, one more
 /// mutation while the review is pending, and one read.
 async fn park() -> Parked {
@@ -99,20 +119,7 @@ async fn park() -> Parked {
     );
     let fixture = Arc::new(Box::pin(claude_fixture(Some(provider))).await);
     super::parked_supervised_resume_tests::insert_input_message(&fixture).await;
-    let planner = Arc::new(MixedPlanner {
-        fixture: fixture.clone(),
-        broker: false,
-        brokered_mutations: false,
-        descriptor: AiProviderSessionDescriptor::new(
-            ProviderKind::LocalHarness,
-            registration.provider_profile_id(),
-            registration.model(),
-            registration.session_fingerprint(),
-            registration.protocol_version(),
-            "b".repeat(64),
-        )
-        .unwrap(),
-    });
+    let planner = planner(&fixture, &registration);
     let resolver = Arc::new(Withdrawable {
         owner: fixture.principal.clone(),
         withdrawn: AtomicBool::new(false),
@@ -414,4 +421,165 @@ async fn an_owner_without_access_cannot_resume_an_approved_call() {
     assert_eq!((parked.effects(), parked.factory.launch_count()), (1, 1));
     assert_eq!(parked.approval().await.consumed_uses, 0);
     assert_eq!(parked.prompts().len(), 1);
+}
+
+/// The approved call has run when the resume is refused, so the run cannot
+/// simply start over and its session is not kept: the outcome of the call
+/// belongs to exactly this resume.
+#[tokio::test]
+async fn an_approved_call_whose_resume_is_refused_is_not_repeated() {
+    let parked = Box::pin(park()).await;
+    parked.decide(AiApprovalDecision::Approve).await;
+    let claim = parked.claim("resuming-worker").await.unwrap();
+    let session = parked.factory.launches.lock().unwrap()[0]
+        .session_id()
+        .parse()
+        .unwrap();
+    let held = parked.storage.hold(session);
+    let refused = Box::pin(parked.native.coordinator.execute_approved_claim(&claim)).await;
+    assert!(
+        !matches!(refused, Ok(AiSupervisedAgentRunOutcome::Completed { .. })),
+        "{refused:?}"
+    );
+    assert_eq!((parked.effects(), parked.factory.launch_count()), (2, 1));
+    assert_eq!(parked.approval().await.consumed_uses, 1);
+    assert_eq!(parked.binding_state().await, "cleanup_required");
+    let run = parked.run().await;
+
+    // Nothing resumes it once the session is free again.
+    drop(held);
+    assert!(
+        Box::pin(parked.native.coordinator.execute_approved_claim(&claim))
+            .await
+            .is_err()
+    );
+    assert!(parked.claim("late-worker").await.is_none());
+    assert_eq!((parked.effects(), parked.factory.launch_count()), (2, 1));
+    assert_eq!(parked.approval().await.consumed_uses, 1);
+    assert_eq!(parked.prompts().len(), 1);
+    assert_eq!(parked.run().await.state, run.state);
+}
+
+/// A supervised run ends when its first turn is refused. The owner's retry of
+/// the same message then continues the conversation in the same session.
+#[tokio::test]
+async fn the_owners_retry_resumes_a_session_that_was_busy() {
+    let tools = static_tools(&Box::pin(claude_fixture(None)).await);
+    let storage = storage();
+    let registration = Arc::new(storage.registration_for("mock-profile", tools));
+    let factory = Factory::new(Behaviour::default());
+    let provider = Arc::new(
+        AiClaudeCodeProvider::new(
+            registration.clone(),
+            factory.clone(),
+            2,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
+    let fixture = Arc::new(Box::pin(claude_fixture(Some(provider))).await);
+    super::parked_supervised_resume_tests::insert_input_message(&fixture).await;
+    let planner = planner(&fixture, &registration);
+    let session = storage.seed();
+
+    // An earlier attempt bound the session and left it at rest.
+    let earlier = fixture.run_service.start(&fixture.lease).await.unwrap();
+    let sessions = super::retained_refusal_tests::session_service(&fixture);
+    sessions
+        .bind_for_run(
+            &earlier,
+            AiProviderSessionBindRequest::new(
+                planner.descriptor.clone(),
+                AiProviderSessionCursor::new(
+                    registration.cursor_kind().unwrap(),
+                    session.to_string(),
+                )
+                .unwrap(),
+                "d".repeat(64),
+                None,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    super::retained_refusal_tests::put_to_rest(&fixture.database).await;
+    fixture
+        .run_service
+        .schedule_retry(&earlier, Duration::ZERO, "earlier_attempt")
+        .await
+        .unwrap();
+    let lease = fixture
+        .run_service
+        .claim_next("refused-worker")
+        .await
+        .unwrap()
+        .unwrap();
+
+    let resolver = Arc::new(Resolver(fixture.principal.clone()));
+    let native = native_coordinator(
+        &fixture,
+        resolver.clone(),
+        Arc::new(DatabaseManagedContentProtector),
+        planner,
+    );
+    let held = storage.hold(session);
+    let refused = Box::pin(native.coordinator.execute_claimed(&lease))
+        .await
+        .unwrap();
+    assert!(
+        matches!(refused, AiSupervisedAgentRunOutcome::Failed { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(factory.launch_count(), 0);
+    let binding = super::retained_refusal_tests::only_binding(&fixture.database).await;
+    assert_eq!(binding.state, "active");
+    drop(held);
+
+    let retry = crate::OrmAiRunDispositionService::new(
+        fixture.database.clone(),
+        Arc::new(AllowAccess),
+        Arc::new(ProtectionPolicy),
+        Arc::new(DatabaseManagedContentProtector),
+        resolver,
+        Arc::new(SystemClock),
+        crate::AiRunDispositionLimits::default(),
+    )
+    .retry_run(
+        &fixture.principal,
+        crate::RetryAiRunInput {
+            session_id: lease.session_id().0,
+            run_id: lease.run_id().0,
+            client_request_id: Uuid::new_v4(),
+        },
+    )
+    .await
+    .unwrap();
+    let retried = fixture
+        .run_service
+        .claim_next("retrying-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(Some(retried.run_id().0), retry.retry_run_id);
+    let outcome = Box::pin(native.coordinator.execute_claimed(&retried))
+        .await
+        .unwrap();
+    let run = AiRunRecord::find_by_id(&fixture.database, &retried.run_id().0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(outcome, AiSupervisedAgentRunOutcome::Completed { .. }),
+        "{outcome:?}: {:?}",
+        run.error_code
+    );
+    {
+        let launches = factory.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        assert!(launches[0].resumes());
+        assert_eq!(launches[0].session_id(), session.to_string());
+    }
+    let after = super::retained_refusal_tests::only_binding(&fixture.database).await;
+    assert_eq!((after.id, after.state.as_str()), (binding.id, "active"));
+    assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 0);
 }

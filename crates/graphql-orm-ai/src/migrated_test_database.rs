@@ -11,6 +11,13 @@ pub(crate) struct TestServer {
     _server: crate::durable_database::OwnedServer,
 }
 
+#[cfg(feature = "postgres")]
+impl TestServer {
+    pub(crate) fn postgres(&self) -> &crate::durable_database::OwnedServer {
+        &self._server
+    }
+}
+
 pub(crate) async fn migrated_test_database() -> (Database<AiOrmBackend>, TestServer) {
     #[cfg(feature = "sqlite")]
     let database = Database::<AiOrmBackend>::connect_sqlite("sqlite::memory:")
