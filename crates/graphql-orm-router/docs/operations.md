@@ -81,7 +81,7 @@ than merely raising defaults.
 | WebSocket per-connection gateway result buffers | `maxResultBytes + 64 KiB` result buffer budget + `maxResultBytes + 64 KiB` private read buffer ceiling (approximate steady-state result buffers: **2 MiB + 128 KiB** per connection / **2.125 GiB** at default 1 MiB and 1,024 connections; **32 MiB + 128 KiB** / **32.125 GiB** at the 16 MiB maximum; excludes the public read buffer and transport read-buffer growth slack, small unbudgeted control frames, pending pre-init sockets, transient peak copies while rewriting a `next` frame or draining queued frames from a prior read buffer, and engine-side execution memory as for HTTP) | `RESPONSE_BUFFER_EXCEEDED` for over-budget one-shots; `SUBSCRIPTION_CONTINUITY_LOST` for over-budget subscriptions; stalled socket closed with close code `1008` at the hard budget |
 | Connection-init deadline | 3 s | close code 4408 |
 | WebSocket idle / ping watchdog | 60 s idle / 30 s ping | server `Ping`; close code 4408 when unresponsive |
-| Graceful drain | 10 s | shutdown duration and listener release |
+| Graceful drain | 10 s (`gracefulShutdownTimeoutSeconds`, at most 60 s) | shutdown duration and listener release |
 | Byte route response size | 64 MiB per route | 502 `BYTE_ROUTE_RESPONSE_TOO_LARGE` and `router_byte_route_aborted_total` |
 | Byte route concurrency / rate | 16 / 32 per second per route | 503 `BYTE_ROUTE_BUSY`, 429 `BYTE_ROUTE_RATE_LIMITED`, `router_byte_route_active_requests` |
 | Byte route connect / idle / total | 5 s / 30 s / 15 min | 502, 504, and `router_byte_route_aborted_total` |
@@ -182,6 +182,8 @@ Clients use `graphql-transport-ws` and place one bearer in
 in-place token replacement. Legacy `subscriptions-transport-ws` (`graphql-ws`)
 is not supported; requests without the supported subprotocol close with 4406.
 
+- `1001`: the router is shutting down. Reconnect, subscribe again and refetch
+  state.
 - `1008`: the connection filled its `maxResultBytes + 64 KiB` result buffer
   budget while stalled (`"Response buffer exceeded"`). The router encodes the
   `Close` frame into reserved budget headroom and forcibly tears down the
@@ -221,6 +223,8 @@ is not supported; requests without the supported subprotocol close with 4406.
   `maxResultBytes + 64 KiB` per-connection result buffer budget (queued
   subscription frames plus unsent public-socket write-buffer bytes). Drain
   reads from the socket and retry the operation.
+- `ROUTER_SHUTTING_DOWN`: the operation arrived during a shutdown and did not
+  run. Open a new connection and send it again.
 - `INTERNAL_SERVER_ERROR`: the operation failed unexpectedly. The connection
   remains usable unless it closes with `1011`. Do not repeat a mutation before
   you have checked its effect.
@@ -437,11 +441,33 @@ open.
 
 ## Shutdown
 
-The executable catches `SIGTERM`, `SIGINT`, and `SIGQUIT`, stops accepting new
-work, drains listeners for the configured whole-second deadline, stops
-background refresh tasks, flushes telemetry, invokes engine shutdown hooks,
-and releases listeners. Send a second hard termination only after the
-deployment grace period exceeds the router drain deadline.
+The executable catches `SIGTERM`, `SIGINT`, and `SIGQUIT`. An embedding host
+starts the same shutdown by completing the future it passes to
+`run_until_shutdown` or `run_until_shutdown_with_listener`. The router then:
+
+1. Closes its listeners. New WebSocket upgrades on open connections get HTTP
+   `503`, and new operations on open WebSocket connections get
+   `ROUTER_SHUTTING_DOWN`. An HTTP client that already has an open connection
+   can still get a request answered in the first moments of the shutdown.
+   The router finishes such a request like any other.
+2. Waits for the operations it accepted, for at most
+   `gracefulShutdownTimeoutSeconds`: GraphQL requests, WebSocket queries and
+   mutations, byte-route responses, administrative requests and private
+   continuation queries. All workers keep running until the last one has ended,
+   because they share subgraph connections. Subscriptions and idle connections
+   do not extend this wait. Their WebSocket connections close with `1001`.
+3. Stops background refresh tasks, flushes telemetry and invokes engine
+   shutdown hooks.
+
+An idle router stops in well under a second. An operation that is still running
+at the time limit is cut, and its client gets an error or a closed connection. The
+subgraph may still complete a mutation that was cut, so check its outcome before
+you send it again. Set the limit above the longest operation you want to finish,
+up to 60 seconds. Longer operations need a restart at a time when none is running,
+for example after the load balancer has drained this instance.
+
+Send a hard termination only after a grace period longer than this limit.
+Allow a few more seconds for the steps after the wait.
 
 ## Troubleshooting
 
@@ -476,6 +502,8 @@ deployment grace period exceeds the router drain deadline.
   file sizes and transfer times.
 - **Metrics route unavailable:** admin JSON needs its exact bearer scope;
   Prometheus needs an explicitly configured distinct port and network access.
+- **Operations fail during a restart:** compare how long they take with
+  `gracefulShutdownTimeoutSeconds`, and the deployment's grace period with both.
 - **SIGTERM exceeds budget:** inspect long-running requests and exporter
   shutdown, then keep the orchestration grace period above the configured
   drain timeout.

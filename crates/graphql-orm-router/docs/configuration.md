@@ -92,7 +92,7 @@ an unbounded value.
 | `subgraphRequestTimeoutMs` | 30000; valid through 300000. |
 | `operationDeadlines` | Empty. See [Operation deadlines](#operation-deadlines) for bounded HTTP query and mutation overrides. |
 | `maxSubgraphConnectionsPerHost` | 100; valid range 1–10000. |
-| `gracefulShutdownTimeoutSeconds` | 10 whole seconds; valid range 1–60. |
+| `gracefulShutdownTimeoutSeconds` | 10 whole seconds; valid range 1–60. See [Shutdown](operations.md#shutdown). |
 | `requestLimits` | Production-bounded defaults described below. |
 | `subscriptions` | Disabled; enabling it requires authentication. |
 | `admin` | Disabled; enabling it requires public authentication, its own `admin.authentication` with an audience public tokens do not carry, and a listener port distinct from the public port. |
@@ -194,8 +194,8 @@ Marked, over HTTP and the WebSocket gateway alike:
   refusals (`PERSISTED_DOCUMENT_*`, and `SERVICE_UNAVAILABLE` when the
   persisted-document runtime cannot be verified), and the WebSocket gateway's
   admission refusals (`SUBSCRIPTION_LIMIT_EXCEEDED`, `REQUEST_TOO_LARGE`, an
-  ambiguous operation, an unavailable authority, and a subscription refused
-  while continuity is lost);
+  ambiguous operation, an unavailable authority, a subscription refused
+  while continuity is lost, and `ROUTER_SHUTTING_DOWN`);
 - the engine's refusals before execution: request and body errors, parse
   failures and the token limit, validation failures and the depth, alias and
   directive limits, `BAD_USER_INPUT` variable coercion,

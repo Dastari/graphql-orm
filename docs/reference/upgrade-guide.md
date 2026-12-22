@@ -72,6 +72,8 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.352.0; `graphql-orm-macros` 0.352.0; `graphql-orm-operation-catalog` 0.26.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.431.1; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.39.0.
 
+- **No action** (`graphql-orm-router` 0.40.0, #1712). A [graceful shutdown](../../crates/graphql-orm-router/MIGRATION.md#0390-to-0400-graceful-shutdown-finishes-accepted-operations-1712) finishes accepted operations, including WebSocket queries and mutations, up to `gracefulShutdownTimeoutSeconds`.
+
 ### workspace-2026.12.22.1
 
 Commit `7fb7194c5272` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.22.1)

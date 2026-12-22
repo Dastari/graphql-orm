@@ -37,6 +37,7 @@ use recovery::{
 
 use crate::containment::contain;
 use crate::document_limits::{DocumentLimits, DocumentSchema, is_selected};
+use crate::drain::Drain;
 use crate::lifecycle::GraphLifecycle;
 use crate::{
     AuthenticationErrorKind, AuthenticationProvider, RouterError, RouterErrorKind,
@@ -288,6 +289,7 @@ pub(crate) struct SubscriptionGateway {
     /// connections on this gateway, avoiding per-connection 500 ms polling.
     authority_watch_tx: hive_router::tokio::sync::watch::Sender<u64>,
     authority_watch_state: Mutex<AuthorityWatchState>,
+    drain: Drain,
 }
 
 /// Serializes shared authority-monitor startup, clean idle shutdown, and
@@ -313,6 +315,7 @@ impl SubscriptionGateway {
         refusal_outcome: bool,
         document_limits: DocumentLimits,
         lifecycle: Option<Arc<GraphLifecycle>>,
+        drain: Drain,
     ) -> Arc<Self> {
         let connect_address = loopback_connect_address(bound_address);
         let internal_url = format!("ws://localhost:{}{}", connect_address.port(), internal.path);
@@ -338,6 +341,7 @@ impl SubscriptionGateway {
             metrics,
             authority_watch_tx,
             authority_watch_state: Mutex::new(AuthorityWatchState::default()),
+            drain,
         })
     }
 
@@ -683,6 +687,8 @@ struct ConnectionState {
     /// Timestamp of the most recent valid client frame (including protocol pong).
     last_activity: Instant,
     recovery: Recovery,
+    /// Wakes [`spawn_shutdown_watch`] whenever an operation has ended.
+    operation_ended: Rc<hive_router::tokio::sync::Notify>,
 }
 
 /// Sink for the public WebSocket transport configured with the router's
@@ -952,6 +958,7 @@ impl ConnectionState {
                 .saturating_sub(operation.complete_reserve_bytes);
             self.internal_to_public.remove(&operation.internal_id);
             self.gateway.remove_operations(1);
+            self.operation_ended.notify_one();
         }
     }
 
@@ -968,6 +975,7 @@ impl ConnectionState {
         self.reserved_complete_bytes = 0;
         self.gateway.remove_operations(self.operations.len());
         self.operations.clear();
+        self.operation_ended.notify_one();
         let open = self.internal_to_public.drain().map(|(id, _)| id).collect();
         self.permit.take();
         ConnectionTermination {
@@ -1027,6 +1035,10 @@ pub(crate) async fn websocket_index(
     if authorizations.next().is_some() && authorizations.next().is_some() {
         gateway.metrics.websocket_rejected();
         return Ok(HttpResponse::Unauthorized().build());
+    }
+    if gateway.drain.is_stopping() {
+        gateway.metrics.websocket_rejected();
+        return Ok(HttpResponse::ServiceUnavailable().build());
     }
     if !gateway.try_reserve_connection_attempt() {
         gateway.metrics.websocket_rejected();
@@ -1088,8 +1100,8 @@ async fn start_websocket(
         create_connection_service(sink.clone(), gateway, permit, subprotocol.is_some()).await;
     // The dispatcher gets a task of its own, so the HTTP request ends here and
     // its disconnect guard never drops a dispatcher that is still closing the
-    // upstream connection. Nothing else depends on this: a graceful shutdown
-    // takes as long, and releases as much, if the request awaits the socket.
+    // upstream connection. Ntex does not count such a task as work in progress;
+    // `spawn_shutdown_watch` makes a graceful shutdown wait for it.
     // The socket has no transport keep-alive, and the client may stay silent;
     // the router's own timers bound it instead.
     rt::spawn(async move {
@@ -1208,6 +1220,7 @@ async fn create_connection_service(
         public_sink: None,
         last_activity: Instant::now(),
         recovery: Recovery::default(),
+        operation_ended: Rc::default(),
     }));
 
     spawn_continuity_watch(
@@ -1217,6 +1230,7 @@ async fn create_connection_service(
     );
 
     if accepted_subprotocol {
+        spawn_shutdown_watch(Rc::downgrade(&state), sink.clone(), &gateway.drain);
         spawn_connection_init_timeout(
             Rc::downgrade(&state),
             sink.clone(),
@@ -1306,6 +1320,55 @@ fn spawn_connection_init_timeout(
         watched_sink,
         task,
     );
+}
+
+/// Ends a connection when the router shuts down. Queries and mutations that it
+/// already accepted finish first; subscriptions and idle sessions do not delay
+/// the shutdown. Until the socket has its last bytes, the connection keeps all
+/// workers running, because Ntex does not count upgraded connections.
+fn spawn_shutdown_watch(state: Weak<RefCell<ConnectionState>>, sink: PublicWsSink, drain: &Drain) {
+    let active = drain.track();
+    let drain = drain.clone();
+    let (watched, watched_sink) = (state.clone(), sink.clone());
+    let task = async move {
+        let _active = active;
+        hive_router::tokio::select! {
+            () = drain.stopping() => {}
+            _ = sink.on_disconnect() => return,
+        }
+        let (close, metrics) = loop {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let ended = {
+                let mut state = state.borrow_mut();
+                if state.operations.values().all(|one| one.subscription) {
+                    let close = state.terminate_with_public_close(1001, "Router is shutting down");
+                    break (close, state.gateway.metrics.clone());
+                }
+                state.operation_ended.clone()
+            };
+            drop(state);
+            // An ending operation leaves the state right before its last
+            // message enters the write buffer, without a wait in between. So
+            // this task, on the same thread, only runs after that message.
+            hive_router::tokio::select! {
+                () = ended.notified() => {}
+                _ = sink.on_disconnect() => return,
+            }
+        };
+        if let Some(close) = close {
+            send_best_effort(&sink, close, &metrics).await;
+        }
+        let written = async {
+            while sink.unsent_bytes() != 0 && !sink.io().is_closed() {
+                hive_router::tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        // A client that has stopped reading does not hold the shutdown.
+        let _ = hive_router::tokio::time::timeout(CLOSE_HANDSHAKE_GRACE, written).await;
+    };
+    spawn_connection_task("WebSocket shutdown", watched, watched_sink, task);
 }
 
 fn spawn_expiry(
@@ -2748,6 +2811,16 @@ async fn forward_subscribe(
         if state.operations.contains_key(&id) {
             return state.terminate_with_public_close(4409, "Subscriber already exists");
         }
+        if state.gateway.drain.is_stopping() {
+            return Some(ws::Message::Text(
+                json!({"id": id, "type": "error", "payload": [{
+                    "message": "The router is shutting down",
+                    "extensions": {"code": "ROUTER_SHUTTING_DOWN"}
+                }]})
+                .to_string()
+                .into(),
+            ));
+        }
         if let Some(documents) = &state.gateway.persisted_documents
             && let Err(code) = documents.prepare_websocket_payload(&mut message)
         {
@@ -3760,6 +3833,7 @@ mod tests {
             reserved_complete_bytes: 0,
             last_activity: Instant::now(),
             recovery: Recovery::default(),
+            operation_ended: Rc::default(),
         }))
     }
 
@@ -3774,6 +3848,7 @@ mod tests {
             false,
             DocumentLimits::default(),
             None,
+            crate::drain::Drain::default(),
         )
     }
 
@@ -3976,6 +4051,7 @@ mod tests {
                 false,
                 DocumentLimits::default(),
                 None,
+                crate::drain::Drain::default(),
             )
         };
 
@@ -4441,6 +4517,7 @@ mod tests {
             false,
             DocumentLimits::default(),
             None,
+            crate::drain::Drain::default(),
         );
         let state = Rc::new(RefCell::new(ConnectionState {
             gateway: gateway.clone(),
@@ -4475,6 +4552,7 @@ mod tests {
             public_sink: None,
             last_activity: Instant::now(),
             recovery: Recovery::default(),
+            operation_ended: Rc::default(),
         }));
         gateway.add_operation();
         if continuity_lost {
@@ -4823,6 +4901,7 @@ mod tests {
             false,
             DocumentLimits::default(),
             None,
+            crate::drain::Drain::default(),
         );
         let state = operation_test_state(failing_gateway.clone());
         let result =
@@ -4847,6 +4926,7 @@ mod tests {
             false,
             DocumentLimits::default(),
             None,
+            crate::drain::Drain::default(),
         );
         let state = operation_test_state(hanging_gateway.clone());
         // Drop the connect future only once it has registered its pending token
@@ -4980,6 +5060,7 @@ mod tests {
                 false,
                 DocumentLimits::default(),
                 None,
+                crate::drain::Drain::default(),
             );
 
             let (client, server) = hive_router::ntex::io::testing::IoTest::create();
@@ -5167,6 +5248,7 @@ mod tests {
             false,
             DocumentLimits::default(),
             None,
+            crate::drain::Drain::default(),
         );
 
         let (public_client, _public_peer) = hive_router::ntex::io::testing::IoTest::create();
@@ -5194,6 +5276,7 @@ mod tests {
             public_sink: Some(external_sink.clone()),
             last_activity: Instant::now(),
             recovery: Recovery::default(),
+            operation_ended: Rc::default(),
         }));
 
         connect_internal(&gateway, "bearer-token", external_sink, state.clone())
@@ -5302,6 +5385,7 @@ mod tests {
             public_sink: None,
             last_activity: Instant::now(),
             recovery: Recovery::default(),
+            operation_ended: Rc::default(),
         }));
 
         // Hold the gate so queued subscribes wait before entering the critical section.
@@ -5360,6 +5444,7 @@ mod tests {
             public_sink: None,
             last_activity: Instant::now(),
             recovery: Recovery::default(),
+            operation_ended: Rc::default(),
         }));
         let gate = state.borrow().subscribe_gate.clone();
         let held = gate.lock().await;
@@ -5470,6 +5555,7 @@ mod tests {
                 false,
                 DocumentLimits::default(),
                 None,
+                crate::drain::Drain::default(),
             );
 
             let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
@@ -5592,8 +5678,7 @@ mod tests {
                 None,
                 false,
                 DocumentLimits::default(),
-                None,
-            );
+                None, crate::drain::Drain::default());
 
             // Subscribe at generation 1, record generation 1, and rotate to 2 +
             // notify BEFORE yielding so the spawned monitor has not been polled yet.
@@ -5676,6 +5761,7 @@ mod tests {
                 false,
                 DocumentLimits::default(),
                 None,
+                crate::drain::Drain::default(),
             );
 
             let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
@@ -5779,8 +5865,7 @@ mod tests {
                 None,
                 false,
                 DocumentLimits::default(),
-                None,
-            );
+                None, crate::drain::Drain::default());
 
             let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
             let monitor = monitor.expect("first subscriber must spawn monitor");
@@ -5902,6 +5987,7 @@ mod tests {
                 false,
                 DocumentLimits::default(),
                 None,
+                crate::drain::Drain::default(),
             );
 
             // Deterministic contention right at the `all_closed` shutdown
@@ -6075,6 +6161,7 @@ mod tests {
                 false,
                 DocumentLimits::default(),
                 None,
+                crate::drain::Drain::default(),
             );
 
             let principal = provider.authenticate_bearer("token").unwrap();
@@ -6151,6 +6238,7 @@ mod tests {
                 false,
                 DocumentLimits::default(),
                 None,
+                crate::drain::Drain::default(),
             )
             .bridge_queue_capacity()
         };
@@ -6295,6 +6383,7 @@ mod tests {
             reserved_complete_bytes: 0,
             last_activity: Instant::now(),
             recovery: Recovery::default(),
+            operation_ended: Rc::default(),
         }));
         let (client_io, _server_io) = hive_router::ntex::io::testing::IoTest::create();
         let io = hive_router::ntex::io::Io::new(client_io, SharedCfg::default());
@@ -7442,6 +7531,7 @@ mod tests {
                 false,
                 DocumentLimits::default(),
                 None,
+                crate::drain::Drain::default(),
             );
             let state = operation_test_state(gateway);
             let limit = state.borrow().gateway.connection_result_text_limit_bytes();
@@ -7940,6 +8030,7 @@ mod tests {
             true,
             DocumentLimits::default(),
             None,
+            crate::drain::Drain::default(),
         );
         let state = operation_test_state(gateway);
         let limit = state.borrow().gateway.connection_result_text_limit_bytes();
@@ -8170,6 +8261,7 @@ mod tests {
             true,
             DocumentLimits::default(),
             None,
+            crate::drain::Drain::default(),
         );
         let state = operation_test_state(gateway);
         let limit = state.borrow().gateway.connection_result_text_limit_bytes();
@@ -8447,6 +8539,7 @@ mod tests {
             false,
             DocumentLimits::default(),
             None,
+            crate::drain::Drain::default(),
         );
         let state = operation_test_state(gateway);
         let limit = state.borrow().gateway.connection_result_text_limit_bytes();
