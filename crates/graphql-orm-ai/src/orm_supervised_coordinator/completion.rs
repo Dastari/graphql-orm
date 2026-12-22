@@ -103,8 +103,8 @@ pub(crate) enum SupervisedProviderTurnFailure {
 /// Separates proof-bearing refusals from an uncertain turn.
 ///
 /// See the read-only coordinator for the full argument. Budget denial, typed
-/// pre-dispatch rejection, and a provider-session cleanup deferral all prove
-/// that no business turn crossed the provider boundary.
+/// pre-dispatch rejection, and a provider-session deferral all prove that no
+/// business turn crossed the provider boundary.
 pub(crate) const fn classify_supervised_turn_failure(
     error: &AiError,
 ) -> SupervisedProviderTurnFailure {

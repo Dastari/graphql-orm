@@ -453,17 +453,27 @@ impl AntigravityLauncher for SyntheticLauncher {
 }
 
 struct FakeDynamicResponder {
-    approval_required: bool,
+    reply: Option<Value>,
     calls: SyncMutex<Vec<String>>,
     invalid_calls: SyncMutex<Vec<String>>,
+    deliveries: AtomicUsize,
 }
 
 impl FakeDynamicResponder {
-    fn new(approval_required: bool) -> Self {
+    fn new() -> Self {
         Self {
-            approval_required,
+            reply: None,
             calls: SyncMutex::new(Vec::new()),
             invalid_calls: SyncMutex::new(Vec::new()),
+            deliveries: AtomicUsize::new(0),
+        }
+    }
+
+    /// Returns `reply` for valid and schema-invalid calls alike.
+    fn replying(reply: Value) -> Self {
+        Self {
+            reply: Some(reply),
+            ..Self::new()
         }
     }
 }
@@ -474,6 +484,7 @@ impl ProviderDynamicToolResponder for FakeDynamicResponder {
         &self,
         _result: &ProviderDynamicToolResult,
     ) -> Result<(), ProviderError> {
+        self.deliveries.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
@@ -482,11 +493,10 @@ impl ProviderDynamicToolResponder for FakeDynamicResponder {
         call: ProviderDynamicToolCall,
     ) -> Result<ProviderDynamicToolResult, ProviderError> {
         self.calls.lock().unwrap().push(call.tool_id().to_owned());
-        let output = if self.approval_required {
-            json!({ "status": "approval_required", "approvalRequired": true })
-        } else {
-            json!({ "ok": true, "candidates": [] })
-        };
+        let output = self
+            .reply
+            .clone()
+            .unwrap_or_else(|| json!({ "ok": true, "candidates": [] }));
         ProviderDynamicToolResult::new(&call, output)
     }
 
@@ -510,7 +520,11 @@ impl ProviderDynamicToolResponder for FakeDynamicResponder {
             &offer,
             json!({ "text": "x", "maximumResults": 1 }),
         )?;
-        ProviderDynamicToolResult::new(&dummy_call, json!({ "error": "invalid_arguments" }))
+        let output = self
+            .reply
+            .clone()
+            .unwrap_or_else(|| json!({ "error": "invalid_arguments" }));
+        ProviderDynamicToolResult::new(&dummy_call, output)
     }
 }
 
@@ -549,7 +563,7 @@ async fn production_allowlist_is_empty_and_fails_closed_before_capacity_or_launc
     ));
     let dispatch = crate::ModelDispatchRequest::withholding(request);
     let outcome = provider
-        .dispatch_with_dynamic_tools(dispatch, ctx, Arc::new(FakeDynamicResponder::new(false)))
+        .dispatch_with_dynamic_tools(dispatch, ctx, Arc::new(FakeDynamicResponder::new()))
         .await;
     assert!(matches!(
         outcome,
@@ -940,7 +954,7 @@ async fn synthetic_golden_transcript_runs_end_to_end_with_fixed_broker_and_autho
     assert!(provider.is_admitted());
 
     let dispatch = crate::ModelDispatchRequest::withholding(request);
-    let responder = Arc::new(FakeDynamicResponder::new(false));
+    let responder = Arc::new(FakeDynamicResponder::new());
     let outcome = provider
         .dispatch_with_dynamic_tools(dispatch, ctx, responder)
         .await;
@@ -1047,7 +1061,7 @@ async fn interactive_grant_enforces_single_use_expiry_disconnect_and_blocks_bypa
             .stream_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(request.clone()),
                 ctx,
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         Err(ProviderError::Rejected)
@@ -1074,7 +1088,7 @@ async fn interactive_grant_enforces_single_use_expiry_disconnect_and_blocks_bypa
             .stream_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(request.clone()),
                 ctx,
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         Err(ProviderError::Rejected)
@@ -1101,7 +1115,7 @@ async fn interactive_grant_enforces_single_use_expiry_disconnect_and_blocks_bypa
             .stream_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(request.clone()),
                 ctx,
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         Err(ProviderError::Cancelled)
@@ -1349,7 +1363,7 @@ async fn hostile_wire_transcripts_fail_closed_on_permissions_native_tools_drift_
         .1;
     let input = AntigravityPromptInput::from_parts(req, &refs, None);
     let mut stream = session
-        .send_single_prompt(input, Arc::new(FakeDynamicResponder::new(false)))
+        .send_single_prompt(input, Arc::new(FakeDynamicResponder::new()))
         .await
         .unwrap();
     let mut saw_native_err = false;
@@ -1388,7 +1402,7 @@ async fn hostile_wire_transcripts_fail_closed_on_permissions_native_tools_drift_
     let mut stream = session
         .send_single_prompt(
             AntigravityPromptInput::from_parts(req, &refs, None),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .unwrap();
@@ -1429,7 +1443,7 @@ async fn hostile_wire_transcripts_fail_closed_on_permissions_native_tools_drift_
     let mut stream = session
         .send_single_prompt(
             AntigravityPromptInput::from_parts(req, &refs, None),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .unwrap();
@@ -1520,7 +1534,7 @@ async fn poisoned_fence_forbids_cancel_and_close_bytes_and_kills_process() {
         Some(Instant::now() + Duration::from_millis(25)),
     );
     let err = match session
-        .send_single_prompt(input, Arc::new(FakeDynamicResponder::new(false)))
+        .send_single_prompt(input, Arc::new(FakeDynamicResponder::new()))
         .await
     {
         Ok(_) => panic!("stalled resolved prompt write must fail closed"),
@@ -1867,7 +1881,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
         .dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req1.clone()),
             synthetic_context(&req1, binding1),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await;
     assert!(matches!(
@@ -1987,7 +2001,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
             .dispatch_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req2),
                 ctx2,
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await
     });
@@ -2080,7 +2094,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
         .dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req3.clone()),
             synthetic_context(&req3, binding3),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await;
     assert!(matches!(
@@ -2179,7 +2193,7 @@ async fn r2_strict_one_process_invariant_kills_on_error_drop_without_runtime_can
         .stream_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req4.clone()),
             synthetic_context(&req4, binding4),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .expect("stream dispatched");
@@ -2294,7 +2308,7 @@ async fn r3_disconnect_race_prevents_prompt_and_terminates_blocked_turn_without_
         .dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req1.clone()),
             synthetic_context(&req1, binding1),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await;
     assert!(matches!(
@@ -2379,7 +2393,7 @@ async fn r3_disconnect_race_prevents_prompt_and_terminates_blocked_turn_without_
         .stream_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req2.clone()),
             synthetic_context(&req2, binding2),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .expect("stream started");
@@ -2622,7 +2636,7 @@ async fn r4_n6_mandatory_cross_process_lease_enforces_flock_nofollow_safe_parent
         .dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req5.clone()),
             synthetic_context(&req5, binding5),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await;
     assert!(matches!(
@@ -2719,7 +2733,7 @@ async fn n2_r5_public_pre_issuance_grant_binds_principal_scope_expiry_and_reject
             .stream_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(request.clone()),
                 ctx_tenant_b,
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         Err(ProviderError::Rejected)
@@ -2747,7 +2761,7 @@ async fn n2_r5_public_pre_issuance_grant_binds_principal_scope_expiry_and_reject
             .stream_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(request.clone()),
                 synthetic_context(&request, binding),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         Err(ProviderError::Rejected)
@@ -2836,7 +2850,7 @@ async fn n4_tool_call_notifications_require_closed_fields_channel_and_broker_cor
             let mut stream = session
                 .send_single_prompt(
                     AntigravityPromptInput::from_parts(req, &refs, None),
-                    Arc::new(FakeDynamicResponder::new(false)),
+                    Arc::new(FakeDynamicResponder::new()),
                 )
                 .await
                 .unwrap();
@@ -3121,7 +3135,7 @@ async fn r5_wire_and_tolerance_caps_fail_closed() {
     let mut stream = session
         .send_single_prompt(
             AntigravityPromptInput::from_parts(req, &refs, None),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .unwrap();
@@ -3209,7 +3223,7 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
         .stream_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context(&req, owner_binding),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .expect("run active");
@@ -3253,7 +3267,7 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
             .stream_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req.clone()),
                 synthetic_context(&req, owner_binding),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         Err(ProviderError::Rejected)
@@ -3311,7 +3325,7 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
         .stream_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context(&req, binding2),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .expect("second run active");
@@ -3352,7 +3366,7 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
     let mut first_stream = wire_session
         .send_single_prompt(
             AntigravityPromptInput::from_parts(req.clone(), &refs1, None),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .unwrap();
@@ -3366,7 +3380,7 @@ async fn r5_run_lifecycle_enforces_owner_only_interrupt_close_and_single_prompt(
     let second_prompt = wire_session
         .send_single_prompt(
             AntigravityPromptInput::from_parts(req, &refs2, None),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await;
     assert!(matches!(
@@ -3457,7 +3471,7 @@ async fn r5_split_frames_reassemble_and_partial_eof_fails_closed() {
     let mut stream = session
         .send_single_prompt(
             AntigravityPromptInput::from_parts(req.clone(), &refs, None),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .unwrap();
@@ -3502,7 +3516,7 @@ async fn r5_split_frames_reassemble_and_partial_eof_fails_closed() {
     let mut stream2 = session2
         .send_single_prompt(
             AntigravityPromptInput::from_parts(req, &refs2, None),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .unwrap();
@@ -3814,7 +3828,7 @@ async fn r5_n2_authoritative_usage_reaches_usage_rollup_service_exactly_once() {
         .stream_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(request),
             ctx,
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .expect("dispatched");
@@ -3995,7 +4009,7 @@ async fn r5_r2_single_prompt_rejects_second_dispatch_after_eof_and_stream_drop()
         .stream_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context(&req, binding),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .expect("first dispatch succeeds");
@@ -4037,7 +4051,7 @@ async fn r5_r2_single_prompt_rejects_second_dispatch_after_eof_and_stream_drop()
         .dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context(&req, binding),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await;
     assert!(
@@ -4101,7 +4115,7 @@ async fn r3_r2_dropping_host_ui_handle_revokes_grant_and_terminates_active_turn(
         .dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context(&req, binding_a),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await;
     assert!(
@@ -4184,7 +4198,7 @@ async fn r3_r2_dropping_host_ui_handle_revokes_grant_and_terminates_active_turn(
         .stream_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context(&req, binding_b),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .expect("turn b started");
@@ -4277,7 +4291,7 @@ async fn n4_r2_tool_notifications_closed_all_levels_and_unambiguous_broker_ids()
     let run_case = |builder: PostPromptBuilder| {
         let reg = reg.clone();
         async move {
-            let responder = Arc::new(FakeDynamicResponder::new(false));
+            let responder = Arc::new(FakeDynamicResponder::new());
             let t = Arc::new(DynamicBrokerTransport {
                 handshake: Mutex::new(
                     vec![
@@ -4806,7 +4820,7 @@ async fn complete_one_turn_and_drop(
         .stream_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context(req, binding),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .expect("turn dispatches");
@@ -4897,7 +4911,7 @@ async fn r5_r3_consumed_ledger_capacity_saturation_fails_closed_without_evicting
             .dispatch_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req.clone()),
                 synthetic_context(&req, fifth),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
@@ -4933,7 +4947,7 @@ async fn r5_r3_consumed_ledger_capacity_saturation_fails_closed_without_evicting
             .dispatch_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req.clone()),
                 synthetic_context(&req, first),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
@@ -4987,7 +5001,7 @@ async fn lease_contention_releases_reservation_for_retry_with_fresh_grant() {
             .dispatch_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req.clone()),
                 synthetic_context(&req, binding),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::RateLimited)
@@ -5044,7 +5058,7 @@ async fn launch_attempt_consumes_binding_even_without_a_prompt() {
         let mut dispatch = Box::pin(provider.dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context(&req, binding),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         ));
         if matches!(launcher.first, FirstLaunch::Pending) {
             assert!(futures::poll!(&mut dispatch).is_pending());
@@ -5100,7 +5114,7 @@ async fn launch_attempt_consumes_binding_even_without_a_prompt() {
                 .dispatch_with_dynamic_tools(
                     crate::ModelDispatchRequest::withholding(req.clone()),
                     synthetic_context(&req, binding),
-                    Arc::new(FakeDynamicResponder::new(false)),
+                    Arc::new(FakeDynamicResponder::new()),
                 )
                 .await,
             AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
@@ -5144,7 +5158,7 @@ async fn panicking_pending_waker_cannot_poison_run_table_on_interrupt_or_close()
         let mut dispatch = Box::pin(provider.dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context(&req, binding),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         ));
         let waker = Waker::from(Arc::new(PanicOnWake));
         assert!(
@@ -5245,7 +5259,7 @@ async fn r5_r3_consumed_run_key_does_not_time_expire_while_binding_remains_valid
             .dispatch_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req.clone()),
                 synthetic_context(&req, binding),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
@@ -5428,7 +5442,7 @@ async fn r5_r3_renewed_multi_hour_orm_run_lease_stays_rejected_after_first_promp
         .stream_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(req.clone()),
             synthetic_context_with_scope(&req, binding, scope.clone()),
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await
         .expect("first turn dispatches");
@@ -5487,7 +5501,7 @@ async fn r5_r3_renewed_multi_hour_orm_run_lease_stays_rejected_after_first_promp
             .dispatch_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req.clone()),
                 synthetic_context_with_scope(&req, renewed_binding, scope),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
@@ -5584,7 +5598,7 @@ async fn r5_r3_provider_replacement_cannot_replay_completed_run_key() {
             .dispatch_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req.clone()),
                 synthetic_context(&req, binding),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
@@ -5604,7 +5618,7 @@ async fn r5_r3_provider_replacement_cannot_replay_completed_run_key() {
             .dispatch_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req.clone()),
                 synthetic_context(&req, binding),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
@@ -5626,7 +5640,7 @@ async fn r5_r3_provider_replacement_cannot_replay_completed_run_key() {
             .dispatch_with_dynamic_tools(
                 crate::ModelDispatchRequest::withholding(req.clone()),
                 synthetic_context(&req, binding),
-                Arc::new(FakeDynamicResponder::new(false)),
+                Arc::new(FakeDynamicResponder::new()),
             )
             .await,
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::Rejected)
@@ -5797,6 +5811,8 @@ fn stderr_flood_reads_only_one_byte_beyond_the_budget() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod child_transfer;
+
+mod refusals;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod verified_fd_launch;

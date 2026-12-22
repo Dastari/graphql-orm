@@ -14,6 +14,10 @@ use crate::providers::claude_code_provider::{AiClaudeCodePromptInput, AiClaudeCo
 use crate::providers::claude_code_wire::{AiClaudeCodeWireProcess, AiClaudeCodeWireTransport};
 use crate::{AiProviderFailureCategory as Failure, ProviderError};
 
+/// Far enough away that no test reaches it in real time. With the paused clock
+/// a write that never finishes runs into it at once.
+const DEADLINE: Duration = Duration::from_secs(3_600);
+
 struct BlockingWriteTransport {
     init_sent: AtomicUsize,
     user_write_started: Arc<Notify>,
@@ -45,7 +49,7 @@ impl AiClaudeCodeWireTransport for BlockingWriteTransport {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn expired_in_flight_resolved_write_poisons_fence_and_refuses_interrupt() {
     let registration = Arc::new(
         golden_registration("claude-fence", vec![], false)
@@ -62,13 +66,13 @@ async fn expired_in_flight_resolved_write_poisons_fence_and_refuses_interrupt() 
     let process = AiClaudeCodeWireProcess::new(registration, transport.clone()).unwrap();
     process.initialize().await.unwrap();
 
-    // Deadline expires 30ms from now while the resolved write is blocked in-flight.
+    // The deadline passes while the resolved write is blocked in-flight.
     let input = AiClaudeCodePromptInput::for_test(
         vec![(
             r#"{"unavailable":true}"#.to_owned(),
             Some(r#"{"secret":"resolved-entity-data"}"#.to_owned()),
         )],
-        Some(Instant::now() + Duration::from_millis(30)),
+        Some(Instant::now() + DEADLINE),
     );
 
     let err = process
@@ -166,11 +170,10 @@ async fn stale_before_write_falls_back_to_unavailable_marker_without_poisoning()
     assert!(!serialized.contains("must-not-be-sent"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn late_blocking_single_poll_ready_ok_after_deadline_poisons_fence_and_refuses_interrupt() {
     struct LateSinglePollTransport {
         writes_after_user: AtomicUsize,
-        poll_sleep: Duration,
     }
 
     #[async_trait]
@@ -184,9 +187,9 @@ async fn late_blocking_single_poll_ready_ok_after_deadline_poisons_fence_and_ref
             if value["type"] == "user" {
                 // Simulate a single blocking poll that spans past the freshness deadline
                 // before returning Poll::Ready(Ok(())).
-                let sleep_for = self.poll_sleep;
-                std::future::poll_fn(move |_cx| {
-                    std::thread::sleep(sleep_for);
+                let mut late = std::pin::pin!(tokio::time::advance(DEADLINE * 2));
+                std::future::poll_fn(|context| {
+                    let _ = late.as_mut().poll(context);
                     std::task::Poll::Ready(Ok(()))
                 })
                 .await
@@ -208,18 +211,17 @@ async fn late_blocking_single_poll_ready_ok_after_deadline_poisons_fence_and_ref
     );
     let transport = Arc::new(LateSinglePollTransport {
         writes_after_user: AtomicUsize::new(0),
-        poll_sleep: Duration::from_millis(40),
     });
     let process = AiClaudeCodeWireProcess::new(registration, transport.clone()).unwrap();
     process.initialize().await.unwrap();
 
-    // 10 ms deadline vs 40 ms single blocking poll -> must be treated as abandoned & poisoned!
+    // The only poll ends after the deadline -> must be treated as abandoned & poisoned!
     let input = AiClaudeCodePromptInput::for_test(
         vec![(
             r#"{"unavailable":true}"#.to_owned(),
             Some(r#"{"secret":"late-poll-secret"}"#.to_owned()),
         )],
-        Some(Instant::now() + Duration::from_millis(10)),
+        Some(Instant::now() + DEADLINE),
     );
     let err = process
         .prompt_dispatch(input, None)

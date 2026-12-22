@@ -13,6 +13,7 @@ use super::run_pool::{
     opened_session_matches, retained_session_matches_effort,
 };
 use super::turn_input::{AiCodexAppServerTurnDispatch, AiCodexAppServerTurnInput};
+use crate::providers::admission::AdmissionRefusal;
 use crate::{
     AiProviderRunBinding, AiProviderRunCloseReason, ProviderDynamicToolResponder, ProviderError,
     ProviderEventStream,
@@ -378,7 +379,7 @@ impl AiCodexAppServerRunPool {
         registration: Arc<AiCodexAppServerRegistration>,
         session: crate::AiOpenedProviderSession,
         dispatch: impl Into<AiCodexAppServerTurnDispatch>,
-    ) -> Result<ProviderEventStream, ProviderError> {
+    ) -> Result<ProviderEventStream, AdmissionRefusal> {
         let dispatch = dispatch.into();
         let input = dispatch.turn_input();
         input.validate()?;
@@ -390,21 +391,21 @@ impl AiCodexAppServerRunPool {
             || !opened_session_matches(binding, &registration, &session)
             || !retained_session_matches_effort(&registration, &session, input.reasoning_effort())
         {
-            return Err(ProviderError::Rejected);
+            return Err(ProviderError::Rejected.into());
         }
-        let entry = self.entry(binding, registration).await?;
+        let entry = self.admit(binding, registration, true).await?;
         if entry
             .turn_active
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            return Err(ProviderError::Rejected);
+            return Err(ProviderError::Rejected.into());
         }
         let previous = entry.turn_count.fetch_add(1, Ordering::AcqRel);
         if previous >= self.inner.limits.maximum_turns_per_run {
             entry.turn_count.fetch_sub(1, Ordering::AcqRel);
             entry.turn_active.store(false, Ordering::Release);
-            return Err(ProviderError::RateLimited);
+            return Err(ProviderError::RateLimited.into());
         }
         let turn_deadline = tokio::time::Instant::now() + self.inner.limits.turn_timeout;
         let stream = match tokio::time::timeout_at(
@@ -418,13 +419,13 @@ impl AiCodexAppServerRunPool {
                 entry.turn_active.store(false, Ordering::Release);
                 self.invalidate(binding, &entry, AiProviderRunCloseReason::ProtocolViolation)
                     .await;
-                return Err(error);
+                return Err(error.into());
             }
             Err(_) => {
                 entry.turn_active.store(false, Ordering::Release);
                 self.invalidate(binding, &entry, AiProviderRunCloseReason::ProtocolViolation)
                     .await;
-                return Err(provider_timeout_error());
+                return Err(provider_timeout_error().into());
             }
         };
         let guard = ActiveTurnGuard {
@@ -587,7 +588,7 @@ impl AiCodexAppServerRunPool {
         session: crate::AiOpenedProviderSession,
         dispatch: impl Into<AiCodexAppServerTurnDispatch>,
         responder: Arc<dyn ProviderDynamicToolResponder>,
-    ) -> Result<ProviderEventStream, ProviderError> {
+    ) -> Result<ProviderEventStream, AdmissionRefusal> {
         let dispatch = dispatch.into();
         let input = dispatch.turn_input();
         input.validate()?;
@@ -601,21 +602,21 @@ impl AiCodexAppServerRunPool {
             || !opened_session_matches(binding, &registration, &session)
             || !retained_session_matches_effort(&registration, &session, input.reasoning_effort())
         {
-            return Err(ProviderError::Rejected);
+            return Err(ProviderError::Rejected.into());
         }
-        let entry = self.entry(binding, registration).await?;
+        let entry = self.admit(binding, registration, true).await?;
         if entry
             .turn_active
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            return Err(ProviderError::Rejected);
+            return Err(ProviderError::Rejected.into());
         }
         let previous = entry.turn_count.fetch_add(1, Ordering::AcqRel);
         if previous >= self.inner.limits.maximum_turns_per_run {
             entry.turn_count.fetch_sub(1, Ordering::AcqRel);
             entry.turn_active.store(false, Ordering::Release);
-            return Err(ProviderError::RateLimited);
+            return Err(ProviderError::RateLimited.into());
         }
         let responder = DynamicToolCallCounter::wrap(&entry, responder);
         let turn_deadline = tokio::time::Instant::now() + self.inner.limits.turn_timeout;
@@ -632,13 +633,13 @@ impl AiCodexAppServerRunPool {
                 entry.turn_active.store(false, Ordering::Release);
                 self.invalidate(binding, &entry, AiProviderRunCloseReason::ProtocolViolation)
                     .await;
-                return Err(error);
+                return Err(error.into());
             }
             Err(_) => {
                 entry.turn_active.store(false, Ordering::Release);
                 self.invalidate(binding, &entry, AiProviderRunCloseReason::ProtocolViolation)
                     .await;
-                return Err(provider_timeout_error());
+                return Err(provider_timeout_error().into());
             }
         };
         let guard = ActiveTurnGuard {

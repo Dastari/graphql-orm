@@ -52,6 +52,39 @@ This lowers peak compiler memory in crates with many relations. The schema,
 catalogues, public API, order of policy checks, relation batching, paging and
 errors are unchanged. Schema-only entities keep async-graphql's `#[Object]`.
 
+## Operation catalogue 0.26.1: host-only members of repeated entities (#1706)
+
+**No action** for `graphql-orm-operation-catalog` 0.26.1. The public API,
+serialized catalogues, equality, fingerprints and SDL are unchanged, so nothing
+needs to be regenerated, approved again or migrated.
+
+**Action needed** only if you compose one entity from two in-memory producers
+that disagree: compose it from the live producer alone.
+
+A host may compose the same entity more than once, for example from a
+deserialized catalogue and from the live producer. The copies are equal,
+because equality ignores the host-only `generated_input_members`. Composition
+used to keep the first copy only, so a deserialized copy listed first dropped
+the live members, and a later SDL check reported those inputs as undescribed.
+The composed entity now keeps the members of every copy, in any order. This
+covers `compose`, `compose_with_custom` and `compose_descriptors`, the
+catalogues of `schema_roots!` and `compose_schema_roots!`, and runtime
+compositions.
+
+Members are compared per input object:
+
+- An input object listed by only one copy is taken from that copy. Copies that
+  describe different input objects are combined. If a stale in-memory copy lists
+  an input object that the live producer no longer has, composition succeeds and
+  the later SDL check refuses it.
+- An input object listed by both copies must have the same members with the
+  same types, in any order. A `filter_input` contract that one copy omits is
+  taken from the other.
+- Any other difference is refused with `conflicting generated undisclosed input
+  contracts`, followed by the entity name. Previously, the first copy won
+  silently. Such copies come from different producer versions or were edited by
+  hand: compose the entity from one live producer.
+
 ## 0.352.0 (Breaking)
 
 ### Host-only filter contracts (#1649)

@@ -8,22 +8,27 @@ use hive_router::tokio::{net, task, time::timeout};
 const WRITE: &str = r#"mutation Write($id: ID!) { renameProduct(id: $id, name: "new") { id } }"#;
 const JOIN: &str = "query Join($id: ID!) { product(id: $id) { reviews { body } } }";
 
+/// Far above the ordinary outer limit of `Case::Outer` and far below the limits
+/// of its rule.
+const OUTER_WINDOW: Duration = Duration::from_secs(10);
+
 pub(super) fn configure(config: RouterConfig, case: &Case) -> RouterConfig {
     let config = config
         .with_max_subgraph_connections_per_host(1)
         .with_refusal_outcome(true);
     let hash = |text: &str| format!("{:x}", Sha256::digest(text));
     if matches!(case, Case::Outer) {
-        // Only the ordinary outer timer can expire during the observation window.
+        // Only the ordinary outer timer can expire during the observation
+        // window.
         return config
-            .with_public_request_timeout(Duration::from_millis(600))
-            .with_subgraph_request_timeout(Duration::from_secs(4))
+            .with_public_request_timeout(Duration::from_secs(3))
+            .with_subgraph_request_timeout(Duration::from_secs(20))
             .with_operation_deadline(OperationDeadline::new(
                 hash(PAGE),
                 "Page",
                 ["products"],
-                6000,
-                4500,
+                30_000,
+                25_000,
                 500,
             ));
     }
@@ -60,9 +65,14 @@ struct Origin(net::TcpListener);
 
 impl Origin {
     async fn receive(&self) -> HttpRequest {
+        self.arrival().await.unwrap()
+    }
+
+    /// The next connection's request, or an error if it ends before that.
+    async fn arrival(&self) -> io::Result<HttpRequest> {
         let stream = self.0.accept().await.unwrap().0.into_std().unwrap();
         stream.set_nonblocking(false).unwrap();
-        task::spawn_blocking(move || read_http_request(stream).unwrap())
+        task::spawn_blocking(move || read_http_request(stream))
             .await
             .unwrap()
     }
@@ -94,6 +104,10 @@ pub(super) async fn exercise(
     products: TcpListener,
     address: SocketAddr,
 ) {
+    let limit = match case {
+        Case::Outer => OUTER_WINDOW * 4,
+        _ => TEST_TIMEOUT,
+    };
     let client = prepared.continuation_client("products").unwrap();
     let handle = prepared.handle();
     products.set_nonblocking(true).unwrap();
@@ -121,7 +135,7 @@ pub(super) async fn exercise(
                 // Same approved document on the embedded path, plus a public
                 // near miss. Neither may inherit the extended outer clock.
                 let (page, public) = futures::join!(
-                    timeout(Duration::from_secs(2), private("waiting")),
+                    timeout(OUTER_WINDOW, private("waiting")),
                     ordinary("waiting-public")
                 );
                 timed_out(public, "GATEWAY_TIMEOUT");
@@ -134,23 +148,38 @@ pub(super) async fn exercise(
             });
             assert_eq!(result, json!({"data":{"product":{"id":"held"}}}));
 
-            // Expiry must also drop an active private exchange.
-            let (page, stalled) = timeout(Duration::from_secs(2), async {
-                futures::join!(private("active"), origin.receive())
-            })
-            .await
-            .expect("private exchange inherited the public extension");
+            // Expiry must also drop an active private exchange. On a busy
+            // machine the deadline can pass before the origin has read the
+            // request. That exchange shows nothing, so start another.
+            let stalled = loop {
+                let before = count();
+                let page = Box::pin(timeout(OUTER_WINDOW, private("active")));
+                let (page, request) = match select(page, Box::pin(origin.arrival())).await {
+                    Either::Left((page, arrival)) => {
+                        (page, timeout(Duration::from_secs(1), arrival).await.ok())
+                    }
+                    Either::Right((request, page)) => (page.await, Some(request)),
+                };
+                assert!(
+                    page.expect("private exchange inherited the public extension")
+                        .is_err()
+                );
+                if let Some(Ok(request)) = request {
+                    assert_eq!(count(), before + 1);
+                    break request;
+                }
+            };
             assert!(has_header(&stalled.head, "content-type", MEDIA));
             let body: Value = serde_json::from_slice(&stalled.body).unwrap();
             let operation: Value =
                 serde_json::from_str(body["operation"].as_str().unwrap()).unwrap();
             assert_eq!(operation["variables"]["id"], "active");
-            assert!(page.is_err());
-            let (public, ()) = futures::join!(ordinary("after"), async {
+            let before = count();
+            let (public, ()) = futures::join!(approved("after"), async {
                 reply(origin.public("after").await, "after");
             });
             assert_eq!(public, json!({"data":{"product":{"id":"after"}}}));
-            assert_eq!(count(), 5);
+            assert_eq!(count(), before + 1);
         } else {
             // Both scoped operations spend at least one second queued.
             // Page has 2600 ms per fetch and ample overall time. Join has
@@ -227,10 +256,7 @@ pub(super) async fn exercise(
         );
     };
     prepared
-        .run_until_shutdown_with_listener(
-            async { timeout(TEST_TIMEOUT, run).await.unwrap() },
-            listener,
-        )
+        .run_until_shutdown_with_listener(async { timeout(limit, run).await.unwrap() }, listener)
         .await
         .unwrap();
 }

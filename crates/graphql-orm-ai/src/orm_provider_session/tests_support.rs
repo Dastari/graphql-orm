@@ -94,7 +94,9 @@ impl CurrentPrincipalResolver for TestPrincipalResolver {
 }
 
 pub(super) struct ParkFixture {
-    pub(super) _server: TestServer,
+    /// Nothing for a further session in the database of another fixture.
+    pub(super) _server: Option<TestServer>,
+    pub(super) principal: AuthPrincipal,
     pub(super) service: Arc<OrmAiProviderSessionService>,
     pub(super) database: Database<AiOrmBackend>,
     pub(super) clock: Arc<FixedClock>,
@@ -107,6 +109,13 @@ pub(super) struct ParkFixture {
 
 pub(super) async fn parked_wait_fixture() -> ParkFixture {
     let (database, server) = migrated_test_database().await;
+    let mut fixture = parked_wait_fixture_on(database).await;
+    fixture._server = Some(server);
+    fixture
+}
+
+/// The same for one more session in an existing database.
+pub(super) async fn parked_wait_fixture_on(database: Database<AiOrmBackend>) -> ParkFixture {
     let test_epoch = crate::orm_runtime_recovery::open_test_epoch(&database)
         .await
         .epoch_id();
@@ -406,7 +415,8 @@ pub(super) async fn parked_wait_fixture() -> ParkFixture {
         )
         .expect("opaque request should construct");
     ParkFixture {
-        _server: server,
+        _server: None,
+        principal,
         service,
         database,
         clock,

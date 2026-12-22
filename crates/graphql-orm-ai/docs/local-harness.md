@@ -360,6 +360,50 @@ adoption; this revalidates stored history and never resumes or reconstructs a
 process session. Future adapters must not widen this safe registration
 implicitly.
 
+## Refusals that keep a retained session
+
+A provider that refuses to resume a stored session before it starts or sends
+anything returns `AiProviderDispatchOutcome::RejectedBeforeDispatch` with
+`ProviderError::RetainedSessionUnused`. The framework then releases the budget
+reservation, gives the session back and defers the turn. A later turn resumes
+the same session.
+
+The adapter's statement alone is not enough. The framework keeps the session
+only if the turn took it from rest and called no tool. In one transaction, the
+session service also checks the run's lease, the claim, the owner, the expiry
+times, the reservation, and that the run has stored nothing. It repeats the
+transaction when it conflicts with another one, for example when several owners
+are refused at once. If a check fails or the conflicts do not end, the session is
+cleaned up as after any other refusal. If the transaction was committed but its
+answer was lost, the session is already at rest and the run ends as uncertain.
+
+| Adapter | Refusals that keep the session |
+| --- | --- |
+| Claude Code | No process slot, a process of the same owner, or a held session |
+| Codex app-server | No process slot, or the owner's process limit |
+| Grok ACP | No process slot, or a process of the same owner |
+
+Everything else still ends the session, also when a process factory or process
+returns `RetainedSessionUnused`:
+
+- a launch that was attempted, whatever its error;
+- version, admission, deadline and turn-limit refusals, and cancellation;
+- any failure after the process started;
+- a resume with an approved call's outcome. The call has already run, so its
+  outcome belongs to that resume.
+
+What happens to the run depends on the coordinator:
+
+- The read-only coordinator retries the same run after five seconds, within the
+  run's retry limit.
+- The supervised coordinator closes the run as failed with
+  `provider_pre_transport_failed`. If the owner retries that run, it resumes the
+  same session. That retry is refused as uncertain on SQL Server, when the
+  database handle has a row policy, and when PostgreSQL row-level security is
+  active for its role, because a row of the run could then be hidden. If the
+  owner sends a new message instead, the stored session no longer matches the
+  transcript and is replaced.
+
 ## Grok ACP adapter and admission boundary
 
 The opt-in `provider-grok-acp` feature supplies `AiGrokAcpProvider`, immutable
@@ -446,6 +490,15 @@ still obeys the registration byte bound. Internal thought chunks and signatures 
 are logged. Exact bounded `skills-reload` internal acknowledgments are recognized
 without exposing any ambient skills or authorizing tools.
 
+During a prompt, Grok may report the session's settings only by repeating the
+registered model and reasoning effort. `config_option_update` must list exactly
+those two options and `model_changed` exactly those two values, in the shapes of
+the audited source. Any other option or field ends the turn, as does every
+`current_mode_update`, which Grok sends only on entering or leaving plan mode.
+Reports replayed while a session resumes describe the past and are ignored.
+The notices `_x.ai/settings/update` and `_x.ai/models/update` describe
+machine-wide settings, not this session, so they are accepted and ignored.
+
 The native profile includes only `GrokBuild:search_tool` and
 `GrokBuild:use_tool`; an empty inherited allowlist is not safe. The SDK bridge
 answers the initial `server/discover` probe with method-not-found, then handles
@@ -493,8 +546,9 @@ none permits replay or synthesizes zero usage.
 The opt-in `provider-claude-code` feature supplies `AiClaudeCodeProvider`,
 immutable `AiClaudeCodeRegistration`, `AiClaudeCodeLaunchProfile`,
 `AiClaudeCodeSupportedVersions`, `AiClaudeCodeWireProcess`,
-`AiClaudeCodeSdkBroker`, and `AiClaudeCodeUsage` (Slice A: run-scoped
-`BrokerOnly` using `--no-session-persistence`). The host supplies a bounded
+`AiClaudeCodeSdkBroker`, and `AiClaudeCodeUsage`. It is `BrokerOnly` and
+run-scoped (`--no-session-persistence`) unless a registration opts in to
+[retained sessions](#claude-code-retained-sessions). The host supplies a bounded
 `AiClaudeCodeWireTransport`, an isolated `AiClaudeCodeProcessFactory`, and a
 synchronous whole-tree kill closure. The crate owns zero subprocess spawning
 (`tokio/process` is not enabled), zero Node/Python sidecars, and zero
@@ -645,11 +699,228 @@ admission proof for resolved entity data.
   `harness_kind = "claude_code"`, and optional `provider_instance_id`
   atomically via `AiBudgetService::reconcile_with_usage_details` without
   changing `ProviderEvent::Usage` or `AI_SCHEMA_MODULE_VERSION` (`"0.95.0"`).
-- **Slice A scope:** `capabilities().provider_retained_continuation` is `false`
-  and `AiProviderCallExecutor` enforces that capability before any session
-  claim, budget reservation, or process launch, returning a typed pre-transport
-  refusal. Retained sessions and deletion remain pending in Slice B.
-  `SandboxedWorkspace` remains a separate follow-up.
+- **Run-scoped by default:** without retained sessions,
+  `capabilities().provider_retained_continuation` is `false` and
+  `AiProviderCallExecutor` enforces that capability before any session claim,
+  budget reservation, or process launch, returning a typed pre-transport
+  refusal. `SandboxedWorkspace` remains a separate follow-up.
+
+### Claude Code retained sessions
+
+`AiClaudeCodeRegistration::with_retained_sessions` keeps one Claude Code
+session per provider session. Each turn still gets its own process: the first
+launch passes `--session-id <uuid>`, later ones `--resume <uuid>`, and
+`--no-session-persistence` is left out. Everything else in the argument vector
+is the same, and a registration without the opt-in is unchanged.
+
+Prompts, answers, tool results and resolved entity references then stay in
+Claude Code's transcript until the session is deleted.
+
+#### Storage
+
+`AiClaudeCodeRetainedSessions::new(config_root, working_root, account_namespace)`
+names two private directories and the signed-in account:
+
+- the config root is the process's `CLAUDE_CONFIG_DIR`. The adapter adds
+  `graphql-orm-ai-launch/<uuid>/` with the `home`, `cache` and `tmp` directories
+  of that session's processes;
+- the working root holds one empty working directory per session.
+
+Create both directories, owned by the host's user and closed to group and other
+writes. Then call `provision` **once per storage, not on every start**. It marks
+both roots, and every later operation requires the marks. An unmounted or
+swapped root is then an error, not a root whose sessions are gone.
+
+If the host stops during `provision`, one root can be left marked, and every
+later call then refuses. Only when no session was ever created in this storage,
+delete the file `.graphql-orm-ai-claude-sessions` from both roots and call
+`provision` again. A root that lost its mark later is a missing mount or damaged
+storage. Do not mark it again.
+
+`account_namespace` is a SHA-256 digest the host computes. Change it when the
+login or the storage changes, not with the model or effort. The digest and both
+paths form the cursor kind (`claude.code.session.v1.<digest>`), so drain and
+delete the old sessions before changing any of them.
+
+The process must see both roots at these exact paths. Claude Code names a
+transcript directory after the working directory, so the paths may contain only
+ASCII letters, digits, `.`, `_` and `-`, and the working root is limited to 163
+bytes. Retained sessions need a Unix system and have been tested on Linux only.
+
+#### Factory
+
+A factory opts in with `admits_retained_sessions` and implements
+`launch_retained`, which receives an `AiClaudeCodeSessionLaunch` with the exact
+arguments, working directory and session ID. Build the process with
+`AiClaudeCodeWireProcess::new_retained`.
+
+Set every variable of `AiClaudeCodeSessionLaunch::environment` after all others:
+
+| Variable | Value |
+| --- | --- |
+| `CLAUDE_CONFIG_DIR` | config root |
+| `HOME` | `<config root>/graphql-orm-ai-launch/<uuid>/home` |
+| `XDG_CACHE_HOME` | `<config root>/graphql-orm-ai-launch/<uuid>/cache` |
+| `TMPDIR`, `CLAUDE_CODE_TMPDIR` | `<config root>/graphql-orm-ai-launch/<uuid>/tmp` |
+
+Claude Code writes `claude-cli-nodejs/<directory name>/mcp-logs-<server>/*.jsonl`
+below its cache directory, with the session ID, the working directory and error
+text. Without these variables that is `$HOME/.cache`, which no deletion covers.
+Declare that the factory sets them with `applies_session_environment`, which
+defaults to `false`. Retained sessions stay disabled until it returns `true`.
+A launch is also refused if the environment allowlist forwards `HOME`, a
+temporary-directory variable or any `XDG_*` variable. Give the process no other
+writable directory that persists.
+
+Run the process as the host's user with a umask that denies group and other
+writes. The kill callback must end the whole tree before it returns and must not
+close stdin first. The tree must not outlive the host process.
+
+#### Resume checks
+
+A resume is refused before launch unless all of these match:
+
+- the profile, model, protocol and registration fingerprint. The fingerprint
+  covers the executable digest and version, effort, tools, storage namespace
+  and any capability binding;
+- the cursor kind, with a canonical UUID as its value. `--resume` also accepts
+  names and search terms, so no other form reaches it;
+- the claim's session, run, attempt, lease generation and principal;
+- the marked storage, the session's own empty working directory, and a
+  non-empty transcript that is a regular file with a single link.
+
+The provider holds an exclusive lock on the session's working directory while
+its process lives. A second turn is refused, and a deletion gets `RateLimited`.
+
+When the provider is at `maximum_processes`, the owner already has a process, or
+the session is still held, the resume is refused before anything starts and
+[the session is kept](#refusals-that-keep-a-retained-session). The conversation
+continues if the same run is tried again. Resuming with an approved call's
+outcome is the exception: its refusal ends the session. Any other refusal
+or failure discards it, and the next turn starts a new session.
+
+Claude Code resumes a session from any directory and does not check it. The
+wire process therefore requires `system/init` to report the expected session ID
+and working directory. On a resume that frame arrives after the prompt was
+sent. A mismatch ends the turn before any output or tool call is accepted, but
+Claude Code has already received the prompt. The turn is then settled as
+uncertain.
+
+#### Approvals
+
+A retained session can wait for an approval. The tool that needs review answers
+`ApprovalPending`, further mutations of that turn answer
+`ConsequentialCallsPaused`, and the turn ends without running either. The
+binding is parked and the process is killed.
+
+After the approval, the framework resolves the current principal again, runs the
+call once and starts a new process with `--resume`. The prompt is only the
+approved outcome. Earlier tool calls are not sent or run again. A denied,
+revoked or expired approval closes the wait without starting Claude Code.
+
+The adapter accepts an approval continuation only for a retained session that
+already had a turn. Run-scoped registrations refuse it, so they still cannot
+park.
+
+#### Deletion
+
+`AiClaudeCodeDeletionService` works on the files and never starts `claude`, so
+sessions stay deletable after an upgrade. Get it from
+`AiClaudeCodeProvider::deletion_service` or build it from the registration, and
+register it with `AiProviderSessionDeletionRouter`.
+
+It removes, for the one session in the cursor:
+
+- `projects/<directory name>/` with the transcript and the session's attachments;
+- `tasks/<uuid>/`, `file-history/<uuid>/` and `session-env/<uuid>/`;
+- `debug/<uuid>.txt`;
+- `graphql-orm-ai-launch/<uuid>/`, with the logs described above;
+- each `sessions/<pid>.json` that belongs to this session. Every retained turn
+  leaves one, because the process is killed;
+- last, the session's working directory.
+
+It returns an absence proof only when all of these are gone and no name in the
+first three levels of the config root contains the session ID. The proof covers
+the two registered roots and nothing else. Deleting an absent session succeeds.
+It never follows a symbolic link and never opens a transcript, `.claude.json` or
+`.credentials.json`.
+
+Process records are the only files whose content is read. One is removed only
+if it names this session, its `pid` matches the file name, and the process has
+ended: the process ID is unused, or belongs to a process with another start
+time. A record from another PID namespace cannot be checked that way. The proof
+is then the session's lock, which is held until the process tree was killed. A
+record that names the session but fails these checks stays and blocks the proof.
+Records of other sessions are never removed.
+
+A symbolic link, a second hard link, a foreign owner, an unknown file, unmarked
+storage or a session in use is an error. Known files are still removed where
+that is safe, the session stays pending, and a later call continues.
+
+The number of sessions and files is not limited. A call reads names one at a
+time and stops with `Unavailable` after two minutes. What it removed stays
+removed, but the scan of the config root starts again, so it must fit into one
+call. In a test, 110,000 process records took under 12 seconds on a busy
+machine. Run the processes in their own PID namespace: they then reuse a few
+record names, and the directory stays small. The cleanup service retries with a delay. After the retries of
+`AiProviderSessionLimits` (10 by default) the binding ends in
+`CleanupExhausted`: its files may still exist, and an operator has to remove the
+cause and clean up.
+
+These stay behind:
+
+- the working directory's path in `.claude.json` and its copies under
+  `backups/`. This is Claude Code's own bookkeeping and held no conversation in
+  the tested version;
+- the ID of the last session in `plugins/store/*.json`, which Claude Code
+  overwrites with each session;
+- a `sessions/<pid>.json` of a session whose first launch failed. Such a session
+  was never bound or prompted, so nothing deletes it;
+- snapshots and backups the host takes of the storage.
+
+#### Usage scans
+
+A local transcript scan of the same config root would count retained turns a
+second time. Take `AiClaudeCodeProvider::excluded_session_ids()` immediately
+before each scan and pass it as `excluded_session_ids` to
+`graphql-orm-ai-harnesses`. Combine the sets of all providers that share the
+config root. Retained IDs come from the storage and are complete after a
+restart. Recent run-scoped IDs are included as a precaution. If the call fails,
+skip the scan.
+
+A session created while the scan runs is not in the set. Take the set again
+after the scan and also drop the scan's records whose `session_id` is in it.
+
+#### What was checked, and what was not
+
+The layout, argument and resume behavior above was observed on
+`2.1.351 (Claude Code)`, signed out, without network, with empty synthetic
+directories. So was the effect of the launch variables on the cache and temporary
+directories, with a broker that reported an error. All tests use scripted
+transports.
+
+Not verified on macOS: the storage code is written for any Unix, but has not
+been compiled or run there. macOS also keeps the login in a keychain that is
+found through `HOME`, which a retained launch replaces.
+
+Not verified against an authenticated session:
+
+- how the model answers `ApprovalPending`, or a resumed prompt that holds only
+  an approved outcome. The framework does not rely on the answer: calls are
+  admitted and approvals consumed on the host side;
+- the order of frames and the usage figures of a resumed turn. Claude Code can
+  restore cumulative totals into `result.modelUsage` after a graceful exit.
+  Turn usage must equal the turn's own messages exactly, so restored totals fail
+  the turn as `UsageInvalid` and are never recorded;
+- which further files a signed-in session writes. Any name containing the
+  session ID in the first three levels blocks the absence proof. Data stored
+  without the ID in its name, or deeper, would not be noticed. Nor would data
+  written outside the directories the launch variables select;
+- Claude Code's own removal of old transcripts. A session whose transcript is
+  gone cannot be resumed.
+
+Keep the factory's `admits_retained_sessions` off in production until these
+have been checked on the exact release you pin.
 
 ### Claude Code quota observations
 
@@ -763,7 +1034,8 @@ The opt-in `provider-antigravity-acp` feature supplies
   as the per-frame deadline without suspending. From then on, callers use only
   the returned termination handle. Setup failure, dropped launch, and rejected
   installation all run synchronous cleanup before lease release, even outside
-  a runtime. Cleanup targets the child's own group and waits for the direct
+  a runtime. The lease then unlocks its file explicitly, so a copy of the
+  descriptor in a child that is still starting cannot keep it locked. Cleanup targets the child's own group and waits for the direct
   child; descendants that leave the group escape that signal, and frame/startup
   timeouts do not bound synchronous OS teardown. Production launches remain
   disabled until official reviewed release evidence populates
@@ -810,8 +1082,14 @@ The opt-in `provider-antigravity-acp` feature supplies
   and background work before `session/new`. Only the exact three canonical
   Fixed Broker definitions (`discover`, `describe`, `execute`) are exposed over
   a per-run bound channel; `session/request_permission`, sampling, fs/terminal,
-  native tools, hidden tools, and Slice A approval-required tool results fail
-  closed. Every frame uses a strict duplicate-key rejecting JSON parser,
+  native tools, and hidden tools fail closed. The provider retains no session
+  in which to resume, so a runtime control reply (`FrameworkToolControl`)
+  terminates the process before the model receives it, whatever its status
+  (`ApprovalPending`, `ConsequentialCallsPaused` or an unrecognized one).
+  An application result that merely mentions approval is delivered normally.
+  The runtime refuses such a reply first, because no session is retained; the
+  adapter's check is a second layer. A configuration update may only repeat the
+  pinned model: any other field, known or not, is refused. Every frame uses a strict duplicate-key rejecting JSON parser,
   rejects `"id": null`, enforces 16 MiB/frame, 64 MiB cumulative wire, 65,536
   frames, bounded stderr drain, and `harness_tolerance` (8 KiB and 256
   informational notification caps), serializes writes via shared

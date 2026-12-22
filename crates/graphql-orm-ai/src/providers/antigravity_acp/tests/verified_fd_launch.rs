@@ -762,7 +762,7 @@ async fn provider_verified_launch_honors_handshake_disconnect_reaping_and_closed
         .dispatch_with_dynamic_tools(
             crate::ModelDispatchRequest::withholding(request),
             context,
-            Arc::new(FakeDynamicResponder::new(false)),
+            Arc::new(FakeDynamicResponder::new()),
         )
         .await;
     let mut stream = match outcome {

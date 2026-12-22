@@ -59,6 +59,7 @@ use crate::{
     ScopeMatcher,
     admin::{AdminRuntime, build_admin_server},
     byte_route::{ByteRouteMiddleware, ByteRouteRuntime},
+    drain::{self, Drain},
     federation::ActiveGraph,
     lifecycle::{FetchLimits, GraphLifecycle, RouterHandle, fetch_initial},
     plan_limits::refusal_before_planning,
@@ -252,6 +253,7 @@ pub struct PreparedRouter {
     identity: ActiveGraphIdentity,
     composition_warnings: Vec<String>,
     cache_memory: Arc<CacheMemory>,
+    drain: Drain,
 }
 
 /// The host awaited the router on a runtime it cannot use.
@@ -364,6 +366,7 @@ impl PreparedRouter {
             identity,
             composition_warnings,
             cache_memory: Arc::default(),
+            drain: Drain::default(),
         })
     }
 
@@ -381,6 +384,7 @@ impl PreparedRouter {
             subgraph,
             Arc::downgrade(&self.private_app),
             crate::deadlines::DeadlineLayer::ordinary_only(&self.config, self.lifecycle.metrics()),
+            self.drain.clone(),
         )?;
         self.private_origins
             .lock()
@@ -648,6 +652,7 @@ impl PreparedRouter {
                 self.config.refusal_outcome,
                 DocumentLimits::new(&self.config.request_limits),
                 Some(self.lifecycle.clone()),
+                self.drain.clone(),
             )
         });
         let public_graphql_path = self.config.graphql_path.clone();
@@ -675,54 +680,58 @@ impl PreparedRouter {
             u16::try_from(self.config.graceful_shutdown_timeout.as_secs())
                 .expect("validated graceful shutdown timeout fits u16"),
         );
-        let server = web::HttpServer::with_config(
-            async move || Ok::<_, std::io::Error>(app_state.clone()),
-            async move |_: &RouterAppState| {
-                let paths = paths.clone();
-                let subscription_gateway = subscription_gateway.clone();
-                let public_graphql_path = public_graphql_path.clone();
-                let app = web::App::<RouterAppState>::new()
-                    // The first registered middleware is the outermost one.
-                    .middleware(DisconnectGuard)
-                    // Ahead of the engine: byte routes never enter Hive's
-                    // plugin chain, and unclaimed paths pass through.
-                    .middleware(ByteRouteMiddleware(byte_routes.clone()))
-                    .middleware(RequestIdentifiersService)
-                    .middleware(PluginService::new(plugin_paths.clone(), None))
-                    .middleware(deadlines.clone())
-                    .configure(move |routes| {
-                        if let Some(gateway) = subscription_gateway.clone() {
-                            routes.service(
-                                web::resource(public_graphql_path.as_str())
-                                    .guard(web::guard::fn_guard(|head| {
-                                        head.headers()
-                                            .get(hive_router::ntex::http::header::UPGRADE)
-                                            // Non-text Upgrade values do not select the WebSocket route.
-                                            .and_then(|value| value.to_str().ok())
-                                            .is_some_and(|value| {
-                                                value.eq_ignore_ascii_case("websocket")
-                                            })
-                                    }))
-                                    .route(web::get().to(move |request| {
-                                        websocket_index(request, gateway.clone())
-                                    })),
-                            );
-                        }
-                        hive_router::configure_ntex_app(routes, &paths, None);
-                    });
-                apply(OutermostLayer, app)
-            },
-        )
+        let server = hive_router::ntex::server::build_with_config(async move || {
+            Ok::<_, std::io::Error>(app_state.clone())
+        })
         .affinity(AFFINITY)
         .load_balancing(LOAD_BALANCING)
         .graceful_shutdown_timeout(graceful_shutdown_timeout);
         #[cfg(target_family = "unix")]
         let server = server.disable_signals();
-        let bound = if let Some(owned) = owned_listener {
-            server.listen(owned, listener_config("graphql-orm-router"))
-        } else {
-            server.bind(listener, listener_config("graphql-orm-router"))
-        };
+        let bound = owned_listener.map_or_else(|| drain::bind(listener), Ok);
+        let bound = bound.and_then(|owned| {
+            drain::listen(
+                server,
+                owned,
+                listener_config("graphql-orm-router"),
+                self.drain.clone(),
+                async move |_: &RouterAppState| {
+                    let paths = paths.clone();
+                    let subscription_gateway = subscription_gateway.clone();
+                    let public_graphql_path = public_graphql_path.clone();
+                    let app = web::App::<RouterAppState>::new()
+                        // The first registered middleware is the outermost one.
+                        .middleware(DisconnectGuard)
+                        // Ahead of the engine: byte routes never enter Hive's
+                        // plugin chain, and unclaimed paths pass through.
+                        .middleware(ByteRouteMiddleware(byte_routes.clone()))
+                        .middleware(RequestIdentifiersService)
+                        .middleware(PluginService::new(plugin_paths.clone(), None))
+                        .middleware(deadlines.clone())
+                        .configure(move |routes| {
+                            if let Some(gateway) = subscription_gateway.clone() {
+                                routes.service(
+                                    web::resource(public_graphql_path.as_str())
+                                        .guard(web::guard::fn_guard(|head| {
+                                            head.headers()
+                                                .get(hive_router::ntex::http::header::UPGRADE)
+                                                // Non-text Upgrade values do not select the WebSocket route.
+                                                .and_then(|value| value.to_str().ok())
+                                                .is_some_and(|value| {
+                                                    value.eq_ignore_ascii_case("websocket")
+                                                })
+                                        }))
+                                        .route(web::get().to(move |request| {
+                                            websocket_index(request, gateway.clone())
+                                        })),
+                                );
+                            }
+                            hive_router::configure_ntex_app(routes, &paths, None);
+                        });
+                    apply(OutermostLayer, app)
+                },
+            )
+        });
         let server = bound.map_err(|error| {
             RouterError::new(
                 RouterErrorKind::Server,
@@ -730,7 +739,9 @@ impl PreparedRouter {
             )
         });
 
-        let admin_server = admin_runtime.map(build_admin_server).transpose();
+        let admin_server = admin_runtime
+            .map(|runtime| build_admin_server(runtime, self.drain.clone()))
+            .transpose();
         let servers = match (server, admin_server) {
             (Ok(server), Ok(Some(admin))) => Ok(vec![server.run(), admin]),
             (Ok(server), Ok(None)) => Ok(vec![server.run()]),
@@ -745,6 +756,9 @@ impl PreparedRouter {
                 match futures::future::select(Box::pin(serving), Box::pin(shutdown)).await {
                     futures::future::Either::Left((result, _)) => result,
                     futures::future::Either::Right(((), serving)) => {
+                        // WebSocket connections and private queries stop
+                        // accepting work here; Ntex closes the listeners.
+                        self.drain.stop();
                         futures::future::join_all(controls.iter().map(|server| server.stop(true)))
                             .await;
                         serving.await

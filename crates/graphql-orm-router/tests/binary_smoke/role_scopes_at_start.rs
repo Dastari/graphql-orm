@@ -127,7 +127,7 @@ fn role_token() -> String {
 /// A subgraph that answers its first request too.
 fn answering_subgraph() -> FixtureSubgraph {
     let mut subgraph = FixtureSubgraph::start();
-    drop(subgraph.release_held.take());
+    subgraph.release_held();
     subgraph
 }
 

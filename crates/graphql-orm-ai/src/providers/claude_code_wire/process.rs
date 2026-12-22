@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex as SyncMutex};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, mpsc};
 
+use super::notifications::attest_system_init;
 use super::transport::{AiClaudeCodeWireTransport, FencedTransport};
 use crate::providers::claude_code::{
     AiClaudeCodeSdkBroker, AiClaudeCodeUsage, BROKER_SERVER_NAME, MAX_FRAME_BYTES, MAX_FRAMES,
     MAX_SDK_CALLS, MAX_TOTAL_BYTES, classified, rejected,
 };
-use crate::providers::claude_code_provider::AiClaudeCodeRegistration;
+use crate::providers::claude_code_provider::{AiClaudeCodeRegistration, AiClaudeCodeSessionLaunch};
 use crate::{AiHarnessQuotaUpdate, AiProviderFailureCategory as Failure, ProviderError};
 
 pub(super) struct State {
@@ -24,6 +25,8 @@ pub(super) struct State {
     pub(super) frames: usize,
     pub(super) unknown_notifications: u16,
     pub(super) session_id: Option<String>,
+    /// Working directory a retained session must report.
+    pub(super) working_directory: Option<String>,
     pub(super) expected_mcp_echoes: BTreeMap<String, Value>,
     pub(super) broker: Option<AiClaudeCodeSdkBroker>,
 }
@@ -46,20 +49,60 @@ pub struct AiClaudeCodeWireProcess {
     pub(super) interrupt_wake: Arc<Notify>,
     pub(super) quota_observer: Option<mpsc::Sender<AiHarnessQuotaUpdate>>,
     pub(super) last_usage: Arc<SyncMutex<Option<AiClaudeCodeUsage>>>,
+    /// Session a retained launch is pinned to, or a run-scoped one attested.
+    pub(super) known_session: Arc<SyncMutex<Option<String>>>,
 }
 
 impl AiClaudeCodeWireProcess {
-    /// Creates a protocol actor for one isolated Claude Code process. The
-    /// factory must independently enforce the registration, resolved
-    /// executable digest, argv, cleared environment, and OS sandbox.
+    /// Creates a protocol actor for one isolated run-scoped Claude Code
+    /// process. The factory must independently enforce the registration,
+    /// resolved executable digest, argv, cleared environment, and OS sandbox.
     ///
     /// # Errors
     ///
-    /// Rejects invalid frozen broker tool metadata.
+    /// Rejects invalid frozen broker tool metadata and a registration with
+    /// retained sessions, which needs [`Self::new_retained`].
     pub fn new(
         registration: Arc<AiClaudeCodeRegistration>,
         transport: Arc<dyn AiClaudeCodeWireTransport>,
     ) -> Result<Self, ProviderError> {
+        if registration.retained_sessions().is_some() {
+            return Err(ProviderError::Unsupported);
+        }
+        Self::build(registration, transport, None)
+    }
+
+    /// Creates a protocol actor for one retained session, pinned to the
+    /// launch's session ID and working directory.
+    ///
+    /// Any frame naming another session fails the process, and so does a
+    /// `system/init` reporting another working directory. Claude Code itself
+    /// resumes a session from any directory, so this check is the only one.
+    /// On a resume, `system/init` arrives only after the prompt was sent: a
+    /// mismatch then ends the turn before any output or tool call is accepted,
+    /// but not before Claude Code has received the prompt.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid frozen broker tool metadata and a launch that was not
+    /// built for this registration.
+    pub fn new_retained(
+        registration: Arc<AiClaudeCodeRegistration>,
+        launch: &AiClaudeCodeSessionLaunch,
+        transport: Arc<dyn AiClaudeCodeWireTransport>,
+    ) -> Result<Self, ProviderError> {
+        if !launch.belongs_to(&registration) {
+            return Err(rejected());
+        }
+        Self::build(registration, transport, Some(launch))
+    }
+
+    fn build(
+        registration: Arc<AiClaudeCodeRegistration>,
+        transport: Arc<dyn AiClaudeCodeWireTransport>,
+        launch: Option<&AiClaudeCodeSessionLaunch>,
+    ) -> Result<Self, ProviderError> {
+        let session_id = launch.map(|launch| launch.session_id().to_owned());
         let broker = if registration.tools().is_empty() {
             None
         } else {
@@ -85,7 +128,8 @@ impl AiClaudeCodeWireProcess {
                 bytes: 0,
                 frames: 0,
                 unknown_notifications: 0,
-                session_id: None,
+                session_id: session_id.clone(),
+                working_directory: launch.map(|launch| launch.working_directory().to_owned()),
                 expected_mcp_echoes: BTreeMap::new(),
                 broker,
             })),
@@ -95,7 +139,35 @@ impl AiClaudeCodeWireProcess {
             interrupt_wake: Arc::new(Notify::new()),
             quota_observer: None,
             last_usage: Arc::new(SyncMutex::new(None)),
+            known_session: Arc::new(SyncMutex::new(session_id)),
         })
+    }
+
+    /// Accepts the one `system/init` frame of this process.
+    pub(super) fn accept_system_init(
+        value: &Value,
+        registration: &AiClaudeCodeRegistration,
+        state: &mut State,
+        known_session: &SyncMutex<Option<String>>,
+    ) -> Result<(), ProviderError> {
+        if state.system_init_verified {
+            return Err(rejected());
+        }
+        attest_system_init(value, registration, &mut state.session_id)?;
+        if let Some(expected) = state.working_directory.as_deref()
+            && (value["cwd"].as_str() != Some(expected)
+                || value
+                    .get("original_cwd")
+                    .is_some_and(|cwd| !cwd.is_null() && cwd.as_str() != Some(expected)))
+        {
+            return Err(classified(Failure::ProtocolSessionMismatch));
+        }
+        known_session
+            .lock()
+            .map_err(|_| rejected())?
+            .clone_from(&state.session_id);
+        state.system_init_verified = true;
+        Ok(())
     }
 
     pub(super) fn record_expected_mcp_echo(

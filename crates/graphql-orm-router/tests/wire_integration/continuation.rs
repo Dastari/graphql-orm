@@ -76,7 +76,16 @@ fn scoped_fetches_include_shared_admission_in_both_budgets() {
     );
 }
 
+#[test]
+fn shutdown_waits_for_an_accepted_private_query_and_refuses_new_ones() {
+    isolated(
+        "shutdown_waits_for_an_accepted_private_query_and_refuses_new_ones",
+        Case::Shutdown,
+    );
+}
+
 enum Case {
+    Shutdown,
     Outer,
     Budgets,
     Pages,
@@ -151,7 +160,7 @@ async fn exercise(case: Case) {
     let config = RouterConfig::new(address);
     let config = match case {
         Case::Outer | Case::Budgets => budgets::configure(config, &case),
-        Case::Pages => config.with_max_subgraph_connections_per_host(100),
+        Case::Pages | Case::Shutdown => config.with_max_subgraph_connections_per_host(100),
         Case::SharedSlot => config.with_max_subgraph_connections_per_host(1),
         Case::Deadline => config
             .with_max_subgraph_connections_per_host(1)
@@ -180,6 +189,10 @@ async fn exercise(case: Case) {
     }
     if matches!(case, Case::Deadline) {
         exercise_deadline(prepared, listener, products, address).await;
+        return;
+    }
+    if matches!(case, Case::Shutdown) {
+        exercise_shutdown(prepared, listener, products).await;
         return;
     }
     if matches!(case, Case::SharedSlot) {
@@ -437,6 +450,68 @@ async fn exercise_deadline(
         )
         .await
         .unwrap();
+}
+
+async fn exercise_shutdown(
+    prepared: graphql_orm_router::PreparedRouter,
+    listener: TcpListener,
+    products: TcpListener,
+) {
+    let client = prepared.continuation_client("products").unwrap();
+    let (serving, started) = futures::channel::oneshot::channel();
+    let (arrived, ready) = futures::channel::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let fixture = thread::spawn(move || {
+        let request = read_http_request(products.accept().unwrap().0).unwrap();
+        arrived.send(()).unwrap();
+        released.recv_timeout(TEST_TIMEOUT).unwrap();
+        respond(request, "held", None, 1);
+        // The refused query never got here.
+        products.set_nonblocking(true).unwrap();
+        assert!(products.accept().is_err());
+    });
+    let query = |id: &str| {
+        client.query(
+            "product-admin",
+            "test-subject",
+            PAGE,
+            "Page",
+            json!({"id": id}),
+            None,
+        )
+    };
+    let stopped = std::cell::Cell::new(false);
+    let server = async {
+        let accepted = async {
+            serving.send(()).unwrap();
+            ready.await.unwrap();
+        };
+        prepared
+            .run_until_shutdown_with_listener(accepted, listener)
+            .await
+            .unwrap();
+        stopped.set(true);
+    };
+    let late = async {
+        hive_router::tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!stopped.get(), "the router left an accepted query behind");
+        assert!(query("late").await.is_err());
+        release.send(()).unwrap();
+    };
+    let (held, (), ()) = hive_router::tokio::time::timeout(TEST_TIMEOUT, async {
+        futures::join!(
+            async {
+                started.await.unwrap();
+                query("held").await
+            },
+            server,
+            late
+        )
+    })
+    .await
+    .unwrap();
+    assert!(held.is_ok());
+    fixture.join().unwrap();
 }
 
 async fn exercise_single_slot(

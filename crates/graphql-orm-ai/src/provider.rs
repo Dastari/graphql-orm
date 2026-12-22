@@ -38,7 +38,8 @@ pub use dynamic_tools::{
 };
 pub use errors::{
     AiProviderBoundTurnRejection, AiProviderFailureCategory, AiProviderFailureDiagnosticSink,
-    AiProviderLaunchRefusal, AiProviderRetainedTurnRejection, ProviderError,
+    AiProviderLaunchRefusal, AiProviderRetainedTurnRejection, AiProviderUnusedSessionReason,
+    ProviderError,
 };
 pub use events::{
     AiProviderDispatchOutcome, AiProviderDispatchPhase, ProviderCitation, ProviderEvent,

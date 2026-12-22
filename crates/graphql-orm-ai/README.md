@@ -10,6 +10,26 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.435.0 [keeps a retained session](docs/local-harness.md#refusals-that-keep-a-retained-session)
+when a local harness refuses its resume before starting a process, for example
+at full process capacity.
+
+AI 0.434.0 (**Action needed** for hosts with tenant claims) applies one
+[tenant rule](docs/policy-safe-projections.md#tenant-isolation) to all five
+summaries. A caller with a tenant claim no longer sees their own sessions from
+another tenant or from no tenant there. Read the
+[migration guide](MIGRATION.md#04330-to-04340-tenant-isolation-in-every-summary-184)
+before upgrading.
+
+AI 0.433.0 ends a [Grok](docs/local-harness.md#grok-acp-adapter-and-admission-boundary)
+or [Antigravity](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
+turn when the harness reports any setting other than the registered ones.
+Antigravity production launches remain disabled.
+
+AI 0.432.0 adds opt-in [retained Claude Code sessions](docs/local-harness.md#claude-code-retained-sessions)
+with approval park and resume, exact deletion and usage-scan exclusions.
+Sessions stay run-scoped by default.
+
 AI 0.431.1 wires [Antigravity verified descriptor launch](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary),
 executing verified inodes via `/proc/self/fd/<fd>` on Linux (requiring mounted
 `procfs`; macOS read-only mount check is source-reviewed only) and fencing
@@ -1527,16 +1547,17 @@ to false until exact host isolation is verified; usage follows the existing
 estimate/actual budget contract. See the
 [local harness boundary](docs/local-harness.md).
 
-The opt-in `provider-claude-code` feature provides a run-scoped `BrokerOnly`
-(`--no-session-persistence`) stream-json local harness adapter
-(`AiClaudeCodeProvider`) that registers profile-bound beside Codex app-server
-and Grok ACP in one `AiRuntime`, keeps `CLAUDE_CONFIG_DIR` credentials and
-process execution strictly outside the crate, refuses `--bare` and
-billing/endpoint env overrides, enforces init attestation, 3-tier protocol
-tolerance, `FencedTransport` poisoning, and records `cache_write_input_tokens`,
+The opt-in `provider-claude-code` feature provides a `BrokerOnly` stream-json
+local harness adapter (`AiClaudeCodeProvider`), run-scoped by default with
+optional [retained sessions](docs/local-harness.md#claude-code-retained-sessions).
+It registers profile-bound beside Codex app-server and Grok ACP in one
+`AiRuntime`, keeps `CLAUDE_CONFIG_DIR` credentials and process execution
+strictly outside the crate, refuses `--bare` and billing/endpoint env
+overrides, enforces init attestation, 3-tier protocol tolerance,
+`FencedTransport` poisoning, and records `cache_write_input_tokens`,
 `harness_kind = "claude_code"`, and `provider_instance_id` via
-`AiBudgetService::reconcile_with_usage_details`. See the
-[local harness boundary](docs/local-harness.md#claude-code-adapter-and-admission-boundary).
+`AiBudgetService::reconcile_with_usage_details`. See the [local harness
+boundary](docs/local-harness.md#claude-code-adapter-and-admission-boundary).
 
 The frozen ACP profile explicitly excludes hosted `web_search` and `x_search`,
 which Grok offers separately from its client tool configuration. The adapter

@@ -30,7 +30,8 @@ pub enum AiSessionAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiAccessOutcome {
-    /// Access is allowed subject to repository owner/tenant filters.
+    /// Access is allowed subject to the crate's owner filters, and to its tenant
+    /// rule where one applies. See [`AiAccessPolicy`].
     Allow,
     /// Access is denied.
     Deny,
@@ -72,8 +73,13 @@ impl AiAccessDecision {
     }
 }
 
-/// Host application access policy. Repository owner/tenant predicates remain
-/// mandatory even after this policy allows an action.
+/// Host application access policy.
+///
+/// The crate's owner filters stay mandatory after this policy allows an action.
+/// Its tenant rule applies to approvals, proposals, pricing, usage and the
+/// generated AI summaries, and only for a principal with a tenant claim. Do not
+/// rely on it elsewhere, or for principals without a tenant claim such as API
+/// tokens: there, this policy must separate tenants.
 #[async_trait]
 pub trait AiAccessPolicy: Send + Sync {
     /// Evaluates whether the principal may perform an action in a scope.

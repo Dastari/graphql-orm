@@ -14,6 +14,7 @@ use super::process::{
 use super::registration::AiCodexAppServerRegistration;
 use super::run_limits::AiCodexAppServerRunLimits;
 use super::turn_input::AiCodexAppServerWebSearchTurnConfig;
+use crate::providers::admission::AdmissionRefusal;
 use crate::{
     AiProviderRunBinding, AiProviderRunCloseOutcome, AiProviderRunCloseReason,
     AiProviderRunInterruptOutcome, ModelReasoningEffort, ModelToolDefinition, ProviderError,
@@ -183,30 +184,49 @@ impl AiCodexAppServerRunPool {
         self.inner.factory.supports_tool_result_source_delivery()
     }
 
+    /// Entry of a turn that does not resume a stored thread.
     pub(super) async fn entry(
         &self,
         binding: AiProviderRunBinding,
         registration: Arc<AiCodexAppServerRegistration>,
     ) -> Result<Arc<RunEntry>, ProviderError> {
+        self.admit(binding, registration, false)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(super) async fn admit(
+        &self,
+        binding: AiProviderRunBinding,
+        registration: Arc<AiCodexAppServerRegistration>,
+        resumes_stored_thread: bool,
+    ) -> Result<Arc<RunEntry>, AdmissionRefusal> {
         if !self.supports_launch_profile(registration.launch_profile()) {
-            return Err(ProviderError::Unsupported);
+            return Err(ProviderError::Unsupported.into());
         }
         let mut identities = self.inner.registration_identities.lock().await;
         let identity_is_new = if let Some(identity) = identities.get(&binding) {
             if identity != registration.identity() {
-                return Err(ProviderError::Rejected);
+                return Err(ProviderError::Rejected.into());
             }
             false
         } else {
             true
         };
         let mut entries = self.inner.entries.lock().await;
+        let mut thread_unused = resumes_stored_thread;
         if entries
             .get(&binding)
             .is_some_and(|entry| entry.is_poisoned())
         {
             entries.remove(&binding);
+            // That process belonged to this same run and may have used the
+            // thread.
+            thread_unused = false;
         }
+        // Both capacity checks come before the launch, and a thread is only
+        // resumed inside a launched process.
+        let full = || AdmissionRefusal::at_capacity(thread_unused);
         if let Some(entry) = entries.get(&binding) {
             debug_assert_eq!(entry.registration_identity, registration.identity());
             return Ok(entry.clone());
@@ -218,14 +238,14 @@ impl AiCodexAppServerRunPool {
             .count()
             >= self.inner.limits.maximum_processes_per_owner
         {
-            return Err(ProviderError::RateLimited);
+            return Err(full());
         }
         let admission = self
             .inner
             .admission
             .clone()
             .try_acquire_owned()
-            .map_err(|_| ProviderError::RateLimited)?;
+            .map_err(|_| full())?;
         let launched = tokio::time::timeout(
             self.inner.limits.startup_timeout,
             self.inner.factory.launch(registration.clone()),
@@ -237,16 +257,17 @@ impl AiCodexAppServerRunPool {
                 // Launch is initialization only: no thread/model operation was invoked.
                 return Err(ProviderError::LaunchRefused(
                     crate::AiProviderLaunchRefusal::ProbeFailed,
-                ));
+                )
+                .into());
             }
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Err(ProviderError::Unavailable),
+            Ok(Err(error)) => return Err(error.into()),
+            Err(_) => return Err(ProviderError::Unavailable.into()),
         };
         let readiness = registration.version_readiness(&process.version_observation);
         if let Some(refusal) = readiness.launch_refusal() {
             // No thread or model operation has crossed transport. Drop kills the tree,
             // and the local admission guard releases capacity on this return.
-            return Err(ProviderError::LaunchRefused(refusal));
+            return Err(ProviderError::LaunchRefused(refusal).into());
         }
         let entry = Arc::new(RunEntry {
             registration_identity: registration.identity().to_owned(),

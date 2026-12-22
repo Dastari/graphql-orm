@@ -90,6 +90,7 @@ pub struct RouterConfig {
     pub(crate) telemetry: RouterTelemetryConfig,
     pub(crate) graceful_shutdown_timeout: Duration,
     pub(crate) operation_deadlines: Vec<crate::OperationDeadline>,
+    pub(crate) max_operation_deadline: Duration,
     pub(crate) public_request_timeout: Duration,
     pub(crate) subgraph_request_timeout: Duration,
     pub(crate) max_subgraph_connections_per_host: usize,
@@ -136,6 +137,7 @@ impl RouterConfig {
             telemetry: RouterTelemetryConfig::default(),
             graceful_shutdown_timeout: DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT,
             operation_deadlines: Vec::new(),
+            max_operation_deadline: crate::deadlines::DEFAULT_MAX_DEADLINE,
             public_request_timeout: DEFAULT_PUBLIC_REQUEST_TIMEOUT,
             subgraph_request_timeout: DEFAULT_SUBGRAPH_REQUEST_TIMEOUT,
             max_subgraph_connections_per_host: 100,
@@ -388,6 +390,17 @@ impl RouterConfig {
     #[must_use]
     pub fn with_operation_deadline(mut self, deadline: crate::OperationDeadline) -> Self {
         self.operation_deadlines.push(deadline);
+        self
+    }
+
+    /// Lets operation deadlines exceed 300 seconds, up to `limit`.
+    ///
+    /// `limit` may be 300 to 1800 seconds and only bounds the rules added with
+    /// [`Self::with_operation_deadline`]. It gives no operation more time by
+    /// itself, and the ordinary timeouts keep their 300-second maximum.
+    #[must_use]
+    pub fn with_max_operation_deadline(mut self, limit: Duration) -> Self {
+        self.max_operation_deadline = limit;
         self
     }
 
@@ -743,6 +756,7 @@ impl fmt::Debug for RouterConfig {
             .field("subgraph_error_logging", &self.subgraph_error_logging)
             .field("graceful_shutdown_timeout", &self.graceful_shutdown_timeout)
             .field("operation_deadlines", &self.operation_deadlines.len())
+            .field("max_operation_deadline", &self.max_operation_deadline)
             .field("public_request_timeout", &self.public_request_timeout)
             .field("subgraph_request_timeout", &self.subgraph_request_timeout)
             .field(

@@ -3,16 +3,20 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::super::launch_profile::AiClaudeCodeLaunchProfile;
+use super::super::retained::AiClaudeCodeRetainedSessions;
 use super::super::version_readiness::{AiClaudeCodeSupportedVersions, is_exact_release};
 use crate::{
-    AiHarnessInstanceId, ModelReasoningEffort, ModelReasoningEffortProfile, ModelToolDefinition,
-    ProviderError,
+    AiHarnessInstanceId, AiProviderCapabilitySessionBinding, ModelReasoningEffort,
+    ModelReasoningEffortProfile, ModelToolDefinition, ProviderError,
 };
 
 pub(super) const PROTOCOL: &str = "claude-code-stream-json-v1";
 
-/// Immutable deployment registration for the run-scoped `BrokerOnly` Claude
-/// Code local harness profile (`--no-session-persistence`).
+/// Immutable deployment registration for the `BrokerOnly` Claude Code local
+/// harness profile.
+///
+/// Run-scoped (`--no-session-persistence`) unless
+/// [`Self::with_retained_sessions`] opts in to keeping sessions between runs.
 ///
 /// This configuration is not sandbox, login, budget, or provider admission
 /// proof. The trusted factory must attest the resolved versioned regular
@@ -44,6 +48,8 @@ pub struct AiClaudeCodeRegistration {
     pub(super) base_identity: String,
     pub(super) identity: String,
     pub(super) resolved_entity_reference_delivery: Option<Duration>,
+    pub(super) retained_sessions: Option<AiClaudeCodeRetainedSessions>,
+    pub(super) capability_binding: Option<AiProviderCapabilitySessionBinding>,
 }
 
 impl std::fmt::Debug for AiClaudeCodeRegistration {
@@ -56,6 +62,7 @@ impl std::fmt::Debug for AiClaudeCodeRegistration {
                 "has_provider_instance_id",
                 &self.provider_instance_id.is_some(),
             )
+            .field("has_retained_sessions", &self.retained_sessions.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -177,6 +184,8 @@ impl AiClaudeCodeRegistration {
             identity: base_identity.clone(),
             base_identity,
             resolved_entity_reference_delivery: None,
+            retained_sessions: None,
+            capability_binding: None,
         };
         registration.refresh_identity();
         Ok(registration)
@@ -199,6 +208,13 @@ impl AiClaudeCodeRegistration {
         if let Some(instance_id) = &self.provider_instance_id {
             hasher.update(instance_id.as_str().as_bytes());
         }
+        // Appended only when opted in, so run-scoped identities never change.
+        if let Some(retained) = &self.retained_sessions {
+            hasher.update(b"\0retained-session/v1\0");
+            hasher.update(retained.namespace().as_bytes());
+        }
+        // A capability binding covers the identity it was issued for.
+        self.capability_binding = None;
         self.identity = hex::encode(hasher.finalize());
     }
 }

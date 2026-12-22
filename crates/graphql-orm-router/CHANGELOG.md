@@ -3,12 +3,29 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-22
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.40.0
+
+- **No action (#1712).** A graceful shutdown finishes the GraphQL operations,
+  byte-route responses and private continuation queries that it accepted, or
+  cuts them at `gracefulShutdownTimeoutSeconds`. Before, an idle worker that
+  stopped early closed subgraph connections that operations on other workers
+  still used, so a mutation in progress could fail with an unknown outcome.
+  WebSocket queries and mutations now finish as well. Idle WebSocket
+  connections and connections with only subscriptions close with `1001`. A
+  `subscribe` message sent after the shutdown has started gets
+  `ROUTER_SHUTTING_DOWN`.
+- **No action (#1711).** `maxOperationDeadlineMs` and
+  `RouterConfig::with_max_operation_deadline` let operators raise the limit for
+  `operationDeadlines` rules from 300000 ms to at most 1800000 ms. Without the
+  setting the limit stays at 300000 ms. The ordinary timeouts keep theirs. A
+  shutdown still cuts such an operation at `gracefulShutdownTimeoutSeconds`.
 
 ## Unreleased - 0.39.0
 

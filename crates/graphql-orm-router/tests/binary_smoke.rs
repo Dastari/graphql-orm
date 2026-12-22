@@ -76,7 +76,7 @@ const TOKEN_KID: &str = "binary-smoke-key";
 
 #[test]
 fn executable_routes_http_and_websocket_then_handles_sigterm() {
-    let subgraph = FixtureSubgraph::start();
+    let mut subgraph = FixtureSubgraph::start();
     let token = bearer_token();
     // Use a non-default loopback address on Linux to reduce overlap with
     // parallel tests binding 127.0.0.1:0 (does not exclude concurrent users of
@@ -97,8 +97,8 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
             "allowInsecureLoopbackJwks": true
           }},
           "gracefulShutdownTimeoutSeconds": 1,
-          "publicRequestTimeoutMs": 1000,
-          "subgraphRequestTimeoutMs": 100,
+          "publicRequestTimeoutMs": 10000,
+          "subgraphRequestTimeoutMs": 2000,
           "subgraphs": [{{
             "name": "hello",
             "graphqlUrl": "{}/graphql",
@@ -149,7 +149,7 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
     let runtime_config = TemporaryConfig::new(serde_json::to_string(&runtime_json).unwrap());
     // Stdio duplicates the owned socket into the child before closing the
     // parent's copy. There is no release-before-bind window.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
+    let child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
         .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
         .arg("--listen-stdin")
         .arg("--config")
@@ -159,7 +159,8 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
         .spawn()
         .expect("router executable should start");
 
-    wait_until_ready(router_address, &mut child);
+    let mut child = KillOnDrop(child);
+    wait_until_ready(router_address, &mut child.0);
     let authorization = format!("Bearer {token}");
     let timed_out = http(
         router_address,
@@ -175,6 +176,7 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
         timed_out["errors"].is_array(),
         "the delayed subgraph should time out: {timed_out}"
     );
+    subgraph.release_held();
 
     let response = http(
         router_address,
@@ -393,11 +395,11 @@ fn executable_routes_http_and_websocket_then_handles_sigterm() {
 
     let signal = Command::new("kill")
         .arg("-TERM")
-        .arg(child.id().to_string())
+        .arg(child.0.id().to_string())
         .status()
         .expect("SIGTERM command should run");
     assert!(signal.success());
-    let status = wait_for_exit(&mut child);
+    let status = wait_for_exit(&mut child.0);
     assert!(status.success(), "router exited with {status}");
     // Confirm the listener address can be freshly bound again after the router
     // process exits, retrying briefly while the kernel finishes closing it.
@@ -442,7 +444,7 @@ fn executable_serves_neither_laboratory_nor_graphiql_to_browser_get() {
         subgraph.origin(),
         subgraph.origin(),
     ));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
+    let child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
         .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
         .arg("--listen-stdin")
         .arg("--config")
@@ -452,7 +454,8 @@ fn executable_serves_neither_laboratory_nor_graphiql_to_browser_get() {
         .spawn()
         .expect("router executable should start");
 
-    wait_until_ready(router_address, &mut child);
+    let mut child = KillOnDrop(child);
+    wait_until_ready(router_address, &mut child.0);
     for (path, accept, expected_status, expected_code) in [
         ("/graphql", "text/html", 406, Some("NOT_ACCEPTABLE")),
         (
@@ -504,11 +507,11 @@ fn executable_serves_neither_laboratory_nor_graphiql_to_browser_get() {
 
     let signal = Command::new("kill")
         .arg("-TERM")
-        .arg(child.id().to_string())
+        .arg(child.0.id().to_string())
         .status()
         .expect("SIGTERM command should run");
     assert!(signal.success());
-    let status = wait_for_exit(&mut child);
+    let status = wait_for_exit(&mut child.0);
     assert!(status.success(), "router exited with {status}");
 }
 
@@ -562,7 +565,7 @@ fn executable_keeps_working_when_standard_output_is_closed() {
         String::from_utf8_lossy(&help.stderr)
     );
 
-    let subgraph = FixtureSubgraph::start();
+    let mut subgraph = FixtureSubgraph::start();
     let token = bearer_token();
     let listener = TcpListener::bind((std::net::Ipv4Addr::new(127, 0, 1, 3), 0))
         .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
@@ -579,8 +582,8 @@ fn executable_keeps_working_when_standard_output_is_closed() {
             "allowInsecureLoopbackJwks": true
           }},
           "gracefulShutdownTimeoutSeconds": 1,
-          "publicRequestTimeoutMs": 1000,
-          "subgraphRequestTimeoutMs": 100,
+          "publicRequestTimeoutMs": 10000,
+          "subgraphRequestTimeoutMs": 2000,
           "subgraphs": [{{
             "name": "hello",
             "graphqlUrl": "{}/graphql",
@@ -618,7 +621,7 @@ fn executable_keeps_working_when_standard_output_is_closed() {
         serde_json::from_slice(&fs::read(config.path()).unwrap()).unwrap();
     runtime_json["listener"] = json!("127.0.0.1:0");
     let runtime_config = TemporaryConfig::new(serde_json::to_string(&runtime_json).unwrap());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
+    let child = Command::new(env!("CARGO_BIN_EXE_graphql-orm-router"))
         .stdin(Stdio::from(std::os::fd::OwnedFd::from(listener)))
         .arg("--listen-stdin")
         .arg("--config")
@@ -628,7 +631,8 @@ fn executable_keeps_working_when_standard_output_is_closed() {
         .spawn()
         .expect("router executable should start with closed stdout");
 
-    wait_until_ready(router_address, &mut child);
+    let mut child = KillOnDrop(child);
+    wait_until_ready(router_address, &mut child.0);
     let authorization = format!("Bearer {token}");
     // The fixture holds the first GraphQL request so the subgraph timeout logs;
     // subsequent requests must still be answered normally.
@@ -641,6 +645,7 @@ fn executable_keeps_working_when_standard_output_is_closed() {
     )
     .expect("first GraphQL response");
     assert_eq!(first.0, 200);
+    subgraph.release_held();
     for _ in 0..3 {
         let response = http(
             router_address,
@@ -657,11 +662,11 @@ fn executable_keeps_working_when_standard_output_is_closed() {
 
     let signal = Command::new("kill")
         .arg("-TERM")
-        .arg(child.id().to_string())
+        .arg(child.0.id().to_string())
         .status()
         .expect("SIGTERM command should run");
     assert!(signal.success());
-    let status = wait_for_exit(&mut child);
+    let status = wait_for_exit(&mut child.0);
     assert!(
         status.success(),
         "router exited with {status} when stdout was closed"
@@ -983,6 +988,13 @@ impl FixtureSubgraph {
         format!("http://{}", self.address)
     }
 
+    /// Answers every request from here on. The fixture holds the request it
+    /// counts first. On a busy machine the router can give up on a request
+    /// before the fixture has counted it, and the next one would be held.
+    fn release_held(&mut self) {
+        drop(self.release_held.take());
+    }
+
     fn wait_for_graphql_request(&self) {
         let started = Instant::now();
         while self.graphql_requests.load(Ordering::Acquire) == 0 {
@@ -995,7 +1007,7 @@ impl FixtureSubgraph {
 impl Drop for FixtureSubgraph {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Release);
-        drop(self.release_held.take());
+        self.release_held();
         // Wake the blocking listener so it observes `stopping`.
         let _ = TcpStream::connect(self.address);
         if let Some(thread) = self.thread.take() {

@@ -138,9 +138,13 @@ mod admin_projections;
 mod projection_changed;
 #[path = "support/projection_fixtures.rs"]
 mod projection_fixtures;
+#[path = "support/projection_surfaces.rs"]
+mod projection_surfaces;
 #[path = "support/usage_projections.rs"]
 mod usage_projections;
 use projection_fixtures::*;
+#[path = "support/projection_tenants.rs"]
+mod projection_tenants;
 
 mod slice_one_schema {
     use super::*;
@@ -643,6 +647,17 @@ async fn install_without_approval_authority_refuses_roots_and_session_relation()
             "{query}: {codes:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn every_summary_exposes_exactly_its_documented_columns() {
+    projection_surfaces::check(
+        &fixture().await.schema,
+        &host_schema::graphql_orm_entity_metadata(),
+        host_schema::graphql_orm_operation_catalog(),
+        host_schema::graphql_orm_semantic_catalog(),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -2489,4 +2504,58 @@ async fn usage_limits_apply_after_session_checks_within_the_personal_window() {
         ok_json(schema.execute(request()).await),
         json!({"aiUsageSummaries": []})
     );
+}
+
+/// The crate alone separates tenants: the host policy here allows everything.
+#[tokio::test]
+async fn tenant_bound_callers_read_only_their_tenant_under_a_permissive_host() {
+    let database = migrated_database().await;
+    projection_tenants::seed_tenants(&database).await;
+    let (wide, tight, access) = projection_tenants::permissive(database.clone());
+    projection_tenants::check_reads(
+        &host_schema::schema_builder(wide).finish(),
+        &host_schema::schema_builder(tight).finish(),
+        &database,
+        &access,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn composed_schemas_isolate_tenants_under_a_permissive_host() {
+    let database = migrated_database().await;
+    projection_tenants::seed_tenants(&database).await;
+    let ai = database
+        .clone()
+        .with_schema_policy(SchemaPolicy::ExternalReadOnly)
+        .with_source_label("ai");
+    let (wide, tight, access) = projection_tenants::permissive(ai);
+    let compose = |ai| {
+        let host = database.clone().with_source_label("host");
+        composed_schema::try_schema_builder(composed_schema::RootSetDatabases { host, ai })
+            .unwrap()
+            .finish()
+    };
+    projection_tenants::check_reads(&compose(wide), &compose(tight), &database, &access).await;
+}
+
+#[tokio::test]
+async fn changed_streams_deliver_only_the_callers_tenant() {
+    let mut database = migrated_database().await;
+    let writer = database.clone();
+    let resolver = projection_tenants::subscribable(&mut database);
+    let schema = host_schema::schema_builder(database).finish();
+    projection_tenants::check_changed(&schema, &writer, &resolver).await;
+}
+
+#[tokio::test]
+async fn composed_changed_streams_deliver_only_the_callers_tenant() {
+    let (host, mut ai) = composed_handles(Arc::new(SwitchableAccess::default())).await;
+    let writer = host.clone();
+    let resolver = projection_tenants::subscribable(&mut ai);
+    let schema =
+        composed_schema::try_schema_builder(composed_schema::RootSetDatabases { host, ai })
+            .unwrap()
+            .finish();
+    projection_tenants::check_changed(&schema, &writer, &resolver).await;
 }

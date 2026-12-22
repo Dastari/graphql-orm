@@ -72,6 +72,7 @@ pub struct RouterFileConfig {
     graceful_shutdown_timeout_seconds: Option<u64>,
     #[serde(default)]
     operation_deadlines: Vec<crate::OperationDeadline>,
+    max_operation_deadline_ms: Option<u64>,
     public_request_timeout_ms: Option<u64>,
     subgraph_request_timeout_ms: Option<u64>,
     max_subgraph_connections_per_host: Option<usize>,
@@ -231,6 +232,9 @@ impl RouterFileConfig {
         }
         for deadline in self.operation_deadlines {
             config = config.with_operation_deadline(deadline);
+        }
+        if let Some(milliseconds) = self.max_operation_deadline_ms {
+            config = config.with_max_operation_deadline(Duration::from_millis(milliseconds));
         }
         if let Some(milliseconds) = self.public_request_timeout_ms {
             config = config.with_public_request_timeout(Duration::from_millis(milliseconds));

@@ -1,5 +1,6 @@
 //! Settled usage contract shared by SQLite and the disposable database suites.
 
+use super::admin_projections::DenyHostFields;
 use super::projection_fixtures::*;
 use agql_auth::AuthPrincipal;
 use async_graphql::{Context, EmptyMutation, EmptySubscription, Response, Schema};
@@ -25,12 +26,18 @@ fn scope() -> AiScope {
     AiScope::new("project", "usage-shared").with_tenant_id("usage-tenant")
 }
 
-struct Grant(Mutex<AiUsageReadAccess>);
+/// The null-tenant scope with the same kind and ID as [`scope`].
+fn global() -> AiScope {
+    AiScope::new("project", "usage-shared")
+}
+
+/// Grants the current audience for one exact scope.
+struct Grant(Mutex<AiUsageReadAccess>, AiScope);
 
 #[async_trait]
 impl AiUsageAccessPolicy for Grant {
     async fn read_access(&self, _: &AuthPrincipal, target: &AiScope) -> AiUsageReadAccess {
-        if *target != scope() {
+        if *target != self.1 {
             return Denied;
         }
         *self.0.lock().unwrap()
@@ -89,6 +96,9 @@ async fn seed_matrix(db: &Db) {
     ] {
         owned_session(db, id(n), kind, subject, tenant, project, state, deleted).await;
     }
+    for (n, subject) in [(10, "reader"), (11, "peer")] {
+        owned_session(db, id(n), "user", subject, None, shared, "active", None).await;
+    }
 
     let other_tenant = AiScope::new("project", shared).with_tenant_id("other");
     let other_scope = AiScope::new("project", "other").with_tenant_id(tenant);
@@ -110,7 +120,11 @@ async fn seed_matrix(db: &Db) {
         (78, 7, "user", "reader", other_tenant),
         (79, 8, "user", "reader", other_scope),
         (80, 1, "user", "reader", other_kind),
-        (81, 1, "user", "reader", AiScope::new("project", shared)),
+        (81, 1, "user", "reader", global()),
+        // A null-tenant session never makes a tenant-bound fact readable.
+        (82, 10, "user", "reader", scope()),
+        (90, 10, "user", "reader", global()),
+        (91, 11, "user", "peer", global()),
     ] {
         insert(
             db,
@@ -169,7 +183,7 @@ pub(super) async fn check(mut db: Db) {
             .await,
         "AUTHORIZATION_MISCONFIGURED",
     );
-    let grant = Arc::new(Grant(Mutex::new(Denied)));
+    let grant = Arc::new(Grant(Mutex::new(Denied), scope()));
     let admin = base.clone().with_usage_summaries(grant.clone());
     let list = schema(db.clone(), admin.clone());
     let service = OrmAiUsageService::new(db.clone(), grant.clone());
@@ -182,7 +196,7 @@ pub(super) async fn check(mut db: Db) {
     );
     let own = ok_json(list.execute(request(QUERY)).await);
     assert_eq!(own["aiUsageSummaries"], json!([expected(50)]));
-    check_subset(&service, &user, &own).await;
+    check_subset(&service, &user, scope(), &own).await;
     for invalid in [
         "{ aiUsageSummaries(first: 0) { createdAt } }",
         "{ aiUsageSummaries(first: 101) { createdAt } }",
@@ -195,7 +209,7 @@ pub(super) async fn check(mut db: Db) {
         all["aiUsageSummaries"],
         json!([expected(60), expected(50), expected(40), expected(30)])
     );
-    check_subset(&service, &user, &all).await;
+    check_subset(&service, &user, scope(), &all).await;
     let capped = schema(
         db.clone()
             .with_pagination_config(PaginationConfig {
@@ -223,18 +237,93 @@ pub(super) async fn check(mut db: Db) {
     access.denied_scopes.lock().unwrap().insert(scope().id);
     denied_code(list.execute(request(QUERY)).await, "FORBIDDEN");
     access.denied_scopes.lock().unwrap().clear();
+    access.denied_sessions.lock().unwrap().clear();
 
     for reduced in [OwnPrincipal, Denied] {
         let sequence = Arc::new(SequenceUsagePolicy::new([WholeScope, reduced]));
         let changed = schema(db.clone(), base.clone().with_usage_summaries(sequence));
         denied_code(changed.execute(request(QUERY)).await, "FORBIDDEN");
     }
+    check_tenantless(&db, &base, &user).await;
+    check_denied_fields(&db, &base, &user).await;
     check_backing_access(&db, &user).await;
+}
+
+// A caller without a tenant needs an exact grant for the null-tenant scope,
+// and that scope never widens to tenant-bound facts or sessions.
+async fn check_tenantless(db: &Db, base: &AiAdminProjection, tenant_bound: &AuthPrincipal) {
+    let caller = principal("reader");
+    let request = |query: &str| {
+        as_principal(query, caller.clone()).data(base.bind(&caller, global()).unwrap())
+    };
+    let tenant_grant = Arc::new(Grant(Mutex::new(WholeScope), scope()));
+    let list = schema(db.clone(), base.clone().with_usage_summaries(tenant_grant));
+    denied_code(list.execute(request(QUERY)).await, "FORBIDDEN");
+
+    let grant = Arc::new(Grant(Mutex::new(OwnPrincipal), global()));
+    let list = schema(db.clone(), base.clone().with_usage_summaries(grant.clone()));
+    let service = OrmAiUsageService::new(db.clone(), grant.clone());
+    for (audience, rows) in [
+        (OwnPrincipal, json!([expected(90)])),
+        (WholeScope, json!([expected(91), expected(90)])),
+    ] {
+        *grant.0.lock().unwrap() = audience;
+        let result = ok_json(list.execute(request(QUERY)).await);
+        assert_eq!(result["aiUsageSummaries"], rows, "{audience:?}");
+        check_subset(&service, &caller, global(), &result).await;
+    }
+    // The reverse direction: a tenant-bound caller cannot bind that scope.
+    assert!(base.bind(tenant_bound, global()).is_err());
+}
+
+// Custody fields stay internal even under a host policy that denies every
+// field, and no private field can be requested.
+async fn check_denied_fields(db: &Db, base: &AiAdminProjection, user: &AuthPrincipal) {
+    let mut strict = db.clone();
+    strict.set_field_policy(DenyHostFields);
+    let grant = Arc::new(Grant(Mutex::new(OwnPrincipal), scope()));
+    let list = schema(strict, base.clone().with_usage_summaries(grant.clone()));
+    let request =
+        |query: &str| as_principal(query, user.clone()).data(base.bind(user, scope()).unwrap());
+    for (audience, rows) in [
+        (OwnPrincipal, json!([expected(50)])),
+        (
+            WholeScope,
+            json!([expected(60), expected(50), expected(40), expected(30)]),
+        ),
+    ] {
+        *grant.0.lock().unwrap() = audience;
+        assert_eq!(
+            ok_json(list.execute(request(QUERY)).await)["aiUsageSummaries"],
+            rows,
+            "{audience:?}"
+        );
+    }
+    for query in [
+        "{ aiUsageSummaries { createdAt id } }",
+        "{ aiUsageSummaries { createdAt sessionId } }",
+        "{ aiUsageSummaries { createdAt principalSubject } }",
+        "{ aiUsageSummaries { createdAt tenantId } }",
+        "{ aiUsageSummaries { createdAt providerModel } }",
+        "{ aiUsageSummaries { createdAt costMicrounits } }",
+        "{ aiUsageSummaries(scopeId: \"other\") { createdAt } }",
+        "{ aiUsageSummaries(orderBy: {}) { createdAt } }",
+        "{ aiUsageSummaryAggregate { count } }",
+    ] {
+        let response = list.execute(request(query)).await;
+        assert_eq!(response.data, async_graphql::Value::Null, "{query}");
+        assert!(!response.errors.is_empty(), "{query}");
+    }
 }
 
 // Each fixture has a unique timestamp. Even a more restrictive projection
 // must return only facts available to this principal through the service.
-async fn check_subset(service: &OrmAiUsageService, user: &AuthPrincipal, result: &Value) {
+async fn check_subset(
+    service: &OrmAiUsageService,
+    user: &AuthPrincipal,
+    scope: AiScope,
+    result: &Value,
+) {
     let page = KeysetConnectionInput {
         first: Some(100),
         ..Default::default()
@@ -242,7 +331,7 @@ async fn check_subset(service: &OrmAiUsageService, user: &AuthPrincipal, result:
     .validate(50, 100)
     .unwrap();
     let allowed = service
-        .usage(user, scope(), AiUsageFilter::default(), page)
+        .usage(user, scope, AiUsageFilter::default(), page)
         .await
         .unwrap();
     for row in result["aiUsageSummaries"].as_array().unwrap() {
@@ -390,7 +479,7 @@ async fn check_backing_access(db: &Db, user: &AuthPrincipal) {
                 )
             }
             .unwrap()
-            .with_usage_summaries(Arc::new(Grant(Mutex::new(WholeScope))));
+            .with_usage_summaries(Arc::new(Grant(Mutex::new(WholeScope), scope())));
             let request =
                 as_principal(QUERY, user.clone()).data(admin.bind(user, scope()).unwrap());
             let response = schema(handle, admin).execute(request).await;

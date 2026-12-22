@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,10 +70,25 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.352.0**; **`graphql-orm-macros` 0.352.0**; **`graphql-orm-operation-catalog` 0.26.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.431.1; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.39.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.353.0**; **`graphql-orm-macros` 0.353.0**; **`graphql-orm-operation-catalog` 0.26.1**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; **`graphql-orm-ai` 0.435.0**; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; **`graphql-orm-router` 0.40.0**.
 
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.354.0, #1716). The opt-in [`transaction_with_outcome`](../../MIGRATION.md#sql-server-transaction-outcomes-1716) reports whether SQL Server confirmed the rollback of one callback transaction. Existing transaction calls are unchanged.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.353.0, #677). [Shared relation resolvers](../../MIGRATION.md#shared-relation-resolvers-677) reduce compiler memory for entities with relations. The schema, catalogues and policy checks are unchanged.
+- **No action** (`graphql-orm-ai` 0.435.0, #1707). Claude Code, Codex app-server and Grok ACP [keep a retained session](../../crates/graphql-orm-ai/MIGRATION.md#04340-to-04350-refused-resumes-that-keep-the-session-1707) when they refuse its resume before starting a process, for example at full capacity.
+- **Action needed** (`graphql-orm-ai` 0.434.0, #184) for hosts that list the session, run, message or attachment summaries and give users a tenant claim. A tenant-bound caller [no longer sees their own sessions from another tenant or from no tenant](../../crates/graphql-orm-ai/MIGRATION.md#04330-to-04340-tenant-isolation-in-every-summary-184) in these summaries. Check that stored session tenants match your claims exactly. Existing rows, SDL and the AI schema module are unchanged, and callers without a tenant claim are unaffected.
+- **No action** (`graphql-orm-ai` 0.433.0, #1240, #1708, #1709). A Grok or Antigravity turn now ends when the harness [reports any setting other than the registered ones](../../crates/graphql-orm-ai/MIGRATION.md#04320-to-04330-settings-reports-from-acp-harnesses-1240-1708-1709). Antigravity production launches remain disabled.
+- **No action** (`graphql-orm-ai` 0.432.0, #1239). Hosts can opt in to [retained Claude Code sessions](../../crates/graphql-orm-ai/MIGRATION.md#04311-to-04320-claude-code-retained-sessions-1239) with approval park and resume, exact deletion and transcript-scan exclusions.
+- **No action** (`graphql-orm-operation-catalog` 0.26.1, #1706). [Repeated entities](../../MIGRATION.md#operation-catalogue-0261-host-only-members-of-repeated-entities-1706) keep the host-only input members of every equal copy, so a deserialized copy no longer drops the live producer's members. Composition refuses copies that describe the same input object differently. Action needed only if you compose one entity from two in-memory producers that disagree: compose it from the live producer alone.
+- **No action** (`graphql-orm-router` 0.40.0, #1711, #1712). The workspace release attaches a compiled Linux router (`x86_64-unknown-linux-gnu`, `auth-agql`) with both changes below.
+- **No action** (`graphql-orm-router` 0.40.0, #1711). Operators can allow [operation deadlines above 300 seconds](../../crates/graphql-orm-router/MIGRATION.md#0390-to-0400-operation-deadlines-above-300-seconds-1711), up to 1800 seconds, with `maxOperationDeadlineMs`. Raise proxy timeouts to match; a restart still cuts such an operation after `gracefulShutdownTimeoutSeconds`.
+- **No action** (`graphql-orm-router` 0.40.0, #1712). A [graceful shutdown](../../crates/graphql-orm-router/MIGRATION.md#0390-to-0400-graceful-shutdown-finishes-accepted-operations-1712) finishes accepted operations, including WebSocket queries and mutations, up to `gracefulShutdownTimeoutSeconds`.
+
+### workspace-2026.12.22.1
+
+Commit `7fb7194c5272` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.22.1)
+
+Packages (changed in bold): **`graphql-orm` 0.352.0**; **`graphql-orm-macros` 0.352.0**; **`graphql-orm-operation-catalog` 0.26.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.431.1; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.39.0.
+
 - **No action** (`graphql-orm-router` 0.39.0, #1703). The workspace release attaches a compiled Linux router (`x86_64-unknown-linux-gnu`, `auth-agql`), which accepts scoped [operation deadlines](../../crates/graphql-orm-router/MIGRATION.md#0384-to-0390-operation-deadlines-1678). The router source is unchanged since `workspace-2026.12.21.1`.
 - **Action needed — Breaking** (`graphql-orm-operation-catalog` 0.26.0, `graphql-orm` and `graphql-orm-macros` 0.352.0, #1649) for Rust code that constructs or exhaustively matches `GraphqlGeneratedInputMember`. Add `filter_input: None` to struct literals and the field or `..` to patterns. Other hosts only rebind: SDL, serialized catalogues and fingerprints are unchanged. See [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649).
 

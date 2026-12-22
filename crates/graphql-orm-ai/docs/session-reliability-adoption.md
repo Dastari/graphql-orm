@@ -267,6 +267,10 @@ at it. The run now closes as `Failed` with
 A stale fence still fails the terminal write, so ordinary expired-lease
 reconciliation keeps owning that case.
 
+A turn that its provider refused before using the stored session is deferred in
+the same way and with the same reason codes, but
+[its session is kept](local-harness.md#refusals-that-keep-a-retained-session).
+
 ## Summary of public API changes
 
 | Item | Change |
@@ -277,6 +281,7 @@ reconciliation keeps owning that case.
 | `AiProviderRunInterruptOutcome::RequestedSettled` | Provider-side settled-interrupt proof |
 | `AiRuntime::interrupt_all_provider_runs_with_settlement` | Aggregate provider proof; existing count API unchanged |
 | `AiProviderSessionService::settle_interrupted_turn`, `require_cleanup_for_run` | Default-deny durable retain/invalidate boundary |
+| `AiProviderSessionService::release_unused_claim` | Default-deny return of a claim whose turn never started (0.435.0) |
 | `AiRunFailure`, `AiRunRetryAdmission`, `AiRunRetryEvidence`, `classify_run_retry` | New |
 | `AiRunDisposition`, `AiRunDispositionView`, `AiRunRetryRefusal` | New |
 | `RetryAiRunInput`, `AcknowledgeAiRunFailureInput` | New GraphQL inputs |

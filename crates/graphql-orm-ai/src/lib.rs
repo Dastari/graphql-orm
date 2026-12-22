@@ -520,15 +520,16 @@ pub use provider::{
     AiApplicationToolFailureCode, AiApplicationToolFailureEnvelope, AiProvider,
     AiProviderBoundTurnRejection, AiProviderDispatchOutcome, AiProviderDispatchPhase,
     AiProviderFailureCategory, AiProviderFailureDiagnosticSink, AiProviderLaunchRefusal,
-    AiProviderRetainedTurnRejection, ModelBuiltinTool, ModelContinuation, ModelContinuationMode,
-    ModelConversationMessage, ModelConversationToolCall, ModelInputBlock, ModelReasoningEffort,
-    ModelReasoningEffortProfile, ModelReasoningSummaryRequest, ModelRequest, ModelToolDefinition,
-    ModelWebSearchDomainPolicy, ProviderAdapterId, ProviderBackgroundBinding,
-    ProviderBackgroundObservation, ProviderBackgroundRetrievalBinding,
-    ProviderBackgroundRetrievalContext, ProviderBackgroundStatus, ProviderBackgroundSubmission,
-    ProviderBackgroundUsage, ProviderCapabilities, ProviderCitation, ProviderDynamicToolCall,
-    ProviderDynamicToolResponder, ProviderDynamicToolResult, ProviderError, ProviderEvent,
-    ProviderEventStream, ProviderInvalidDynamicToolCall, ProviderKind, ProviderRequestContext,
+    AiProviderRetainedTurnRejection, AiProviderUnusedSessionReason, ModelBuiltinTool,
+    ModelContinuation, ModelContinuationMode, ModelConversationMessage, ModelConversationToolCall,
+    ModelInputBlock, ModelReasoningEffort, ModelReasoningEffortProfile,
+    ModelReasoningSummaryRequest, ModelRequest, ModelToolDefinition, ModelWebSearchDomainPolicy,
+    ProviderAdapterId, ProviderBackgroundBinding, ProviderBackgroundObservation,
+    ProviderBackgroundRetrievalBinding, ProviderBackgroundRetrievalContext,
+    ProviderBackgroundStatus, ProviderBackgroundSubmission, ProviderBackgroundUsage,
+    ProviderCapabilities, ProviderCitation, ProviderDynamicToolCall, ProviderDynamicToolResponder,
+    ProviderDynamicToolResult, ProviderError, ProviderEvent, ProviderEventStream,
+    ProviderInvalidDynamicToolCall, ProviderKind, ProviderRequestContext,
     classify_safe_application_tool_error,
 };
 pub use provider_activity::{
@@ -550,7 +551,8 @@ pub use provider_run::{
 #[cfg(any(
     test,
     feature = "provider-codex-app-server",
-    feature = "provider-grok-acp"
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code"
 ))]
 pub(crate) use provider_session::AiProviderSessionActivation;
 pub use provider_session::{
@@ -586,9 +588,10 @@ pub use providers::{
 };
 #[cfg(feature = "provider-claude-code")]
 pub use providers::{
-    AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
-    AiClaudeCodePromptInput, AiClaudeCodeProvider, AiClaudeCodeRegistration,
-    AiClaudeCodeRunProcess, AiClaudeCodeSdkBroker, AiClaudeCodeSdkInbound,
+    AiClaudeCodeDeletionService, AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess,
+    AiClaudeCodeProcessFactory, AiClaudeCodePromptInput, AiClaudeCodeProvider,
+    AiClaudeCodeRegistration, AiClaudeCodeRetainedSessions, AiClaudeCodeRunProcess,
+    AiClaudeCodeSdkBroker, AiClaudeCodeSdkInbound, AiClaudeCodeSessionLaunch,
     AiClaudeCodeSupportedVersions, AiClaudeCodeUsage, AiClaudeCodeVersionObservation,
     AiClaudeCodeVersionReadiness, AiClaudeCodeWireProcess, AiClaudeCodeWireTransport,
 };

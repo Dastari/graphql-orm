@@ -47,6 +47,7 @@ mod continuation;
 mod deadlines;
 mod early_answers;
 mod engine_contract;
+mod shutdown;
 
 /// Wire-level protocol boundary for internal persisted subscription frames (64 KiB).
 const INTERNAL_FRAME_BYTES: usize = 64 * 1024;

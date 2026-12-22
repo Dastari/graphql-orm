@@ -3,12 +3,89 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 review_by: 2027-06-17
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.435.0
+
+- **Fixed (#1707)** a refused resume no longer ends a retained conversation when
+  the provider never used the session. Claude Code, Codex app-server and Grok
+  ACP [keep the session](docs/local-harness.md#refusals-that-keep-a-retained-session)
+  when no process slot is free, when the owner already has its processes, or
+  when another turn holds the Claude Code session. Every other refusal and
+  failure still requires cleanup.
+- **Fixed (#1707)** such a refusal by Codex app-server or Grok ACP now releases
+  its budget reservation. It was held as uncertain, although nothing had started.
+- **Added (#1707)** `ProviderError::RetainedSessionUnused` with
+  `AiProviderUnusedSessionReason`, by which a provider states this, and the
+  default-deny `AiProviderSessionService::release_unused_claim`. Existing
+  providers and session services keep their behavior.
+
+## Unreleased - 0.434.0
+
+- **Changed, Security (#184)** the session, run, message and attachment
+  summaries now apply the tenant rule approval summaries already had. A caller
+  with a tenant claim sees only rows whose session names exactly that tenant,
+  on every generated read path and in `Changed` events, whatever the host's
+  `AiAccessPolicy` allows. Rows of another tenant or without a tenant are
+  absent. Callers without a tenant claim are unaffected. See
+  [tenant isolation](docs/policy-safe-projections.md#tenant-isolation) and the
+  [migration guide](MIGRATION.md#04330-to-04340-tenant-isolation-in-every-summary-184).
+
+## Unreleased - 0.433.0
+
+- **Fixed (#1240)** the Antigravity adapter's own check for approval and pause
+  replies. It looked for a status the runtime never sends, so it never matched.
+  No such reply reached a model: the runtime already refused each one, because
+  this adapter retains no provider session. The adapter now recognizes these
+  replies by their shared kind, whatever their status, and ends the turn itself.
+  Application results that contain similar text are delivered.
+- **Changed (#1240)** Antigravity configuration updates during a turn. An update
+  that names the pinned model and has any other field, known or not, now ends
+  the turn. Before, a field such as `isolation` was ignored.
+- **Changed (#1708)** Grok reports of the session's settings during a prompt.
+  Only an exact repeat of the registered model and reasoning effort continues
+  the turn. Any other option or field and every mode change end it. Before,
+  only the model and effort were checked.
+- **Fixed (#1709)** the release of the Antigravity OS-user lease. The lock file
+  was only closed, so a child process that another thread was starting could
+  keep it locked for a moment. The next turn for that user could then fail with
+  `RateLimited`. The lease now unlocks the file when it ends, still after the
+  child has been stopped and reaped.
+- **Tests (#1240)** cover Antigravity refusal of sampling, permission, file and
+  terminal requests, background work, compaction, and session, model and
+  configuration mismatches. Production admission remains closed
+  (`REVIEWED_OFFICIAL_RELEASES` is empty).
+- **Tests (#184)** assert the exact columns of the session, run, message,
+  attachment and approval summaries on every generated surface.
+- **Tests (#1657)** cover usage summaries for a caller without a tenant and for a
+  host policy that denies fields. The projection plan is complete. A tool-call
+  summary is deferred until a consumer identifies a lifecycle read the existing
+  summaries cannot answer.
+
+## Unreleased - 0.432.0
+
+- **Added (#1239)** opt-in [retained Claude Code sessions](docs/local-harness.md#claude-code-retained-sessions).
+  `with_retained_sessions` creates a session with `--session-id` and continues
+  it with `--resume`, each in its own working directory. A resume is refused on
+  any mismatch of registration, storage, account, principal or run. Run-scoped
+  registrations keep their identity, arguments and behavior.
+- **Added (#1239)** approval park and resume for retained Claude Code sessions
+  through `OrmAiApprovalService`. The resumed process receives only the approved
+  outcome, and no tool call is repeated.
+- **Added (#1239)** `AiClaudeCodeDeletionService`, which deletes the files of
+  one retained session and proves their absence without starting `claude`. Its
+  cost grows with the number of names in the storage, but there is no limit.
+- **Added (#1239)** `AiClaudeCodeSessionLaunch::environment` and the factory
+  declaration `applies_session_environment`. Retained launches keep their home,
+  cache and temporary files where deletion covers them, and stay disabled until
+  the factory declares that it sets these variables.
+- **Added (#1239)** `AiClaudeCodeProvider::excluded_session_ids`, so a local
+  transcript scan does not count this provider's turns twice.
 
 ## Unreleased - 0.431.1
 
