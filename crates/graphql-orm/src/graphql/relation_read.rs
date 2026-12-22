@@ -21,7 +21,9 @@ use std::marker::PhantomData;
 use async_graphql::Context;
 use async_graphql::dataloader::DataLoader;
 
-use super::errors::{graphql_error_from_loader, graphql_error_from_sqlx};
+use super::errors::{
+    OrmErrorCode, OrmPublicError, graphql_error_from_loader, graphql_error_from_sqlx,
+};
 use super::loaders::{
     CompositeRelationQueryKey, IsolatedLoad, RelationKey, RelationKeyPartKind, RelationLoadResult,
     RelationLoader, RelationTarget, SelectedRelationQueryKey, authorize_relation_fields,
@@ -49,6 +51,9 @@ pub struct GeneratedRelation {
     pub rust_name: &'static str,
     /// Read policy key of the relation field.
     pub read_policy: Option<&'static str>,
+    /// Whether this is a to-many relation. It selects the target's list or
+    /// single-record scopes, and which load method may follow.
+    pub multiple: bool,
     /// Batch identity, `Entity::field`.
     pub loader_identity: &'static str,
     /// Rendered target columns, in key order.
@@ -57,6 +62,25 @@ pub struct GeneratedRelation {
     pub key_kinds: &'static [RelationKeyPartKind],
     /// Whether batched rows are associated by the database's own match.
     pub associate_by_match: bool,
+}
+
+impl GeneratedRelation {
+    /// Refuse a load of the other form: it was authorized with the target's
+    /// scopes for the declared one. Generated code never gets here.
+    fn require_multiple(&self, multiple: bool) -> async_graphql::Result<()> {
+        if self.multiple == multiple {
+            return Ok(());
+        }
+        Err(
+            OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured)
+                .with_internal(format!(
+                    "relation {} was authorized as {} and loaded as the other form",
+                    self.loader_identity,
+                    if self.multiple { "to-many" } else { "to-one" },
+                ))
+                .into_graphql_error(),
+        )
+    }
 }
 
 /// Source key values of one relation, in key order.
@@ -100,7 +124,6 @@ where
         ctx: &Context<'a>,
         relation: &'static GeneratedRelation,
         record: &(dyn Any + Send + Sync),
-        multiple: bool,
     ) -> async_graphql::Result<Self> {
         let db = crate::db::request_entity_database::<T, B>(ctx)?;
         super::orm::__ensure_entity_rls_request_context::<T, B>(ctx, T::entity_name())?;
@@ -117,7 +140,7 @@ where
         .map_err(relation_authorization_error)?;
         // Traversal enforces the target's own auth mode and operation scopes,
         // as its root read would.
-        authorize_relation_target::<T>(ctx, multiple)?;
+        authorize_relation_target::<T>(ctx, relation.multiple)?;
         let auth = ctx.data_opt::<DbAuthContext>().cloned();
         db.ensure_entity_access(
             Some(ctx),
@@ -137,7 +160,7 @@ where
                     relation.name,
                     relation.rust_name,
                     relation.read_policy,
-                    multiple,
+                    relation.multiple,
                     EntityAccessSurface::GraphqlRelation,
                 ),
             )
@@ -160,6 +183,7 @@ where
         key: Option<RelationSourceKey>,
         target_condition: RelationTargetCondition,
     ) -> async_graphql::Result<Option<T>> {
+        self.relation.require_multiple(false)?;
         let Some(key) = key else {
             return Ok(None);
         };
@@ -226,6 +250,7 @@ where
         F: DatabaseFilter + Send + Sync,
         O: DatabaseOrderBy + Send + Sync,
     {
+        self.relation.require_multiple(true)?;
         // Filtering and ordering reveal the target fields they name: each
         // needs the target's field read authority.
         authorize_read_arguments::<T, B, _, _>(self.db, ctx, filter.as_ref(), order.as_slice())
@@ -442,5 +467,32 @@ impl<T> RelationPage<T> {
             .map(|(index, node)| edge(cursor(index), node))
             .collect();
         (edges, page_info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relation_loads_only_in_its_declared_form() {
+        for declared in [false, true] {
+            let relation = GeneratedRelation {
+                source: "Shelf",
+                source_read_policy: None,
+                name: "volumes",
+                rust_name: "volumes",
+                read_policy: None,
+                multiple: declared,
+                loader_identity: "Shelf::volumes",
+                key_columns: &["shelf_id"],
+                key_kinds: &[RelationKeyPartKind::String],
+                associate_by_match: false,
+            };
+            assert!(relation.require_multiple(declared).is_ok());
+            let error = relation.require_multiple(!declared).unwrap_err();
+            let code = error.extensions.as_ref().and_then(|e| e.get("code"));
+            assert_eq!(code, Some(&"AUTHORIZATION_MISCONFIGURED".into()));
+        }
     }
 }

@@ -349,7 +349,7 @@ async fn generated_queries_and_relation_preload_obey_live_rls()
     .await?;
     assert!(hidden_rows.is_empty());
 
-    let schema: RlsSchema = schema_builder(graphql_orm::db::Database::new(reader))
+    let schema: RlsSchema = schema_builder(graphql_orm::db::Database::new(reader.clone()))
         .data(graphql_orm::graphql::auth::AuthSubject::new("test-user"))
         .finish();
 
@@ -407,20 +407,41 @@ async fn generated_queries_and_relation_preload_obey_live_rls()
         0
     );
 
-    let relation = schema
-        .execute(
-            Request::new(
-                "{ rlsAccounts { edges { node { id notes { edges { node { id title tenantId } } } } } } }",
-            )
-            .data(auth_context("tenant-a", &["notes.read"])),
-        )
-        .await;
-    assert!(relation.errors.is_empty(), "{:?}", relation.errors);
-    let relation = relation.data.into_json()?;
-    let notes = relation["rlsAccounts"]["edges"][0]["node"]["notes"]["edges"]
-        .as_array()
-        .expect("relation notes");
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0]["node"]["title"].as_str(), Some("Tenant A"));
+    // With and without relation loaders, the relation passes the caller's
+    // context on: the owning tenant sees the note and another tenant does not.
+    let direct = Schema::build(
+        QueryRoot::default(),
+        MutationRoot::default(),
+        SubscriptionRoot::default(),
+    )
+    .data(graphql_orm::db::Database::new(reader))
+    .data(graphql_orm::graphql::auth::AuthSubject::new("test-user"))
+    .extension(graphql_orm::graphql::input_validation::GeneratedInputValidation)
+    .finish();
+    for (served, schema) in [("loaders", &schema), ("direct", &direct)] {
+        for (tenant, titles) in [("tenant-a", vec!["Tenant A"]), ("tenant-b", Vec::new())] {
+            let relation = schema
+                .execute(
+                    Request::new(
+                        "{ rlsAccounts { edges { node { id notes { edges { node { id title tenantId } } } } } } }",
+                    )
+                    .data(auth_context(tenant, &["notes.read"])),
+                )
+                .await;
+            assert!(
+                relation.errors.is_empty(),
+                "{served} {tenant}: {:?}",
+                relation.errors
+            );
+            let relation = relation.data.into_json()?;
+            let notes = relation["rlsAccounts"]["edges"][0]["node"]["notes"]["edges"]
+                .as_array()
+                .expect("relation notes")
+                .iter()
+                .map(|edge| edge["node"]["title"].as_str().expect("title"))
+                .collect::<Vec<_>>();
+            assert_eq!(notes, titles, "{served} {tenant}");
+        }
+    }
     Ok(())
 }

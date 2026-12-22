@@ -696,6 +696,7 @@ pub(crate) fn generate_graphql_relations(
                     name: #graphql_name,
                     rust_name: #rust_name,
                     read_policy: #relation_read_policy,
+                    multiple: #is_multiple,
                     loader_identity: #relation_loader_identity,
                     key_columns: &[#(#fk_columns_sql),*],
                     key_kinds: &[#(#key_part_kind_tokens),*],
@@ -704,7 +705,7 @@ pub(crate) fn generate_graphql_relations(
         };
         let authorize = quote! {
             ::graphql_orm::__private::relation_read::AuthorizedRelation::<#target_type, #backend_marker>::authorize(
-                ctx, &RELATION, #record, #is_multiple,
+                ctx, &RELATION, #record,
             ).await?
         };
 
