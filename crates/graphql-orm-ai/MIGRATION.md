@@ -10,14 +10,28 @@ supersedes: []
 
 # Migration Guide
 
-## 0.432.0 to 0.433.0 Antigravity approval replies (#1240)
+## 0.432.0 to 0.433.0 Settings reports from ACP harnesses (#1240, #1708, #1709)
 
-**No action** or data migration is needed. The Antigravity adapter now ends the
-turn when a tool call returns a runtime approval or pause reply, and when a
-configuration update changes anything besides the pinned model. Production
-launches remain disabled (`REVIEWED_OFFICIAL_RELEASES` is still empty), so no
-deployed host reaches this path. Other providers, public APIs, configuration and
-AI schema module `0.95.0` are unchanged.
+**No action** or data migration is needed. Public APIs, configuration and AI
+schema module `0.95.0` are unchanged.
+
+**Grok.** During a prompt, a report of the session's settings continues the turn
+only when it exactly repeats the registered model and reasoning effort. A report
+with any other option or field, or of a mode change, now ends the turn with
+`ProtocolViolation`. The accepted shapes are the ones the
+[audited Grok source](docs/local-harness.md#grok-acp-adapter-and-admission-boundary)
+sends. If a turn ends this way, check whether the isolated Grok process is the
+audited version and whether something changed its settings.
+
+**Antigravity.** Production launches remain disabled
+(`REVIEWED_OFFICIAL_RELEASES` is still empty), so no deployed host is affected.
+
+- A configuration update may only repeat the pinned model. Any other field ends
+  the turn.
+- The adapter's own check for runtime approval and pause replies now works. The
+  runtime already refused these replies, so none reached a model.
+- The OS-user lease unlocks its file when it ends. A child process that another
+  thread is starting can no longer hold it for a moment longer.
 
 The release also adds tests for the
 [policy-safe projections](docs/policy-safe-projections.md#tests) (#184, #1657).

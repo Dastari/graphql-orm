@@ -15,11 +15,12 @@ pub(in crate::providers) mod transport;
     all(test, feature = "provider-antigravity-acp")
 ))]
 pub(in crate::providers) use framing::ACP_MAX_FRAMES;
-#[cfg(feature = "provider-grok-acp")]
-pub(in crate::providers) use framing::ACP_MAX_TOTAL_WIRE_BYTES;
 pub(in crate::providers) use framing::{
-    ACP_MAX_FRAME_BYTES, classified, classify_protocol, encode_literal_prompt, rejected,
+    ACP_MAX_FRAME_BYTES, classified, classify_protocol, encode_literal_prompt,
+    exact_session_update, rejected,
 };
+#[cfg(feature = "provider-grok-acp")]
+pub(in crate::providers) use framing::{ACP_MAX_TOTAL_WIRE_BYTES, has_exact_keys};
 #[cfg(feature = "provider-antigravity-acp")]
 pub(in crate::providers) use framing::{
     AcpWireCounters, is_valid_acp_id, is_valid_rpc_id, parse_strict_json_slice, send_json_frame,

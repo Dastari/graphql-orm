@@ -164,14 +164,9 @@ impl AiGrokAcpWireProcess {
                         Self::retry_notification(&value,&session,&mut retry_notifications,MAX_RETRY_NOTIFICATIONS)?;
                         continue;
                     }
-                    if value["method"]=="session/update" && value["params"]["update"]["sessionUpdate"]=="config_option_update" {
-                        let update=&value["params"]["update"];
-                        if value["params"]["sessionId"]!=session || value.get("id").is_some() || !Self::option_matches(update,"model",registration.model()) || !Self::option_matches(update,"reasoning_effort",registration.reasoning_effort().as_str()) {Err(classified(Failure::ProtocolModelMismatch))?;}
+                    if let Some(report)=Self::settings_report(&value,&session,registration.model(),registration.reasoning_effort().as_str()) {
+                        report?;
                         continue;
-                    }
-                    if value["method"]=="_x.ai/session_notification" && value["params"]["update"]["sessionUpdate"]=="model_changed" {
-                        let update=&value["params"]["update"];
-                        if update["model_id"]!=registration.model() || update["reasoning_effort"]!=registration.reasoning_effort().as_str() {Err(classified(Failure::ProtocolModelMismatch))?;}
                     }
                     if let Some(text)=Self::notification(&value,Some(&session),false,&mut tool_ids)? { yield ProviderEvent::TextDelta{text}; }
                 }

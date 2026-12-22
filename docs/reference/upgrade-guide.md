@@ -72,7 +72,7 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.352.0**; **`graphql-orm-macros` 0.352.0**; **`graphql-orm-operation-catalog` 0.26.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.431.1; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.39.0.
 
-- **No action** (`graphql-orm-ai` 0.433.0, #1240). [Antigravity approval replies](../../crates/graphql-orm-ai/MIGRATION.md#04320-to-04330-antigravity-approval-replies-1240) now end the turn before the model receives them. Production launches remain disabled.
+- **No action** (`graphql-orm-ai` 0.433.0, #1240, #1708, #1709). A Grok or Antigravity turn now ends when the harness [reports any setting other than the registered ones](../../crates/graphql-orm-ai/MIGRATION.md#04320-to-04330-settings-reports-from-acp-harnesses-1240-1708-1709). Antigravity production launches remain disabled.
 - **Action needed — Breaking** (`graphql-orm-operation-catalog` 0.26.0, `graphql-orm` and `graphql-orm-macros` 0.352.0, #1649) for Rust code that constructs or exhaustively matches `GraphqlGeneratedInputMember`. Add `filter_input: None` to struct literals and the field or `..` to patterns. Other hosts only rebind: SDL, serialized catalogues and fingerprints are unchanged. See [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649).
 
 ### workspace-2026.12.21.1

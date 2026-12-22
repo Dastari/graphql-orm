@@ -394,8 +394,9 @@ subscription {
   [completed plan](../../../docs/plans/completed/ai-read-projections/README.md#other-reads)
   records the limits for one. A tool-call ID on an approval grants no access to
   the call.
-- **Remaining capacity and plan quota.** Read these through their existing
-  services. A budget ceiling does not say how much is left.
+- **Remaining capacity and plan quota.** Read these with the existing queries
+  `aiBudgetScopeCapacity`, `aiHarnessQuota`, `aiHarnessQuotas` and
+  `aiHarnessPooledQuota`. A budget ceiling does not say how much is left.
 - **Keyset roots and aggregates.** Per-row decisions are incompatible with
   them; the policy declares `ReadVisibilityCapability::ResidualOnly`.
 

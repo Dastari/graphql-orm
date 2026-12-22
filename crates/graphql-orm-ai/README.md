@@ -10,9 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.433.0 makes the [Antigravity adapter](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
-stop on every runtime approval or pause reply before the model receives it.
-Production launches remain disabled.
+AI 0.433.0 ends a [Grok](docs/local-harness.md#grok-acp-adapter-and-admission-boundary)
+or [Antigravity](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
+turn when the harness reports any setting other than the registered ones.
+Antigravity production launches remain disabled.
 
 AI 0.431.1 wires [Antigravity verified descriptor launch](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary),
 executing verified inodes via `/proc/self/fd/<fd>` on Linux (requiring mounted

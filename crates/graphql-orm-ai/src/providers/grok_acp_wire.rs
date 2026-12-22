@@ -18,6 +18,8 @@ mod tests_protocol;
 #[cfg(test)]
 mod tests_resolved_writes;
 #[cfg(test)]
+mod tests_settings;
+#[cfg(test)]
 mod tests_support;
 #[cfg(test)]
 mod tests_tolerance;

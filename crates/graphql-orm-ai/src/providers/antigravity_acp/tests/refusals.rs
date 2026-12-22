@@ -99,7 +99,10 @@ async fn run_turn(
     responder: Arc<FakeDynamicResponder>,
     after_prompt: impl FnOnce(&str) -> Vec<Value> + Send + 'static,
 ) -> Turn {
-    let (_lock_dir, registration) = synthetic_registration("agy_refusals");
+    // One lease per user and process: parallel tests each need their own user.
+    static TURNS: AtomicUsize = AtomicUsize::new(0);
+    let turn = TURNS.fetch_add(1, Ordering::Relaxed);
+    let (_lock_dir, registration) = synthetic_registration(&format!("agy_refusals_{turn}"));
     let registration = Arc::new(registration);
     let transport = Arc::new(TurnTransport {
         session_new,
@@ -308,6 +311,11 @@ async fn application_results_that_mention_approval_are_delivered() {
         json!({ "status": "ApprovalPending" }),
         json!({ "kind": "Invoice", "status": "ConsequentialCallsPaused" }),
         json!({ "rows": [AiNativeToolControlKind::ApprovalPending.model_value()] }),
+        // The shape of a GraphQL result whose data looks like a control reply.
+        json!({
+            "data": AiNativeToolControlKind::ApprovalPending.model_value(),
+            "errorCodes": [],
+        }),
     ] {
         let (turn, responder) = run_broker_call(
             output.clone(),
@@ -398,53 +406,84 @@ async fn background_and_compaction_updates_are_refused() {
 
 #[tokio::test]
 async fn model_and_configuration_drift_are_refused() {
+    const MODEL: &str = "gemini-2.5-pro";
+    let with = |fields: Value| {
+        let mut change = json!({ "model": MODEL });
+        change
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        change
+    };
     for kind in ["model_changed", "config_option_update"] {
-        for (label, change, category) in [
-            (
-                "other model",
-                json!({ "model": "gemini-other" }),
-                Failure::ProtocolModelMismatch,
-            ),
-            ("no model", json!({}), Failure::ProtocolModelMismatch),
-            (
-                "non-string model",
-                json!({ "model": ["gemini-2.5-pro"] }),
-                Failure::ProtocolModelMismatch,
-            ),
-            // Naming the expected model must not hide another change.
-            (
-                "isolation",
-                json!({ "model": "gemini-2.5-pro", "isolationMode": "full_access" }),
-                Failure::ProtocolViolation,
-            ),
-            (
-                "permission",
-                json!({ "model": "gemini-2.5-pro", "permissionMode": "auto" }),
-                Failure::ProtocolViolation,
-            ),
-            (
-                "options",
-                json!({ "model": "gemini-2.5-pro", "configOptions": [{ "id": "mode" }] }),
-                Failure::ProtocolViolation,
-            ),
-        ] {
-            let mut change = change;
+        let report = |mut change: Value| {
             change["sessionUpdate"] = json!(kind);
-            let (turn, _) = run_frame(update(change)).await;
-            turn.refused(&format!("{kind} {label}"), category);
-        }
-        // The same effect outside the update object is refused as well.
-        let mut envelope = update(json!({ "sessionUpdate": kind, "model": "gemini-2.5-pro" }));
-        envelope["params"]["permissionMode"] = json!("auto");
-        let (turn, _) = run_frame(envelope).await;
-        turn.refused(&format!("{kind} envelope"), Failure::ProtocolViolation);
-
+            update(change)
+        };
         // Confirming the pinned model is not drift.
-        let (turn, _) = run_frame(update(json!({
-            "sessionUpdate": kind, "model": "gemini-2.5-pro", "displayLabel": "Pro"
-        })))
-        .await;
+        let (turn, _) = run_frame(report(with(json!({})))).await;
         assert!(turn.error.is_none(), "{kind}: {:?}", turn.error);
+
+        for change in [
+            json!({}),
+            json!({ "model": "gemini-other" }),
+            json!({ "model": null }),
+            json!({ "model": 1 }),
+            json!({ "model": [MODEL] }),
+            json!({ "model": { "id": MODEL } }),
+        ] {
+            let label = format!("{kind} {change}");
+            let (turn, _) = run_frame(report(change)).await;
+            turn.refused(&label, Failure::ProtocolModelMismatch);
+        }
+
+        // Naming the expected model must not hide another change, whether or
+        // not its name is a known word.
+        for extra in [
+            json!({ "isolation": "none" }),
+            json!({ "isolationMode": "full_access" }),
+            json!({ "permissionMode": "auto" }),
+            json!({ "autonomy": "full" }),
+            json!({ "confirmations": "off" }),
+            json!({ "readOnly": false }),
+            json!({ "safe": false }),
+            json!({ "profile": "unrestricted" }),
+            json!({ "webSearch": true }),
+            json!({ "browser": true }),
+            json!({ "features": ["browser"] }),
+            json!({ "workspaceRoot": "/" }),
+            json!({ "currentValue": "gemini-other" }),
+            json!({ "provider": "vertex" }),
+            json!({ "system": "x", "persona": "x" }),
+            json!({ "variant": "x", "temperature": 1 }),
+            json!({ "name": "isolation", "value": "none" }),
+            json!({ "option": "autonomy", "value": "full" }),
+            json!({ "configOptions": [{ "id": "mode" }] }),
+            json!({ "displayLabel": "Pro" }),
+            json!({ "zzUnknown": null }),
+            json!({ "_meta": {} }),
+        ] {
+            let label = format!("{kind} {extra}");
+            let (turn, _) = run_frame(report(with(extra))).await;
+            turn.refused(&label, Failure::ProtocolViolation);
+        }
+
+        // The envelope and its parameters are as closed as the update.
+        let confirmed = report(with(json!({})));
+        let mut parameter = confirmed.clone();
+        parameter["params"]["isolation"] = json!("none");
+        let mut top = confirmed.clone();
+        top["zzUnknown"] = json!(true);
+        let mut version = confirmed;
+        version["jsonrpc"] = json!(2.0);
+        for (label, frame) in [
+            ("parameter", parameter),
+            ("envelope", top),
+            ("version", version),
+        ] {
+            let (turn, _) = run_frame(frame).await;
+            turn.refused(&format!("{kind} {label}"), Failure::ProtocolViolation);
+        }
     }
 
     let mut usage = synthetic_golden_usage(50, 20, 1);

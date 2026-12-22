@@ -21,7 +21,8 @@ use crate::providers::acp::profile::{
 };
 use crate::providers::acp::{
     ACP_MAX_FRAME_BYTES, AcpWireCounters, AcpWireTransport, FencedTransport, classified,
-    classify_protocol, encode_literal_prompt, is_valid_acp_id, rejected, send_json_frame,
+    classify_protocol, encode_literal_prompt, exact_session_update, is_valid_acp_id, rejected,
+    send_json_frame,
 };
 use crate::providers::harness_tolerance::{
     MAXIMUM_UNKNOWN_NOTIFICATIONS, tolerates_unknown_fields, tolerates_unknown_notification,
@@ -1059,18 +1060,15 @@ impl AntigravityWireSession {
                     return Ok(None);
                 }
                 Some("config_option_update" | "model_changed") => {
-                    if !expected_model.is_empty()
-                        && update.get("model").and_then(Value::as_str) != Some(expected_model)
-                    {
+                    if update.get("model").and_then(Value::as_str) != Some(expected_model) {
                         return Err(classified(Failure::ProtocolModelMismatch));
                     }
                     // Confirming the pinned model must not hide another change.
-                    if !tolerates_unknown_fields(obj, &["jsonrpc", "method", "params"])
-                        || !tolerates_unknown_fields(params, &["sessionId", "update"])
-                        || !tolerates_unknown_fields(update, &["sessionUpdate", "model"])
-                    {
-                        return Err(rejected());
-                    }
+                    expected_session
+                        .and_then(|session| {
+                            exact_session_update(value, session, &["sessionUpdate", "model"])
+                        })
+                        .ok_or_else(rejected)?;
                     return Ok(None);
                 }
                 Some("background_task" | "subagent_started") => {

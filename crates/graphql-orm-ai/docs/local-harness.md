@@ -446,6 +446,13 @@ still obeys the registration byte bound. Internal thought chunks and signatures 
 are logged. Exact bounded `skills-reload` internal acknowledgments are recognized
 without exposing any ambient skills or authorizing tools.
 
+During a prompt, Grok may report the session's settings only by repeating the
+registered model and reasoning effort. `config_option_update` must list exactly
+those two options and `model_changed` exactly those two values, in the shapes of
+the audited source. Any other option or field ends the turn, as does every
+`current_mode_update`, which Grok sends only on entering or leaving plan mode.
+Reports replayed while a session resumes describe the past and are ignored.
+
 The native profile includes only `GrokBuild:search_tool` and
 `GrokBuild:use_tool`; an empty inherited allowlist is not safe. The SDK bridge
 answers the initial `server/discover` probe with method-not-found, then handles
@@ -763,7 +770,8 @@ The opt-in `provider-antigravity-acp` feature supplies
   as the per-frame deadline without suspending. From then on, callers use only
   the returned termination handle. Setup failure, dropped launch, and rejected
   installation all run synchronous cleanup before lease release, even outside
-  a runtime. Cleanup targets the child's own group and waits for the direct
+  a runtime. The lease then unlocks its file explicitly, so a copy of the
+  descriptor in a child that is still starting cannot keep it locked. Cleanup targets the child's own group and waits for the direct
   child; descendants that leave the group escape that signal, and frame/startup
   timeouts do not bound synchronous OS teardown. Production launches remain
   disabled until official reviewed release evidence populates
@@ -815,8 +823,9 @@ The opt-in `provider-antigravity-acp` feature supplies
   terminates the process before the model receives it, whatever its status
   (`ApprovalPending`, `ConsequentialCallsPaused` or an unrecognized one).
   An application result that merely mentions approval is delivered normally.
-  Configuration updates may only confirm the pinned model. Any other changed
-  setting is refused. Every frame uses a strict duplicate-key rejecting JSON parser,
+  The runtime refuses such a reply first, because no session is retained; the
+  adapter's check is a second layer. A configuration update may only repeat the
+  pinned model: any other field, known or not, is refused. Every frame uses a strict duplicate-key rejecting JSON parser,
   rejects `"id": null`, enforces 16 MiB/frame, 64 MiB cumulative wire, 65,536
   frames, bounded stderr drain, and `harness_tolerance` (8 KiB and 256
   informational notification caps), serializes writes via shared

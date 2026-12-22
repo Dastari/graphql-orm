@@ -84,6 +84,32 @@ impl AntigravityLauncher for Launcher {
     }
 }
 
+/// A child that another thread forks holds a copy of the lock file until it
+/// reaches `exec`. The copy must not outlast the lease, nor end it early.
+#[test]
+fn an_inherited_lock_file_does_not_keep_an_ended_lease() {
+    let dir = safe_test_lock_dir();
+    let lock = dir.path().canonicalize().unwrap().join("inherited.lock");
+    let acquire = || AntigravityUserLeaseGuard::try_acquire("agy_inherited_lock", &lock);
+
+    let lease = acquire().unwrap();
+    let inherited = lease.inherited_lock_file_for_test();
+    assert!(matches!(
+        acquire_os_user_file_lock(&lock),
+        Err(ProviderError::RateLimited)
+    ));
+    drop(lease);
+    let next = acquire().expect("the ended lease is still held");
+
+    // The old copy closing must not end the next lease.
+    drop(inherited);
+    assert!(matches!(
+        acquire_os_user_file_lock(&lock),
+        Err(ProviderError::RateLimited)
+    ));
+    drop(next);
+}
+
 #[test]
 fn launch_and_install_keep_both_lease_locks_until_synchronous_cleanup() {
     use Scenario::*;

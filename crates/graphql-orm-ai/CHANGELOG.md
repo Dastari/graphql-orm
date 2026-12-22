@@ -12,14 +12,24 @@ supersedes: []
 
 ## Unreleased - 0.433.0
 
-- **Fixed (#1240)** the Antigravity ACP approval gate. It compared tool results
-  with a status the runtime never sends, so pending approvals and paused calls
-  were forwarded to the model. The provider now recognizes the runtime's control
-  replies by their shared kind and terminates the process before delivery,
-  including for a status it does not know. Application results that contain
-  similar text are delivered.
-- **Fixed (#1240)** Antigravity configuration updates that name the pinned model
-  while changing another setting. They are now refused.
+- **Fixed (#1240)** the Antigravity adapter's own check for approval and pause
+  replies. It looked for a status the runtime never sends, so it never matched.
+  No such reply reached a model: the runtime already refused each one, because
+  this adapter retains no provider session. The adapter now recognizes these
+  replies by their shared kind, whatever their status, and ends the turn itself.
+  Application results that contain similar text are delivered.
+- **Changed (#1240)** Antigravity configuration updates during a turn. An update
+  that names the pinned model and has any other field, known or not, now ends
+  the turn. Before, a field such as `isolation` was ignored.
+- **Changed (#1708)** Grok reports of the session's settings during a prompt.
+  Only an exact repeat of the registered model and reasoning effort continues
+  the turn. Any other option or field and every mode change end it. Before,
+  only the model and effort were checked.
+- **Fixed (#1709)** the release of the Antigravity OS-user lease. The lock file
+  was only closed, so a child process that another thread was starting could
+  keep it locked for a moment. The next turn for that user could then fail with
+  `RateLimited`. The lease now unlocks the file when it ends, still after the
+  child has been stopped and reaped.
 - **Tests (#1240)** cover Antigravity refusal of sampling, permission, file and
   terminal requests, background work, compaction, and session, model and
   configuration mismatches. Production admission remains closed

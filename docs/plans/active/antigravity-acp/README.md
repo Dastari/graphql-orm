@@ -137,11 +137,13 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
   provider's `turn_timeout` frame deadline. Compiled native binary tests on
   Linux prove unlink/swap inode immunity, clean `argv[0]`/env/no-leaked-FD,
   frame timeout reaping, spawn cancellation fencing, and provider disconnect
-  cleanup. AI `0.433.0` corrects the approval gate. Earlier versions compared
-  the reply with a status the runtime never sends, so a pending approval was
-  forwarded to the model instead of ending the turn. The provider now recognizes
-  the runtime's own control replies and refuses every status. It also refuses
-  configuration updates that change more than the model. Provider-level tests
+  cleanup. AI `0.433.0` repairs the adapter's approval check. It
+  compared the reply with a status the runtime never sends, so it never matched.
+  No approval reached a model: the runtime already refuses control replies when
+  no session is retained. The adapter now recognizes the runtime's own control
+  replies and refuses every status, as a second layer. A configuration update
+  may only repeat the pinned model (exact fields), and the OS-user lease unlocks
+  its file explicitly when it ends (#1709). Provider-level tests
   now cover sampling, permission, file and terminal requests, `id: null`,
   background work, compaction, and session, model and configuration drift. These
   gates were listed for Slice A without Antigravity tests before this version.
