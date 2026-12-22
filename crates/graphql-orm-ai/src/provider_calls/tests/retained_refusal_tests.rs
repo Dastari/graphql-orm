@@ -561,6 +561,32 @@ async fn only_the_typed_statement_of_an_idle_turn_keeps_the_session() {
     }
 }
 
+/// Only a turn that took the session from rest can give it back. A claim that
+/// the run held already may have been used by an earlier turn.
+#[tokio::test]
+async fn a_claim_that_the_run_held_already_is_cleaned_up() {
+    let rig = Box::pin(Rig::at_rest(outside(Answer::Unused))).await;
+    let earlier = rig
+        .sessions
+        .claim_for_run(
+            &rig.fixture.lease,
+            &rig.harness.descriptor,
+            &TRANSCRIPT.to_string().repeat(64),
+        )
+        .await
+        .unwrap();
+    let refused = Box::pin(rig.turn(1)).await;
+    assert!(refused.is_err());
+    let after = rig.binding().await;
+    assert_eq!(after.state, "cleanup_required");
+    assert_eq!(after.claim_generation, earlier.binding_claim_generation);
+    assert_eq!(
+        after.cleanup_reason_code.as_deref(),
+        Some("provider_session_pre_transport_failure")
+    );
+    assert_eq!(rig.reservations().await, ["released"]);
+}
+
 /// What happens between the refusal and its record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Meanwhile {
@@ -576,6 +602,8 @@ enum Meanwhile {
     LeaseLost,
     /// The host stops.
     HostStopped,
+    /// The record conflicts with others until its retries are used up.
+    NotRecorded,
     /// The record is committed and its answer is lost.
     AnswerLost,
 }
@@ -662,6 +690,7 @@ impl AiProviderSessionService for Racing {
         let now = OffsetDateTime::now_utc().unix_timestamp();
         match self.meanwhile {
             Meanwhile::Unsupported => return Err(AiError::RuntimeNotReady),
+            Meanwhile::NotRecorded => return Err(AiError::PersistenceFailed),
             Meanwhile::SessionDeleted => {
                 AiSessionRecord::update_by_id(
                     &self.database,
@@ -774,6 +803,7 @@ async fn a_change_before_the_refusal_is_recorded_ends_the_session() {
         (Meanwhile::SessionExpired, "cleanup_required"),
         (Meanwhile::CleanupRequested, "cleanup_required"),
         (Meanwhile::LeaseLost, "cleanup_required"),
+        (Meanwhile::NotRecorded, "cleanup_required"),
         // Its claim expires and is then cleaned up.
         (Meanwhile::HostStopped, "claimed"),
         // The session was given back, and nobody holds it.

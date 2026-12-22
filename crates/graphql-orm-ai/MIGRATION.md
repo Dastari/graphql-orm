@@ -17,7 +17,7 @@ AI schema module stays at `0.95.0`.
 
 Claude Code, Codex app-server and Grok ACP now
 [keep a retained session](docs/local-harness.md#refusals-that-keep-a-retained-session)
-when they refuse its resume before starting a process. Three things look
+when they refuse its resume before starting a process. Four things look
 different to a host:
 
 - The binding returns to `active` with an
@@ -26,6 +26,10 @@ different to a host:
 - Codex app-server and Grok ACP report the refusal as
   `RejectedBeforeDispatch`. Its reservation is released at once and is no longer
   left for reconciliation as uncertain.
+- A run whose resume Codex app-server or Grok ACP refused this way no longer ends
+  as `recovery_required`. The read-only coordinator tries it again, within its
+  retry limit. The supervised coordinator closes it as `failed` with
+  `provider_pre_transport_failed`. Monitoring that counts run states shows this.
 - Direct callers of these providers receive
   `ProviderError::RetainedSessionUnused` in place of `RateLimited` for a refused
   resume. Its failure category is still `RateLimit`. Refused session creation

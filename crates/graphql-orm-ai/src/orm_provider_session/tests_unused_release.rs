@@ -1,24 +1,34 @@
 //! Giving back the claim of a turn whose adapter refused to start (#1707).
 
+use std::sync::Arc;
+
 use agql_auth::Clock as _;
+use graphql_orm::db::Database;
 use uuid::Uuid;
 
 use super::record::{AiProviderSessionBindingRecord, UpdateAiProviderSessionBindingRecordInput};
-use super::tests_support::{ParkFixture, parked_wait_fixture, update_binding};
+use super::tests_support::{
+    ParkFixture, TestAccess, TestPrincipalResolver, TestProtection, parked_wait_fixture,
+    parked_wait_fixture_on, update_binding,
+};
 use super::validation::claim_from_record;
 use crate::persistence::{
     AiAuditEventRecord, AiBudgetReservationRecord, AiMessageRecord, AiRunRecord, AiSessionRecord,
-    UpdateAiBudgetReservationRecordInput, UpdateAiRunRecordInput, UpdateAiSessionRecordInput,
+    AiToolCallRecord, UpdateAiBudgetReservationRecordInput, UpdateAiRunRecordInput,
+    UpdateAiSessionRecordInput,
 };
 use crate::{
-    AiError, AiProviderSessionClaim, AiProviderSessionService as _,
-    AiProviderUnusedSessionReason as Reason,
+    AiError, AiOrmBackend, AiProviderSessionClaim, AiProviderSessionService as _,
+    AiProviderUnusedSessionReason as Reason, AiRunDispositionService as _,
 };
 
 /// A running first turn that claimed the session and was refused: its
 /// reservation is released and it has neither a checkpoint nor output.
 async fn refused_turn() -> ParkFixture {
-    let mut fixture = parked_wait_fixture().await;
+    refused_turn_of(parked_wait_fixture().await).await
+}
+
+async fn refused_turn_of(mut fixture: ParkFixture) -> ParkFixture {
     update_reservation(&fixture, "released").await;
     update_run(
         &fixture,
@@ -52,10 +62,13 @@ async fn update_session(fixture: &ParkFixture, update: UpdateAiSessionRecordInpu
 
 async fn update_reservation(fixture: &ParkFixture, state: &str) {
     let rows = AiBudgetReservationRecord::query(fixture.database.pool())
-        .limit(2)
+        .limit(64)
         .fetch_all()
         .await
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.run_id == fixture.lease.run_id().0)
+        .collect::<Vec<_>>();
     assert_eq!(rows.len(), 1);
     AiBudgetReservationRecord::update_by_id(
         &fixture.database,
@@ -68,6 +81,84 @@ async fn update_reservation(fixture: &ParkFixture, state: &str) {
     .await
     .unwrap()
     .unwrap();
+}
+
+/// An answer that the run stored without moving the session's message head.
+async fn insert_answer(fixture: &ParkFixture) -> Uuid {
+    let id = Uuid::new_v4();
+    AiMessageRecord::insert(
+        &fixture.database,
+        crate::persistence::CreateAiMessageRecordInput {
+            id,
+            session_id: fixture.lease.session_id().0,
+            sequence: 2,
+            message_role: "assistant".to_owned(),
+            author_principal_kind: None,
+            author_subject: None,
+            client_message_id: None,
+            content_hash: None,
+            run_id: Some(fixture.lease.run_id().0),
+            provider_kind: None,
+            provider_model: None,
+            protected_preview: None,
+            block_count: 0,
+            completion_state: "streaming".to_owned(),
+            finalized_at: None,
+            content_purged_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    id
+}
+
+async fn insert_tool_call(fixture: &ParkFixture) -> Uuid {
+    let id = Uuid::new_v4();
+    AiToolCallRecord::insert(
+        &fixture.database,
+        crate::persistence::CreateAiToolCallRecordInput {
+            id,
+            run_id: fixture.lease.run_id().0,
+            provider_call_key: format!("key-{id}"),
+            provider_call_id: format!("call-{id}"),
+            provider_kind: None,
+            provider_model: None,
+            provider_response_id: None,
+            budget_reservation_id: None,
+            provider_turn_index: 0,
+            tool_call_index: 0,
+            tool_id: "records.read".to_owned(),
+            tool_fingerprint: "e".repeat(64),
+            provider_tool_id: None,
+            provider_tool_fingerprint: None,
+            execution_provenance: None,
+            protected_arguments: None,
+            argument_hash: "f".repeat(64),
+            protected_result: None,
+            protected_result_source: None,
+            payload_purged_at: None,
+            risk: "read_only".to_owned(),
+            authorization_code: None,
+            authorization_policy_version: None,
+            authorization_state_digest: None,
+            disclosure_schema_fingerprint: None,
+            result_classification: None,
+            result_egress_decision_id: None,
+            result_egress_manifest_hash: None,
+            application_audit_ref: None,
+            approval_id: None,
+            idempotency_key: Some(id.to_string()),
+            correlation_id: None,
+            causation_id: None,
+            delegation_reference: None,
+            lease_generation: 1,
+            state: "completed".to_owned(),
+            completed_at: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+    id
 }
 
 async fn binding(fixture: &ParkFixture) -> AiProviderSessionBindingRecord {
@@ -312,9 +403,20 @@ async fn database_parity_a_claim_is_released_only_with_the_whole_proof() {
         .unwrap()
         .unwrap();
         if role == "assistant" {
-            assert_denied(&fixture, "persisted output").await;
+            assert_denied(&fixture, "an input that the user did not write").await;
         }
     }
+
+    let answer = insert_answer(&fixture).await;
+    assert_denied(&fixture, "a stored answer").await;
+    AiMessageRecord::delete_by_id(&fixture.database, &answer)
+        .await
+        .unwrap();
+    let call = insert_tool_call(&fixture).await;
+    assert_denied(&fixture, "a stored tool call").await;
+    AiToolCallRecord::delete_by_id(&fixture.database, &call)
+        .await
+        .unwrap();
 
     for (case, broken, repaired) in [
         (
@@ -424,4 +526,187 @@ async fn database_parity_a_claim_left_by_a_stopped_host_is_cleaned_up() {
         .unwrap();
     assert!(cleanup.is_some());
     assert_ne!(binding(&fixture).await.state, "active");
+}
+
+/// Owners who are refused at the same moment all keep their sessions. Their
+/// transactions conflict, although no proof is missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable database"
+)]
+async fn database_parity_simultaneous_refusals_keep_every_session() {
+    const OWNERS: usize = 4;
+    const ROUNDS: usize = 6;
+    let mut fixtures = vec![refused_turn().await];
+    while fixtures.len() < OWNERS {
+        let next = parked_wait_fixture_on(fixtures[0].database.clone()).await;
+        fixtures.push(refused_turn_of(next).await);
+    }
+    let mut failures = Vec::new();
+    for round in 0..ROUNDS {
+        let start = Arc::new(tokio::sync::Barrier::new(OWNERS));
+        let mut releases = Vec::new();
+        for fixture in &fixtures {
+            let claim = claim(fixture).await;
+            let (service, lease) = (fixture.service.clone(), fixture.lease.clone());
+            let start = start.clone();
+            releases.push(tokio::spawn(async move {
+                start.wait().await;
+                let released = service
+                    .release_unused_claim(&lease, &claim, Reason::AtCapacity)
+                    .await;
+                (claim, released)
+            }));
+        }
+        let mut outcomes = Vec::new();
+        for release in releases {
+            outcomes.push(release.await.unwrap());
+        }
+        for (fixture, (claim, released)) in fixtures.iter().zip(outcomes) {
+            let state = binding(fixture).await.state;
+            match released {
+                Ok(_) => {
+                    assert_eq!(state, "active");
+                    // The next turn takes the session again.
+                    fixture
+                        .service
+                        .claim_for_run(
+                            &fixture.lease,
+                            &claim.descriptor,
+                            &claim.transcript_fingerprint,
+                        )
+                        .await
+                        .unwrap();
+                }
+                Err(error) => {
+                    assert_eq!(state, "claimed");
+                    failures.push((round, error));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    // Each release was recorded once, however often it was attempted.
+    let releases = AiAuditEventRecord::query(fixtures[0].database.pool())
+        .filter(crate::persistence::AiAuditEventRecordWhereInput {
+            action: Some(graphql_orm::graphql::filters::StringFilter {
+                eq: Some("ai.provider_session.claim_released".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .limit(64)
+        .fetch_all()
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(releases, OWNERS * ROUNDS);
+}
+
+/// The owner's retry of the ended run, read through `database`.
+async fn retry(
+    fixture: &ParkFixture,
+    database: Database<AiOrmBackend>,
+) -> Result<crate::AiRunDispositionView, AiError> {
+    crate::OrmAiRunDispositionService::new(
+        database,
+        Arc::new(TestAccess),
+        Arc::new(TestProtection),
+        Arc::new(crate::DatabaseManagedContentProtector),
+        Arc::new(TestPrincipalResolver {
+            principal: fixture.principal.clone(),
+            clock: fixture.clock.clone(),
+        }),
+        fixture.clock.clone(),
+        crate::AiRunDispositionLimits::default(),
+    )
+    .retry_run(
+        &fixture.principal,
+        crate::RetryAiRunInput {
+            session_id: fixture.lease.session_id().0,
+            run_id: fixture.lease.run_id().0,
+            client_request_id: Uuid::new_v4(),
+        },
+    )
+    .await
+}
+
+fn assert_uncertain(result: Result<crate::AiRunDispositionView, AiError>, case: &str) {
+    assert!(
+        matches!(
+            result,
+            Err(AiError::RetryRefused(
+                crate::AiRetryRefusalReason::Uncertain
+            ))
+        ),
+        "{case}: {result:?}"
+    );
+}
+
+/// The supervised coordinator ends a refused run. Its owner can retry it only
+/// where no row of the run can be hidden from the reader.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "sqlite"),
+    ignore = "uses test-owned disposable database"
+)]
+async fn database_parity_the_owner_retries_a_refused_run_only_if_no_row_can_be_hidden() {
+    let fixture = refused_turn().await;
+    release(&fixture).await.unwrap();
+    update_run(
+        &fixture,
+        UpdateAiRunRecordInput {
+            state: Some("failed".to_owned()),
+            error_code: Some(Some("provider_pre_transport_failed".to_owned())),
+            lease_owner: Some(None),
+            lease_expires_at: Some(None),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    // The policy hides nothing, but it could.
+    let policy = crate::hidden_rows_test_policy::HiddenRows::default();
+    let guarded = policy.guard(&fixture.database);
+    assert_uncertain(retry(&fixture, guarded).await, "a row policy");
+    #[cfg(feature = "postgres")]
+    assert_uncertain(
+        retry(&fixture, role_under_row_security(&fixture).await).await,
+        "active row-level security",
+    );
+
+    let unfiltered = retry(&fixture, fixture.database.clone()).await;
+    if cfg!(feature = "_mssql") {
+        assert_uncertain(unfiltered, "SQL Server");
+    } else {
+        assert!(unfiltered.unwrap().retry_run_id.is_some());
+    }
+    assert_eq!(binding(&fixture).await.state, "active");
+}
+
+/// A role to which row-level security applies, with a policy that shows every
+/// row.
+#[cfg(feature = "postgres")]
+async fn role_under_row_security(fixture: &ParkFixture) -> Database<AiOrmBackend> {
+    for statement in [
+        "CREATE ROLE ai_retry_rls_role LOGIN PASSWORD 'ai_retry_rls_pw' NOSUPERUSER NOBYPASSRLS",
+        "GRANT USAGE ON SCHEMA public TO ai_retry_rls_role",
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ai_retry_rls_role",
+        "ALTER TABLE graphql_orm_ai_budget_reservations ENABLE ROW LEVEL SECURITY",
+        "CREATE POLICY show_all ON graphql_orm_ai_budget_reservations USING (true)",
+    ] {
+        crate::seeded_rows::execute(&fixture.database, statement).await;
+    }
+    let server = fixture._server.as_ref().unwrap().postgres();
+    let url = server.connection_url().replacen(
+        &format!("{}:{}@", server.user, server.password),
+        "ai_retry_rls_role:ai_retry_rls_pw@",
+        1,
+    );
+    let database = Database::<AiOrmBackend>::connect_postgres(url)
+        .await
+        .unwrap();
+    assert!(database.row_policy().is_none());
+    database
 }

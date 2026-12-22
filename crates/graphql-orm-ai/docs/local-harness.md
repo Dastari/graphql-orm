@@ -371,8 +371,11 @@ the same session.
 The adapter's statement alone is not enough. The framework keeps the session
 only if the turn took it from rest and called no tool. In one transaction, the
 session service also checks the run's lease, the claim, the owner, the expiry
-times, the reservation, and that the run has stored nothing. If any check fails
-or its result is unknown, the session is cleaned up as after any other refusal.
+times, the reservation, and that the run has stored nothing. It repeats the
+transaction when it conflicts with another one, for example when several owners
+are refused at once. If a check fails or the conflicts do not end, the session is
+cleaned up as after any other refusal. If the transaction was committed but its
+answer was lost, the session is already at rest and the run ends as uncertain.
 
 | Adapter | Refusals that keep the session |
 | --- | --- |
@@ -395,8 +398,11 @@ What happens to the run depends on the coordinator:
   run's retry limit.
 - The supervised coordinator closes the run as failed with
   `provider_pre_transport_failed`. If the owner retries that run, it resumes the
-  same session. If the owner sends a new message instead, the stored session no
-  longer matches the transcript and is replaced.
+  same session. That retry is refused as uncertain on SQL Server, when the
+  database handle has a row policy, and when PostgreSQL row-level security is
+  active for its role, because a row of the run could then be hidden. If the
+  owner sends a new message instead, the stored session no longer matches the
+  transcript and is replaced.
 
 ## Grok ACP adapter and admission boundary
 
@@ -777,10 +783,11 @@ A resume is refused before launch unless all of these match:
 The provider holds an exclusive lock on the session's working directory while
 its process lives. A second turn is refused, and a deletion gets `RateLimited`.
 
-A short capacity peak does not end the conversation. When the provider is at
-`maximum_processes`, the owner already has a process, or the session is still
-held, the resume is refused before anything starts and
-[the session is kept](#refusals-that-keep-a-retained-session). Any other refusal
+When the provider is at `maximum_processes`, the owner already has a process, or
+the session is still held, the resume is refused before anything starts and
+[the session is kept](#refusals-that-keep-a-retained-session). The conversation
+continues if the same run is tried again. Resuming with an approved call's
+outcome is the exception: its refusal ends the session. Any other refusal
 or failure discards it, and the next turn starts a new session.
 
 Claude Code resumes a session from any directory and does not check it. The
