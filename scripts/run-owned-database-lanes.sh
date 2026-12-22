@@ -283,6 +283,8 @@ run_mssql() {
     --lib alter_column_looks_up_the_exact_catalogue_identifier
   scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql \
     --lib snapshot_start_preserves_3952_from_restore_gate -- --ignored --test-threads=1
+  scripts/run-filtered-cargo-test.sh -p graphql-orm --locked --no-default-features --features mssql \
+    --lib the_server_side_of_the_proof_fails_closed -- --ignored --test-threads=1
   run_identifier_quoting mssql
   cargo test -p graphql-orm --locked --no-default-features --features mssql \
     --test migration_composite_uniques --test migration_safety -- --include-ignored --test-threads=1

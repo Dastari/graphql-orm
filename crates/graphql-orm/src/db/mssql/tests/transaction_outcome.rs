@@ -28,11 +28,15 @@ enum Step {
 #[derive(Clone, Copy, Debug)]
 enum Answer {
     Done,
-    /// One row with one INT column of this name.
-    Row(&'static str, i32),
-    /// Two rows of the expected column.
+    /// The begin batch's row, with this transaction id.
+    Begun(Option<i64>),
+    /// An ending batch's row: a transaction id and the open count.
+    Ended(Option<i64>, i32),
+    /// The row that proves the end, under other column names.
+    Renamed,
+    /// The row that proves the end, twice.
     TwoRows,
-    /// Half of the confirming response, then a closed connection.
+    /// Most of the row that proves the end, then a closed connection.
     Truncated,
     /// A server error of this number and severity.
     Error(u32, u8),
@@ -41,12 +45,14 @@ enum Answer {
     Silence,
 }
 
-const CONFIRMED: Answer = Answer::Row(ROLLED_BACK_COLUMN, 1);
+const ENDED: [&str; 2] = [transaction_column!(), open_column!()];
 
 #[derive(Clone)]
 struct Request {
     session: usize,
     step: Step,
+    /// The id of the transaction the session began last, unique to it.
+    transaction: i64,
     body: Vec<u8>,
 }
 
@@ -66,7 +72,7 @@ fn classify(packet: u8, body: &[u8]) -> Step {
         Step::Begin
     } else if carries(body, "COMMIT TRANSACTION;") {
         Step::Commit
-    } else if carries(body, ROLLED_BACK_COLUMN) {
+    } else if carries(body, open_column!()) {
         Step::Rollback
     } else {
         assert!(carries(body, SESSION_RESET), "unexpected batch");
@@ -74,16 +80,31 @@ fn classify(packet: u8, body: &[u8]) -> Step {
     }
 }
 
-fn int_rows(name: &str, values: &[i32]) -> Vec<u8> {
-    let mut tokens = vec![0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0x38];
-    tokens.push(u8::try_from(name.len()).unwrap());
-    tokens.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
-    for value in values {
-        tokens.push(0xD1);
-        tokens.extend(value.to_le_bytes());
+/// Rows of nullable `BIGINT` columns; the last of several is an `INT`.
+fn rows(names: &[&str], values: &[Option<i64>], count: u64) -> Vec<u8> {
+    let width = |column: usize| if column == 1 { 4 } else { 8 };
+    let mut tokens = vec![0x81, u8::try_from(names.len()).unwrap(), 0];
+    for (column, name) in names.iter().enumerate() {
+        tokens.extend([0, 0, 0, 0, 0, 0, 0x26, width(column)]);
+        tokens.push(u8::try_from(name.len()).unwrap());
+        tokens.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+    }
+    let mut row = vec![0xD1];
+    for (column, value) in values.iter().enumerate() {
+        match value {
+            Some(value) => {
+                let width = width(column);
+                row.push(width);
+                row.extend(&value.to_le_bytes()[..usize::from(width)]);
+            }
+            None => row.push(0),
+        }
+    }
+    for _ in 0..count {
+        tokens.extend(&row);
     }
     tokens.extend([0xFD, 0x10, 0, 0, 0]);
-    tokens.extend(u64::try_from(values.len()).unwrap().to_le_bytes());
+    tokens.extend(count.to_le_bytes());
     tokens
 }
 
@@ -224,18 +245,24 @@ async fn serve(
     use futures::io::AsyncWriteExt;
     read_tds_login(&mut stream).await?;
     write_tds_message(&mut stream, 0x04, &tds_done()).await?;
+    let mut transaction = i64::try_from(session).unwrap() << 33;
     loop {
         let (packet, body) = read_tds_request(&mut stream).await?;
+        let step = classify(packet, &body);
+        transaction += i64::from(step == Step::Begin);
         let request = Request {
             session,
-            step: classify(packet, &body),
+            step,
+            transaction,
             body,
         };
         requests.lock().unwrap().push(request.clone());
         let tokens = match script(&request) {
             Answer::Done => tds_done(),
-            Answer::Row(name, value) => int_rows(name, &[value]),
-            Answer::TwoRows => int_rows(ROLLED_BACK_COLUMN, &[1, 1]),
+            Answer::Begun(id) => rows(&ENDED[..1], &[id], 1),
+            Answer::Ended(id, open) => rows(&ENDED, &[id, Some(open.into())], 1),
+            Answer::Renamed => rows(&["other", "names"], &[Some(transaction), Some(0)], 1),
+            Answer::TwoRows => rows(&ENDED, &[Some(transaction), Some(0)], 2),
             Answer::Error(number, class) => server_error(number, class),
             Answer::Close => return Ok(()),
             Answer::Silence => {
@@ -244,7 +271,7 @@ async fn serve(
             }
             Answer::Truncated => {
                 // The whole row arrives; the end of the message never does.
-                let mut tokens = int_rows(ROLLED_BACK_COLUMN, &[1]);
+                let mut tokens = rows(&ENDED, &[Some(transaction), Some(0)], 1);
                 tokens.truncate(tokens.len() - 13);
                 let length = u16::try_from(tokens.len() + 8).unwrap();
                 let mut packet = vec![0x04, 0x00];
@@ -271,10 +298,33 @@ fn endpoint_config(port: u16) -> Config {
 /// The answers of a healthy server.
 fn healthy(request: &Request) -> Answer {
     match request.step {
-        Step::Rollback => CONFIRMED,
+        Step::Begin if carries(&request.body, transaction_column!()) => {
+            Answer::Begun(Some(request.transaction))
+        }
+        Step::Rollback | Step::Commit if carries(&request.body, open_column!()) => {
+            Answer::Ended(Some(request.transaction), 0)
+        }
         _ => Answer::Done,
     }
 }
+
+/// Answers that end the batch without proving what it ended, and whether the
+/// connection may serve another request.
+const UNPROVEN: [(Answer, bool); 6] = [
+    // Not the answer of this batch.
+    (Answer::Done, false),
+    (Answer::Renamed, false),
+    (Answer::TwoRows, false),
+    // No transaction was open, or another one was. The id of the first
+    // transaction of the first session is known in advance.
+    (Answer::Ended(None, 0), true),
+    (Answer::Ended(Some(FIRST - 1), 0), true),
+    // The right transaction, but one is still open.
+    (Answer::Ended(Some(FIRST), 1), true),
+];
+
+/// The id of the first transaction on the first session.
+const FIRST: i64 = (1 << 33) + 1;
 
 /// A healthy server except for one step.
 fn only(step: Step, answer: Answer) -> impl Fn(&Request) -> Answer + Send + Sync + 'static {
@@ -374,20 +424,16 @@ async fn a_confirmed_rollback_keeps_the_error_and_the_connection() {
 
 #[tokio::test]
 async fn an_unproven_rollback_is_unknown_and_never_repeated() {
-    for (answer, reused) in [
+    let failed = [
         // The connection ends before, during or without the answer.
         (Answer::Close, false),
         (Answer::Truncated, false),
         (Answer::Silence, false),
-        // The server failed the batch, or answered something else.
+        // The server failed the batch.
         (Answer::Error(50000, 16), false),
         (Answer::Error(596, 21), false),
-        (Answer::Done, false),
-        (Answer::TwoRows, false),
-        (Answer::Row("other", 1), false),
-        // The session is clean, but the transaction had already ended.
-        (Answer::Row(ROLLED_BACK_COLUMN, 0), true),
-    ] {
+    ];
+    for (answer, reused) in failed.into_iter().chain(UNPROVEN) {
         let first = AtomicBool::new(true);
         let endpoint = Endpoint::start(move |request| {
             if request.step == Step::Rollback && first.swap(false, Ordering::SeqCst) {
@@ -447,11 +493,11 @@ async fn a_connection_lost_in_a_statement_never_confirms() {
 
 #[tokio::test]
 async fn a_refused_statement_rolls_back_only_while_its_transaction_is_open() {
-    for (open, expected) in [(1, RolledBack), (0, Unknown)] {
+    for (open, expected) in [(true, RolledBack), (false, Unknown)] {
         let endpoint = Endpoint::start(move |request| match request.step {
             Step::Statement => Answer::Error(1205, 13),
-            Step::Rollback => Answer::Row(ROLLED_BACK_COLUMN, open),
-            _ => Answer::Done,
+            Step::Rollback if !open => Answer::Ended(None, 0),
+            _ => healthy(request),
         })
         .await;
         let database = endpoint.database();
@@ -504,6 +550,59 @@ async fn only_an_acknowledged_commit_is_committed() {
             [Step::Begin, Step::Statement, Step::Commit]
         );
         assert_eq!(endpoint.sessions(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_commit_of_another_transaction_is_unknown_and_keeps_the_result() {
+    for (answer, reused) in UNPROVEN {
+        let endpoint = Endpoint::start(move |request| {
+            if request.step == Step::Commit && request.transaction == FIRST {
+                answer
+            } else {
+                healthy(request)
+            }
+        })
+        .await;
+        let database = endpoint.database();
+        // The batch succeeded, so the result is that of `transaction_with_auth`.
+        for expected in [Unknown, Committed] {
+            let (result, outcome) = bounded(database.transaction_with_outcome(
+                TransactionMode::Default,
+                None,
+                write_and_accept,
+            ))
+            .await;
+            assert_eq!((result.unwrap(), outcome), (7, expected), "{answer:?}");
+        }
+        let sessions = if reused { 1 } else { 2 };
+        assert_eq!(endpoint.sessions(), sessions, "{answer:?}");
+    }
+}
+
+/// A server without `CURRENT_TRANSACTION_ID` runs the work and proves nothing.
+#[tokio::test]
+async fn a_transaction_without_an_id_is_never_claimed() {
+    for answer in [Answer::Begun(None), Answer::Done, Answer::TwoRows] {
+        let endpoint = Endpoint::start(only(Step::Begin, answer)).await;
+        let database = endpoint.database();
+        assert_eq!(refuse(&database).await, Unknown, "{answer:?}");
+        let (result, outcome) = database
+            .transaction_with_outcome(TransactionMode::Default, None, write_and_accept)
+            .await;
+        assert_eq!((result.unwrap(), outcome), (7, Unknown), "{answer:?}");
+        // It is ended by the batches of an ordinary transaction.
+        use Step::{Begin, Commit, Reset, Statement};
+        assert_eq!(
+            endpoint.steps(1),
+            [Begin, Statement, Reset, Begin, Statement, Commit],
+            "{answer:?}"
+        );
+        let requests = endpoint.requests.lock().unwrap();
+        assert!(!carries(
+            &requests.last().unwrap().body,
+            "CURRENT_TRANSACTION_ID"
+        ));
     }
 }
 
@@ -721,29 +820,109 @@ async fn ordinary_transactions_send_the_batches_they_always_sent() {
         .transaction(TransactionMode::Default, write_and_refuse)
         .await;
     assert_refusal(result);
+    let result = database
+        .transaction(TransactionMode::Default, write_and_accept)
+        .await;
+    assert_eq!(result.unwrap(), 7);
     assert_eq!(refuse(&database).await, RolledBack);
     let requests = endpoint.requests.lock().unwrap();
     let sent = |step: Step| {
         requests
             .iter()
             .filter(|request| request.step == step)
+            .map(|request| request.body.as_slice())
             .collect::<Vec<_>>()
     };
-    let [ordinary, reported] = sent(Step::Begin)[..] else {
-        panic!("two transactions began");
+    let utf16 = |text: &str| {
+        text.encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>()
     };
-    // The reported begin is the ordinary one followed by its lock.
-    let lock = HOLD_OUTCOME_LOCK
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect::<Vec<_>>();
-    assert!(!carries(&ordinary.body, "graphql_orm_transaction_outcome"));
-    let expected = [ordinary.body.as_slice(), &lock].concat();
-    assert_eq!(reported.body, expected);
-    // The ordinary rollback is the plain session reset, byte for byte.
+    let [first, second, reported] = sent(Step::Begin)[..] else {
+        panic!("three transactions began");
+    };
+    assert_eq!(first, second);
+    assert!(!carries(first, transaction_column!()));
+    // The reported begin is the ordinary one, which then reads its id.
+    assert_eq!(reported, [first, &utf16(IDENTIFY_BEGUN)].concat());
+    // The ordinary batches carry their constant and nothing after it.
     let [opened, rolled_back] = sent(Step::Reset)[..] else {
         panic!("one reset opened the connection and one ended the transaction");
     };
-    assert_eq!(opened.body, rolled_back.body);
+    assert_eq!(opened, rolled_back);
+    assert!(rolled_back.ends_with(&utf16(SESSION_RESET)));
+    let [committed] = sent(Step::Commit)[..] else {
+        panic!("one transaction committed");
+    };
+    let headers = rolled_back.len() - utf16(SESSION_RESET).len();
+    assert_eq!(committed[headers..], utf16(COMMIT_AND_RESET));
     assert_eq!(sent(Step::Rollback).len(), 1);
+}
+
+async fn answer(client: &mut MssqlClient, sql: &str) -> crate::Result<Vec<Vec<tiberius::Row>>> {
+    run_batch(client, sql)
+        .await
+        .map_err(|failure| failure.error)
+}
+
+#[tokio::test]
+#[ignore = "requires Docker for an owned SQL Server"]
+async fn the_server_side_of_the_proof_fails_closed() {
+    let mut owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
+    let pool = MssqlPool::connect_ado_external_writable(&owned.connection_string)
+        .await
+        .unwrap();
+    let mut lease = pool.acquire().await.unwrap();
+    let client = &mut lease.client;
+
+    // Every server has XACT_ABORT, but not every one has the function. Its
+    // absence reads as NULL and neither dooms the transaction nor changes the
+    // session.
+    let read = read_transaction_id_sql!("NO_SUCH_FUNCTION");
+    let absent = format!(
+        "SET XACT_ABORT ON; BEGIN TRANSACTION; {read} \
+         SELECT @gorm_transaction AS id, CAST(XACT_STATE() AS INT) AS state, \
+         @@OPTIONS & 16384 AS abort; ROLLBACK TRANSACTION; SET XACT_ABORT OFF;"
+    );
+    let results = answer(client, &absent).await.unwrap();
+    let row = only_row(&results, &["id", "state", "abort"]).unwrap();
+    assert_eq!(row.get::<i64, _>("id"), None);
+    assert_eq!(row.get::<i32, _>("state"), Some(1));
+    assert_eq!(row.get::<i32, _>("abort"), Some(16384));
+
+    // The begin batch and both ending batches agree on one transaction.
+    for (ending, count) in [(IDENTIFIED_ROLLBACK, 0), (IDENTIFIED_COMMIT, 1)] {
+        answer(
+            client,
+            "IF OBJECT_ID(N'dbo.proof') IS NULL CREATE TABLE dbo.proof (id INT)",
+        )
+        .await
+        .unwrap();
+        let begin = format!("BEGIN TRANSACTION; {IDENTIFY_BEGUN}");
+        let begun = begun_transaction(&answer(client, &begin).await.unwrap());
+        assert!(begun.is_some());
+        answer(client, "INSERT dbo.proof VALUES (1)").await.unwrap();
+        let ended = ended_transaction(&answer(client, ending).await.unwrap()).unwrap();
+        assert_eq!((ended.transaction, ended.open), (begun, 0));
+        let rows = answer(client, "SELECT COUNT(*) AS n FROM dbo.proof").await;
+        assert_eq!(rows.unwrap()[0][0].get::<i32, _>("n"), Some(count));
+        // With no transaction left, neither batch names one.
+        if count == 0 {
+            let none = ended_transaction(&answer(client, ending).await.unwrap()).unwrap();
+            assert_eq!((none.transaction, none.open), (None, 0));
+        }
+    }
+
+    // Another session bound to the transaction could end it just after it was
+    // read. That is an error, never a rollback of the transaction named.
+    let raced = IDENTIFIED_ROLLBACK.replacen(
+        "IF @gorm_transaction IS NOT NULL",
+        "COMMIT TRANSACTION; IF @gorm_transaction IS NOT NULL",
+        1,
+    );
+    assert_ne!(raced, IDENTIFIED_ROLLBACK);
+    let raced = answer(client, &format!("BEGIN TRANSACTION; {raced}")).await;
+    assert!(raced.is_err());
+    drop(lease);
+    owned.cleanup().unwrap();
 }

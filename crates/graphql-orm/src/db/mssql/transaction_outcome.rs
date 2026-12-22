@@ -16,11 +16,13 @@ pub enum MssqlTransactionOutcome {
     /// server, no connection was available, or the server answered the begin
     /// batch with an error.
     NotStarted,
-    /// The ORM never submitted `COMMIT`. The session that ran the
-    /// transaction rolled it back when the ORM asked, answered in full, and
-    /// reported that no transaction remained open.
+    /// The ORM never submitted `COMMIT`. The session was still in the
+    /// transaction this call began, rolled it back when the ORM asked,
+    /// answered in full, and reported that no transaction remained open.
+    /// Writes made outside that transaction are not covered.
     RolledBack,
-    /// The server acknowledged the commit and the session reset after it.
+    /// The session was still in the transaction this call began, and the
+    /// server acknowledged its commit and the session reset after it.
     Committed,
     /// Nothing above was proven. The work may be committed, rolled back or
     /// still being rolled back. Reconcile before repeating it.

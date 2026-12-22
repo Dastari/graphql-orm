@@ -34,6 +34,12 @@ repeating the work. Do not derive this from `TransactionError::commit_outcome()`
 which follows the error variant and also reports `RolledBack` when a callback
 fails after its connection was lost. The [reference](docs/reference/graphql-orm/runtime-and-writes.md#sql-server-transaction-outcomes)
 lists what each value proves. `TransactionMode::ReadSnapshot` is refused.
+The proof needs SQL Server 2016 or later. On older servers, every transaction
+that started is `Unknown`.
+
+`Unknown` can accompany an `Ok` result. This happens when a procedure, trigger
+or statement ended the transaction and began another one, which SQL Server does
+not report as an error.
 
 ## 0.353.0
 

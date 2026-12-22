@@ -99,37 +99,86 @@ const SESSION_RESET: &str = session_reset_sql!();
 /// otherwise be reported as committed.
 const COMMIT_AND_RESET: &str = concat!(commit_transaction_sql!(), " ", session_reset_sql!());
 
-macro_rules! outcome_lock {
+macro_rules! transaction_column {
     () => {
-        "N'graphql_orm_transaction_outcome'"
+        "graphql_orm_transaction"
     };
 }
 
-/// Ends the begin batch of a transaction whose outcome is reported. Only the
-/// end of this exact transaction releases the lock, so holding it later proves
-/// that no statement ended the transaction in between, even if one opened
-/// another in its place. The mode is shared, so calls never block each other.
-const HOLD_OUTCOME_LOCK: &str = concat!(
-    " EXEC sp_getapplock @Resource = ",
-    outcome_lock!(),
-    ", @LockMode = 'Shared', @LockOwner = 'Transaction', @LockTimeout = 0;"
+macro_rules! open_column {
+    () => {
+        "graphql_orm_open"
+    };
+}
+
+/// Reads the id of the current transaction into `@gorm_transaction`, or NULL
+/// where the server has no `CURRENT_TRANSACTION_ID` (before SQL Server 2016).
+/// An unknown function fails when its batch is compiled, hence the inner
+/// dynamic batch. `XACT_ABORT` is off for this read alone, so that failure
+/// cannot doom the transaction.
+macro_rules! read_transaction_id_sql {
+    ($function:literal) => {
+        concat!(
+            " DECLARE @gorm_transaction BIGINT; \
+             EXEC sp_executesql N'SET XACT_ABORT OFF; \
+             BEGIN TRY EXEC sp_executesql N''SET @id = ",
+            $function,
+            "()'', N''@id BIGINT OUTPUT'', @id OUTPUT; END TRY BEGIN CATCH SET @id = NULL; END CATCH', \
+             N'@id BIGINT OUTPUT', @gorm_transaction OUTPUT;"
+        )
+    };
+}
+
+/// Ends the begin batch of a transaction whose end must be proven. SQL Server
+/// gives every transaction of an instance its own id, and savepoints and
+/// nested `BEGIN`/`COMMIT` pairs keep it.
+const IDENTIFY_BEGUN: &str = concat!(
+    read_transaction_id_sql!("CURRENT_TRANSACTION_ID"),
+    " SELECT @gorm_transaction AS ",
+    transaction_column!(),
+    ";"
 );
 
-const ROLLED_BACK_COLUMN: &str = "graphql_orm_rolled_back";
+/// Starts a batch that ends an identified transaction: the id the session is
+/// in now. A statement may have ended the ORM's transaction, and may have
+/// begun or joined another one since. Used only after the begin batch read an
+/// id, so the function exists.
+macro_rules! identify_current_sql {
+    () => {
+        "DECLARE @gorm_transaction BIGINT; \
+         IF @@TRANCOUNT > 0 SET @gorm_transaction = CURRENT_TRANSACTION_ID(); "
+    };
+}
 
-/// The session reset, reporting whether it is what rolled the ORM's
-/// transaction back. `APPLOCK_MODE` raises an error outside a transaction, so
-/// it runs only inside one. A transaction that had already ended (a deadlock
-/// victim, `XACT_ABORT`, a `COMMIT` in a procedure) reports 0: the session no
-/// longer shows how it ended.
-const ROLLBACK_AND_CONFIRM: &str = concat!(
-    "DECLARE @gorm_open BIT = 0; \
-     IF @@TRANCOUNT > 0 BEGIN IF APPLOCK_MODE('public', ",
-    outcome_lock!(),
-    ", 'Transaction') <> 'NoLock' SET @gorm_open = 1; END; ",
+macro_rules! report_ended_sql {
+    () => {
+        concat!(
+            " SELECT @gorm_transaction AS ",
+            transaction_column!(),
+            ", @@TRANCOUNT AS ",
+            open_column!(),
+            ";"
+        )
+    };
+}
+
+/// [`SESSION_RESET`] that reports which transaction it rolled back. The
+/// rollback raises an error if that transaction ended after it was read,
+/// which a session bound to it could do.
+const IDENTIFIED_ROLLBACK: &str = concat!(
+    identify_current_sql!(),
+    "IF @gorm_transaction IS NOT NULL ROLLBACK TRANSACTION; ",
     session_reset_sql!(),
-    " SELECT CAST(CASE WHEN @gorm_open = 1 AND @@TRANCOUNT = 0 THEN 1 ELSE 0 END AS INT) \
-     AS graphql_orm_rolled_back;"
+    report_ended_sql!()
+);
+
+/// [`COMMIT_AND_RESET`] that reports which transaction it committed.
+const IDENTIFIED_COMMIT: &str = concat!(
+    identify_current_sql!(),
+    commit_transaction_sql!(),
+    " ",
+    session_reset_sql!(),
+    report_ended_sql!()
 );
 
 /// Connection bounds and transport policy for a SQL Server pool.
@@ -316,6 +365,9 @@ impl MssqlPoolOptions {
 pub struct MssqlTransaction {
     pub(crate) external_create: Option<Arc<dyn ExternalProgress>>,
     outcome: Option<OutcomeSlot>,
+    /// The server's id of the transaction the ORM began, read in the begin
+    /// batch when its end must be proven. `None` proves nothing.
+    begun: Option<i64>,
     pool: MssqlPool,
     lease: Option<Lease>,
     failed: bool,
@@ -943,33 +995,34 @@ impl MssqlPool {
                 isolation == "SNAPSHOT",
             )
         };
-        let hold_outcome = if outcome.is_some() {
-            HOLD_OUTCOME_LOCK
+        let identify = if outcome.is_some() {
+            IDENTIFY_BEGUN
         } else {
             ""
         };
         let begin = format!(
             "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; \
-             SET TRANSACTION ISOLATION LEVEL {isolation}; BEGIN TRANSACTION; {gate}{hold_outcome}",
+             SET TRANSACTION ISOLATION LEVEL {isolation}; BEGIN TRANSACTION; {gate}{identify}",
         );
         // From here only an answer from the server proves anything.
         if let Some(outcome) = &outcome {
             outcome.publish(MssqlTransactionOutcome::Unknown);
         }
         // A failed begin may have changed the isolation level; never reuse it.
-        let begun = self
-            .bounded(execute_control_statement(&mut lease.client, &begin))
-            .await;
-        if let Err(failure) = begun {
-            if let Some(outcome) = outcome.filter(|_| failure.reusable) {
-                outcome.publish(MssqlTransactionOutcome::NotStarted);
+        let begun = match self.bounded(run_batch(&mut lease.client, &begin)).await {
+            Ok(results) => begun_transaction(&results),
+            Err(failure) => {
+                if let Some(outcome) = outcome.filter(|_| failure.reusable) {
+                    outcome.publish(MssqlTransactionOutcome::NotStarted);
+                }
+                drop(lease);
+                return self.typed_restore_refusal(Err(failure.error)).await;
             }
-            drop(lease);
-            return self.typed_restore_refusal(Err(failure.error)).await;
-        }
+        };
         Ok(MssqlTransaction {
             external_create: None,
             outcome,
+            begun,
             pool: self.clone(),
             lease: Some(lease),
             failed: false,
@@ -1576,11 +1629,11 @@ impl MssqlTransaction {
         if let Some(state) = &self.external_create {
             state.publish(ExternalCreateOutcome::Indeterminate);
         }
-        self.finish(COMMIT_AND_RESET).await?;
+        let proven = self.finish(COMMIT_AND_RESET, IDENTIFIED_COMMIT).await?;
         if let Some(state) = &self.external_create {
             state.publish(ExternalCreateOutcome::Acknowledged);
         }
-        if let Some(outcome) = &self.outcome {
+        if let Some(outcome) = self.outcome.take().filter(|_| proven) {
             outcome.publish(MssqlTransactionOutcome::Committed);
         }
         Ok(())
@@ -1597,12 +1650,9 @@ impl MssqlTransaction {
         if self.lease.is_none() {
             return Ok(());
         }
-        if let Some(outcome) = self.outcome.take() {
-            if self.finish_confirming_rollback().await? {
-                outcome.publish(MssqlTransactionOutcome::RolledBack);
-            }
-        } else {
-            self.finish(SESSION_RESET).await?;
+        let proven = self.finish(SESSION_RESET, IDENTIFIED_ROLLBACK).await?;
+        if let Some(outcome) = self.outcome.take().filter(|_| proven) {
+            outcome.publish(MssqlTransactionOutcome::RolledBack);
         }
         if let Some(state) = &self.external_create {
             state.publish(ExternalCreateOutcome::RolledBack);
@@ -1612,27 +1662,33 @@ impl MssqlTransaction {
 
     /// End the transaction and reset the session in one batch, then return
     /// the connection to the pool. On any failure the connection is closed.
-    async fn finish(&mut self, batch: &str) -> crate::Result<()> {
+    ///
+    /// Returns whether the server proved that the batch ended the transaction
+    /// the ORM began. Only an identified transaction can prove it, and only
+    /// that one sends the `identified` form.
+    async fn finish(&mut self, batch: &str, identified: &str) -> crate::Result<bool> {
         let mut lease = self.lease.take().ok_or_else(inactive_transaction)?;
-        self.pool
-            .bounded(execute_control_statement(&mut lease.client, batch))
-            .await
-            .map_err(|failure| failure.error)?;
-        self.pool.release(lease);
-        Ok(())
-    }
-
-    /// [`Self::finish`] with the session reset, returning whether the session
-    /// confirmed that it rolled this transaction back.
-    async fn finish_confirming_rollback(&mut self) -> crate::Result<bool> {
-        let mut lease = self.lease.take().ok_or_else(inactive_transaction)?;
-        let confirmed = self
+        let batch = if self.begun.is_some() {
+            identified
+        } else {
+            batch
+        };
+        let results = self
             .pool
-            .bounded(rollback_and_confirm(&mut lease.client))
+            .bounded(run_batch(&mut lease.client, batch))
             .await
             .map_err(|failure| failure.error)?;
+        if self.begun.is_none() {
+            self.pool.release(lease);
+            return Ok(false);
+        }
+        let Some(ended) = ended_transaction(&results) else {
+            // The batch succeeded, but this is not its answer. Do not trust
+            // the connection with another request.
+            return Ok(false);
+        };
         self.pool.release(lease);
-        Ok(confirmed)
+        Ok(ended.transaction == self.begun && ended.open == 0)
     }
 
     /// Record a failed statement. A server error keeps the connection, whose
@@ -2506,6 +2562,14 @@ async fn execute_control_statement(
     client: &mut MssqlClient,
     sql: &str,
 ) -> Result<(), StatementFailure> {
+    run_batch(client, sql).await.map(drop)
+}
+
+/// Run a batch and read its whole answer.
+async fn run_batch(
+    client: &mut MssqlClient,
+    sql: &str,
+) -> Result<Vec<Vec<tiberius::Row>>, StatementFailure> {
     catch_driver_panic(
         async {
             client
@@ -2514,42 +2578,40 @@ async fn execute_control_statement(
                 .map_err(statement_failure)?
                 .into_results()
                 .await
-                .map_err(statement_failure)?;
-            Ok(())
+                .map_err(statement_failure)
         },
         StatementFailure::from,
     )
     .await
 }
 
-/// Run [`ROLLBACK_AND_CONFIRM`] and read its one value. Any other shape is a
-/// protocol error: the response does not belong to this batch.
-async fn rollback_and_confirm(client: &mut MssqlClient) -> Result<bool, StatementFailure> {
-    catch_driver_panic(
-        async {
-            let results = client
-                .simple_query(ROLLBACK_AND_CONFIRM)
-                .await
-                .map_err(statement_failure)?
-                .into_results()
-                .await
-                .map_err(statement_failure)?;
-            if let [rows] = results.as_slice()
-                && let [row] = rows.as_slice()
-                && let [column] = row.columns()
-                && column.name() == ROLLED_BACK_COLUMN
-                && let Ok(Some(value)) = row.try_get::<i32, _>(0)
-            {
-                return Ok(value == 1);
-            }
-            Err(sqlx::Error::Protocol(
-                "SQL Server did not report how the transaction's rollback ended".to_string(),
-            )
-            .into())
-        },
-        StatementFailure::from,
-    )
-    .await
+/// The only row of a batch, if it has exactly the named columns.
+fn only_row<'a>(results: &'a [Vec<tiberius::Row>], columns: &[&str]) -> Option<&'a tiberius::Row> {
+    let [rows] = results else { return None };
+    let [row] = rows.as_slice() else { return None };
+    let names = row.columns().iter().map(tiberius::Column::name);
+    names.eq(columns.iter().copied()).then_some(row)
+}
+
+/// The id that [`IDENTIFY_BEGUN`] read, unless the server has none.
+fn begun_transaction(results: &[Vec<tiberius::Row>]) -> Option<i64> {
+    let row = only_row(results, &[transaction_column!()])?;
+    row.try_get::<i64, _>(0).ok().flatten()
+}
+
+struct EndedTransaction {
+    transaction: Option<i64>,
+    open: i32,
+}
+
+/// What [`IDENTIFIED_ROLLBACK`] or [`IDENTIFIED_COMMIT`] reported. `None` is
+/// an answer of another shape, which does not belong to the batch.
+fn ended_transaction(results: &[Vec<tiberius::Row>]) -> Option<EndedTransaction> {
+    let row = only_row(results, &[transaction_column!(), open_column!()])?;
+    Some(EndedTransaction {
+        transaction: row.try_get::<i64, _>(0).ok()?,
+        open: row.try_get::<i32, _>(1).ok()??,
+    })
 }
 
 /// Classify a driver error. Only a non-fatal error the server reported leaves

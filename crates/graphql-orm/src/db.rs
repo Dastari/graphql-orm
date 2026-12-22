@@ -3818,13 +3818,21 @@ impl Database<crate::graphql::orm::MssqlBackend> {
     /// connection was lost or discarded, a statement or the rollback timed
     /// out, a response was interrupted, the commit failed, or the server had
     /// already ended the transaction (a deadlock victim, an error under
-    /// `XACT_ABORT`, transaction-control SQL in a statement or procedure).
-    /// Losing the answer to the begin batch is also `Unknown`, although the
-    /// callback never ran.
+    /// `XACT_ABORT`, transaction-control SQL in a statement, trigger or
+    /// procedure). If such SQL also began another transaction, the server
+    /// reports no error: the first value can then be `Ok` while the outcome is
+    /// `Unknown`, because what was committed is not this transaction. Losing
+    /// the answer to the begin batch is also `Unknown`, although the callback
+    /// never ran.
     ///
-    /// Compared with [`Self::transaction_with_auth`], the begin batch also
-    /// takes a shared application lock that the transaction owns, and the
-    /// rollback batch returns one row. There is no extra round trip.
+    /// `RolledBack` covers this transaction only, not writes the callback made
+    /// through another handle, connection or service.
+    ///
+    /// Compared with [`Self::transaction_with_auth`], the begin batch and the
+    /// batch that ends the transaction also return `CURRENT_TRANSACTION_ID()`,
+    /// and the ORM compares the two. There is no extra round trip. SQL Server
+    /// before 2016 has no such function, so every transaction that started
+    /// there is `Unknown`.
     ///
     /// # Cancellation and panics
     ///
@@ -3835,7 +3843,8 @@ impl Database<crate::graphql::orm::MssqlBackend> {
     /// left. To keep the outcome when a request is cancelled, run the call in
     /// a task the host owns. A
     /// [commit gate](crate::graphql::orm::MutationContext::set_mssql_commit_gate)
-    /// works here too, and its watch survives cancellation.
+    /// works here too, and its watch survives cancellation. The watch follows
+    /// the commit batch and does not compare transactions.
     ///
     /// # Errors
     ///

@@ -714,11 +714,15 @@ calls cannot affect each other.
 | Outcome | What is proven |
 | --- | --- |
 | `NotStarted` | The callback never ran. The call was refused locally, no connection was available, or the server answered the begin batch with an error. |
-| `RolledBack` | The ORM never submitted `COMMIT`. The session that ran the transaction still held it open, rolled it back on request, answered in full and reported that no transaction remained. |
-| `Committed` | The server acknowledged the commit and the session reset after it. |
+| `RolledBack` | The ORM never submitted `COMMIT`. The session was still in the transaction this call began, rolled it back on request, answered in full and reported that no transaction remained. |
+| `Committed` | The session was still in the transaction this call began, and the server acknowledged its commit and the session reset after it. |
 | `Unknown` | None of the above. Reconcile before repeating the work. |
 
-These cases are `Unknown`, even though the callback's error is returned:
+An outcome covers this one transaction. Writes that the callback makes
+through another `Database` handle, another connection, a linked server or any
+other service are separate, and `RolledBack` says nothing about them.
+
+These cases are `Unknown`, whatever `result` holds:
 
 - The connection was lost, or was discarded after a timeout or a protocol
   error, during a statement or the rollback. SQL Server rolls the work back
@@ -731,15 +735,24 @@ These cases are `Unknown`, even though the callback's error is returned:
   then has no open transaction, which looks the same after a `COMMIT` in a
   procedure as after a rollback. A constraint violation or a `THROW` normally
   leaves the transaction open, so its rollback is confirmed.
+- Another transaction had taken its place. A procedure whose `CATCH` block runs
+  `ROLLBACK; BEGIN TRANSACTION`, for example, raises no error, and the call
+  then commits a transaction that no longer holds the earlier writes. `result`
+  is `Ok`, as it is from `transaction_with_auth`, but the outcome is
+  `Unknown`. The same applies to `COMMIT; BEGIN TRANSACTION`, to
+  `SET IMPLICIT_TRANSACTIONS ON` after either, and to a session that
+  `sp_bindsession` joined to another transaction.
 - The answer to the begin batch was lost. The callback did not run.
+- The server has no `CURRENT_TRANSACTION_ID()`, which SQL Server 2016 added.
+  The work runs as usual there, but every transaction that started is
+  `Unknown`.
 
-To tell its own transaction from a later one on the same session, the begin
-batch also takes the shared, transaction-owned application lock
-`graphql_orm_transaction_outcome`. The rollback batch checks that lock before
-rolling back, checks `@@TRANCOUNT` afterwards and returns both as one row.
-There is no extra round trip, and shared holders never block each other. Do
-not take or release this lock in host SQL. Handles with externally managed
-backup and restore use it too; it is not a restore fence.
+To tell its own transaction from another one, the begin batch reads
+`CURRENT_TRANSACTION_ID()`, which SQL Server assigns to each transaction and
+keeps across savepoints and nested `BEGIN`/`COMMIT` pairs. The batch that ends
+the transaction reads the id again first, and returns it with `@@TRANCOUNT`.
+The ORM compares the two ids itself. This needs no permission, no lock and no
+extra round trip.
 
 The outcome is a return value, so it exists only when the call completes:
 
@@ -752,7 +765,10 @@ The outcome is a return value, so it exists only when the call completes:
 
 A [commit gate](#sql-server-commit-gates) can be installed in the callback as
 usual. Its watch survives cancellation and separates `Prevented` (this commit
-will never be submitted) from `Unknown`, but it never confirms a rollback.
+will never be submitted) from `Unknown`, but it never confirms a rollback. Its
+`Acknowledged` is about the commit batch alone. It does not check that the
+transaction was still the one this call began, so prefer the outcome when you
+have both.
 
 The method exists only for `Database<MssqlBackend>`. PostgreSQL and SQLite
 have no equivalent, because the ORM does not make the same check there.

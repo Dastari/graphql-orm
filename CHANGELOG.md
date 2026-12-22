@@ -18,8 +18,8 @@ for historical context.
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.354.0. The
   opt-in [`Database::transaction_with_outcome`](MIGRATION.md#sql-server-transaction-outcomes-1716)
-  reports whether SQL Server confirmed the rollback of that exact callback
-  transaction. Existing transaction APIs are unchanged (#1716).
+  reports whether SQL Server confirmed the commit or rollback of that exact
+  callback transaction. Existing transaction APIs are unchanged (#1716).
 
 ## 0.353.0
 
