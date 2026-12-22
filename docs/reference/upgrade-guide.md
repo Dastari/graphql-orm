@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -70,7 +70,13 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.352.0**; **`graphql-orm-macros` 0.352.0**; **`graphql-orm-operation-catalog` 0.26.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.431.1; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.39.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.352.0; `graphql-orm-macros` 0.352.0; `graphql-orm-operation-catalog` 0.26.0; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.431.1; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.39.0.
+
+### workspace-2026.12.22.1
+
+Commit `7fb7194c5272` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.22.1)
+
+Packages (changed in bold): **`graphql-orm` 0.352.0**; **`graphql-orm-macros` 0.352.0**; **`graphql-orm-operation-catalog` 0.26.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.431.1; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.39.0.
 
 - **No action** (`graphql-orm-router` 0.39.0, #1703). The workspace release attaches a compiled Linux router (`x86_64-unknown-linux-gnu`, `auth-agql`), which accepts scoped [operation deadlines](../../crates/graphql-orm-router/MIGRATION.md#0384-to-0390-operation-deadlines-1678). The router source is unchanged since `workspace-2026.12.21.1`.
 - **Action needed — Breaking** (`graphql-orm-operation-catalog` 0.26.0, `graphql-orm` and `graphql-orm-macros` 0.352.0, #1649) for Rust code that constructs or exhaustively matches `GraphqlGeneratedInputMember`. Add `filter_input: None` to struct literals and the field or `..` to patterns. Other hosts only rebind: SDL, serialized catalogues and fingerprints are unchanged. See [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649).
