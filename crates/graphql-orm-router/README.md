@@ -12,7 +12,9 @@ supersedes: []
 
 Version 0.40.0 finishes accepted operations during a
 [graceful shutdown](docs/operations.md#shutdown), including WebSocket queries
-and mutations (#1712; **No action**).
+and mutations (#1712; **No action**). Operators can also allow
+[operation deadlines above 300 seconds](docs/configuration.md#deadlines-above-300-seconds),
+up to 600 seconds (#1711; opt-in, **No action**).
 
 Version 0.39.0 adds [private continuation queries](#private-continuation-queries)
 for trusted embedded clients (#1673) and [operation deadlines](docs/configuration.md#operation-deadlines)

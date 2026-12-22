@@ -10,6 +10,8 @@ const MULTI: &str =
     r#"query Read { product(id: "p1") { name } } query Other { product(id: "p1") { name } }"#;
 const PARTIAL: &str =
     r#"mutation Partial { renameProduct(id: "p1", name: "new") { reviews { body } } }"#;
+/// Has the limits of a rule that needs `maxOperationDeadlineMs`.
+const LONG: &str = r#"mutation Long { renameProduct(id: "p1", name: "new") { name } }"#;
 const WRONG: &str = r#"query Wrong { product(id: "p1") { name } }"#;
 
 fn hash(text: &str) -> String {
@@ -20,20 +22,24 @@ fn config() -> Value {
     let rule = |text: &str, name: &str, subgraphs: &[&str]| {
         json!({
             "documentSha256": hash(text), "operationName":name, "subgraphs":subgraphs,
-            "publicRequestTimeoutMs": 2200, "subgraphRequestTimeoutMs": 1700,
+            "publicRequestTimeoutMs": 2700, "subgraphRequestTimeoutMs": 2200,
             "returnTransportMs": 200
         })
     };
+    let mut long = rule(LONG, "Long", &["products"]);
+    long["publicRequestTimeoutMs"] = json!(390_000);
+    long["subgraphRequestTimeoutMs"] = json!(361_000);
     json!({
-        "subgraphs": [], "refusalOutcome": true,
-        "publicRequestTimeoutMs": 900, "subgraphRequestTimeoutMs": 750,
+        "subgraphs": [], "refusalOutcome": true, "maxOperationDeadlineMs": 390_000,
+        "publicRequestTimeoutMs": 1150, "subgraphRequestTimeoutMs": 850,
         "operationDeadlines": [
             rule(READ, "Read", &["products"]),
             rule(WRITE, "Write", &["products"]),
             rule(MULTI, "Read", &["products"]),
             rule(PARTIAL, "Partial", &["products"]),
             rule(WRONG, "Wrong", &["reviews"]),
-            rule(JOIN, "Joined", &["products", "reviews"])
+            rule(JOIN, "Joined", &["products", "reviews"]),
+            long
         ]
     })
 }
@@ -122,7 +128,25 @@ fn scoped_mutation_exceeds_both_limits_and_expiry_never_retries_or_marks_refused
             result["data"]["renameProduct"]["name"], "renamed",
             "{result}"
         );
-        products.delay_ms.store(1900, Ordering::Release);
+        products.delay_ms.store(2400, Ordering::Release);
+        timeout(
+            send(router, json!({"query":WRITE})),
+            "SUBGRAPH_REQUEST_TIMEOUT",
+        );
+        assert_eq!(products.opens(), 2);
+    });
+}
+
+#[test]
+fn a_rule_above_300_seconds_starts_and_applies_to_its_operation() {
+    fixture(|router, products, _, _| {
+        products.delay_ms.store(2900, Ordering::Release);
+        let result = send(router, json!({"query":LONG}));
+        assert_eq!(
+            result["data"]["renameProduct"]["name"], "renamed",
+            "{result}"
+        );
+        // Another rule keeps its own, shorter limits.
         timeout(
             send(router, json!({"query":WRITE})),
             "SUBGRAPH_REQUEST_TIMEOUT",
@@ -151,7 +175,7 @@ fn ordinary_and_near_matches_keep_fetch_deadline() {
 fn unlisted_join_keeps_ordinary_mutation_deadline_and_unknown_outcome() {
     fixture(|router, products, reviews, _| {
         for graph in [products, reviews] {
-            graph.delay_ms.store(560, Ordering::Release);
+            graph.delay_ms.store(600, Ordering::Release);
         }
         timeout(send(router, json!({"query":PARTIAL})), "GATEWAY_TIMEOUT");
         assert_eq!(products.opens(), 1);
@@ -163,7 +187,7 @@ fn unlisted_join_keeps_ordinary_mutation_deadline_and_unknown_outcome() {
 fn sequential_fetches_share_one_outer_deadline() {
     fixture(|router, products, reviews, _| {
         for graph in [products, reviews] {
-            graph.delay_ms.store(560, Ordering::Release);
+            graph.delay_ms.store(600, Ordering::Release);
         }
         let (status, result) = router.graphql_response_at(
             "/api/graphql",
@@ -173,7 +197,7 @@ fn sequential_fetches_share_one_outer_deadline() {
         assert_eq!(status, 504);
         timeout(result, "GATEWAY_TIMEOUT");
         for graph in [products, reviews] {
-            graph.delay_ms.store(1300, Ordering::Release);
+            graph.delay_ms.store(1500, Ordering::Release);
         }
         timeout(
             send(router, json!({"query":JOIN})),
@@ -202,7 +226,7 @@ fn ordinary_timeout_respects_accept_and_counts_errors_with_rules_enabled() {
         };
         let before = errors();
         for graph in [products, reviews] {
-            graph.delay_ms.store(560, Ordering::Release);
+            graph.delay_ms.store(600, Ordering::Release);
         }
         let body = serde_json::to_vec(&json!({"query":PARTIAL})).unwrap();
         for accept in ["text/event-stream", "application/json, text/event-stream"] {

@@ -47,9 +47,10 @@ use crate::{RouterConfig, RouterError, RouterErrorKind, metrics::RouterMetrics};
 /// This grants no authority. WebSocket operations keep their existing limits.
 ///
 /// Public and fetch budgets must each be at least the corresponding ordinary
-/// timeout and at most 300000 ms. The public budget must fit the fetch budget
-/// plus a positive allowance for returning the response. Only one rule per
-/// document and operation is allowed.
+/// timeout and at most 300000 ms, or the higher limit set with
+/// [`RouterConfig::with_max_operation_deadline`]. The public budget must fit
+/// the fetch budget plus a positive allowance for returning the response. Only
+/// one rule per document and operation is allowed.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperationDeadline {
@@ -98,9 +99,21 @@ impl OperationDeadline {
     }
 }
 
+/// What a rule may ask for without `maxOperationDeadlineMs`.
+pub(crate) const DEFAULT_MAX_DEADLINE: Duration = Duration::from_secs(300);
+/// What `maxOperationDeadlineMs` may allow. Such an operation holds a client
+/// connection and a subgraph connection slot for the whole time, and a restart
+/// waits for it for at most a minute, so this is no place for a long job.
+const HARD_MAX_DEADLINE: Duration = Duration::from_secs(600);
+
 pub(crate) fn validate(config: &RouterConfig, names: &BTreeSet<String>) -> Result<(), RouterError> {
-    let invalid =
-        |message: &'static str| RouterError::new(RouterErrorKind::InvalidConfiguration, message);
+    let invalid = |message: &str| RouterError::new(RouterErrorKind::InvalidConfiguration, message);
+    let longest = config.max_operation_deadline;
+    if !(DEFAULT_MAX_DEADLINE..=HARD_MAX_DEADLINE).contains(&longest) {
+        return Err(invalid(
+            "maximum operation deadline must be between 300000 and 600000 ms",
+        ));
+    }
     let mut seen = BTreeSet::new();
     for rule in &config.operation_deadlines {
         if rule.document_sha256.len() != 64
@@ -136,17 +149,22 @@ pub(crate) fn validate(config: &RouterConfig, names: &BTreeSet<String>) -> Resul
                 "operation deadline requires distinct static subgraphs",
             ));
         }
-        let public = rule.public_request_timeout_ms;
-        let fetch = rule.subgraph_request_timeout_ms;
-        if public > 300_000
-            || fetch > 300_000
-            || Duration::from_millis(public) < config.public_request_timeout
-            || Duration::from_millis(fetch) < config.subgraph_request_timeout
+        let public = Duration::from_millis(rule.public_request_timeout_ms);
+        let fetch = Duration::from_millis(rule.subgraph_request_timeout_ms);
+        if public > longest || fetch > longest {
+            return Err(invalid(&format!(
+                "operation deadlines must be at most {} ms; maxOperationDeadlineMs can raise this to at most {} ms",
+                longest.as_millis(),
+                HARD_MAX_DEADLINE.as_millis()
+            )));
+        }
+        if public < config.public_request_timeout
+            || fetch < config.subgraph_request_timeout
             || rule.return_transport_ms == 0
-            || public.saturating_sub(fetch) < rule.return_transport_ms
+            || public.saturating_sub(fetch) < Duration::from_millis(rule.return_transport_ms)
         {
             return Err(invalid(
-                "operation deadlines must be at least the ordinary timeouts and at most 300000 ms, with positive return transport time after the fetch",
+                "operation deadlines must be at least the ordinary timeouts, with positive return transport time after the fetch",
             ));
         }
     }
@@ -248,19 +266,25 @@ pub(crate) fn apply_fetch(payload: &mut OnSubgraphExecuteStartHookPayload<'_>) {
     // A scoped fetch must never join an ordinary in-flight fetch or lend
     // its longer timeout to one. Keep Hive's original executor and hooks.
     payload.execution_request.dedupe = false;
-    payload.executor = TimedFetch {
-        inner: payload.executor.clone(),
-        timeout: Duration::from_millis(rule.subgraph_request_timeout_ms),
-        cutoff: clock.started
-            + Duration::from_millis(rule.public_request_timeout_ms - rule.return_transport_ms),
-    }
-    .to_boxed_arc();
+    payload.executor =
+        TimedFetch::new(rule, clock.started, payload.executor.clone()).to_boxed_arc();
 }
 
 struct TimedFetch {
     inner: SubgraphExecutorBoxedArc,
     timeout: Duration,
     cutoff: Instant,
+}
+
+impl TimedFetch {
+    fn new(rule: &OperationDeadline, started: Instant, inner: SubgraphExecutorBoxedArc) -> Self {
+        Self {
+            inner,
+            timeout: Duration::from_millis(rule.subgraph_request_timeout_ms),
+            cutoff: started
+                + Duration::from_millis(rule.public_request_timeout_ms - rule.return_transport_ms),
+        }
+    }
 }
 
 async fn execute_until<T>(
@@ -555,13 +579,203 @@ mod tests {
             });
     }
 
+    fn paused<T>(test: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(test)
+    }
+
+    /// Answers after a delay, like a subgraph that sends nothing before that.
+    struct SlowSubgraph(Duration, hive_router::http::Uri);
+
+    #[hive_router::async_trait]
+    impl SubgraphExecutor for SlowSubgraph {
+        fn executor_name(&self) -> &str {
+            "products"
+        }
+        fn endpoint(&self) -> &hive_router::http::Uri {
+            &self.1
+        }
+        async fn execute<'a>(
+            &self,
+            _: SubgraphExecutionRequest<'a>,
+            _: Option<Duration>,
+            _: Option<&'a PluginRequestState<'a>>,
+        ) -> Result<SubgraphResponse<'static>, SubgraphExecutorError> {
+            tokio::time::sleep(self.0).await;
+            Ok(SubgraphResponse::default())
+        }
+        async fn subscribe<'a>(
+            &self,
+            _: SubgraphExecutionRequest<'a>,
+            _: Option<Duration>,
+        ) -> Result<
+            BoxStream<'static, Result<SubgraphResponse<'static>, SubgraphExecutorError>>,
+            SubgraphExecutorError,
+        > {
+            unreachable!("operation deadlines never cover subscriptions")
+        }
+    }
+
+    async fn fetch_after(
+        rule: &OperationDeadline,
+        started: Instant,
+        delay_ms: u64,
+    ) -> Result<(), SubgraphExecutorError> {
+        let subgraph = SlowSubgraph(
+            Duration::from_millis(delay_ms),
+            hive_router::http::Uri::from_static("http://127.0.0.1:4100/graphql"),
+        );
+        let request = SubgraphExecutionRequest {
+            query: "mutation { rename }",
+            document_name_write_pos: 8,
+            dedupe: false,
+            operation_name: None,
+            variables: None,
+            headers: Default::default(),
+            raw_variable_values: None,
+            extensions: None,
+            custom_scalar_paths: None,
+            response_shape: None,
+            connection_fingerprint: None,
+            query_hash: None,
+            is_query: false,
+        };
+        TimedFetch::new(rule, started, subgraph.to_boxed_arc())
+            .execute(request, None, None)
+            .await
+            .map(drop)
+    }
+
+    fn long_rule(public: u64, fetch: u64) -> Value {
+        json!({
+            "documentSha256": "a".repeat(64),
+            "operationName":"Long",
+            "subgraphs":["products"],
+            "publicRequestTimeoutMs":public,
+            "subgraphRequestTimeoutMs":fetch,
+            "returnTransportMs":5000
+        })
+    }
+
+    #[test]
+    fn longer_deadlines_need_the_opt_in_and_keep_a_hard_maximum() {
+        let with_limit = |limit: Value, public, fetch| {
+            prepare_with(
+                json!([long_rule(public, fetch)]),
+                json!({"maxOperationDeadlineMs": limit}),
+            )
+        };
+        // Exactly the old limits without the setting.
+        assert!(prepare(json!([long_rule(300_000, 295_000)])).is_ok());
+        for (public, fetch) in [(300_001, 295_000), (390_000, 361_000)] {
+            let error = prepare(json!([long_rule(public, fetch)])).unwrap_err();
+            assert!(error.to_string().contains("at most 300000 ms"), "{error}");
+        }
+        // At the configured limit and just beyond it.
+        let config = with_limit(json!(390_000), 390_000, 361_000).unwrap();
+        assert_eq!(ceiling_ms(&config), 390_000);
+        assert_eq!(config.public_request_timeout, Duration::from_secs(60));
+        assert_eq!(config.subgraph_request_timeout, Duration::from_secs(30));
+        let error = with_limit(json!(390_000), 390_001, 361_000).unwrap_err();
+        assert!(error.to_string().contains("at most 390000 ms"), "{error}");
+        assert!(with_limit(json!(390_000), 390_000, 385_000).is_ok());
+        assert!(with_limit(json!(390_000), 390_000, 385_001).is_err());
+        // The hard maximum, for the setting and for a rule.
+        assert!(with_limit(json!(600_000), 600_000, 595_000).is_ok());
+        assert!(with_limit(json!(600_000), 600_001, 595_000).is_err());
+        for limit in [json!(0), json!(299_999), json!(600_001), json!(u64::MAX)] {
+            assert!(
+                with_limit(limit.clone(), 300_000, 295_000).is_err(),
+                "{limit}"
+            );
+        }
+        // The setting alone changes no timeout and lifts no ordinary limit.
+        let alone = prepare_with(json!([]), json!({"maxOperationDeadlineMs": 600_000})).unwrap();
+        assert_eq!(ceiling_ms(&alone), 60_000);
+        for ordinary in ["publicRequestTimeoutMs", "subgraphRequestTimeoutMs"] {
+            let mut settings = json!({"maxOperationDeadlineMs": 600_000});
+            settings[ordinary] = json!(300_001);
+            assert!(prepare_with(json!([]), settings).is_err(), "{ordinary}");
+        }
+    }
+
+    #[test]
+    fn long_operation_runs_to_its_configured_limits_and_no_further() {
+        let config = prepare_with(
+            json!([long_rule(390_000, 361_000)]),
+            json!({"maxOperationDeadlineMs": 390_000}),
+        )
+        .unwrap();
+        let rule = config.operation_deadlines[0].clone();
+        paused(async {
+            // One fetch, just inside its limit and just past it.
+            let started = Instant::now();
+            assert!(fetch_after(&rule, started, 360_999).await.is_ok());
+            let started = Instant::now();
+            let result = fetch_after(&rule, started, 361_001).await;
+            assert!(matches!(
+                result,
+                Err(SubgraphExecutorError::RequestTimeout(_))
+            ));
+            assert_eq!(started.elapsed(), Duration::from_millis(361_000));
+
+            // A later fetch in the same request must leave the return time.
+            let started = Instant::now();
+            assert!(fetch_after(&rule, started, 200_000).await.is_ok());
+            let result = fetch_after(&rule, started, 185_001).await;
+            assert!(matches!(
+                result,
+                Err(SubgraphExecutorError::RequestTimeout(_))
+            ));
+            assert_eq!(started.elapsed(), Duration::from_millis(385_000));
+        });
+        for (approved, handler_ms, ends_ms, answered) in [
+            (true, 389_999, 389_999, true),
+            (true, 390_001, 390_000, false),
+            (false, 389_999, 60_000, false),
+        ] {
+            paused(async {
+                let started = Instant::now();
+                let clock = RequestClock {
+                    rules: config.operation_deadlines.clone().into(),
+                    started,
+                    ordinary_end: started + config.public_request_timeout,
+                    candidate: OnceLock::new(),
+                    active: OnceLock::new(),
+                };
+                let handler = async {
+                    if approved {
+                        clock.active.set(0).unwrap();
+                    }
+                    tokio::time::sleep(Duration::from_millis(handler_ms)).await;
+                };
+                let result = clock
+                    .run(&RouterMetrics::default(), ResponseMode::default(), handler)
+                    .await;
+                assert_eq!(result.is_ok(), answered, "{approved} {handler_ms}");
+                assert_eq!(started.elapsed(), Duration::from_millis(ends_ms));
+            });
+        }
+    }
+
     fn prepare(rules: Value) -> Result<RouterConfig, RouterError> {
-        let file = json!({
+        prepare_with(rules, json!({}))
+    }
+
+    fn prepare_with(rules: Value, settings: Value) -> Result<RouterConfig, RouterError> {
+        let mut file = json!({
             "listener":"127.0.0.1:4000",
             "anonymousDevelopment": true,
             "subgraphs":[{"name":"products", "graphqlUrl":"http://127.0.0.1:4100/graphql", "sdlUrl":"http://127.0.0.1:4100/sdl"}],
             "operationDeadlines":rules
         });
+        file.as_object_mut()
+            .unwrap()
+            .extend(settings.as_object().unwrap().clone());
         RouterFileConfig::from_json(&file.to_string())?
             .into_router_config()?
             .validate()

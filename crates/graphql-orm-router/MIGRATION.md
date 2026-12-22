@@ -14,7 +14,7 @@ supersedes: []
 
 **No action.** Upgrade the executable or refresh the consumer lockfile to
 `graphql-orm-router` `0.40.0`. No setting or API changes. The time limit is
-still `gracefulShutdownTimeoutSeconds`, and an idle router still stops at once.
+still `gracefulShutdownTimeoutSeconds`, and an idle router still stops promptly.
 
 - Every worker of the router now keeps running until all accepted operations
   have ended or the time limit is reached. Before, a worker without work of its
@@ -33,6 +33,17 @@ still `gracefulShutdownTimeoutSeconds`, and an idle router still stops at once.
 An operation that is still running at the time limit is cut, as before. Check
 the outcome of such a mutation before you send it again. See
 [Shutdown](docs/operations.md#shutdown).
+
+## 0.39.0 to 0.40.0: operation deadlines above 300 seconds (#1711)
+
+**No action.** Existing configurations keep their deadlines and the 300000 ms
+limit. To allow a longer rule, upgrade to `graphql-orm-router` `0.40.0` first,
+because older routers refuse the unknown setting. Then set
+[`maxOperationDeadlineMs`](docs/configuration.md#deadlines-above-300-seconds)
+to the longest `publicRequestTimeoutMs` you need, at most 600000, or call
+`RouterConfig::with_max_operation_deadline`. Before you do, raise the timeouts
+of proxies, load balancers and clients, and plan restarts: a shutdown still
+waits at most 60 seconds.
 
 ## 0.38.4 to 0.39.0 private continuation queries (#1673)
 

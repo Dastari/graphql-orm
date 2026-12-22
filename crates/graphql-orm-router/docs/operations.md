@@ -66,7 +66,7 @@ than merely raising defaults.
 | Public body / headers | 1 MiB / 64 KiB | GraphQL request errors and 4xx limit responses |
 | Parser tokens / depth / fields | 10000 / 20 / 500 | GraphQL validation or limit errors |
 | Cached operations | 1,000 entries for each cache, an estimated 512 MiB together | warning `operation caches exceeded their memory budget` |
-| Public / subgraph deadline | 60 s / 30 s | request and subgraph error totals/latency |
+| Public / subgraph deadline | 60 s / 30 s; more for operations with a [deadline rule](configuration.md#operation-deadlines) | request and subgraph error totals/latency |
 | Connections per downstream host | 100 | subgraph latency and saturation |
 | SDL response body | 2 MiB (`maxSdlBytes`) | unhealthy/rejected source status |
 | Router descriptor body / extension payload | 2 MiB (`maxDescriptorBytes`, cap 16 MiB) / 1 MiB (`maxExtensionPayloadBytes`, cap 16 MiB) | unhealthy/rejected source status |
@@ -459,12 +459,14 @@ starts the same shutdown by completing the future it passes to
 3. Stops background refresh tasks, flushes telemetry and invokes engine
    shutdown hooks.
 
-An idle router stops in well under a second. An operation that is still running
-at the time limit is cut, and its client gets an error or a closed connection. The
-subgraph may still complete a mutation that was cut, so check its outcome before
-you send it again. Set the limit above the longest operation you want to finish,
-up to 60 seconds. Longer operations need a restart at a time when none is running,
-for example after the load balancer has drained this instance.
+An idle router stops in about a second or less. An operation that is still
+running at the time limit is cut, and its client gets an error or a closed
+connection. The subgraph may still complete a mutation that was cut, so check
+its outcome before you send it again. Set the limit above the longest operation
+you want to finish, up to 60 seconds. Longer operations, such as those with a
+[raised deadline](configuration.md#deadlines-above-300-seconds), need a restart
+at a time when none is running, for example after the load balancer has drained
+this instance.
 
 Send a hard termination only after a grace period longer than this limit.
 Allow a few more seconds for the steps after the wait.

@@ -21,6 +21,10 @@ supersedes: []
   connections and connections with only subscriptions close with `1001`. A
   `subscribe` message sent after the shutdown has started gets
   `ROUTER_SHUTTING_DOWN`.
+- **No action (#1711).** `maxOperationDeadlineMs` and
+  `RouterConfig::with_max_operation_deadline` let operators raise the limit for
+  `operationDeadlines` rules from 300000 ms to at most 600000 ms. Without the
+  setting the limit stays at 300000 ms. The ordinary timeouts keep theirs.
 
 ## Unreleased - 0.39.0
 

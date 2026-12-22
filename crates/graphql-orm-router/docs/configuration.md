@@ -91,6 +91,7 @@ an unbounded value.
 | `publicRequestTimeoutMs` | 60000; valid through 300000. |
 | `subgraphRequestTimeoutMs` | 30000; valid through 300000. |
 | `operationDeadlines` | Empty. See [Operation deadlines](#operation-deadlines) for bounded HTTP query and mutation overrides. |
+| `maxOperationDeadlineMs` | 300000; valid range 300000–600000. Limits what an `operationDeadlines` rule may ask for. See [Deadlines above 300 seconds](#deadlines-above-300-seconds). |
 | `maxSubgraphConnectionsPerHost` | 100; valid range 1–10000. |
 | `gracefulShutdownTimeoutSeconds` | 10 whole seconds; valid range 1–60. See [Shutdown](operations.md#shutdown). |
 | `requestLimits` | Production-bounded defaults described below. |
@@ -144,7 +145,8 @@ that order to `RouterConfig::with_operation_deadline`. Restart to change rules.
   keep both ordinary timeouts even when the same operation qualifies over
   public HTTP.
 - Use whole milliseconds. Each deadline must be at least its ordinary value and
-  at most 300000. Reserve a positive `returnTransportMs` for response processing.
+  at most 300000, unless [`maxOperationDeadlineMs`](#deadlines-above-300-seconds)
+  allows more. Reserve a positive `returnTransportMs` for response processing.
   The fetch timeout plus this reserve must fit within the public timeout.
   Invalid settings fail during preparation.
 - The ordinary timer runs while the router reads the body, validates and plans.
@@ -167,6 +169,54 @@ operation. The router still counts the GraphQL error. A scoped fetch that
 expires before Hive's own transport timer can also skip Hive's client error
 recording and HTTP/2 connection retirement on header timeout. Monitor
 timeouts at the HTTP boundary as well as in Hive's exported metrics.
+
+### Deadlines above 300 seconds
+
+Some mutations run several steps in a row and need more than 300 seconds even
+when every step is healthy. `maxOperationDeadlineMs` (programmatically
+`RouterConfig::with_max_operation_deadline`) raises the limit that applies to
+rules. This fragment allows 361 seconds for the fetch and 390 seconds overall:
+
+```json
+{
+  "maxOperationDeadlineMs": 390000,
+  "operationDeadlines": [{
+    "documentSha256": "26293b1108783a5c213b094034ba8b405daf54230f6b4f87531820312922bc35",
+    "operationName": "Rename",
+    "subgraphs": ["products"],
+    "publicRequestTimeoutMs": 390000,
+    "subgraphRequestTimeoutMs": 361000,
+    "returnTransportMs": 5000
+  }]
+}
+```
+
+The setting gives no operation more time by itself. Only a matching rule does,
+and every other requirement for rules stays the same. `publicRequestTimeoutMs`
+and `subgraphRequestTimeoutMs` at the top level keep their maximum of 300000.
+
+The highest allowed value is 600000, twice the normal limit. While a long
+operation runs it occupies a client connection and one of the
+`maxSubgraphConnectionsPerHost` slots, and the client learns nothing until the
+end. If work can take longer, let the mutation start a job and return its ID.
+
+Before you raise the limit, check everything that could end such an operation
+earlier:
+
+- **Proxies, load balancers, firewalls and clients.** The router sends nothing
+  to the client and receives nothing from the subgraph while it waits, and it
+  sends no TCP keep-alive probes. An idle timeout anywhere on either path must
+  be longer than the operation. Many defaults are between 60 and 350 seconds.
+- **The subgraph.** Its own request, transaction and lock timeouts apply.
+- **Restarts.** A shutdown waits at most `gracefulShutdownTimeoutSeconds`, which
+  cannot exceed 60. It cuts an operation that needs longer, and the outcome of a
+  mutation is then unknown. Take the instance out of rotation and wait for long
+  operations to end before you stop it. See [Shutdown](operations.md#shutdown).
+- **Connection slots.** Count how many long operations can run at once and keep
+  `maxSubgraphConnectionsPerHost` well above that, so that ordinary requests to
+  the same host do not wait for a slot.
+
+The router's own listener has no timeout that ends a request in progress.
 
 ## Refusal outcome
 
