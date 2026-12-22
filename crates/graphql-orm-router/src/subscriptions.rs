@@ -5238,8 +5238,11 @@ mod tests {
         .unwrap()
         .run();
 
+        // The same setting bounds the private handshake, which runs in real time
+        // against another thread, so it must not be short here.
+        let handoff_timeout = Duration::from_secs(30);
         let gateway = SubscriptionGateway::new(
-            SubscriptionConfig::default().with_connection_init_timeout(Duration::from_millis(80)),
+            SubscriptionConfig::default().with_connection_init_timeout(handoff_timeout),
             Arc::new(UnusedAuthentication),
             endpoint.clone(),
             addr,
@@ -5303,15 +5306,38 @@ mod tests {
         .expect("connection_ack should advance phase to Ready");
         assert_eq!(state.borrow().phase, ConnectionPhase::Ready);
 
-        let reply = forward_subscribe(
+        let mut subscribe = std::pin::pin!(forward_subscribe(
             json!({
                 "id": "stalled-sub",
                 "type": "subscribe",
                 "payload": {"query": "subscription { changed }"}
             }),
             state.clone(),
-        )
-        .await;
+        ));
+        let forwarded_sub = hive_router::tokio::select! {
+            biased;
+            reply = &mut subscribe => panic!("the handoff ended before its timeout: {reply:?}"),
+            frame = hive_router::tokio::time::timeout(Duration::from_secs(10), frame_rx.recv()) => {
+                frame.unwrap().unwrap()
+            }
+        };
+        assert_eq!(forwarded_sub["type"], "subscribe");
+
+        // The frame is out and only the handoff timer is left. Step the clock
+        // over it: waiting for a paused clock to jump on its own takes the real
+        // time whenever the runtime has blocking work.
+        assert!(futures::poll!(&mut subscribe).is_pending());
+        hive_router::tokio::time::pause();
+        hive_router::tokio::time::advance(handoff_timeout / 2).await;
+        assert!(
+            futures::poll!(&mut subscribe).is_pending(),
+            "the handoff ended before its timeout"
+        );
+        hive_router::tokio::time::advance(handoff_timeout / 2).await;
+        hive_router::tokio::time::resume();
+        let reply = hive_router::tokio::time::timeout(Duration::from_secs(10), subscribe)
+            .await
+            .expect("a stalled handoff must end at its timeout");
         let Some(ws::Message::Text(text)) = reply else {
             panic!("timed-out handoff must return a terminal error frame: {reply:?}");
         };
@@ -5337,12 +5363,6 @@ mod tests {
             "subscribe gate must be released after handoff timeout"
         );
 
-        let forwarded_sub =
-            hive_router::tokio::time::timeout(Duration::from_secs(10), frame_rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
-        assert_eq!(forwarded_sub["type"], "subscribe");
         let forwarded_complete =
             hive_router::tokio::time::timeout(Duration::from_secs(10), frame_rx.recv())
                 .await
