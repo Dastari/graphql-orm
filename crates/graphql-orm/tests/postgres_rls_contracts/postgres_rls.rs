@@ -84,6 +84,35 @@ impl BatchLoadEntity for RlsNote {
     }
 }
 
+/// Allows every row it is asked about, so only RLS can hide one.
+struct EveryRow;
+
+impl RowPolicy<PostgresBackend> for EveryRow {
+    fn can_read_row<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        _: &'a graphql_orm::db::Database<PostgresBackend>,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: EntityAccessSurface,
+        _: &'a (dyn std::any::Any + Send + Sync),
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn can_write_row<'a>(
+        &'a self,
+        _: Option<&'a async_graphql::Context<'_>>,
+        _: &'a graphql_orm::db::Database<PostgresBackend>,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: EntityAccessSurface,
+        _: &'a (dyn std::any::Any + Send + Sync),
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
+}
+
 schema_roots! {
     backend: "postgres",
     query_custom_ops: [],
@@ -407,18 +436,30 @@ async fn generated_queries_and_relation_preload_obey_live_rls()
         0
     );
 
-    // With and without relation loaders, the relation passes the caller's
-    // context on: the owning tenant sees the note and another tenant does not.
-    let direct = Schema::build(
-        QueryRoot::default(),
-        MutationRoot::default(),
-        SubscriptionRoot::default(),
-    )
-    .data(graphql_orm::db::Database::new(reader))
-    .data(graphql_orm::graphql::auth::AuthSubject::new("test-user"))
-    .extension(graphql_orm::graphql::input_validation::GeneratedInputValidation)
-    .finish();
-    for (served, schema) in [("loaders", &schema), ("direct", &direct)] {
+    // With relation loaders, without them, and when a row callback makes it
+    // scan, the relation passes the caller's context on: the owning tenant sees
+    // the note and another tenant does not.
+    let direct = |db: graphql_orm::db::Database<PostgresBackend>| {
+        Schema::build(
+            QueryRoot::default(),
+            MutationRoot::default(),
+            SubscriptionRoot::default(),
+        )
+        .data(db)
+        .data(graphql_orm::graphql::auth::AuthSubject::new("test-user"))
+        .extension(graphql_orm::graphql::input_validation::GeneratedInputValidation)
+        .finish()
+    };
+    let mut asking = graphql_orm::db::Database::new(reader.clone())
+        .with_authorized_scan_config(AuthorizedScanConfig::new([23; 32], 2, 64));
+    asking.set_row_policy(EveryRow);
+    let unbatched = direct(graphql_orm::db::Database::new(reader));
+    let scanned = direct(asking);
+    for (served, schema) in [
+        ("loaders", &schema),
+        ("direct", &unbatched),
+        ("row callback", &scanned),
+    ] {
         for (tenant, titles) in [("tenant-a", vec!["Tenant A"]), ("tenant-b", Vec::new())] {
             let relation = schema
                 .execute(
