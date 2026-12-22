@@ -10,6 +10,33 @@ supersedes: []
 
 # Migration Guide
 
+## 0.432.0 to 0.435.0 Refused resumes that keep the session (#1707)
+
+**No action** or data migration is needed. The API change is additive and the
+AI schema module stays at `0.95.0`.
+
+Claude Code, Codex app-server and Grok ACP now
+[keep a retained session](docs/local-harness.md#refusals-that-keep-a-retained-session)
+when they refuse its resume before starting a process. Three things look
+different to a host:
+
+- The binding returns to `active` with an
+  `ai.provider_session.claim_released` audit event. It no longer moves to
+  `cleanup_required`, and no `provider_session_reset` follows.
+- Codex app-server and Grok ACP report the refusal as
+  `RejectedBeforeDispatch`. Its reservation is released at once and is no longer
+  left for reconciliation as uncertain.
+- Direct callers of these providers receive
+  `ProviderError::RetainedSessionUnused` in place of `RateLimited` for a refused
+  resume. Its failure category is still `RateLimit`. Refused session creation
+  still returns `RateLimited`.
+
+Your own `AiProvider` keeps its behavior until it returns the new error. Return
+it only when the resume started no process, sent nothing and changed nothing in
+the stored session. An `AiProviderSessionService` of your own keeps cleaning up
+until it implements `release_unused_claim` with every check its documentation
+lists.
+
 ## 0.431.1 to 0.432.0 Claude Code retained sessions (#1239)
 
 **No action** or data migration is needed. Retained sessions are off by
@@ -29,8 +56,10 @@ The factory must set the [launch variables](docs/local-harness.md#factory) and
 declare it with `applies_session_environment`. They replace `HOME`, so the
 login must live in the config root.
 
-A resume that is refused before dispatch, for example at process capacity,
-[ends the conversation](docs/local-harness.md#resume-checks).
+A resume that is refused before dispatch
+[ends the conversation](docs/local-harness.md#resume-checks). From 0.435.0,
+[refusals such as full process capacity](#04320-to-04350-refused-resumes-that-keep-the-session-1707)
+do not.
 
 Retained sessions can also [wait for an approval](docs/local-harness.md#approvals).
 Run-scoped registrations still refuse approval continuations.

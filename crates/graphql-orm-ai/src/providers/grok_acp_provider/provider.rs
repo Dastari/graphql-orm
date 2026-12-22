@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 use super::deletion::AiGrokAcpDeletionService;
 use super::process::{AiGrokAcpLaunchedProcess, AiGrokAcpProcessFactory};
 use super::registration::AiGrokAcpRegistration;
+use crate::providers::admission::AdmissionRefusal;
 use crate::{
     AiOpenedProviderSession, AiProviderRunBinding, AiProviderSessionCursor, ModelRequest,
     ProviderError, ProviderKind, ProviderRequestContext,
@@ -113,18 +114,27 @@ impl AiGrokAcpProvider {
         self.registration.retained_namespace().is_some() && self.factory.admits(&self.registration)
     }
 
+    /// Entry of a run that does not resume a stored session.
     pub(super) async fn entry(
         &self,
         binding: AiProviderRunBinding,
     ) -> Result<Arc<Entry>, ProviderError> {
+        self.admit(binding, false).await.map_err(Into::into)
+    }
+
+    async fn admit(
+        &self,
+        binding: AiProviderRunBinding,
+        resumes_stored_session: bool,
+    ) -> Result<Arc<Entry>, AdmissionRefusal> {
         if !self.is_admitted() {
-            return Err(ProviderError::Unsupported);
+            return Err(ProviderError::Unsupported.into());
         }
         {
             let entries = self.entries.lock().await;
             if let Some(entry) = entries.get(&binding) {
                 if entry.process.is_killed() {
-                    return Err(rejected());
+                    return Err(rejected().into());
                 }
                 return Ok(entry.clone());
             }
@@ -136,7 +146,7 @@ impl AiGrokAcpProvider {
         {
             let mut all = self.pending.lock().map_err(|_| rejected())?;
             if all.contains_key(&binding) {
-                return Err(rejected());
+                return Err(rejected().into());
             }
             all.insert(binding, pending.clone());
         }
@@ -151,10 +161,13 @@ impl AiGrokAcpProvider {
         let entries = self.entries.lock().await;
         if let Some(entry) = entries.get(&binding) {
             if entry.process.is_killed() {
-                return Err(rejected());
+                return Err(rejected().into());
             }
             return Ok(entry.clone());
         }
+        // Both capacity checks come before the launch, and a session is only
+        // resumed inside a launched process.
+        let full = || AdmissionRefusal::at_capacity(resumes_stored_session);
         if entries.len() >= self.maximum_processes
             || entries
                 .keys()
@@ -162,19 +175,15 @@ impl AiGrokAcpProvider {
                 .count()
                 >= 1
         {
-            return Err(ProviderError::RateLimited);
+            return Err(full());
         }
         drop(entries);
-        let slot = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ProviderError::RateLimited)?;
+        let slot = self.slots.clone().try_acquire_owned().map_err(|_| full())?;
         if pending.cancelled.load(Ordering::Acquire) {
-            return Err(ProviderError::Cancelled);
+            return Err(ProviderError::Cancelled.into());
         }
         let process = tokio::select! {
-            _ = pending.wake.notified() => return Err(ProviderError::Cancelled),
+            _ = pending.wake.notified() => return Err(ProviderError::Cancelled.into()),
             result = tokio::time::timeout(self.startup_timeout, self.factory.launch(self.registration.clone())) => result.map_err(|_| timeout())??,
         };
         let entry = Arc::new(Entry {
@@ -187,7 +196,7 @@ impl AiGrokAcpProvider {
         let mut entries = self.entries.lock().await;
         if pending.cancelled.load(Ordering::Acquire) {
             entry.process.terminate();
-            return Err(ProviderError::Cancelled);
+            return Err(ProviderError::Cancelled.into());
         }
         entries.insert(binding, entry.clone());
         Ok(entry)
@@ -248,10 +257,12 @@ impl AiGrokAcpProvider {
         &self,
         binding: AiProviderRunBinding,
         session: &AiOpenedProviderSession,
-    ) -> Result<TurnGuard, ProviderError> {
-        let entry = self.entry(binding).await?;
+    ) -> Result<TurnGuard, AdmissionRefusal> {
+        let resumes_stored_session =
+            session.activation() == crate::AiProviderSessionActivation::ExistingRetained;
+        let entry = self.admit(binding, resumes_stored_session).await?;
         if entry.active.swap(true, Ordering::AcqRel) {
-            return Err(rejected());
+            return Err(rejected().into());
         }
         let guard = TurnGuard {
             entry: entry.clone(),
@@ -288,7 +299,7 @@ impl AiGrokAcpProvider {
         {
             entry.process.terminate();
             entry.active.store(false, Ordering::Release);
-            return Err(error);
+            return Err(error.into());
         }
         Ok(guard)
     }

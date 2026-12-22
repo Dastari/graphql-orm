@@ -303,6 +303,54 @@ pub trait AiProviderSessionService: Send + Sync {
         Err(AiError::RuntimeNotReady)
     }
 
+    /// Gives back a claim whose adapter refused the turn without using the
+    /// stored session.
+    ///
+    /// The caller must hold the adapter's typed
+    /// [`ProviderError::RetainedSessionUnused`] from a
+    /// [`AiProviderDispatchOutcome::RejectedBeforeDispatch`] outcome, must
+    /// have released the turn's budget reservation, and must have taken
+    /// `claim` from an idle binding with [`Self::claim_for_run`]. A claim that
+    /// was bound, rebound or reclaimed after a wait for this run does not
+    /// qualify. That statement is necessary, never sufficient. The
+    /// implementation must re-prove, from committed rows and inside the same
+    /// transaction, that:
+    ///
+    /// - the run still holds its current lease, is `Running` and has no
+    ///   checkpoint;
+    /// - the binding is claimed by exactly this claim, at the same generation
+    ///   and row version, and the claim has not expired;
+    /// - the application session is active and has the same owner and scope;
+    /// - the run persisted no assistant message and no tool call, and has no
+    ///   open budget reservation;
+    /// - the run's input message is the last message of the session and the
+    ///   exact next message after the binding's watermark; and
+    /// - the binding has not expired.
+    ///
+    /// It then returns the binding to [`AiProviderSessionState::Active`] with
+    /// no claim. The watermark, transcript fingerprint, claim generation and
+    /// expiry times stay as they are, because the session received nothing.
+    /// Anything short of the full proof must fail, and the caller must fall
+    /// back to [`Self::require_cleanup`].
+    ///
+    /// The default denies, so an alternate store keeps cleaning up.
+    ///
+    /// [`ProviderError::RetainedSessionUnused`]: crate::ProviderError::RetainedSessionUnused
+    /// [`AiProviderDispatchOutcome::RejectedBeforeDispatch`]: crate::AiProviderDispatchOutcome::RejectedBeforeDispatch
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when any of the above cannot be validated exactly or
+    /// the transition cannot be committed.
+    async fn release_unused_claim(
+        &self,
+        _lease: &AiRunLease,
+        _claim: &AiProviderSessionClaim,
+        _reason: crate::AiProviderUnusedSessionReason,
+    ) -> Result<AiProviderSessionBindingView, AiError> {
+        Err(AiError::RuntimeNotReady)
+    }
+
     /// Irreversibly removes a claim from reuse after cancellation, transport
     /// ambiguity, cursor rejection, policy drift, or another safe reason.
     async fn require_cleanup(

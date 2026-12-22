@@ -569,7 +569,9 @@ before the row becomes claimed. Its provider adapter performs the strict
 reuse the one-shot newly-bound activation. A crash, cancellation, protocol error, ambiguous
 provider state, output-persistence failure, policy/profile/model/executable
 drift, or rejected cursor calls `require_cleanup`; v1 never guesses provider
-state or advances a watermark from incomplete evidence.
+state or advances a watermark from incomplete evidence. The one refusal that
+calls `release_unused_claim` instead is an adapter's typed statement that it
+[did not use the stored session](local-harness.md#refusals-that-keep-a-retained-session).
 
 Every mutating path constructs its private claim proof and appends any required
 redacted audit inside the same state-machine transaction. A construction or

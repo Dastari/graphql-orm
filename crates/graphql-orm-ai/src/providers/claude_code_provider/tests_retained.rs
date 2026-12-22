@@ -1074,7 +1074,9 @@ async fn interrupting_a_turn_kills_the_process_and_leaves_the_session_resumable(
     // The session is held: neither a second turn nor a deletion may enter.
     assert!(matches!(
         resume(&provider, &run_for("other-owner"), &session).await,
-        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::RateLimited)
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::RetainedSessionUnused(
+            crate::AiProviderUnusedSessionReason::SessionBusy
+        ))
     ));
     assert!(matches!(
         super::retained_store::delete(&storage.retained, id),

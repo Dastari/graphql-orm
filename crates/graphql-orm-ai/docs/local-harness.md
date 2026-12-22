@@ -360,6 +360,44 @@ adoption; this revalidates stored history and never resumes or reconstructs a
 process session. Future adapters must not widen this safe registration
 implicitly.
 
+## Refusals that keep a retained session
+
+A provider that refuses to resume a stored session before it starts or sends
+anything returns `AiProviderDispatchOutcome::RejectedBeforeDispatch` with
+`ProviderError::RetainedSessionUnused`. The framework then releases the budget
+reservation, gives the session back and defers the turn. A later turn resumes
+the same session.
+
+The adapter's statement alone is not enough. The framework keeps the session
+only if the turn took it from rest and called no tool. In one transaction, the
+session service also checks the run's lease, the claim, the owner, the expiry
+times, the reservation, and that the run has stored nothing. If any check fails
+or its result is unknown, the session is cleaned up as after any other refusal.
+
+| Adapter | Refusals that keep the session |
+| --- | --- |
+| Claude Code | No process slot, a process of the same owner, or a held session |
+| Codex app-server | No process slot, or the owner's process limit |
+| Grok ACP | No process slot, or a process of the same owner |
+
+Everything else still ends the session, also when a process factory or process
+returns `RetainedSessionUnused`:
+
+- a launch that was attempted, whatever its error;
+- version, admission, deadline and turn-limit refusals, and cancellation;
+- any failure after the process started;
+- a resume with an approved call's outcome. The call has already run, so its
+  outcome belongs to that resume.
+
+What happens to the run depends on the coordinator:
+
+- The read-only coordinator retries the same run after five seconds, within the
+  run's retry limit.
+- The supervised coordinator closes the run as failed with
+  `provider_pre_transport_failed`. If the owner retries that run, it resumes the
+  same session. If the owner sends a new message instead, the stored session no
+  longer matches the transcript and is replaced.
+
 ## Grok ACP adapter and admission boundary
 
 The opt-in `provider-grok-acp` feature supplies `AiGrokAcpProvider`, immutable
@@ -737,13 +775,13 @@ A resume is refused before launch unless all of these match:
   non-empty transcript that is a regular file with a single link.
 
 The provider holds an exclusive lock on the session's working directory while
-its process lives. A second turn or a deletion gets `RateLimited`.
+its process lives. A second turn is refused, and a deletion gets `RateLimited`.
 
-**A refused resume ends the conversation.** The framework discards a retained
-session after any refusal before dispatch. That includes `RateLimited` when the
-session is still held or the provider is at `maximum_processes`. The session is
-then deleted, and the next turn starts a new one. Size `maximum_processes` for
-your peak load.
+A short capacity peak does not end the conversation. When the provider is at
+`maximum_processes`, the owner already has a process, or the session is still
+held, the resume is refused before anything starts and
+[the session is kept](#refusals-that-keep-a-retained-session). Any other refusal
+or failure discards it, and the next turn starts a new session.
 
 Claude Code resumes a session from any directory and does not check it. The
 wire process therefore requires `system/init` to report the expected session ID

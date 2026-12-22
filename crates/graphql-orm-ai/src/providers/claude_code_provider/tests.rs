@@ -502,7 +502,7 @@ async fn cancel_launch_race_never_installs_process_and_interrupt_kills_tree() {
         .unwrap()
         .err()
         .expect("launch must cancel");
-    assert!(matches!(err, ProviderError::Cancelled));
+    assert!(matches!(ProviderError::from(err), ProviderError::Cancelled));
     assert_eq!(provider.binding_count(), 0);
 
     // 2. Installed entry: interrupt sends interrupt control request, then

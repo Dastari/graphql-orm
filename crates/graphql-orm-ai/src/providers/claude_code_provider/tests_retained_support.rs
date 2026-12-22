@@ -124,6 +124,11 @@ impl Storage {
         id
     }
 
+    /// Holds the session the way another turn or its deletion does.
+    pub(crate) fn hold(&self, id: Uuid) -> impl Sized + use<> {
+        super::retained_store::open(&self.retained, id).unwrap()
+    }
+
     pub(crate) fn assert_untouched_files(&self) {
         for (name, content) in [
             (".credentials.json", "sentinel-credential"),
@@ -184,6 +189,8 @@ pub(crate) struct Behaviour {
     pub(crate) reported_original_cwd: Option<String>,
     pub(crate) unpinned: bool,
     pub(crate) fail_launch: bool,
+    /// Fails the launch with the error by which an adapter keeps a session.
+    pub(crate) claim_unused: bool,
     /// Accepts the prompt and then never answers.
     pub(crate) stall_turn: bool,
     /// Never finishes writing a prompt.
@@ -353,6 +360,11 @@ impl AiClaudeCodeProcessFactory for Factory {
         let behaviour = self.behaviour.lock().unwrap().clone();
         if behaviour.fail_launch {
             return Err(ProviderError::Unavailable);
+        }
+        if behaviour.claim_unused {
+            return Err(ProviderError::RetainedSessionUnused(
+                crate::AiProviderUnusedSessionReason::AtCapacity,
+            ));
         }
         if behaviour.unpinned {
             let plain = Arc::new(golden_registration(PROFILE, vec![], false));

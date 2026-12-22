@@ -24,6 +24,8 @@ mod tests_resumed_run_retention;
 mod tests_support;
 #[cfg(test)]
 mod tests_unreadable_parks;
+#[cfg(test)]
+mod tests_unused_release;
 
 pub(crate) use record::AiProviderSessionBindingRecord;
 pub use record::{

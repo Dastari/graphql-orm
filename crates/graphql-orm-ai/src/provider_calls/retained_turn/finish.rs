@@ -16,6 +16,7 @@ impl AiProviderCallExecutor {
             session_plan,
             session_service,
             current_claim,
+            session_unused,
         } = completed;
         match outcome {
             Ok(mut result) => {
@@ -48,8 +49,7 @@ impl AiProviderCallExecutor {
                     self.withheld_tool_history_plan(&current_lease, withheld_plan)
                 })
                 .await?;
-                heap_future(|| self.execute_inner(lease_state, safe_plan, None, None, None, 0))
-                    .await
+                heap_future(|| self.execute_inner(lease_state, safe_plan, None, None, 0)).await
             }
             Err(error @ AiError::PreTransportBudgetDenied) => {
                 if withheld_plan.capability_offering.is_some()
@@ -74,6 +74,20 @@ impl AiProviderCallExecutor {
                 Err(error)
             }
             Err(AiError::PreTransportProviderFailed) => {
+                if let Some(reason) = session_unused {
+                    // Hold the lease as every other transition here does, so
+                    // that a renewal cannot change its fence meanwhile. Any
+                    // failure means that the proof is incomplete or that the
+                    // outcome is unknown, and the session is cleaned up.
+                    let current_lease = lease_state.lock().await;
+                    let released = heap_future(|| {
+                        session_service.release_unused_claim(&current_lease, &current_claim, reason)
+                    })
+                    .await;
+                    if released.is_ok() {
+                        return Err(AiError::ProviderSessionDeferred);
+                    }
+                }
                 session_service
                     .require_cleanup(&current_claim, "provider_session_pre_transport_failure")
                     .await?;

@@ -16,7 +16,8 @@ use uuid::Uuid;
 use super::super::retained::{
     AiClaudeCodeRetainedSessions, LAUNCH_DIRECTORY, LAUNCH_SUBDIRECTORIES, canonical_session_id,
 };
-use crate::ProviderError;
+use crate::providers::admission::AdmissionRefusal;
+use crate::{AiProviderUnusedSessionReason, ProviderError};
 
 /// Marker file proving that a directory is the registered root.
 const MARKER: &str = ".graphql-orm-ai-claude-sessions";
@@ -312,11 +313,12 @@ impl Drop for SessionLock {
 }
 
 /// Locks an open session directory and proves that its name still refers
-/// to it, so a hold is never taken on a directory already removed.
-fn lock(working: &OwnedFd, directory: OwnedFd, name: &str) -> Result<Held, ProviderError> {
+/// to it, so a hold is never taken on a directory already removed. `None` when
+/// somebody else holds it; nothing was changed then.
+fn lock(working: &OwnedFd, directory: OwnedFd, name: &str) -> Result<Option<Held>, ProviderError> {
     match flock(&directory, FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => {}
-        Err(Errno::WOULDBLOCK) => return Err(ProviderError::RateLimited),
+        Err(Errno::WOULDBLOCK) => return Ok(None),
         Err(error) => return Err(io(error)),
     }
     let directory = Held(directory);
@@ -325,7 +327,7 @@ fn lock(working: &OwnedFd, directory: OwnedFd, name: &str) -> Result<Held, Provi
     if held.st_dev != named.st_dev || held.st_ino != named.st_ino || !is_private(&held) {
         return Err(rejected());
     }
-    Ok(directory)
+    Ok(Some(directory))
 }
 
 pub(in super::super) fn create(
@@ -337,7 +339,8 @@ pub(in super::super) fn create(
     mkdirat(&roots.working, name.as_str(), Mode::RWXU).map_err(io)?;
     let opened = open_dir(roots.working.as_fd(), &name)
         .map_err(open_error)
-        .and_then(|directory| lock(&roots.working, directory, &name));
+        .and_then(|directory| lock(&roots.working, directory, &name))
+        .and_then(|held| held.ok_or(ProviderError::RateLimited));
     let directory = match opened {
         Ok(directory) => directory,
         Err(error) => {
@@ -357,17 +360,20 @@ pub(in super::super) fn create(
 }
 
 /// Opens an existing session for a resume. Requires its own working
-/// directory, still empty, and its transcript.
+/// directory, still empty, and its transcript. A session that is held is
+/// refused before the first write.
 pub(in super::super) fn open(
     retained: &AiClaudeCodeRetainedSessions,
     session_id: Uuid,
-) -> Result<SessionLock, ProviderError> {
+) -> Result<SessionLock, AdmissionRefusal> {
     let roots = Roots::open(retained)?;
     let name = session_id.to_string();
     let directory = open_dir(roots.working.as_fd(), &name).map_err(open_error)?;
-    let directory = lock(&roots.working, directory, &name)?;
+    let directory = lock(&roots.working, directory, &name)?.ok_or(
+        AdmissionRefusal::SessionUnused(AiProviderUnusedSessionReason::SessionBusy),
+    )?;
     if !is_empty(&directory.0)? {
-        return Err(rejected());
+        return Err(rejected().into());
     }
     let projects = open_optional_dir(roots.config.as_fd(), "projects")?.ok_or_else(rejected)?;
     let project = open_optional_dir(projects.as_fd(), &retained.project_directory(session_id))?
@@ -375,7 +381,7 @@ pub(in super::super) fn open(
     let transcript =
         stat_optional(project.as_fd(), &format!("{name}.jsonl"))?.ok_or_else(rejected)?;
     if !is_own_file(&transcript) || transcript.st_size <= 0 {
-        return Err(rejected());
+        return Err(rejected().into());
     }
     prepare_launch_directory(&roots.config, &name)?;
     Ok(SessionLock {
@@ -761,7 +767,7 @@ fn delete_until(
     let roots = Roots::open(retained)?;
     let name = session_id.to_string();
     let held = open_optional_dir(roots.working.as_fd(), &name)?
-        .map(|directory| lock(&roots.working, directory, &name))
+        .map(|directory| lock(&roots.working, directory, &name)?.ok_or(ProviderError::RateLimited))
         .transpose()?;
 
     let mut outcome = remove_project(retained, &roots.config, session_id, deadline);

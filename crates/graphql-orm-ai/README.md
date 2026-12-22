@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.435.0 [keeps a retained session](docs/local-harness.md#refusals-that-keep-a-retained-session)
+when a local harness refuses its resume before starting a process, for example
+at full process capacity.
+
 AI 0.432.0 adds opt-in [retained Claude Code sessions](docs/local-harness.md#claude-code-retained-sessions)
 with approval park and resume, exact deletion and usage-scan exclusions.
 Sessions stay run-scoped by default.

@@ -341,7 +341,8 @@ impl AiReadOnlyAgentCoordinator {
                 Err(ProviderTurnFailure::Deferred) => {
                     const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
                     // The durable retry is what makes a message accepted during
-                    // provider-session cleanup converge without an operator: the
+                    // provider-session cleanup, or while its provider had no
+                    // room, converge without an operator: the
                     // run becomes retry-scheduled and is reclaimed after the
                     // deadline, across a host restart. The `Deferred` outcome is
                     // a report, not the mechanism.

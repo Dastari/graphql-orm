@@ -12,9 +12,13 @@ use super::retained_store;
 use crate::{ProviderError, ProviderKind};
 
 /// Runs one blocking store operation off the async executor.
-pub(super) async fn blocking<T: Send + 'static>(
-    operation: impl FnOnce() -> Result<T, ProviderError> + Send + 'static,
-) -> Result<T, ProviderError> {
+pub(super) async fn blocking<T, E>(
+    operation: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<ProviderError> + Send + 'static,
+{
     tokio::task::spawn_blocking(operation)
         .await
         .map_err(|_| ProviderError::Unavailable)?

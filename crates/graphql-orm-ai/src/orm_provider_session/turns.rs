@@ -17,8 +17,10 @@ use super::validation::{
 };
 use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
-use crate::orm_runs::canonical_second;
-use crate::orm_support::map_transaction;
+use crate::orm_runs::{
+    canonical_second, load_and_validate_active_lease, visible_provider_reservation_open,
+};
+use crate::orm_support::{map_transaction, principal_identity, record_scope};
 use crate::persistence::{
     AiMessageRecord, AiMessageRecordWhereInput, AiRunCheckpointRecord,
     AiRunCheckpointRecordWhereInput, AiRunRecord, AiSessionRecord, AiToolCallRecord,
@@ -252,6 +254,102 @@ impl OrmAiProviderSessionService {
                         "ai.provider_session.interrupt_settled",
                         binding.id,
                         "provider_session_interrupt_settled",
+                        lease.run_id().0,
+                        now,
+                    )
+                    .await?;
+                    Ok(updated)
+                })
+            })
+            .await
+            .map_err(map_transaction)?;
+        binding_view(&record)
+    }
+
+    pub(super) async fn release_unused_claim_inner(
+        &self,
+        lease: &AiRunLease,
+        claim: &AiProviderSessionClaim,
+        reason: crate::AiProviderUnusedSessionReason,
+    ) -> Result<AiProviderSessionBindingView, AiError> {
+        // The adapter's statement is necessary, never sufficient: whatever
+        // the database can show about the refused turn is checked again in
+        // the transaction that keeps the binding.
+        let (current, _, scope) = self.load_owned_active_context(lease).await?;
+        self.protection_policy(current.principal(), &scope).await?;
+        let (owner_kind, owner_subject) = principal_identity(current.principal());
+        let owner_subject = owner_subject.to_owned();
+        let now = canonical_second(self.clock.now());
+        let lease = lease.clone();
+        let claim = claim.clone();
+        let record = self
+            .database
+            .transaction(TransactionMode::StateMachine, move |tx| {
+                Box::pin(async move {
+                    let run = load_and_validate_active_lease(tx, &lease, now).await?;
+                    let session = tx
+                        .find_by_id::<AiSessionRecord>(&lease.session_id().0)
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .ok_or_else(OrmPublicError::not_found)?;
+                    let input = tx
+                        .find_by_id::<AiMessageRecord>(&lease.input_message_id())
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::Conflict))?;
+                    let binding = load_single_session_binding(tx, session.id).await?;
+                    validate_active_claim(&binding, &claim, &lease, now)?;
+                    if run.state != AiRunState::Running.as_str()
+                        || run.latest_checkpoint_id.is_some()
+                        || lease.latest_checkpoint_id().is_some()
+                        || session.state != "active"
+                        || session.deleted_at.is_some()
+                        || session.owner_principal_kind != owner_kind
+                        || session.owner_subject != owner_subject
+                        || record_scope(&session) != scope
+                        || binding.owner_principal_kind != session.owner_principal_kind
+                        || binding.owner_subject != session.owner_subject
+                        || record_scope_from_binding(&binding) != scope
+                        || input.session_id != session.id
+                        || input.message_role != "user"
+                        || input.completion_state != "complete"
+                        || input.sequence != session.message_head
+                        || binding.through_message_sequence.checked_add(1) != Some(input.sequence)
+                        || binding.idle_expires_at <= now.unix_timestamp()
+                        || binding.absolute_expires_at <= now.unix_timestamp()
+                        || binding
+                            .provider_expires_at
+                            .is_some_and(|expiry| expiry <= now.unix_timestamp())
+                        || !run_persisted_no_output(tx, lease.run_id()).await?
+                        || visible_provider_reservation_open(tx, lease.run_id().0).await?
+                    {
+                        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                    }
+                    let outcome = tx
+                        .compare_and_swap::<AiProviderSessionBindingRecord>(
+                            &binding.id,
+                            binding.row_version,
+                            AiProviderSessionBindingRecordWhereInput::default(),
+                            UpdateAiProviderSessionBindingRecordInput {
+                                state: Some(AiProviderSessionState::Active.as_str().to_owned()),
+                                claimed_run_id: Some(None),
+                                claimed_attempt_id: Some(None),
+                                claimed_run_lease_generation: Some(None),
+                                claim_owner: Some(None),
+                                claim_expires_at: Some(None),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    let ConditionalUpdateOutcome::Updated(updated) = outcome else {
+                        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                    };
+                    append_audit(
+                        tx,
+                        "ai.provider_session.claim_released",
+                        binding.id,
+                        reason.as_str(),
                         lease.run_id().0,
                         now,
                     )

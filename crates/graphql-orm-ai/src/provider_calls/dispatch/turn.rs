@@ -7,6 +7,7 @@ use std::time::Instant;
 use futures::StreamExt;
 use tokio::sync::Mutex;
 
+use super::TurnProviderSession;
 use super::live::{LiveProviderPoll, next_live_provider_event};
 use super::retention::retain_provider_event;
 use crate::orm_support::heap_future;
@@ -61,10 +62,17 @@ impl AiProviderCallExecutor {
         lease_state: Arc<Mutex<AiRunLease>>,
         mut plan: AiProviderCallPlan,
         dynamic_execution: Option<Arc<dyn AiProviderDynamicToolExecution>>,
-        provider_session: Option<crate::AiOpenedProviderSession>,
-        native_session_claim: Option<Arc<Mutex<crate::AiProviderSessionClaim>>>,
+        provider_session: Option<TurnProviderSession>,
         historical_image_units: u64,
     ) -> Result<AiProviderCallResult, AiError> {
+        let (provider_session, native_session_claim, session_unused) = match provider_session {
+            Some(TurnProviderSession {
+                opened,
+                claim,
+                unused,
+            }) => (Some(opened), Some(claim), Some(unused)),
+            None => (None, None, None),
+        };
         if let Some(offering) = &plan.capability_offering {
             offering
                 .validate()
@@ -571,6 +579,17 @@ impl AiProviderCallExecutor {
                 self.record_provider_error(&error);
                 crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
                     .await?;
+                if let ProviderError::RetainedSessionUnused(reason) = error
+                    && let Some(unused) = &session_unused
+                {
+                    let tool_called = match &dynamic_responder {
+                        Some(responder) => !responder.calls.lock().await.is_empty(),
+                        None => false,
+                    };
+                    if !tool_called {
+                        let _ = unused.set(reason);
+                    }
+                }
                 return Err(if matches!(error, ProviderError::ToolSourceUnavailable) {
                     AiError::PreTransportToolSourceUnavailable
                 } else {

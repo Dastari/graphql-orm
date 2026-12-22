@@ -71,6 +71,14 @@ mod chat_completions;
 )]
 pub(crate) mod harness_tolerance;
 
+/// Refusals that provably left a stored session unused.
+#[cfg(any(
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code"
+))]
+mod admission;
+
 #[cfg(feature = "provider-codex-app-server")]
 mod codex_version_readiness;
 #[cfg(feature = "provider-codex-app-server")]

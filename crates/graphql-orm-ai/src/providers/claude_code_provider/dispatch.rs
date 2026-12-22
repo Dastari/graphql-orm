@@ -15,6 +15,7 @@ use super::prompt_input::AiClaudeCodePromptInput;
 use super::provider::{
     AiClaudeCodeProvider, BindingSlot, Entry, Launch, rejected, remove_exact_entry, timeout,
 };
+use crate::providers::admission::AdmissionRefusal;
 use crate::{
     AiCapabilityDeliveryMode, AiHarnessDriverKind, AiProvider, AiProviderDispatchOutcome,
     AiProviderRunBinding, AiProviderRunCloseOutcome, AiProviderRunCloseReason,
@@ -111,7 +112,9 @@ impl AiClaudeCodeProvider {
         // here proves no business input crossed transport.
         let guard = match self.activate(binding, context.provider_session()).await {
             Ok(guard) => guard,
-            Err(error) => return AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
+            Err(refusal) => {
+                return AiProviderDispatchOutcome::RejectedBeforeDispatch(refusal.into());
+            }
         };
 
         let entry = guard.entry.clone();
@@ -148,6 +151,8 @@ impl AiClaudeCodeProvider {
         let mut stream = match prompt_result {
             Ok(stream) => stream,
             Err(error) => {
+                // The process was started, whatever it says.
+                let error = AdmissionRefusal::from(error).into();
                 let dispatched = process.dispatch_started();
                 // Dropping `guard` kills the process tree and removes the exact entry immediately.
                 drop(guard);

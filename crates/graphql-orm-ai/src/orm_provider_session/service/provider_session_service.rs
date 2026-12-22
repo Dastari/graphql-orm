@@ -172,6 +172,15 @@ impl AiProviderSessionService for OrmAiProviderSessionService {
         self.settle_interrupted_turn_inner(lease, settlement).await
     }
 
+    async fn release_unused_claim(
+        &self,
+        lease: &AiRunLease,
+        claim: &AiProviderSessionClaim,
+        reason: crate::AiProviderUnusedSessionReason,
+    ) -> Result<AiProviderSessionBindingView, AiError> {
+        self.release_unused_claim_inner(lease, claim, reason).await
+    }
+
     async fn require_cleanup(
         &self,
         claim: &AiProviderSessionClaim,

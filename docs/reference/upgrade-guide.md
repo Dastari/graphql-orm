@@ -72,6 +72,7 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.352.0**; **`graphql-orm-macros` 0.352.0**; **`graphql-orm-operation-catalog` 0.26.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.431.1; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.39.0.
 
+- **No action** (`graphql-orm-ai` 0.435.0, #1707). Claude Code, Codex app-server and Grok ACP [keep a retained session](../../crates/graphql-orm-ai/MIGRATION.md#04320-to-04350-refused-resumes-that-keep-the-session-1707) when they refuse its resume before starting a process, for example at full capacity.
 - **No action** (`graphql-orm-ai` 0.432.0, #1239). Hosts can opt in to [retained Claude Code sessions](../../crates/graphql-orm-ai/MIGRATION.md#04311-to-04320-claude-code-retained-sessions-1239) with approval park and resume, exact deletion and transcript-scan exclusions.
 - **Action needed — Breaking** (`graphql-orm-operation-catalog` 0.26.0, `graphql-orm` and `graphql-orm-macros` 0.352.0, #1649) for Rust code that constructs or exhaustively matches `GraphqlGeneratedInputMember`. Add `filter_input: None` to struct literals and the field or `..` to patterns. Other hosts only rebind: SDL, serialized catalogues and fingerprints are unchanged. See [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649).
 

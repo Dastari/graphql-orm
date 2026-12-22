@@ -25,6 +25,7 @@ mod unsupported {
 
     use super::super::retained::AiClaudeCodeRetainedSessions;
     use crate::ProviderError;
+    use crate::providers::admission::AdmissionRefusal;
 
     pub(in super::super) struct SessionLock;
 
@@ -48,8 +49,8 @@ mod unsupported {
     pub(in super::super) fn open(
         _: &AiClaudeCodeRetainedSessions,
         _: Uuid,
-    ) -> Result<SessionLock, ProviderError> {
-        Err(ProviderError::Unsupported)
+    ) -> Result<SessionLock, AdmissionRefusal> {
+        Err(ProviderError::Unsupported.into())
     }
 
     pub(in super::super) fn delete(

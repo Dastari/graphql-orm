@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 
 use super::lifecycle::{CompletedRetainedTurn, PreparedRetainedTurn};
 use crate::orm_support::heap_future;
-use crate::provider_calls::dispatch::lease_after_delay;
+use crate::provider_calls::dispatch::{TurnProviderSession, lease_after_delay};
 use crate::provider_calls::maintenance;
 use crate::{AiError, AiProviderCallExecutor};
 
@@ -23,9 +23,12 @@ impl AiProviderCallExecutor {
             dynamic_execution,
             claim,
             opened,
+            resumed_from_rest,
             historical_image_units,
         } = *prepared;
         let shared_claim = Arc::new(Mutex::new(claim.clone()));
+        let session = TurnProviderSession::new(opened, shared_claim.clone());
+        let unused = session.unused.clone();
         let withheld_plan = plan.clone();
         // The retained turn stays live across claim renewals. Heap-pin its
         // state instead of embedding every ORM/transport branch in this frame.
@@ -34,8 +37,7 @@ impl AiProviderCallExecutor {
                 lease_state.clone(),
                 plan,
                 dynamic_execution,
-                Some(opened),
-                Some(shared_claim.clone()),
+                Some(session),
                 historical_image_units,
             )
         });
@@ -84,6 +86,7 @@ impl AiProviderCallExecutor {
             session_plan,
             session_service,
             current_claim,
+            session_unused: unused.get().copied().filter(|_| resumed_from_rest),
         })
     }
 }
