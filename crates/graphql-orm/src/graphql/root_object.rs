@@ -122,13 +122,8 @@ const DEFAULT_CACHE_CONTROL: CacheControl = CacheControl {
 /// Register a generated root object as `#[Object]` would.
 pub fn create_type_info<T: GeneratedRootObject>(registry: &mut Registry) -> String {
     let ty = registry.create_output_type::<T, _>(MetaTypeId::Object, |registry| {
-        meta_object(
-            registry,
-            T::NAME,
-            std::any::type_name::<T>(),
-            T::FIELDS,
-            false,
-        )
+        let fields = meta_fields(registry, T::FIELDS);
+        meta_object(T::NAME, std::any::type_name::<T>(), fields, false)
     });
     register_entities(registry, T::ENTITIES);
     ty
@@ -139,30 +134,29 @@ pub fn create_subscription_type_info<T: GeneratedSubscriptionRoot>(
     registry: &mut Registry,
 ) -> String {
     registry.create_subscription_type::<T, _>(|registry| {
-        meta_object(
-            registry,
-            T::NAME,
-            std::any::type_name::<T>(),
-            T::FIELDS,
-            true,
-        )
+        let fields = meta_fields(registry, T::FIELDS);
+        meta_object(T::NAME, std::any::type_name::<T>(), fields, true)
     })
 }
 
-fn meta_object(
-    registry: &mut Registry,
+fn meta_fields(registry: &mut Registry, fields: &[RootField]) -> IndexMap<String, MetaField> {
+    fields
+        .iter()
+        .map(|field| (field.name.to_owned(), meta_field(registry, field)))
+        .collect()
+}
+
+/// An object entry with the attribute macros' defaults.
+pub(super) fn meta_object(
     name: &'static str,
     rust_typename: &'static str,
-    fields: &[RootField],
+    fields: IndexMap<String, MetaField>,
     is_subscription: bool,
 ) -> MetaType {
     MetaType::Object {
         name: name.to_owned(),
         description: None,
-        fields: fields
-            .iter()
-            .map(|field| (field.name.to_owned(), meta_field(registry, field)))
-            .collect(),
+        fields,
         cache_control: DEFAULT_CACHE_CONTROL,
         extends: false,
         shareable: false,
@@ -198,7 +192,7 @@ fn register_entities(registry: &mut Registry, entities: &[RootEntityKey]) {
     }
 }
 
-fn meta_field(registry: &mut Registry, field: &RootField) -> MetaField {
+pub(super) fn meta_field(registry: &mut Registry, field: &RootField) -> MetaField {
     MetaField {
         name: field.name.to_owned(),
         description: field.description.map(ToOwned::to_owned),

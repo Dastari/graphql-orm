@@ -33,6 +33,9 @@
 //! authentication, scopes, assurance and policies, and every error's text,
 //! path and code. `UPDATE_ROOT_OBJECT_GOLDENS=1` rewrites them.
 //!
+//! The relation registry golden was captured the same way, from the revision
+//! whose relation fields expanded `#[ComplexObject]` and `#[Object]`.
+//!
 //! The goldens are a recording. [`parity`] compares the generated roots with
 //! `#[Object]` and `#[Subscription]` twins built with the resolved async-graphql.
 //! Subscription comparisons cover registration, setup and event delivery.
@@ -40,7 +43,7 @@
 use std::fmt::Write as _;
 
 use async_graphql::registry::{MetaDirectiveInvocation, MetaType, Registry};
-use async_graphql::{InputObject, OutputType, SubscriptionType};
+use async_graphql::{InputObject, OutputType, SimpleObject, SubscriptionType};
 use graphql_orm::prelude::*;
 
 // A `#[path]` module, so the contract keeps one target for CI to name.
@@ -174,6 +177,63 @@ backend_entity! {
         #[filterable(type = "string")]
         #[subscription_filterable]
         pub channel: String,
+    }
+}
+
+backend_entity! {
+    /// A relation source: nullable, renamed, guarded and to-many relations
+    /// next to the generated identity fields.
+    #[derive(GraphQLRelations, SimpleObject)]
+    #[graphql(complex)]
+    ("root_shelves", "RootShelves", node_id)
+    pub struct RootShelf {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: uuid::Uuid,
+        #[graphql_orm(version = "managed", default = "0")]
+        pub version: i64,
+        pub keeper_id: Option<uuid::Uuid>,
+        /// Who keeps the shelf.
+        #[graphql(skip)]
+        #[relation(target = "RootVolume", from = "keeper_id", to = "id", emit_fk = false)]
+        pub keeper: Option<Box<RootVolume>>,
+        #[graphql(skip, name = "chief")]
+        #[graphql_orm(read_policy = "shelves.first")]
+        #[relation(target = "RootVolume", from = "id", to = "shelf_id", emit_fk = false)]
+        pub first: Option<Box<RootVolume>>,
+        /// Every volume on the shelf.
+        #[graphql(skip)]
+        #[relation(target = "RootVolume", from = "id", to = "shelf_id", multiple, emit_fk = false)]
+        pub volumes: Vec<RootVolume>,
+    }
+}
+
+backend_entity! {
+    /// A relation source whose handwritten fields are composed with the
+    /// generated ones through a flattened wrapper.
+    #[derive(GraphQLRelations, SimpleObject)]
+    #[graphql(complex)]
+    #[graphql_orm(compose_complex_object)]
+    ("root_volumes", "RootVolumes", node_id)
+    pub struct RootVolume {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: uuid::Uuid,
+        #[filterable(type = "uuid")]
+        pub shelf_id: uuid::Uuid,
+        #[graphql(skip)]
+        #[relation(target = "RootShelf", from = "shelf_id", to = "id", emit_fk = false)]
+        pub shelf: Option<Box<RootShelf>>,
+    }
+}
+
+#[graphql_complex_object]
+impl RootVolume {
+    /// A handwritten field beside the generated relation.
+    async fn spine(&self) -> async_graphql::Result<String> {
+        Ok(self.id.to_string())
     }
 }
 
@@ -338,6 +398,15 @@ fn registry_entries_match_the_attribute_macro() {
         "root_object_registry.txt"
     };
     assert_golden(golden, &actual);
+}
+
+#[test]
+fn relation_registry_entries_match_the_attribute_macro() {
+    let mut actual = String::new();
+    object_registry_entry::<RootShelf>(&mut actual);
+    object_registry_entry::<RootVolume>(&mut actual);
+    object_registry_entry::<RootVolumeGeneratedRelations<'static>>(&mut actual);
+    assert_golden("relation_object_registry.txt", &actual);
 }
 
 #[cfg(feature = "sqlite")]

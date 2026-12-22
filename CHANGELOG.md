@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.353.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.353.0.
+  [Shared relation resolvers](MIGRATION.md#shared-relation-resolvers-677)
+  reduce the memory the compiler needs for entities with relations. Relation
+  fields, arguments, batching and authorization checks are unchanged (#677).
+
 ## Unreleased - operation catalogue 0.26.1
 
 - **No action** for `graphql-orm-operation-catalog` 0.26.1. Composing equal

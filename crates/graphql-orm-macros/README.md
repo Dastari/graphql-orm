@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.353.0 uses [shared relation resolvers](../../MIGRATION.md#shared-relation-resolvers-677)
+to reduce compiler memory for entities with relations (#677, **No action**).
+
 Version 0.352.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
 (#1649, **Action needed** for Rust struct literals).
 The entity derive uses the same typed filter contract for readable fields

@@ -106,7 +106,7 @@ fn root_attribute_kind(attr: &Attribute) -> Option<RootAttrKind> {
 }
 
 /// The field table and dispatch arms do not carry a resolver's conditions.
-fn refuse_conditional(method: &ImplItemFn) -> syn::Result<()> {
+pub(crate) fn refuse_conditional(method: &ImplItemFn) -> syn::Result<()> {
     let arguments = method.sig.inputs.iter().flat_map(|input| match input {
         FnArg::Receiver(receiver) => &receiver.attrs,
         FnArg::Typed(argument) => &argument.attrs,
@@ -122,32 +122,34 @@ fn refuse_conditional(method: &ImplItemFn) -> syn::Result<()> {
     Ok(())
 }
 
-struct DirectiveCall {
+pub(crate) struct DirectiveCall {
     path: syn::Path,
     args: Punctuated<Expr, Token![,]>,
 }
 
 /// A field or argument's `#[graphql(...)]` arguments.
 #[derive(Default)]
-struct GraphqlArgs {
-    name: Option<String>,
+pub(crate) struct GraphqlArgs {
+    pub(crate) name: Option<String>,
     desc: Option<String>,
     secret: bool,
-    skip: bool,
-    entity: bool,
+    pub(crate) skip: bool,
+    pub(crate) entity: bool,
     hidden: bool,
+    /// Read for generated relation fields only; roots refuse it.
+    pub(crate) complexity: Option<String>,
     directives: Vec<DirectiveCall>,
     requires_scopes: Vec<String>,
 }
 
-struct Argument {
-    ident: syn::Ident,
+pub(crate) struct Argument {
+    pub(crate) ident: syn::Ident,
     ty: Type,
     args: GraphqlArgs,
 }
 
 impl Argument {
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         self.args.name.clone().unwrap_or_else(|| {
             async_graphql_rename(&self.ident.unraw().to_string(), Some("camelCase"))
         })
@@ -398,14 +400,14 @@ fn find_entity_body(mut finders: Vec<(usize, TokenStream)>) -> TokenStream {
 }
 
 /// One static registry entry, in the order the attribute macro registers it.
-fn root_field(
+pub(crate) fn root_field(
     name: &str,
     method: &ImplItemFn,
     output: &Type,
     args: &GraphqlArgs,
     arguments: &[Argument],
 ) -> syn::Result<TokenStream> {
-    if args.desc.is_some() || args.secret {
+    if args.desc.is_some() || args.secret || args.complexity.is_some() {
         return Err(unsupported(
             &method.sig,
             "unsupported generated root field attribute",
@@ -424,6 +426,7 @@ fn root_field(
                 skip: false,
                 entity: false,
                 hidden: false,
+                complexity: None,
                 directives: applied,
                 requires_scopes,
                 ..
@@ -486,7 +489,7 @@ fn directives(calls: &[DirectiveCall], location: &str) -> TokenStream {
 }
 
 /// Parse the arguments in declaration order, then start the resolver.
-fn dispatch_arm(name: &str, method: &ImplItemFn, arguments: &[Argument]) -> TokenStream {
+pub(crate) fn dispatch_arm(name: &str, method: &ImplItemFn, arguments: &[Argument]) -> TokenStream {
     let resolver = &method.sig.ident;
     let context = context_argument(method);
     let names = arguments.iter().map(Argument::name);
@@ -615,7 +618,7 @@ fn context_argument(method: &ImplItemFn) -> Option<TokenStream> {
 }
 
 /// `T` of the resolver's `async_graphql::Result<T>`.
-fn result_value_type(method: &ImplItemFn) -> syn::Result<Type> {
+pub(crate) fn result_value_type(method: &ImplItemFn) -> syn::Result<Type> {
     if let syn::ReturnType::Type(_, ty) = &method.sig.output
         && let Type::Path(path) = ty.as_ref()
         && let Some(segment) = path.path.segments.last()
@@ -633,7 +636,7 @@ fn result_value_type(method: &ImplItemFn) -> syn::Result<Type> {
 }
 
 /// The resolver's GraphQL arguments: everything after `&self` and the context.
-fn take_arguments(method: &mut ImplItemFn) -> syn::Result<Vec<Argument>> {
+pub(crate) fn take_arguments(method: &mut ImplItemFn) -> syn::Result<Vec<Argument>> {
     let mut arguments = Vec::new();
     for input in &mut method.sig.inputs {
         let FnArg::Typed(argument) = input else {
@@ -655,12 +658,12 @@ fn take_arguments(method: &mut ImplItemFn) -> syn::Result<Vec<Argument>> {
     Ok(arguments)
 }
 
-fn unsupported(tokens: impl quote::ToTokens, message: &str) -> syn::Error {
+pub(crate) fn unsupported(tokens: impl quote::ToTokens, message: &str) -> syn::Error {
     syn::Error::new_spanned(tokens, message)
 }
 
 /// Remove and read every `#[graphql(...)]` attribute.
-fn take_graphql_args(attrs: &mut Vec<Attribute>) -> syn::Result<GraphqlArgs> {
+pub(crate) fn take_graphql_args(attrs: &mut Vec<Attribute>) -> syn::Result<GraphqlArgs> {
     let mut args = GraphqlArgs::default();
     let (graphql, kept) = std::mem::take(attrs)
         .into_iter()
@@ -701,6 +704,7 @@ fn read_graphql_arg(args: &mut GraphqlArgs, meta: &Meta) -> syn::Result<()> {
                 };
                 match key {
                     "name" => args.name = Some(text.value()),
+                    "complexity" => args.complexity = Some(text.value()),
                     "desc" => args.desc = Some(text.value()),
                     "requires_scopes" => args.requires_scopes.push(text.value()),
                     _ => return Err(rejected()),
@@ -843,6 +847,7 @@ mod tests {
         for attribute in [
             quote!(guard = "Admin"),
             quote!(complexity = 5),
+            quote!(complexity = "5"),
             quote!(deprecation = "old"),
             quote!(deprecation),
             quote!(cache_control(max_age = 5)),
