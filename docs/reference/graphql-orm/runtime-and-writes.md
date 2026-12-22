@@ -721,6 +721,8 @@ calls cannot affect each other.
 An outcome covers this one transaction. Writes that the callback makes
 through another `Database` handle, another connection, a linked server or any
 other service are separate, and `RolledBack` says nothing about them.
+`Committed` is the server's acknowledgement. If the database uses delayed
+durability, a server crash can still lose an acknowledged commit.
 
 These cases are `Unknown`, whatever `result` holds:
 
@@ -734,7 +736,8 @@ These cases are `Unknown`, whatever `result` holds:
   transaction-control SQL in a statement, trigger or procedure. The session
   then has no open transaction, which looks the same after a `COMMIT` in a
   procedure as after a rollback. A constraint violation or a `THROW` normally
-  leaves the transaction open, so its rollback is confirmed.
+  leaves the transaction open, so its rollback is confirmed. Inside a trigger
+  it does not, because SQL Server turns `XACT_ABORT` on there.
 - Another transaction had taken its place. A procedure whose `CATCH` block runs
   `ROLLBACK; BEGIN TRANSACTION`, for example, raises no error, and the call
   then commits a transaction that no longer holds the earlier writes. `result`

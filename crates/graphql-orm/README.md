@@ -2203,10 +2203,13 @@ perform I/O.
 The ORM compares SQL Server's id of the transaction at the start of the create
 with its id at the end. An insert trigger that commits or rolls back, a deadlock
 or an error under `SET XACT_ABORT ON` ends the transaction early, and the
-session then no longer shows how. Such a create is refused and reported as
-`Indeterminate`, so look the row up before you release its claim. If a trigger
-also began another transaction, the create is refused even though the server
-raised no error, and the claim is not finalized. SQL Server before 2016 has no
+session then no longer shows how. SQL Server turns that setting on inside
+triggers, so an error raised by a trigger counts too. Such a create is refused
+and reported as `Indeterminate`, so look the row up before you release its
+claim. Do the same for `NotSubmitted`: a trigger may have committed the row
+before a timeout. If a trigger also began another transaction, the create is
+refused even though the server raised no error, and the claim is not finalized,
+but the writes of both transactions can still be committed. SQL Server before 2016 has no
 transaction ids: creates still work there and their claims are finalized, but
 the evidence is never better than `Indeterminate`.
 

@@ -53,16 +53,21 @@ that released its claim could then create the row twice. `RolledBack`,
 transaction that ended is the one the create began. Everything else is
 `Indeterminate`.
 
-1. Check how `ExternalCreateReceipt::completed` handles `Indeterminate`. Keep
-   the claim and reconcile it by looking the row up. Do not release it.
+1. Check how `ExternalCreateReceipt::completed` handles `Indeterminate` and
+   `NotSubmitted`. Keep the claim and reconcile it by looking the row up. Do not
+   release it. `NotSubmitted` has always meant only that the ORM sent no
+   `COMMIT`: if a trigger committed and the query then timed out, the row exists.
 2. Expect `Indeterminate` where you used to see `RolledBack` when the server
    ended the transaction itself: a trigger that commits or rolls back, a
-   deadlock, a conversion error, or an error under `SET XACT_ABORT ON`. An
-   ordinary refusal, constraint violation or hook error still reports
-   `RolledBack`.
+   deadlock, a conversion error, or an error under `SET XACT_ABORT ON`. This
+   includes any error raised inside a trigger, for example by a validation
+   trigger that runs `THROW`, because SQL Server turns that setting on in
+   triggers. An ordinary refusal, constraint violation or hook error still
+   reports `RolledBack`.
 3. If a trigger ends the transaction and begins another one, the create is now
-   refused and its claim is not finalized. It used to succeed. Remove
-   transaction control from that trigger.
+   refused and its claim is not finalized. It used to succeed. The writes of both
+   transactions can still be committed. Remove transaction control from that
+   trigger.
 4. Review claims that were released on `RolledBack` for tables with such
    triggers.
 
