@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.354.0 adds opt-in [SQL Server transaction outcomes](../../docs/reference/graphql-orm/runtime-and-writes.md#sql-server-transaction-outcomes)
+(#1716, **No action**).
+
 Version 0.353.0 uses [shared relation resolvers](../../MIGRATION.md#shared-relation-resolvers-677)
 to reduce compiler memory for entities with relations (#677, **No action**).
 

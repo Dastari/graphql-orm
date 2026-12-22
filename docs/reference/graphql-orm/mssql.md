@@ -483,7 +483,9 @@ connection and returns it to the pool. A transport, TLS or protocol error, a tim
 dropped future closes it. Inside a transaction, an error the server reports
 keeps the connection and fails the transaction: later statements and the
 commit are refused and the rollback ends whatever the server left open. Any
-other error closes the connection, and rolling back is then a no-op.
+other error closes the connection, and rolling back is then a no-op. To learn
+whether the server confirmed a rollback, use
+[`transaction_with_outcome`](runtime-and-writes.md#sql-server-transaction-outcomes).
 
 ### Errors
 

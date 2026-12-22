@@ -10,6 +10,31 @@ supersedes: []
 
 # Migration Guide
 
+## 0.354.0
+
+### SQL Server transaction outcomes (#1716)
+
+**No action** or database migration is needed. Keep `graphql-orm` and
+`graphql-orm-macros` at 0.354.0 together. `transaction` and
+`transaction_with_auth` keep their behaviour, errors and SQL.
+
+To opt in for one call on SQL Server, replace `transaction_with_auth` with
+`transaction_with_outcome`. It takes the same arguments and returns the same
+`Result` beside an `MssqlTransactionOutcome`:
+
+```rust,ignore
+let (result, outcome) = db
+    .transaction_with_outcome(TransactionMode::StateMachine, Some(&auth), callback)
+    .await;
+```
+
+Only `RolledBack` confirms a rollback. Handle `Unknown`, any value added
+later, and a call that never returned in the same way: reconcile before
+repeating the work. Do not derive this from `TransactionError::commit_outcome()`,
+which follows the error variant and also reports `RolledBack` when a callback
+fails after its connection was lost. The [reference](docs/reference/graphql-orm/runtime-and-writes.md#sql-server-transaction-outcomes)
+lists what each value proves. `TransactionMode::ReadSnapshot` is refused.
+
 ## 0.353.0
 
 ### Shared relation resolvers (#677)

@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.354.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.354.0. The
+  opt-in [`Database::transaction_with_outcome`](MIGRATION.md#sql-server-transaction-outcomes-1716)
+  reports whether SQL Server confirmed the rollback of that exact callback
+  transaction. Existing transaction APIs are unchanged (#1716).
+
 ## 0.353.0
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.353.0.

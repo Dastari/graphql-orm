@@ -254,6 +254,10 @@ pub enum TransactionCommitOutcome {
 
 impl TransactionError {
     /// Whether rollback is established; preserves the existing error variants.
+    ///
+    /// This follows the variant alone. After a lost SQL Server connection, a
+    /// rejected callback still reports `RolledBack` without the server's
+    /// confirmation. `Database::transaction_with_outcome` checks for that.
     pub const fn commit_outcome(&self) -> TransactionCommitOutcome {
         match self {
             Self::Rejected(_) => TransactionCommitOutcome::RolledBack,

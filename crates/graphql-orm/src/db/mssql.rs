@@ -2,6 +2,8 @@ use crate::graphql::orm::{ExternalCreateOutcome, ExternalProgress};
 pub(crate) mod commit_gate;
 pub use commit_gate::{MssqlCommitStatus, MssqlCommitWatch};
 mod notifications;
+pub(crate) mod transaction_outcome;
+pub use transaction_outcome::MssqlTransactionOutcome;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../tests/support/owned_mssql.rs"]
@@ -11,6 +13,7 @@ pub use notifications::{
     MssqlBrokerQueue, MssqlQueryNotificationConnection, MssqlQueryNotificationKind,
     MssqlQueryNotificationMessage,
 };
+use transaction_outcome::OutcomeSlot;
 pub use transport::MssqlTransportPolicy;
 
 use crate::graphql::orm::{
@@ -95,6 +98,39 @@ const SESSION_RESET: &str = session_reset_sql!();
 /// and raise rather than let the reset's rollback discard work that would
 /// otherwise be reported as committed.
 const COMMIT_AND_RESET: &str = concat!(commit_transaction_sql!(), " ", session_reset_sql!());
+
+macro_rules! outcome_lock {
+    () => {
+        "N'graphql_orm_transaction_outcome'"
+    };
+}
+
+/// Ends the begin batch of a transaction whose outcome is reported. Only the
+/// end of this exact transaction releases the lock, so holding it later proves
+/// that no statement ended the transaction in between, even if one opened
+/// another in its place. The mode is shared, so calls never block each other.
+const HOLD_OUTCOME_LOCK: &str = concat!(
+    " EXEC sp_getapplock @Resource = ",
+    outcome_lock!(),
+    ", @LockMode = 'Shared', @LockOwner = 'Transaction', @LockTimeout = 0;"
+);
+
+const ROLLED_BACK_COLUMN: &str = "graphql_orm_rolled_back";
+
+/// The session reset, reporting whether it is what rolled the ORM's
+/// transaction back. `APPLOCK_MODE` raises an error outside a transaction, so
+/// it runs only inside one. A transaction that had already ended (a deadlock
+/// victim, `XACT_ABORT`, a `COMMIT` in a procedure) reports 0: the session no
+/// longer shows how it ended.
+const ROLLBACK_AND_CONFIRM: &str = concat!(
+    "DECLARE @gorm_open BIT = 0; \
+     IF @@TRANCOUNT > 0 BEGIN IF APPLOCK_MODE('public', ",
+    outcome_lock!(),
+    ", 'Transaction') <> 'NoLock' SET @gorm_open = 1; END; ",
+    session_reset_sql!(),
+    " SELECT CAST(CASE WHEN @gorm_open = 1 AND @@TRANCOUNT = 0 THEN 1 ELSE 0 END AS INT) \
+     AS graphql_orm_rolled_back;"
+);
 
 /// Connection bounds and transport policy for a SQL Server pool.
 ///
@@ -279,6 +315,7 @@ impl MssqlPoolOptions {
 /// Server rolled it back when the session closed.
 pub struct MssqlTransaction {
     pub(crate) external_create: Option<Arc<dyn ExternalProgress>>,
+    outcome: Option<OutcomeSlot>,
     pool: MssqlPool,
     lease: Option<Lease>,
     failed: bool,
@@ -835,6 +872,7 @@ impl MssqlPool {
     pub(crate) async fn begin_transaction(
         &self,
         mode: crate::graphql::orm::TransactionMode,
+        outcome: Option<OutcomeSlot>,
     ) -> crate::Result<MssqlTransaction> {
         mode.require_write()?;
         self.require_external_writable()?;
@@ -846,7 +884,8 @@ impl MssqlPool {
                 unreachable!("write mode checked")
             }
         };
-        self.begin_transaction_on_lease(lease, isolation).await
+        self.begin_transaction_on_lease(lease, isolation, outcome)
+            .await
     }
 
     #[allow(
@@ -879,7 +918,7 @@ impl MssqlPool {
             self.release(lease);
             return Err(ReadSnapshotError::MssqlSnapshotIsolationRequired);
         }
-        self.begin_transaction_on_lease(lease, "SNAPSHOT")
+        self.begin_transaction_on_lease(lease, "SNAPSHOT", None)
             .await
             .map_err(classify)
     }
@@ -888,6 +927,7 @@ impl MssqlPool {
         &self,
         mut lease: Lease,
         isolation: &str,
+        outcome: Option<OutcomeSlot>,
     ) -> crate::Result<MssqlTransaction> {
         // Never nest inside a transaction raw SQL left open on this session:
         // its COMMIT would only decrement the count and nothing would be durable.
@@ -903,20 +943,33 @@ impl MssqlPool {
                 isolation == "SNAPSHOT",
             )
         };
+        let hold_outcome = if outcome.is_some() {
+            HOLD_OUTCOME_LOCK
+        } else {
+            ""
+        };
         let begin = format!(
             "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; \
-             SET TRANSACTION ISOLATION LEVEL {isolation}; BEGIN TRANSACTION; {gate}",
+             SET TRANSACTION ISOLATION LEVEL {isolation}; BEGIN TRANSACTION; {gate}{hold_outcome}",
         );
+        // From here only an answer from the server proves anything.
+        if let Some(outcome) = &outcome {
+            outcome.publish(MssqlTransactionOutcome::Unknown);
+        }
         // A failed begin may have changed the isolation level; never reuse it.
         let begun = self
             .bounded(execute_control_statement(&mut lease.client, &begin))
             .await;
         if let Err(failure) = begun {
+            if let Some(outcome) = outcome.filter(|_| failure.reusable) {
+                outcome.publish(MssqlTransactionOutcome::NotStarted);
+            }
             drop(lease);
             return self.typed_restore_refusal(Err(failure.error)).await;
         }
         Ok(MssqlTransaction {
             external_create: None,
+            outcome,
             pool: self.clone(),
             lease: Some(lease),
             failed: false,
@@ -1527,6 +1580,9 @@ impl MssqlTransaction {
         if let Some(state) = &self.external_create {
             state.publish(ExternalCreateOutcome::Acknowledged);
         }
+        if let Some(outcome) = &self.outcome {
+            outcome.publish(MssqlTransactionOutcome::Committed);
+        }
         Ok(())
     }
 
@@ -1541,7 +1597,13 @@ impl MssqlTransaction {
         if self.lease.is_none() {
             return Ok(());
         }
-        self.finish(SESSION_RESET).await?;
+        if let Some(outcome) = self.outcome.take() {
+            if self.finish_confirming_rollback().await? {
+                outcome.publish(MssqlTransactionOutcome::RolledBack);
+            }
+        } else {
+            self.finish(SESSION_RESET).await?;
+        }
         if let Some(state) = &self.external_create {
             state.publish(ExternalCreateOutcome::RolledBack);
         }
@@ -1558,6 +1620,19 @@ impl MssqlTransaction {
             .map_err(|failure| failure.error)?;
         self.pool.release(lease);
         Ok(())
+    }
+
+    /// [`Self::finish`] with the session reset, returning whether the session
+    /// confirmed that it rolled this transaction back.
+    async fn finish_confirming_rollback(&mut self) -> crate::Result<bool> {
+        let mut lease = self.lease.take().ok_or_else(inactive_transaction)?;
+        let confirmed = self
+            .pool
+            .bounded(rollback_and_confirm(&mut lease.client))
+            .await
+            .map_err(|failure| failure.error)?;
+        self.pool.release(lease);
+        Ok(confirmed)
     }
 
     /// Record a failed statement. A server error keeps the connection, whose
@@ -2447,6 +2522,36 @@ async fn execute_control_statement(
     .await
 }
 
+/// Run [`ROLLBACK_AND_CONFIRM`] and read its one value. Any other shape is a
+/// protocol error: the response does not belong to this batch.
+async fn rollback_and_confirm(client: &mut MssqlClient) -> Result<bool, StatementFailure> {
+    catch_driver_panic(
+        async {
+            let results = client
+                .simple_query(ROLLBACK_AND_CONFIRM)
+                .await
+                .map_err(statement_failure)?
+                .into_results()
+                .await
+                .map_err(statement_failure)?;
+            if let [rows] = results.as_slice()
+                && let [row] = rows.as_slice()
+                && let [column] = row.columns()
+                && column.name() == ROLLED_BACK_COLUMN
+                && let Ok(Some(value)) = row.try_get::<i32, _>(0)
+            {
+                return Ok(value == 1);
+            }
+            Err(sqlx::Error::Protocol(
+                "SQL Server did not report how the transaction's rollback ended".to_string(),
+            )
+            .into())
+        },
+        StatementFailure::from,
+    )
+    .await
+}
+
 /// Classify a driver error. Only a non-fatal error the server reported leaves
 /// the connection in a known state: the driver drains the rest of the response
 /// before its next request. SQL Server closes the session after an error of
@@ -2982,6 +3087,8 @@ fn map_tiberius_error(error: tiberius::error::Error) -> sqlx::Error {
 mod tests {
     use super::*;
 
+    mod transaction_outcome;
+
     fn config() -> Config {
         Config::from_ado_string(
             "server=tcp:127.0.0.1,1433;database=test;user id=test;password=test;TrustServerCertificate=true",
@@ -3100,7 +3207,10 @@ mod tests {
         let lease = pool.acquire().await.unwrap();
         // Model a successful preflight followed by the database being OFF
         // when the begin batch runs, without racing an ALTER DATABASE.
-        let Err(error) = pool.begin_transaction_on_lease(lease, "SNAPSHOT").await else {
+        let Err(error) = pool
+            .begin_transaction_on_lease(lease, "SNAPSHOT", None)
+            .await
+        else {
             panic!("snapshot began while snapshot isolation was disabled");
         };
         assert!(matches!(
@@ -3407,15 +3517,22 @@ mod tests {
 
     /// Read one TDS message: packets up to the one with the end-of-message bit.
     async fn read_tds_message(stream: &mut FakeStream) -> std::io::Result<u8> {
+        Ok(read_tds_request(stream).await?.0)
+    }
+
+    /// [`read_tds_message`] with the joined packet bodies.
+    async fn read_tds_request(stream: &mut FakeStream) -> std::io::Result<(u8, Vec<u8>)> {
         use futures::io::AsyncReadExt;
+        let mut message = Vec::new();
         loop {
             let mut header = [0u8; 8];
             stream.read_exact(&mut header).await?;
             let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
             let mut body = vec![0u8; length.saturating_sub(8)];
             stream.read_exact(&mut body).await?;
+            message.append(&mut body);
             if header[1] & 0x01 != 0 {
-                return Ok(header[0]);
+                return Ok((header[0], message));
             }
         }
     }
@@ -3460,6 +3577,22 @@ mod tests {
         token
     }
 
+    /// Answer a client's PRELOGIN and read its LOGIN7, leaving that unanswered.
+    async fn read_tds_login(stream: &mut FakeStream) -> std::io::Result<()> {
+        // PRELOGIN: version 16.0, encryption not supported.
+        assert_eq!(read_tds_message(stream).await?, 0x12);
+        let prelogin = [
+            0x00, 0x00, 0x0B, 0x00, 0x06, // VERSION at 11, 6 bytes
+            0x01, 0x00, 0x11, 0x00, 0x01, // ENCRYPTION at 17, 1 byte
+            0xFF, 16, 0, 0, 0, 0, 0,    // version, sub-build
+            0x02, // ENCRYPT_NOT_SUP
+        ];
+        write_tds_message(stream, 0x04, &prelogin).await?;
+        // LOGIN7.
+        assert_eq!(read_tds_message(stream).await?, 0x10);
+        Ok(())
+    }
+
     /// A loopback TDS endpoint without TLS that counts the logins it sees.
     async fn fake_tds_endpoint(
         answer: FakeLogin,
@@ -3479,17 +3612,7 @@ mod tests {
                 let answer = answer.clone();
                 let seen = seen.clone();
                 tokio::spawn(async move {
-                    // PRELOGIN: version 16.0, encryption not supported.
-                    assert_eq!(read_tds_message(&mut stream).await?, 0x12);
-                    let prelogin = [
-                        0x00, 0x00, 0x0B, 0x00, 0x06, // VERSION at 11, 6 bytes
-                        0x01, 0x00, 0x11, 0x00, 0x01, // ENCRYPTION at 17, 1 byte
-                        0xFF, 16, 0, 0, 0, 0, 0,    // version, sub-build
-                        0x02, // ENCRYPT_NOT_SUP
-                    ];
-                    write_tds_message(&mut stream, 0x04, &prelogin).await?;
-                    // LOGIN7.
-                    assert_eq!(read_tds_message(&mut stream).await?, 0x10);
+                    read_tds_login(&mut stream).await?;
                     seen.fetch_add(1, Ordering::SeqCst);
                     match answer {
                         FakeLogin::Redirect(port) => {
