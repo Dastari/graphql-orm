@@ -864,6 +864,10 @@ pub struct GraphqlGeneratedInputMember {
     /// validation requires `required` to be the inverse of outer nullability.
     /// Current generators do not emit such undisclosed members.
     pub required: bool,
+    /// Host-only operator contract for a generated `Where` member, when
+    /// supplied by the producer. Its type must match `type_ref` exactly.
+    /// Absent for all other input families. Never grants model access.
+    pub filter_input: Option<GraphqlSemanticFilterInputMetadata>,
 }
 
 impl std::fmt::Debug for GraphqlGeneratedInputMember {
@@ -2017,6 +2021,15 @@ fn validate_entity(entity: &GraphqlEntitySemanticMetadata) -> Result<(), Graphql
             ));
         }
         member.type_ref.validate(0)?;
+        if let Some(input) = &member.filter_input {
+            if member.kind != GraphqlGeneratedInputKind::Where || input.type_ref != member.type_ref
+            {
+                return Err(GraphqlSemanticError::new(
+                    "generated undisclosed filter contract does not match its member",
+                ));
+            }
+            input.validate()?;
+        }
     }
     let mut fields = BTreeSet::new();
     for field in &entity.fields {
@@ -2183,6 +2196,11 @@ fn normalize_composed_entities(
 ) -> Vec<GraphqlEntitySemanticMetadata> {
     let mut entities = entities.into_iter().collect::<Vec<_>>();
     for entity in &mut entities {
+        for member in &mut entity.generated_input_members {
+            if let Some(input) = &mut member.filter_input {
+                input.normalize();
+            }
+        }
         for field in &mut entity.fields {
             if let Some(input) = &mut field.filter_input {
                 input.normalize();
@@ -2832,6 +2850,60 @@ mod filter_contract_tests {
     }
 
     #[test]
+    fn hidden_filter_contract_is_checked_and_stays_host_only() {
+        let input = eq_input();
+        let mut entity = GraphqlEntitySemanticMetadata {
+            entity_name: "Record".into(),
+            description: "Public record.".into(),
+            default_classification: GraphqlSemanticClassification::Internal,
+            fields: Box::default(),
+            label_fields: Vec::new(),
+            record_version: None,
+            generated_input_members: vec![GraphqlGeneratedInputMember {
+                kind: GraphqlGeneratedInputKind::Where,
+                input_type: "RecordWhereInput".into(),
+                field_name: "hiddenTag".into(),
+                type_ref: input.type_ref.clone(),
+                required: false,
+                filter_input: Some(input.clone()),
+            }],
+        };
+        let catalog = GraphqlSemanticCatalog::compose_descriptors([entity.clone()], []).unwrap();
+        assert!(!format!("{:?}", entity.generated_input_members).contains("StringFilterInput"));
+        let mut public = entity.clone();
+        public.generated_input_members.clear();
+        let public = GraphqlSemanticCatalog::compose_descriptors([public], []).unwrap();
+        assert_eq!(catalog.fingerprint, public.fingerprint);
+        assert_eq!(
+            catalog.extension_payload().unwrap(),
+            public.extension_payload().unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&catalog).unwrap(),
+            serde_json::to_value(&public).unwrap()
+        );
+
+        entity.generated_input_members[0]
+            .filter_input
+            .as_mut()
+            .unwrap()
+            .operators[0]
+            .graphql_name = "bad".into();
+        assert!(validate_entity(&entity).is_err());
+        entity.generated_input_members[0].filter_input = Some(input.clone());
+        entity.generated_input_members[0].type_ref = filter_scalar("String", true);
+        assert!(validate_entity(&entity).is_err());
+        entity.generated_input_members[0].type_ref = input.type_ref;
+        entity.generated_input_members[0].filter_input = None;
+        validate_entity(&entity).expect("older producers may omit the optional contract");
+        entity.generated_input_members[0].kind = GraphqlGeneratedInputKind::Create;
+        entity.generated_input_members[0].input_type = "CreateRecordInput".into();
+        validate_entity(&entity).unwrap();
+        entity.generated_input_members[0].filter_input = Some(eq_input());
+        assert!(validate_entity(&entity).is_err());
+    }
+
+    #[test]
     fn public_catalogue_equality_excludes_generated_input_contracts() {
         let entity = GraphqlEntitySemanticMetadata {
             entity_name: "Record".into(),
@@ -2850,6 +2922,7 @@ mod filter_contract_tests {
                     true,
                 ),
                 required: false,
+                filter_input: None,
             }],
         };
         let catalog = GraphqlSemanticCatalog::compose_descriptors([entity], []).unwrap();
