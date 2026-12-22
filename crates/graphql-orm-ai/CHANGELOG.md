@@ -3,12 +3,23 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 review_by: 2027-06-17
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.434.0
+
+- **Changed, Security (#184)** the session, run, message and attachment
+  summaries now apply the tenant rule approval summaries already had. A caller
+  with a tenant claim sees only rows whose session names exactly that tenant,
+  on every generated read path and in `Changed` events, whatever the host's
+  `AiAccessPolicy` allows. Rows of another tenant or without a tenant are
+  absent. Callers without a tenant claim are unaffected. See
+  [tenant isolation](docs/policy-safe-projections.md#tenant-isolation) and the
+  [migration guide](MIGRATION.md#04330-to-04340-tenant-isolation-in-every-summary-184).
 
 ## Unreleased - 0.431.1
 

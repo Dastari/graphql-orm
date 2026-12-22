@@ -72,6 +72,7 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.352.0**; **`graphql-orm-macros` 0.352.0**; **`graphql-orm-operation-catalog` 0.26.0**; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.431.1; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.39.0.
 
+- **Action needed** (`graphql-orm-ai` 0.434.0, #184) for hosts that list the session, run, message or attachment summaries and give users a tenant claim. A tenant-bound caller [no longer sees their own sessions from another tenant or from no tenant](../../crates/graphql-orm-ai/MIGRATION.md#04330-to-04340-tenant-isolation-in-every-summary-184) in these summaries. Check that stored session tenants match your claims exactly. Existing rows, SDL and the AI schema module are unchanged, and callers without a tenant claim are unaffected.
 - **Action needed — Breaking** (`graphql-orm-operation-catalog` 0.26.0, `graphql-orm` and `graphql-orm-macros` 0.352.0, #1649) for Rust code that constructs or exhaustively matches `GraphqlGeneratedInputMember`. Add `filter_input: None` to struct literals and the field or `..` to patterns. Other hosts only rebind: SDL, serialized catalogues and fingerprints are unchanged. See [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649).
 
 ### workspace-2026.12.21.1

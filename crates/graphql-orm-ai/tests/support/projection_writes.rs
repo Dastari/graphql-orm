@@ -17,6 +17,8 @@ use uuid::Uuid;
 mod projection_changed;
 #[allow(dead_code)]
 mod projection_fixtures;
+#[allow(dead_code)]
+mod projection_tenants;
 use projection_changed::*;
 use projection_fixtures::*;
 
@@ -374,4 +376,101 @@ async fn composed_approval_delivery_requires_current_access() {
         .insert(ALICE_SESSION);
     expect_only_attachment(&db, &mut session).await;
     quiet(&mut approval).await;
+}
+
+/// Changes one row of each child kind of tenant fixture `number`.
+async fn edit_children(db: &Db, number: u128) {
+    use projection_tenants::*;
+
+    AiRunRecord::update_by_id(
+        db,
+        &id(RUN, number),
+        UpdateAiRunRecordInput {
+            state: Some("failed".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    AiMessageRecord::update_by_id(
+        db,
+        &id(MESSAGE, number),
+        UpdateAiMessageRecordInput {
+            finalized_at: Some(Some(42)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    rename(db, id(ATTACHMENT, number)).await;
+    AiApprovalRecord::update_by_id(
+        db,
+        &id(APPROVAL, number),
+        UpdateAiApprovalRecordInput {
+            state: Some("approved".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+/// Events arrive in commit order, so an own change committed last must be the
+/// first frame of every stream.
+#[tokio::test]
+async fn tenant_claims_bound_direct_propagated_and_deleted_child_events() {
+    use projection_tenants::*;
+
+    let (mut db, _server) = crate::migrated_test_database::migrated_test_database().await;
+    seed_tenants(&db).await;
+    let resolver = subscribable(&mut db);
+    let caller = tenant_principal(OWNER, TENANT);
+    resolver.callers.lock().unwrap().push(caller.clone());
+    let schema = schema::schema_builder(db.clone()).finish();
+    let mut session = subscribe(&schema, caller.clone(), "aiSessionSummary", None).await;
+    let mut children = Vec::new();
+    for (root, view) in [
+        (RUN, "aiRunSummary"),
+        (MESSAGE, "aiMessageSummary"),
+        (ATTACHMENT, "aiAttachmentSummary"),
+        (APPROVAL, "aiApprovalSummary"),
+    ] {
+        let stream = subscribe(&schema, caller.clone(), view, None).await;
+        children.push((root, stream));
+    }
+    let rows = [OTHER_TENANT, NO_TENANT, CASE_VARIANT, PADDED, OWN];
+
+    for number in rows {
+        edit_children(&db, number).await;
+    }
+    for (root, stream) in &mut children {
+        assert_eq!(next(stream).await["id"], id(*root, OWN).to_string());
+    }
+    // Every own child reaches its session. A message may reach it twice, once
+    // through its run. A frame of any other session fails here.
+    let mut sources = std::collections::BTreeSet::new();
+    while sources.len() < children.len() {
+        let parent = next(&mut session).await;
+        assert_eq!(parent["changeKind"], "PROPAGATED");
+        assert_eq!(parent["id"], id(SESSION, OWN).to_string());
+        sources.insert(parent["sourceEntity"].as_str().unwrap().to_owned());
+    }
+
+    // A deleted child leaves only its parent's event, without a source.
+    for number in rows {
+        AiAttachmentRecord::delete_by_id(&db, &id(ATTACHMENT, number))
+            .await
+            .unwrap();
+    }
+    loop {
+        let parent = next(&mut session).await;
+        assert_eq!(parent["id"], id(SESSION, OWN).to_string());
+        if parent["sourceEntity"].is_null() {
+            assert!(parent["sourceId"].is_null());
+            break;
+        }
+    }
 }
