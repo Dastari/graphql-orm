@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
+Version 0.26.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
+(#1649, **Action needed** for Rust struct literals).
+The optional `GraphqlGeneratedInputMember::filter_input` describes the exact
+operator grammar of a host-only `Where` member. It stays out of public exports.
+
 Version 0.25.0 adds `GraphqlScopeMatchingMode` (#207; breaking release:
 **Action needed** only for code that constructs `GraphqlSemanticCatalog` with
 a struct literal, which gains the public `scope_matching` field; the

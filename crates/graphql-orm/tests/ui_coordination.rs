@@ -18,7 +18,9 @@ fn live_ui_lock_cannot_be_stolen_when_its_timestamp_is_stale() {
         contender.try_lock(),
         Err(std::fs::TryLockError::WouldBlock)
     ));
-    drop(owner);
+    // Closing the handle is not enough: a child forked by the other test holds
+    // an inherited descriptor, and so the lock, until it reaches exec.
+    owner.unlock().expect("release the UI lock");
     contender
         .try_lock()
         .expect("released lock becomes available");
