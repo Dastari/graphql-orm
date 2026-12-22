@@ -14,6 +14,11 @@ const SESSION_COMPONENT_BYTES: usize = 37;
 const MAXIMUM_WORKING_ROOT: usize = MAXIMUM_EXACT_PROJECT_PATH - SESSION_COMPONENT_BYTES;
 const MAXIMUM_CONFIG_ROOT: usize = 1_024;
 
+/// Directory in the config root holding `<session id>/{home,cache,tmp}`. This
+/// adapter's own name; Claude Code does not use it.
+pub(super) const LAUNCH_DIRECTORY: &str = "graphql-orm-ai-launch";
+pub(super) const LAUNCH_SUBDIRECTORIES: [&str; 3] = ["home", "cache", "tmp"];
+
 fn invalid(message: &str) -> ProviderError {
     ProviderError::InvalidConfiguration(message.to_owned())
 }
@@ -35,6 +40,17 @@ fn validate_root(root: &str, maximum: usize) -> Result<(), ProviderError> {
     }
 }
 
+/// Whether a forwarded host variable could move files a session writes out of
+/// the registered storage.
+fn relocates_storage(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.starts_with("XDG_")
+        || matches!(
+            name.as_str(),
+            "HOME" | "CLAUDE_CONFIG_DIR" | "CLAUDE_CODE_TMPDIR" | "TMPDIR" | "TMP" | "TEMP"
+        )
+}
+
 fn contains_path(outer: &str, inner: &str) -> bool {
     inner == outer
         || inner
@@ -53,7 +69,9 @@ fn contains_path(outer: &str, inner: &str) -> bool {
 ///
 /// - the *config root* is the `CLAUDE_CONFIG_DIR` the factory sets. Claude Code
 ///   writes session transcripts below it, **including prompt text and any
-///   resolved entity-reference data a prompt carried**;
+///   resolved entity-reference data a prompt carried**. The adapter adds
+///   `graphql-orm-ai-launch/<session id>/`, the home, cache and temporary
+///   directory of that session's processes;
 /// - the *working root* holds one empty directory per session, named by the
 ///   session ID and used as that session's working directory.
 ///
@@ -153,7 +171,8 @@ impl AiClaudeCodeRetainedSessions {
     /// # Errors
     ///
     /// Rejects unsafe roots, marks of another namespace, storage where only
-    /// one root is marked, an unmarked working root that is not empty, and
+    /// one root is marked (as after a crash during this call, see the local
+    /// harness guide), an unmarked working root that is not empty, and
     /// every non-Unix platform.
     pub fn provision(&self) -> Result<(), ProviderError> {
         super::retained_store::provision(self)
@@ -191,6 +210,7 @@ pub struct AiClaudeCodeSessionLaunch {
     session_id: String,
     working_directory: String,
     arguments: Vec<String>,
+    environment: Vec<(&'static str, String)>,
     resumes: bool,
 }
 
@@ -212,6 +232,16 @@ impl AiClaudeCodeSessionLaunch {
         let retained = registration
             .retained_sessions()
             .ok_or(ProviderError::Unsupported)?;
+        if registration
+            .launch_profile()
+            .environment_allowlist()
+            .iter()
+            .any(|name| relocates_storage(name))
+        {
+            return Err(invalid(
+                "Claude Code environment allowlist moves retained-session storage",
+            ));
+        }
         let mut arguments = registration.launch_arguments().to_vec();
         if arguments.pop().as_deref() != Some("--no-session-persistence") {
             return Err(ProviderError::Rejected);
@@ -219,11 +249,21 @@ impl AiClaudeCodeSessionLaunch {
         let session_id_text = session_id.to_string();
         arguments.push(if resumes { "--resume" } else { "--session-id" }.to_owned());
         arguments.push(session_id_text.clone());
+        let launch = format!("{}/{LAUNCH_DIRECTORY}/{session_id}", retained.config_root());
+        let [home, cache, temporary] = LAUNCH_SUBDIRECTORIES.map(|name| format!("{launch}/{name}"));
+        let environment = vec![
+            ("CLAUDE_CONFIG_DIR", retained.config_root().to_owned()),
+            ("HOME", home),
+            ("XDG_CACHE_HOME", cache),
+            ("TMPDIR", temporary.clone()),
+            ("CLAUDE_CODE_TMPDIR", temporary),
+        ];
         Ok(Self {
             registration_identity: registration.identity().to_owned(),
             session_id: session_id_text,
             working_directory: retained.session_directory(session_id),
             arguments,
+            environment,
             resumes,
         })
     }
@@ -238,6 +278,17 @@ impl AiClaudeCodeSessionLaunch {
     /// launch.
     pub fn arguments(&self) -> &[String] {
         &self.arguments
+    }
+
+    /// Variables the process must run with, set last so that they win over
+    /// anything the factory sets or forwards.
+    ///
+    /// They point the config, home, cache and temporary directory at existing
+    /// directories in the registered storage. Claude Code writes logs naming
+    /// the session below its cache directory, and deletion can only remove
+    /// what is in that storage.
+    pub fn environment(&self) -> &[(&'static str, String)] {
+        &self.environment
     }
 
     /// Existing directory the process must be started in.

@@ -25,6 +25,13 @@ register the deletion service with `AiProviderSessionDeletionRouter`, and pass
 Use a separate profile to keep offering run-scoped turns. Turning the option on
 for an existing profile changes its registration identity.
 
+The factory must set the [launch variables](docs/local-harness.md#factory) and
+declare it with `applies_session_environment`. They replace `HOME`, so the
+login must live in the config root.
+
+A resume that is refused before dispatch, for example at process capacity,
+[ends the conversation](docs/local-harness.md#resume-checks).
+
 Retained sessions can also [wait for an approval](docs/local-harness.md#approvals).
 Run-scoped registrations still refuse approval continuations.
 

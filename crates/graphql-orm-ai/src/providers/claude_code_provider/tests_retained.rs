@@ -25,6 +25,7 @@ use super::{
 use crate::providers::claude_code_wire::AiClaudeCodeWireProcess;
 use crate::providers::claude_code_wire::tests_support::{
     FakeClaudeTransport, GOLDEN_MODEL, GOLDEN_SESSION_ID, golden_registration,
+    registration_with_profile,
 };
 use crate::{
     AiCapabilityDeliveryMode, AiOpenedProviderSession, AiProvider,
@@ -387,7 +388,48 @@ fn opting_in_changes_only_the_retained_identity_and_launch() {
             storage.work(id).to_str().unwrap()
         );
         assert!(!format!("{launch:?}").contains(&id.to_string()));
+        let own = storage.launch(id);
+        let path = |path: &Path| path.to_str().unwrap().to_owned();
+        assert_eq!(
+            launch.environment(),
+            [
+                ("CLAUDE_CONFIG_DIR", path(&storage.config)),
+                ("HOME", path(&own.join("home"))),
+                ("XDG_CACHE_HOME", path(&own.join("cache"))),
+                ("TMPDIR", path(&own.join("tmp"))),
+                ("CLAUDE_CODE_TMPDIR", path(&own.join("tmp"))),
+            ]
+        );
         assert!(AiClaudeCodeLaunchProfile::validate_cli_arguments(launch.arguments()).is_err());
+    }
+}
+
+/// A forwarded host variable must not move session files out of the storage.
+#[test]
+fn a_launch_refuses_an_allowlist_that_moves_its_files() {
+    let storage = unmarked_storage();
+    let launch = |variable: &str| {
+        let profile = AiClaudeCodeLaunchProfile::broker_only_v1()
+            .with_environment_allowlist(
+                crate::AiHarnessEnvironmentAllowlist::new([variable.to_owned()]).unwrap(),
+            )
+            .unwrap();
+        let registration = registration_with_profile(PROFILE, vec![], profile)
+            .with_retained_sessions(storage.retained.clone());
+        AiClaudeCodeSessionLaunch::new(&registration, Uuid::new_v4(), false)
+    };
+    launch("LANG").unwrap();
+    for variable in [
+        "HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_TMPDIR",
+    ] {
+        assert!(launch(variable).is_err(), "{variable}");
     }
 }
 
@@ -576,6 +618,11 @@ async fn neither_mode_serves_the_other() {
             .await,
         "a retained registration without a session",
     );
+    assert_eq!(
+        factory.run_scoped_launches.load(Ordering::SeqCst),
+        0,
+        "a retained registration never falls back to a run-scoped launch"
+    );
     let plain = provider(golden_registration(PROFILE, vec![], false), &factory);
     let run = run();
     let session = run.session(descriptor(&registration), session_cursor);
@@ -600,23 +647,31 @@ async fn neither_mode_serves_the_other() {
     ));
     assert!(AiClaudeCodeWireProcess::new(Arc::new(registration), transport).is_err());
 
-    // A factory that has not opted in keeps the profile disabled.
-    let mut unreviewed = Factory::new(Behaviour::default());
-    Arc::get_mut(&mut unreviewed).unwrap().admits_retained = false;
-    let disabled = provider(storage.registration(), &unreviewed);
-    assert!(!disabled.is_admitted());
-    assert!(!disabled.capabilities().provider_retained_continuation);
-    assert!(matches!(
-        disabled
-            .create_empty_session(
-                &run.binding,
-                &descriptor(disabled.registration()),
-                &request()
-            )
-            .await,
-        Err(ProviderError::Unsupported)
-    ));
-    assert_eq!(factory.launch_count() + unreviewed.launch_count(), 0);
+    // A factory that has not opted in, or does not apply the session's
+    // environment, keeps the profile disabled.
+    for (admits_retained, applies_environment) in [(false, true), (true, false)] {
+        let mut unreviewed = Factory::new(Behaviour::default());
+        let settings = Arc::get_mut(&mut unreviewed).unwrap();
+        settings.admits_retained = admits_retained;
+        settings.applies_environment = applies_environment;
+        let disabled = provider(storage.registration(), &unreviewed);
+        assert!(!disabled.is_admitted());
+        assert!(!disabled.capabilities().provider_retained_continuation);
+        assert!(matches!(
+            disabled
+                .create_empty_session(
+                    &run.binding,
+                    &descriptor(disabled.registration()),
+                    &request()
+                )
+                .await,
+            Err(ProviderError::Unsupported)
+        ));
+        assert_eq!(unreviewed.launch_count(), 0);
+        let run_scoped = provider(golden_registration(PROFILE, vec![], false), &unreviewed);
+        assert!(run_scoped.is_admitted(), "run-scoped turns need neither");
+    }
+    assert_eq!(factory.launch_count(), 0);
 }
 
 /// An approved outcome may only continue a session that already had a turn.
@@ -778,6 +833,106 @@ async fn resume_refuses_every_identity_mismatch_before_launch() {
     assert_eq!(factory.launch_count(), 0);
 }
 
+/// `ProviderRequestContext` compares the same fields first, so the provider's
+/// own check is exercised directly.
+#[test]
+fn a_claim_must_match_the_run_in_every_field() {
+    let storage = storage();
+    let provider = provider(storage.registration(), &Factory::new(Behaviour::default()));
+    let run = run();
+    let session = run.session(
+        descriptor(provider.registration()),
+        cursor(provider.registration(), Uuid::new_v4()),
+    );
+    let owner = crate::provider_run::provider_run_owner_fingerprint(&run.owner);
+    let bound = |session_id, run_id, attempt_id, lease| {
+        let binding =
+            AiProviderRunBinding::new(session_id, run_id, attempt_id, lease, owner).unwrap();
+        provider.validate_session(&session, &binding).is_ok()
+    };
+    assert!(bound(run.session_id, run.run_id, run.attempt_id, 1));
+    assert!(!bound(AiSessionId::new(), run.run_id, run.attempt_id, 1));
+    assert!(!bound(run.session_id, AiRunId::new(), run.attempt_id, 1));
+    assert!(!bound(run.session_id, run.run_id, Uuid::new_v4(), 1));
+    assert!(!bound(run.session_id, run.run_id, run.attempt_id, 2));
+}
+
+#[tokio::test]
+async fn creation_refuses_a_descriptor_of_another_registration() {
+    let storage = storage();
+    let factory = Factory::new(Behaviour::default());
+    let provider = provider(storage.registration(), &factory);
+    let changed = storage
+        .registration()
+        .with_usage_model("other-usage-model".to_owned())
+        .unwrap();
+    assert!(matches!(
+        provider
+            .create_empty_session(&run().binding, &descriptor(&changed), &request())
+            .await,
+        Err(ProviderError::Rejected)
+    ));
+    assert_eq!(factory.launch_count(), 0);
+    assert!(provider.excluded_session_ids().await.unwrap().is_empty());
+}
+
+#[test]
+fn a_process_refuses_the_launch_of_another_registration() {
+    let storage = storage();
+    let registration = storage.registration();
+    let launch = AiClaudeCodeSessionLaunch::new(&registration, Uuid::new_v4(), false).unwrap();
+    let build = |registration: AiClaudeCodeRegistration| {
+        let registration = Arc::new(registration);
+        let transport = FakeClaudeTransport::new(registration.clone(), false, false, 1);
+        AiClaudeCodeWireProcess::new_retained(registration, &launch, Arc::new(transport))
+    };
+    assert!(build(registration.clone()).is_ok());
+    let changed = registration
+        .with_usage_model("other-usage-model".to_owned())
+        .unwrap();
+    assert!(build(changed).is_err());
+}
+
+/// A created session is empty exactly once. After its first activation it can
+/// be neither activated as empty again nor discarded, which would delete it.
+#[tokio::test]
+async fn a_created_session_is_used_as_empty_only_once() {
+    let storage = storage();
+    let factory = Factory::new(Behaviour::default());
+    let provider = provider(storage.registration(), &factory);
+    let run = run();
+    let descriptor = descriptor(provider.registration());
+    let cursor = provider
+        .create_empty_session(&run.binding, &descriptor, &request())
+        .await
+        .unwrap();
+    let activate = || {
+        let session = run
+            .session(descriptor.clone(), cursor.clone())
+            .activate_newly_bound_empty(run.binding, &cursor)
+            .unwrap();
+        provider.dispatch(request().into(), run.context(Some(session)))
+    };
+    finish(activate().await).await.unwrap();
+    let prompts = || {
+        let written = factory.written.lock().unwrap();
+        written.iter().filter(|f| f["type"] == "user").count()
+    };
+    assert_eq!(prompts(), 1);
+
+    assert!(
+        provider
+            .discard_empty_session(&run.binding, &descriptor, &cursor)
+            .await
+            .is_err()
+    );
+    assert!(storage.transcript(id_of(&cursor)).exists());
+    assert_eq!(factory.killed(), 0, "the refused discard changed nothing");
+    assert_refused_before_dispatch(activate().await, "a second activation as empty");
+    assert_eq!(prompts(), 1);
+    assert_eq!(factory.launch_count(), 1);
+}
+
 #[tokio::test]
 async fn resume_requires_the_stored_session_to_be_intact() {
     type Damage = fn(&Storage, Uuid);
@@ -858,6 +1013,13 @@ async fn a_process_on_another_session_or_directory_yields_no_output() {
             "directory",
             Behaviour {
                 reported_cwd: Some(storage.working.to_str().unwrap().to_owned()),
+                ..Behaviour::default()
+            },
+        ),
+        (
+            "original directory",
+            Behaviour {
+                reported_original_cwd: Some(storage.working.to_str().unwrap().to_owned()),
                 ..Behaviour::default()
             },
         ),
@@ -996,6 +1158,9 @@ async fn unused_sessions_leave_nothing_behind() {
     assert!(create().await.is_err());
     assert_eq!(factory.launch_count(), 1);
     assert!(provider.excluded_session_ids().await.unwrap().is_empty());
+    let mentions = |id: &str| walk(&storage.config).iter().any(|p| p.contains(id));
+    let failed = factory.launches.lock().unwrap()[0].session_id().to_owned();
+    assert!(!mentions(&failed));
 
     factory.behave(Behaviour::default());
     let cursor = create().await.unwrap();
@@ -1004,7 +1169,9 @@ async fn unused_sessions_leave_nothing_behind() {
     let discard = |cursor| provider.discard_empty_session(&run.binding, &descriptor, cursor);
     assert!(discard(&foreign).await.is_err());
     assert_eq!(provider.excluded_session_ids().await.unwrap().len(), 1);
+    assert!(mentions(&id_of(&cursor).to_string()));
     discard(&cursor).await.unwrap();
+    assert!(!mentions(&id_of(&cursor).to_string()));
     assert_eq!(factory.killed(), 1);
     assert!(provider.excluded_session_ids().await.unwrap().is_empty());
     assert!(discard(&cursor).await.is_err());
@@ -1090,8 +1257,15 @@ async fn deletion_removes_exactly_one_session_and_repeats_safely() {
     assert!(!left.iter().any(|path| path.contains(&gone)), "{left:?}");
     assert!(!storage.work(id_of(&doomed)).exists());
     let other = id_of(&kept).to_string();
-    // 3 trees of 3 entries, the project's 5 and the log.
-    assert_eq!(left.iter().filter(|path| path.contains(&other)).count(), 15);
+    // 3 trees of 3 entries, the project's 5, the debug log, and the launch
+    // directory with its 3 subdirectories and the 4 levels of the MCP log.
+    assert_eq!(left.iter().filter(|path| path.contains(&other)).count(), 23);
+    let records = std::fs::read_dir(storage.config.join("sessions")).unwrap();
+    let records = records
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 1, "one per launch of the kept session");
+    assert!(records[0].contains(&other));
     storage.assert_untouched_files();
     finish(resume(&provider, &run(), &kept).await)
         .await
@@ -1159,7 +1333,16 @@ async fn deletion_refuses_requests_for_anything_else() {
 fn deletion_never_leaves_its_roots_and_reports_what_it_could_not_remove() {
     type Damage = fn(&Storage, Uuid, &Path);
     // Each case puts something in the way; `outside` must survive all of them.
-    let cases: [(&str, Damage); 10] = [
+    let cases: [(&str, Damage); 12] = [
+        ("linked launch directories", |s, _, outside| {
+            symlink(outside, s.config.join("graphql-orm-ai-launch")).unwrap();
+        }),
+        ("linked ancestor of the roots", |s, _, _| {
+            let base = s.config.parent().unwrap();
+            let moved = base.with_extension("moved");
+            std::fs::rename(base, &moved).unwrap();
+            symlink(moved, base).unwrap();
+        }),
         ("linked project", |s, id, outside| {
             std::fs::remove_dir_all(s.project(id)).unwrap();
             std::fs::rename(

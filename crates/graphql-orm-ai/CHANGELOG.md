@@ -21,7 +21,12 @@ supersedes: []
   through `OrmAiApprovalService`. The resumed process receives only the approved
   outcome, and no tool call is repeated.
 - **Added (#1239)** `AiClaudeCodeDeletionService`, which deletes the files of
-  one retained session and proves their absence without starting `claude`.
+  one retained session and proves their absence without starting `claude`. Its
+  cost grows with the number of names in the storage, but there is no limit.
+- **Added (#1239)** `AiClaudeCodeSessionLaunch::environment` and the factory
+  declaration `applies_session_environment`. Retained launches keep their home,
+  cache and temporary files where deletion covers them, and stay disabled until
+  the factory declares that it sets these variables.
 - **Added (#1239)** `AiClaudeCodeProvider::excluded_session_ids`, so a local
   transcript scan does not count this provider's turns twice.
 

@@ -227,7 +227,8 @@ impl AiClaudeCodeProvider {
     fn factory_admits(&self) -> bool {
         self.factory.admits(&self.registration)
             && (self.registration.retained_sessions().is_none()
-                || self.factory.admits_retained_sessions(&self.registration))
+                || (self.factory.admits_retained_sessions(&self.registration)
+                    && self.factory.applies_session_environment(&self.registration)))
     }
 
     /// Claude Code session IDs whose usage this provider accounts for.
@@ -241,7 +242,9 @@ impl AiClaudeCodeProvider {
     /// no transcript; they are listed as a precaution.
     ///
     /// Take the set immediately before each scan, and combine the sets of all
-    /// providers that share the scanned config root.
+    /// providers that share the scanned config root. A session created while
+    /// the scan runs is not in it: take the set again afterwards and drop the
+    /// scan's records of those sessions as well.
     ///
     /// # Errors
     ///
@@ -394,6 +397,7 @@ impl AiClaudeCodeProvider {
             .retained_sessions()
             .ok_or(ProviderError::Unsupported)?
             .clone();
+        let exact = AiClaudeCodeSessionLaunch::new(&self.registration, session_id, resumes)?;
         let lock = blocking(move || {
             if resumes {
                 retained_store::open(&storage, session_id)
@@ -402,7 +406,6 @@ impl AiClaudeCodeProvider {
             }
         })
         .await?;
-        let exact = AiClaudeCodeSessionLaunch::new(&self.registration, session_id, resumes)?;
         let expected = exact.session_id().to_owned();
         let process = self
             .factory

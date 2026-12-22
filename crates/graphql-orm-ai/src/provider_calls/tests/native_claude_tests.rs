@@ -255,10 +255,14 @@ impl Parked {
         .await
         .unwrap();
         assert_eq!(
-            report.cancelled_denied + report.cancelled_revoked,
+            report.cancelled_denied + report.cancelled_revoked + report.cancelled_expired,
             1,
             "{report:?}"
         );
+        self.assert_cancelled(reason).await;
+    }
+
+    async fn assert_cancelled(&self, reason: &str) {
         let run = self.run().await;
         assert_eq!(run.state, "cancelled");
         assert_eq!(run.error_code.as_deref(), Some(reason));
@@ -347,6 +351,51 @@ async fn a_revoked_approval_never_runs_and_never_resumes() {
     parked
         .assert_closed_without_resuming("approval_revoked")
         .await;
+}
+
+#[tokio::test]
+async fn an_expired_approval_never_runs_and_never_resumes() {
+    let parked = Box::pin(park()).await;
+    AiApprovalRecord::update_by_id(
+        &parked.fixture.database,
+        &parked.approval.id,
+        crate::persistence::UpdateAiApprovalRecordInput {
+            expires_at: Some(OffsetDateTime::now_utc().unix_timestamp() - 1),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    parked
+        .assert_closed_without_resuming("approval_expired")
+        .await;
+}
+
+#[tokio::test]
+async fn a_cancelled_wait_never_runs_and_never_resumes() {
+    let parked = Box::pin(park()).await;
+    parked.decide(AiApprovalDecision::Approve).await;
+    crate::OrmAiRunCancellationService::new(
+        parked.fixture.database.clone(),
+        Arc::new(AllowAccess),
+        Arc::new(ProtectionPolicy),
+        Arc::new(DatabaseManagedContentProtector),
+        parked.resolver.clone(),
+        Arc::new(SystemClock),
+        crate::AiRunCancellationLimits::default(),
+        Arc::new(crate::AiRunCancellationHub::default()),
+    )
+    .request_cancellation(
+        &parked.fixture.principal,
+        crate::CancelAiRunInput {
+            session_id: parked.fixture.lease.session_id().0,
+            run_id: parked.fixture.lease.run_id().0,
+            client_request_id: Uuid::new_v4(),
+        },
+    )
+    .await
+    .unwrap();
+    parked.assert_cancelled("owner_cancelled").await;
 }
 
 /// The owner is resolved again on resume. An approval given earlier does not

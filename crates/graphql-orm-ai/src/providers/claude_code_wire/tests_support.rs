@@ -73,6 +73,14 @@ pub(crate) fn unbound_registration(
 ) -> AiClaudeCodeRegistration {
     let profile = AiClaudeCodeLaunchProfile::broker_only_v1()
         .with_include_partial_messages(include_partial_messages);
+    registration_with_profile(profile_id, tools, profile)
+}
+
+pub(crate) fn registration_with_profile(
+    profile_id: &str,
+    tools: Vec<ModelToolDefinition>,
+    profile: AiClaudeCodeLaunchProfile,
+) -> AiClaudeCodeRegistration {
     AiClaudeCodeRegistration::new(
         profile_id.to_owned(),
         GOLDEN_MODEL.to_owned(),

@@ -56,7 +56,7 @@ pub(crate) fn private_file(path: &Path, content: &str) {
 
 pub(crate) fn unmarked_storage() -> Storage {
     let directory = tempfile::tempdir().unwrap();
-    let base = directory.path().canonicalize().unwrap();
+    let base = directory.path().canonicalize().unwrap().join("base");
     let (config, working) = (base.join("config"), base.join("work"));
     private_dir(&config);
     private_dir(&working);
@@ -109,6 +109,13 @@ impl Storage {
         self.working.join(id.to_string())
     }
 
+    /// Home, cache and temporary directory of the session's processes.
+    pub(crate) fn launch(&self, id: Uuid) -> PathBuf {
+        self.config
+            .join("graphql-orm-ai-launch")
+            .join(id.to_string())
+    }
+
     /// Lays a prompted session down without running a turn.
     pub(crate) fn seed(&self) -> Uuid {
         let id = Uuid::new_v4();
@@ -136,10 +143,45 @@ pub(crate) fn write_transcript(path: &Path, id: Uuid, prompt: &str) {
     private_file(path, &format!("{line}\n"));
 }
 
+/// What every Claude Code process leaves behind besides the transcript when it
+/// is killed: its process record and, after a broker call, an MCP log.
+fn write_process_files(launch: &AiClaudeCodeSessionLaunch, count: usize) {
+    let variable = |name: &str| {
+        let (_, value) = launch
+            .environment()
+            .iter()
+            .find(|(key, _)| *key == name)
+            .unwrap();
+        PathBuf::from(value)
+    };
+    for name in ["HOME", "XDG_CACHE_HOME", "TMPDIR", "CLAUDE_CODE_TMPDIR"] {
+        assert!(variable(name).is_dir(), "{name} must exist before a launch");
+    }
+    let content = serde_json::json!({
+        // Beyond every real process ID, so the process has ended.
+        "pid": 2_000_000_000 + count,
+        "sessionId": launch.session_id(),
+        "cwd": launch.working_directory(),
+    });
+    let sessions = variable("CLAUDE_CONFIG_DIR").join("sessions");
+    private_dir(&sessions);
+    private_file(
+        &sessions.join(format!("{}.json", content["pid"])),
+        &content.to_string(),
+    );
+    let logs = variable("XDG_CACHE_HOME")
+        .join("claude-cli-nodejs")
+        .join(launch.working_directory().replace(['/', '.'], "-"))
+        .join("mcp-logs-broker");
+    private_dir(&logs);
+    private_file(&logs.join("log.jsonl"), &content.to_string());
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Behaviour {
     pub(crate) reported_session: Option<String>,
     pub(crate) reported_cwd: Option<String>,
+    pub(crate) reported_original_cwd: Option<String>,
     pub(crate) unpinned: bool,
     pub(crate) fail_launch: bool,
     /// Accepts the prompt and then never answers.
@@ -203,16 +245,24 @@ impl AiClaudeCodeWireTransport for RetainedTransport {
             if self.launch.resumes() && frame.contains("ui_invalidate") {
                 continue;
             }
-            return Ok(frame
+            let frame = frame
                 .replace(GOLDEN_SESSION_ID, session)
-                .replace(GOLDEN_CWD, cwd)
-                .into_bytes());
+                .replace(GOLDEN_CWD, cwd);
+            if let Some(original) = &self.behaviour.reported_original_cwd
+                && frame.contains(r#""subtype":"init""#)
+            {
+                let mut value: Value = serde_json::from_str(&frame).unwrap();
+                value["original_cwd"] = original.as_str().into();
+                return Ok(format!("{value}\n").into_bytes());
+            }
+            return Ok(frame.into_bytes());
         }
     }
 }
 
 pub(crate) struct Factory {
     pub(crate) admits_retained: bool,
+    pub(crate) applies_environment: bool,
     pub(crate) behaviour: Mutex<Behaviour>,
     pub(crate) launches: Mutex<Vec<AiClaudeCodeSessionLaunch>>,
     pub(crate) run_scoped_launches: AtomicUsize,
@@ -225,6 +275,7 @@ impl Factory {
     pub(crate) fn new(behaviour: Behaviour) -> Arc<Self> {
         Arc::new(Self {
             admits_retained: true,
+            applies_environment: true,
             behaviour: Mutex::new(behaviour),
             launches: Mutex::default(),
             run_scoped_launches: AtomicUsize::new(0),
@@ -264,6 +315,10 @@ impl AiClaudeCodeProcessFactory for Factory {
         self.admits_retained
     }
 
+    fn applies_session_environment(&self, _: &AiClaudeCodeRegistration) -> bool {
+        self.applies_environment
+    }
+
     fn version_observation(
         &self,
         registration: &AiClaudeCodeRegistration,
@@ -290,7 +345,11 @@ impl AiClaudeCodeProcessFactory for Factory {
         registration: Arc<AiClaudeCodeRegistration>,
         launch: AiClaudeCodeSessionLaunch,
     ) -> Result<AiClaudeCodeLaunchedProcess, ProviderError> {
-        self.launches.lock().unwrap().push(launch.clone());
+        let count = {
+            let mut launches = self.launches.lock().unwrap();
+            launches.push(launch.clone());
+            launches.len()
+        };
         let behaviour = self.behaviour.lock().unwrap().clone();
         if behaviour.fail_launch {
             return Err(ProviderError::Unavailable);
@@ -301,6 +360,7 @@ impl AiClaudeCodeProcessFactory for Factory {
             return AiClaudeCodeWireProcess::new(plain, Arc::new(transport))
                 .map(|process| self.launched(process));
         }
+        write_process_files(&launch, count);
         let retained = registration.retained_sessions().unwrap();
         let id: Uuid = launch.session_id().parse().unwrap();
         let transport = RetainedTransport {

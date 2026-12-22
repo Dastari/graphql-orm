@@ -206,16 +206,29 @@ pub trait AiClaudeCodeProcessFactory: Send + Sync {
         false
     }
 
+    /// True only when [`Self::launch_retained`] sets every variable of
+    /// [`AiClaudeCodeSessionLaunch::environment`] exactly, after all others.
+    ///
+    /// Claude Code also writes files that name the session outside its config
+    /// directory, for example MCP logs below the user's cache directory.
+    /// Deletion covers them only in the place these variables select.
+    ///
+    /// Defaults to `false`, which keeps retained registrations disabled.
+    fn applies_session_environment(&self, _registration: &AiClaudeCodeRegistration) -> bool {
+        false
+    }
+
     /// Launches one process for one retained session, without business input.
     ///
     /// All requirements of this trait apply, with these differences:
     /// - pass [`AiClaudeCodeSessionLaunch::arguments`] verbatim instead of the
     ///   registration's run-scoped arguments;
     /// - start in [`AiClaudeCodeSessionLaunch::working_directory`] and set
-    ///   `CLAUDE_CONFIG_DIR` to
-    ///   [`super::AiClaudeCodeRetainedSessions::config_root`]. A sandbox must
-    ///   show both roots at these same paths, and should expose no other
-    ///   session's working directory;
+    ///   [`AiClaudeCodeSessionLaunch::environment`] last, which replaces the
+    ///   `HOME` and `CLAUDE_CONFIG_DIR` of a run-scoped launch. A sandbox must
+    ///   show both roots of [`super::AiClaudeCodeRetainedSessions`] at these
+    ///   same paths, should expose no other session's working directory, and
+    ///   should give the process no other writable directory that persists;
     /// - run as the host's own user with a umask that denies group and other
     ///   writes, or later resumes and deletions refuse the files;
     /// - build the process with

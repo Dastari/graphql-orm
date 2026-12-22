@@ -36,18 +36,24 @@ pub(super) async fn delete_session(
 ///
 /// For the exact session named by the cursor it removes, below the config
 /// root, the session's own project directory (transcript included), its
-/// `tasks`, `file-history` and `session-env` directories and its `debug` log,
-/// and finally the session's working directory. It reports absence only when
-/// all of these are gone and no name in the first three levels of the config
-/// root still carries the session ID. Deleting a session that is already gone
+/// `tasks`, `file-history` and `session-env` directories, its `debug` log, the
+/// home, cache and temporary directory of its processes, and the process
+/// records `sessions/<pid>.json` that name it, and finally the session's
+/// working directory. It reports absence only when all of these are gone and
+/// no name in the first three levels of the config root still carries the
+/// session ID. The proof covers the two registered roots and nothing else.
+/// Deleting a session that is already gone
 /// succeeds. Anything unexpected, such as a symbolic link, a second hard link,
 /// a foreign owner, an unknown file, unmarked storage or a session still in
 /// use, is an error; the session then stays pending deletion and a later call
-/// continues.
+/// continues. A call stops with [`ProviderError::Unavailable`] after two
+/// minutes; what it removed by then stays removed.
+///
+/// A process record is removed only if its content names this session and its
+/// process has ended. Records of other sessions are never removed.
 ///
 /// Claude Code's own bookkeeping is not session content and is left alone:
-/// `.claude.json` and its copies in `backups/` may name the working directory,
-/// and a killed process may leave `sessions/<pid>.json` with the session ID.
+/// `.claude.json` and its copies in `backups/` may name the working directory.
 pub struct AiClaudeCodeDeletionService {
     registration: Arc<AiClaudeCodeRegistration>,
     clock: Arc<dyn Clock>,
