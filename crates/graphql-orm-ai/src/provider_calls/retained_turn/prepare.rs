@@ -90,10 +90,14 @@ impl AiProviderCallExecutor {
         {
             session_plan.native_context = Some((evidence.clone(), plan.offering_fingerprint()));
         }
-        let (mut claim, mut newly_bound_cursor) = match session_service
+        let disposition = session_service
             .disposition_for_run(&lease, &session_plan)
-            .await?
-        {
+            .await?;
+        let mut resumed_from_rest = matches!(
+            disposition,
+            crate::AiProviderSessionRunDisposition::Resume(_)
+        );
+        let (mut claim, mut newly_bound_cursor) = match disposition {
             crate::AiProviderSessionRunDisposition::Resume(_) => (
                 session_service
                     .claim_for_run(
@@ -280,6 +284,7 @@ impl AiProviderCallExecutor {
                     Ok((fresh_claim, cursor)) => {
                         claim = fresh_claim;
                         newly_bound_cursor = Some(cursor);
+                        resumed_from_rest = false;
                     }
                     Err(error) => return Err(error),
                 }
@@ -316,11 +321,9 @@ impl AiProviderCallExecutor {
                     .await?;
                 let safe_plan =
                     heap_future(|| self.withheld_tool_history_plan(&lease, plan)).await?;
-                return heap_future(|| {
-                    self.execute_inner(lease_state, safe_plan, None, None, None, 0)
-                })
-                .await
-                .map(|result| RetainedTurnPreparation::Finished(Box::new(result)));
+                return heap_future(|| self.execute_inner(lease_state, safe_plan, None, None, 0))
+                    .await
+                    .map(|result| RetainedTurnPreparation::Finished(Box::new(result)));
             }
             Err(error) => return Err(error),
         };
@@ -374,6 +377,7 @@ impl AiProviderCallExecutor {
                 dynamic_execution,
                 claim,
                 opened,
+                resumed_from_rest,
                 historical_image_units,
             },
         )))

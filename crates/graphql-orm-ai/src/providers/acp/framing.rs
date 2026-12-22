@@ -7,8 +7,8 @@ use std::fmt;
 #[cfg(feature = "provider-antigravity-acp")]
 use serde::de::{DeserializeSeed, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 #[cfg(feature = "provider-antigravity-acp")]
-use serde_json::{Map, Number};
-use serde_json::{Value, json};
+use serde_json::Number;
+use serde_json::{Map, Value, json};
 
 #[cfg(feature = "provider-antigravity-acp")]
 use super::transport::AcpWireTransport;
@@ -41,6 +41,34 @@ pub(in crate::providers) fn classify_protocol(
 
 pub(in crate::providers) fn rejected() -> ProviderError {
     ProviderError::Classified(Failure::ProtocolViolation)
+}
+
+/// Whether `object` holds every key in `keys` and no other.
+pub(in crate::providers) fn has_exact_keys(object: &Map<String, Value>, keys: &[&str]) -> bool {
+    object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
+}
+
+/// Returns the update of a session notification that holds exactly the update
+/// fields in `keys`, in an envelope for `session` that adds nothing.
+///
+/// Reports of a session's settings use this rule instead of
+/// `harness_tolerance`: a name that is not a known word there would pass as
+/// informational, and in a settings report every field is a setting. The
+/// caller compares the values.
+pub(in crate::providers) fn exact_session_update<'a>(
+    message: &'a Value,
+    session: &str,
+    keys: &[&str],
+) -> Option<&'a Map<String, Value>> {
+    let envelope = message.as_object()?;
+    let params = envelope.get("params")?.as_object()?;
+    let update = params.get("update")?.as_object()?;
+    (has_exact_keys(envelope, &["jsonrpc", "method", "params"])
+        && envelope["jsonrpc"] == "2.0"
+        && has_exact_keys(params, &["sessionId", "update"])
+        && params["sessionId"] == session
+        && has_exact_keys(update, keys))
+    .then_some(update)
 }
 
 /// Validates a bounded, non-empty, control-free ACP identifier (session ID,

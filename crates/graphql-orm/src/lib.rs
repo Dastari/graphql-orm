@@ -486,6 +486,21 @@ pub mod __private {
     }
 
     #[doc(hidden)]
+    pub mod relation_object {
+        pub use crate::graphql::relation_object::{
+            GeneratedRelationFields, RelationComplexity, RelationField, complex_fields,
+            create_type_info, resolve_field, to_many_complexity, to_one_complexity,
+        };
+    }
+
+    #[doc(hidden)]
+    pub mod relation_read {
+        pub use crate::graphql::relation_read::{
+            AuthorizedRelation, GeneratedRelation, RelationPage, RelationSourceKey,
+        };
+    }
+
+    #[doc(hidden)]
     pub mod root_object {
         pub use crate::graphql::root_object::{
             GeneratedRootObject, GeneratedSubscriptionRoot, RootArgument, RootEntityKey,

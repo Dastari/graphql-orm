@@ -65,6 +65,7 @@ pub(super) fn classify_background_retrieval_error(
         | ProviderError::StatelessNativeItemRejected
         | ProviderError::NewlyBoundTurnRejected(_)
         | ProviderError::RetainedTurnRejected(_)
+        | ProviderError::RetainedSessionUnused(_)
         | ProviderError::Cancelled
         | ProviderError::Classified(_) => {
             AiOpenAiBackgroundRetrievalAttempt::RecoveryRequired(background_retrieval_failure(

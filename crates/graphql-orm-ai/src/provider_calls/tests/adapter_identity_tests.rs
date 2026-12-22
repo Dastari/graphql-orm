@@ -1022,8 +1022,7 @@ async fn codex_grok_and_claude_register_side_by_side() {
     feature = "provider-claude-code",
     feature = "provider-antigravity-acp"
 ))]
-#[tokio::test]
-async fn codex_grok_claude_and_antigravity_coexist_with_exact_routing_and_collision_refusal() {
+fn coexisting_codex() -> AiCodexAppServerProvider {
     struct NoCodex;
     #[async_trait]
     impl AiCodexAppServerRunProcessFactory for NoCodex {
@@ -1035,7 +1034,7 @@ async fn codex_grok_claude_and_antigravity_coexist_with_exact_routing_and_collis
         }
     }
 
-    let codex = AiCodexAppServerProvider::new(
+    AiCodexAppServerProvider::new(
         Arc::new(
             AiCodexAppServerRegistration::new(
                 "codex-profile",
@@ -1048,11 +1047,17 @@ async fn codex_grok_claude_and_antigravity_coexist_with_exact_routing_and_collis
             .expect("codex registration"),
         ),
         AiCodexAppServerRunPool::new(Arc::new(NoCodex), AiCodexAppServerRunLimits::default()),
-    );
+    )
+}
 
-    let fixture = fixture(Vec::new()).await;
-    let tools = tool_plan(&fixture).request.tools;
-    let grok = AiGrokAcpProvider::new(
+#[cfg(all(
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code",
+    feature = "provider-antigravity-acp"
+))]
+fn coexisting_grok(tools: Vec<crate::ModelToolDefinition>) -> AiGrokAcpProvider {
+    AiGrokAcpProvider::new(
         Arc::new(
             AiGrokAcpRegistration::new(
                 "grok-profile".into(),
@@ -1068,7 +1073,7 @@ async fn codex_grok_claude_and_antigravity_coexist_with_exact_routing_and_collis
                 .unwrap(),
                 ModelReasoningEffort::Low,
                 "Use authorized tools".into(),
-                tools.clone(),
+                tools,
                 16_384,
                 2_048,
                 8,
@@ -1079,11 +1084,19 @@ async fn codex_grok_claude_and_antigravity_coexist_with_exact_routing_and_collis
         2,
         std::time::Duration::from_secs(5),
     )
-    .unwrap();
+    .unwrap()
+}
 
+#[cfg(all(
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code",
+    feature = "provider-antigravity-acp"
+))]
+fn coexisting_claude(tools: Vec<crate::ModelToolDefinition>) -> AiClaudeCodeProvider {
     let claude_factory = Arc::new(crate::providers::ClaudeReferenceWireFactory::default());
     claude_factory.admitted.store(true, Ordering::Release);
-    let claude = AiClaudeCodeProvider::new(
+    AiClaudeCodeProvider::new(
         Arc::new(
             AiClaudeCodeRegistration::new(
                 "claude-profile".into(),
@@ -1112,7 +1125,22 @@ async fn codex_grok_claude_and_antigravity_coexist_with_exact_routing_and_collis
         2,
         std::time::Duration::from_secs(5),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[cfg(all(
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code",
+    feature = "provider-antigravity-acp"
+))]
+#[tokio::test]
+async fn codex_grok_claude_and_antigravity_coexist_with_exact_routing_and_collision_refusal() {
+    let fixture = fixture(Vec::new()).await;
+    let tools = tool_plan(&fixture).request.tools;
+    let codex = coexisting_codex();
+    let grok = coexisting_grok(tools.clone());
+    let claude = coexisting_claude(tools);
 
     let antigravity =
         crate::providers::new_admitted_antigravity_provider_for_coexistence_test("agy_coexist");
@@ -1189,4 +1217,141 @@ async fn codex_grok_claude_and_antigravity_coexist_with_exact_routing_and_collis
         .await
         .expect_err("wrong profile must fail before transport");
     assert!(matches!(error, AiError::PreTransportProviderFailed));
+}
+
+/// A retained Claude Code profile beside a run-scoped one and the other
+/// harnesses: each keeps its own identity, and a deletion reaches only the
+/// service of the binding's adapter.
+#[cfg(all(
+    unix,
+    feature = "provider-codex-app-server",
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code",
+    feature = "provider-antigravity-acp"
+))]
+#[tokio::test]
+async fn retained_claude_sessions_stay_with_their_adapter_beside_other_harnesses() {
+    use crate::providers::claude_retained_support::{Behaviour, Factory, PROFILE, storage};
+    use crate::{
+        AiProviderSessionDeletionRequest, AiProviderSessionDeletionRouter,
+        AiProviderSessionDeletionService,
+    };
+
+    #[derive(Default)]
+    struct Counting(AtomicUsize);
+    #[async_trait]
+    impl AiProviderSessionDeletionService for Counting {
+        async fn delete_or_confirm_absent(
+            &self,
+            request: &AiProviderSessionDeletionRequest,
+        ) -> Result<crate::AiProviderSessionAbsenceProof, ProviderError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::AiProviderSessionAbsenceProof::for_request(
+                request,
+                OffsetDateTime::now_utc(),
+            ))
+        }
+    }
+
+    let fixture = fixture(Vec::new()).await;
+    let tools = tool_plan(&fixture).request.tools;
+    let storage = storage();
+    let registration = Arc::new(storage.registration());
+    let factory = Factory::new(Behaviour::default());
+    let retained = AiClaudeCodeProvider::new(
+        registration.clone(),
+        factory.clone(),
+        2,
+        std::time::Duration::from_secs(5),
+    )
+    .expect("a retained profile should be admitted");
+    let service = retained
+        .deletion_service(Arc::new(SystemClock))
+        .expect("a retained profile deletes its sessions");
+    let run_scoped = coexisting_claude(tools.clone());
+    assert!(run_scoped.deletion_service(Arc::new(SystemClock)).is_err());
+    let codex = coexisting_codex();
+    let (retained_id, codex_id) = (retained.adapter_id(), codex.adapter_id());
+    assert_eq!(retained_id, harness_id(PROFILE));
+    assert_ne!(retained_id, run_scoped.adapter_id());
+
+    let runtime = base_builder(&fixture)
+        .provider(Arc::new(codex))
+        .and_then(|builder| builder.provider(Arc::new(coexisting_grok(tools))))
+        .and_then(|builder| builder.provider(Arc::new(run_scoped)))
+        .and_then(|builder| builder.provider(Arc::new(retained)))
+        .and_then(|builder| {
+            builder.provider(Arc::new(
+                crate::providers::new_admitted_antigravity_provider_for_coexistence_test(
+                    "agy_retained",
+                ),
+            ))
+        })
+        .and_then(AiRuntimeBuilder::build)
+        .expect("both Claude Code modes must coexist with the other harnesses");
+    assert_eq!(runtime.provider_adapters().count(), 5);
+    assert_eq!(
+        runtime.provider_adapter(&ProviderKind::LocalHarness, PROFILE),
+        Some(&retained_id)
+    );
+
+    let other = Arc::new(Counting::default());
+    let router = AiProviderSessionDeletionRouter::new()
+        .with_service(retained_id.clone(), Arc::new(service))
+        .and_then(|router| router.with_service(codex_id, other.clone()))
+        .expect("one deletion service per adapter");
+    let session = storage.seed();
+    let kept = storage.seed();
+    let request = |profile: &str| {
+        AiProviderSessionDeletionRequest::new(
+            crate::AiProviderSessionCleanupClaim {
+                binding_id: Uuid::new_v4(),
+                session_id: crate::AiSessionId::new(),
+                scope: fixture.scope.clone(),
+                descriptor: AiProviderSessionDescriptor::new(
+                    ProviderKind::LocalHarness,
+                    profile,
+                    registration.model(),
+                    registration.session_fingerprint(),
+                    registration.protocol_version(),
+                    "d".repeat(64),
+                )
+                .expect("test descriptor should validate"),
+                cleanup_worker_id: "cleanup".to_owned(),
+                cleanup_generation: 1,
+                cleanup_expires_at: OffsetDateTime::now_utc() + Duration::minutes(5),
+                row_version: 1,
+            },
+            AiProviderSessionCursor::new(
+                registration.cursor_kind().expect("retained cursor kind"),
+                session.to_string(),
+            )
+            .expect("test cursor should validate"),
+        )
+    };
+
+    // Another harness's binding never reaches the Claude Code store, even with
+    // a cursor that names one of its sessions.
+    router
+        .delete_or_confirm_absent(&request("codex-profile"))
+        .await
+        .expect("the Codex service answers its own binding");
+    assert_eq!(other.0.load(Ordering::SeqCst), 1);
+    for profile in ["claude-profile", "grok-profile"] {
+        assert!(matches!(
+            router.delete_or_confirm_absent(&request(profile)).await,
+            Err(ProviderError::UnknownAdapter)
+        ));
+    }
+    assert!(storage.transcript(session).exists());
+
+    router
+        .delete_or_confirm_absent(&request(PROFILE))
+        .await
+        .expect("the owning service deletes the session");
+    assert!(!storage.transcript(session).exists() && !storage.work(session).exists());
+    assert!(storage.transcript(kept).exists() && storage.work(kept).exists());
+    assert_eq!(other.0.load(Ordering::SeqCst), 1);
+    assert_eq!(factory.launch_count(), 0);
+    storage.assert_untouched_files();
 }

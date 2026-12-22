@@ -1,14 +1,18 @@
 ---
 title: "Read-only AI budget, usage and profile projections (#1657)"
 kind: plan
-status: active
+status: archived
 owner: graphql-orm-ai-maintainers
 last_reviewed: 2026-12-21
-review_by: 2027-06-18
+review_by: none
 supersedes: []
 ---
 
 # Read-only AI budget, usage and profile projections
+
+> **Completed plan.** All three approved lists have shipped. Capacity and quota
+> stay on their existing services, and a tool-call summary is deferred. The
+> maintained contract is [Policy-safe AI projections](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md).
 
 ## Outcome
 
@@ -115,10 +119,19 @@ revocation and replay before enabling any events.
    cases on test-owned PostgreSQL and SQL Server. Document any host action
    and migration impact with the implementation.
 
-## Current checkpoint
+## Completion evidence
 
-AI 0.430.0 added budget and provider lists. AI 0.431.0 adds the
-[settled usage list](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md#settled-usage)
-under its own host grant. Each list retains the installed entity and row
-policies. Detail, aggregate and event roots are excluded. Keep #1657 open
-for capacity, quota and deferred tool-call work.
+- AI 0.430.0 delivered the [budget and provider lists](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md#administrative-lists)
+  and AI 0.431.0 the [settled usage list](../../../../crates/graphql-orm-ai/docs/policy-safe-projections.md#settled-usage).
+  Each has its own host grant, retains the installed entity and row policies,
+  and has no detail, aggregate or event root.
+- AI 0.433.0 completed the usage test matrix with a caller that has no tenant
+  and with a host policy that denies fields.
+- [Usage tests](../../../../crates/graphql-orm-ai/tests/support/usage_projections.rs)
+  and [administrative tests](../../../../crates/graphql-orm-ai/tests/support/admin_projections.rs)
+  run on SQLite and through the owned PostgreSQL and SQL Server lanes.
+- Capacity and quota need no projection. Their existing service reads remain
+  the supported route, for the reasons under [Other reads](#other-reads).
+- `AiToolCallSummary` is deferred, not planned. It needs a consumer that
+  identifies a lifecycle read the existing summaries cannot answer. Open a new
+  issue for that read and start from the limits under [Other reads](#other-reads).

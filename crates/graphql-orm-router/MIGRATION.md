@@ -3,12 +3,52 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-22
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.39.0 to 0.40.0: graceful shutdown finishes accepted operations (#1712)
+
+**No action.** Upgrade the executable or refresh the consumer lockfile to
+`graphql-orm-router` `0.40.0`. No setting or API changes. The time limit is
+still `gracefulShutdownTimeoutSeconds`, and an idle router still stops promptly.
+
+- Every worker of the router now keeps running until all accepted operations
+  have ended or the time limit is reached. Before, a worker without work of its
+  own stopped first and closed the pooled subgraph connections that it had
+  opened, also while operations on other workers used them.
+- Queries and mutations that a WebSocket connection already accepted finish
+  too. The connection then closes with `1001`. Before, the shutdown did not
+  wait for them. Subscriptions do not delay the shutdown.
+- New WebSocket connections get HTTP `503` during a shutdown. A `subscribe`
+  message on an open connection gets a terminal `error` with the code
+  `ROUTER_SHUTTING_DOWN`. The router did not run that operation. Reconnect and
+  send it again.
+- `ContinuationClient::query` returns its error once the shutdown has started.
+  Queries it accepted before that finish.
+
+An operation that is still running at the time limit is cut, as before. Check
+the outcome of such a mutation before you send it again. See
+[Shutdown](docs/operations.md#shutdown).
+
+## 0.39.0 to 0.40.0: operation deadlines above 300 seconds (#1711)
+
+**No action.** Existing configurations keep their deadlines and the 300000 ms
+limit. To allow a longer rule, upgrade to `graphql-orm-router` `0.40.0` first,
+because older routers refuse the unknown setting. Then set
+[`maxOperationDeadlineMs`](docs/configuration.md#deadlines-above-300-seconds)
+to the longest `publicRequestTimeoutMs` you need, at most 1800000, or call
+`RouterConfig::with_max_operation_deadline`. Before you do:
+
+- Raise the timeouts of every proxy, load balancer and client in front of the
+  router, and of the subgraph, above the new deadline.
+- Plan restarts. A shutdown still cuts an operation that is running after
+  `gracefulShutdownTimeoutSeconds`, which is at most 60.
+- Check `maxSubgraphConnectionsPerHost`. Each long operation holds a client
+  connection and a subgraph connection slot until it ends.
 
 ## 0.38.4 to 0.39.0 private continuation queries (#1673)
 

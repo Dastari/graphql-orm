@@ -3,7 +3,7 @@ title: "Policy-safe AI projections"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-22
 review_by: 2027-06-16
 supersedes: []
 ---
@@ -128,17 +128,57 @@ For the projections it enforces:
    the caller's principal class and subject, not deleted, and `active` or
    `archived`. Runs, messages and approvals must belong to such a session.
    Attachments must also be owned by the caller and have no deletion timestamp.
+   If the caller has a tenant claim, the session must also name
+   [exactly that tenant](#tenant-isolation).
    The predicate applies before paging and counts on roots and relations.
-   Under case-insensitive collation, case variants may enter the scan.
-   The exact per-row ownership check excludes them from results and counts.
-3. **Rows per row** (`can_read_row`): the same ownership again, then the host
-   `AiAccessPolicy` must allow `AiSessionAction::Read` on both the session and
-   its stored scope (kind, ID and tenant), for the current request principal.
+   A database collation that ignores case or trailing spaces may let variants
+   of an owner or tenant enter the scan. The exact per-row check excludes them
+   from results and counts.
+3. **Rows per row** (`can_read_row`): the same ownership and tenant match again,
+   then the host `AiAccessPolicy` must allow `AiSessionAction::Read` on both the
+   session and its stored scope (kind, ID and tenant), for the current request
+   principal. The host is not asked about a session the first checks refuse.
 
 A denied row is absent, exactly like a missing one: point reads return `null`
 and lists omit it. Relation traversal checks the target's own row policy, so a
 readable message never reveals the run or session of a hidden one. A host
 `FieldPolicy` still applies to projection fields like to any other entity.
+
+### Tenant isolation
+
+Since 0.434.0 one rule covers all five summaries. Before that it covered
+approvals only, and the host's `AiAccessPolicy` alone separated tenants for the
+others.
+
+| Caller | Sessions, and their runs, messages, attachments and approvals |
+| --- | --- |
+| Has a tenant claim (`AuthPrincipal::tenant_id`) | Only own sessions whose stored tenant equals the claim exactly. Another tenant, no tenant, and a different case or spacing are all absent. |
+| Has no tenant claim, including every API token | Own sessions in any tenant or none. **The crate adds no tenant restriction**, so the host's `can_access_scope` must decide on `AiScope::tenant_id`. |
+
+The rule runs in SQL and again on every row, before the host policy. It
+applies to point reads, lists, filters, ordering, pages, counts, relations in
+both directions and `Changed` events. An own message, for example, does not
+reveal a linked run whose session belongs to another tenant. A permissive host
+policy cannot widen it. The host policy and ownership still apply on top.
+
+A caller without a claim is not treated as limited to sessions without a
+tenant. Hosts that serve several tenants should put the claim on every user
+token, and have `can_access_scope` refuse a scope with a tenant for callers
+that have none.
+
+For a subscription, `agql_auth::ResolvedPrincipal::new` refuses a principal
+whose tenant differs from the one in the subscriber's reference. After a tenant
+claim is changed, removed or added, the stream therefore delivers nothing more,
+including events already queued, and the next periodic authority check ends it.
+Subscribe again with a new token.
+
+The older session services and detail roots, such as `aiSessions` and
+`aiSession`, do not have this rule. They still rely on `AiAccessPolicy`.
+
+No index or schema change is needed. The tenant is one more filter on the
+session lookup and does not change how sessions are found. On PostgreSQL that
+lookup uses the index on the session owner. SQL Server scans the sessions table,
+with or without a tenant claim. Fewer rows then reach the per-row decision.
 
 ### Approval authority
 
@@ -155,11 +195,10 @@ A single `schema_roots!` set with just the four original projections and
 [Composed schemas](#composed-schemas) sharing a backend need an explicit
 database binding for the relation.
 
-Approval summaries are owner-only. A principal with a tenant claim must match
-the parent session tenant in the SQL prefilter and the per-row check. The
-policy reloads that session, checks ownership, lifecycle and both host read
-decisions, then requires `can_access_approval` with `AiApprovalAction::Read`
-on its stored scope and ID. Connection counts use the same decisions.
+Approval summaries are owner-only and follow the shared
+[tenant rule](#tenant-isolation). The policy reloads that session, checks
+ownership, lifecycle, tenant and both host read decisions, then requires
+`can_access_approval` with `AiApprovalAction::Read` on its stored scope and ID. Connection counts use the same decisions.
 
 Enable this projection only if that gate suffices for lifecycle metadata.
 The policy never opens protected previews or resource bindings and never calls
@@ -389,6 +428,14 @@ subscription {
   Projecting a stored enabled flag would falsely imply authorization.
   Storage stays intact, with no projection or scope relation. See the
   [durable tool-enablement lifecycle](control-plane-production.md#durable-tool-enablement-lifecycle).
+- **Tool calls.** A tool-call summary is deferred until a consumer identifies a
+  lifecycle read that the existing summaries cannot answer. The
+  [completed plan](../../../docs/plans/completed/ai-read-projections/README.md#other-reads)
+  records the limits for one. A tool-call ID on an approval grants no access to
+  the call.
+- **Remaining capacity and plan quota.** Read these with the existing queries
+  `aiBudgetScopeCapacity`, `aiHarnessQuota`, `aiHarnessQuotas` and
+  `aiHarnessPooledQuota`. A budget ceiling does not say how much is left.
 - **Keyset roots and aggregates.** Per-row decisions are incompatible with
   them; the policy declares `ReadVisibilityCapability::ResidualOnly`.
 
@@ -401,7 +448,12 @@ refusal of delegated credentials, relation traversal, host access-policy
 revocation and field policies, that the SQL predicate keeps other callers'
 rows out of the scan budget, refusal of direct repository reads, forwarding of
 host decisions, fail-closed behaviour without authentication, with partial or
-`LegacyPermissive` wiring or without a scan configuration. It also checks
+`LegacyPermissive` wiring or without a scan configuration. One table per
+entity lists the exact columns of the session, run, message, attachment and
+approval summaries. The test compares it with the output type, the filter and
+order inputs, the `Changed` payload, the operation and semantic catalogues and
+the entity metadata, and checks that no aggregate, group or write surface
+exists. Adding a column to any of them fails until the table is reviewed. It also checks
 same-backend `compose_schema_roots!` reads and approval count errors with
 and without `AiApprovalSummary` in the `external_read_only` set beside a
 `managed` host set. It runs in the `PascalCase` naming lane too.
@@ -411,9 +463,20 @@ count, tenant, revocation and scan-budget checks on disposable PostgreSQL and
 SQL Server databases through a composed `external_read_only` handle labelled
 `ai`. Case-distinct owners remain isolated even under case-insensitive SQL
 Server collation. These tests use the same bound fixtures as SQLite.
+
+`tests/support/projection_tenants.rs` runs on all three backends with a host
+policy that allows everything. One owner has sessions in the claimed tenant, in
+another, in none, and in variants of the claim that differ by case or a trailing
+space. It covers every read path, links that cross tenants, foreign rows that
+would exhaust the scan budget, and streams whose caller changes tenant.
+
 All three backends exercise service writes, propagation, denial and rollback.
 SQLite also checks rehydration, failed commits, hard deletion, heartbeat
 suppression and propagation read counts.
+
+The administrative lists run on all three backends as well. Usage cases include
+a caller without a tenant reading facts stored without one, refusal of facts
+from any tenant for that caller, and a host field policy that denies columns.
 
 ## Administrative lists
 

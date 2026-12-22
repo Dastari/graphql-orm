@@ -12,11 +12,13 @@ use tokio::sync::Mutex;
 
 use super::prompt_input::AiGrokAcpPromptInput;
 use super::provider::{AiGrokAcpProvider, TurnGuard, rejected, timeout};
+use crate::providers::admission::AdmissionRefusal;
 use crate::{
-    AiCapabilityDeliveryMode, AiProvider, AiProviderRunBinding, AiProviderRunCloseOutcome,
-    AiProviderRunCloseReason, AiProviderRunInterruptOutcome, AiProviderSessionCursor,
-    AiProviderSessionDescriptor, ModelRequest, ProviderCapabilities, ProviderDynamicToolResponder,
-    ProviderError, ProviderEvent, ProviderEventStream, ProviderKind, ProviderRequestContext,
+    AiCapabilityDeliveryMode, AiProvider, AiProviderDispatchOutcome, AiProviderRunBinding,
+    AiProviderRunCloseOutcome, AiProviderRunCloseReason, AiProviderRunInterruptOutcome,
+    AiProviderSessionCursor, AiProviderSessionDescriptor, ModelRequest, ProviderCapabilities,
+    ProviderDynamicToolResponder, ProviderError, ProviderEvent, ProviderEventStream, ProviderKind,
+    ProviderRequestContext,
 };
 
 // A malformed argument event is admissible only after the coordinator returned
@@ -72,57 +74,13 @@ impl ProviderDynamicToolResponder for RejectionTrackingResponder {
     }
 }
 
-#[async_trait]
-impl AiProvider for AiGrokAcpProvider {
-    fn adapter_id(&self) -> crate::ProviderAdapterId {
-        crate::ProviderAdapterId::for_registered_profile(
-            ProviderKind::LocalHarness,
-            self.registration.provider_profile_id(),
-        )
-    }
-
-    fn capabilities(&self) -> ProviderCapabilities {
-        if !self.is_admitted() {
-            return ProviderCapabilities::default();
-        }
-        ProviderCapabilities {
-            capability_delivery_modes: [AiCapabilityDeliveryMode::FixedBroker]
-                .into_iter()
-                .collect(),
-            streaming: true,
-            custom_tools: true,
-            parallel_tool_calls: true,
-            provider_retained_continuation: true,
-            local: true,
-            maximum_context_tokens: None,
-            maximum_output_tokens: Some(self.registration.maximum_output_tokens()),
-            reasoning_effort_profiles: vec![self.registration.effort_profile().clone()],
-            ..Default::default()
-        }
-    }
-
-    async fn prepare_dispatch(
-        &self,
-        request: &ModelRequest,
-        context: &ProviderRequestContext,
-    ) -> Result<(), ProviderError> {
-        self.validate_context(request, context).map(|_| ())
-    }
-
-    async fn stream(
-        &self,
-        _request: crate::ModelDispatchRequest,
-        _context: ProviderRequestContext,
-    ) -> Result<ProviderEventStream, ProviderError> {
-        Err(ProviderError::Unsupported)
-    }
-
-    async fn stream_with_dynamic_tools(
+impl AiGrokAcpProvider {
+    async fn start_turn(
         &self,
         dispatch: crate::ModelDispatchRequest,
         context: ProviderRequestContext,
         responder: Arc<dyn ProviderDynamicToolResponder>,
-    ) -> Result<ProviderEventStream, ProviderError> {
+    ) -> Result<ProviderEventStream, AdmissionRefusal> {
         // The request is admitted in its marker form, which holds no
         // reference data: validation, session binding and activation see
         // nothing resolved. For a registration that opted in, what the
@@ -216,6 +174,89 @@ impl AiProvider for AiGrokAcpProvider {
             if !completed {Err(rejected())?;}
             guard.complete=true;
         }))
+    }
+}
+
+#[async_trait]
+impl AiProvider for AiGrokAcpProvider {
+    fn adapter_id(&self) -> crate::ProviderAdapterId {
+        crate::ProviderAdapterId::for_registered_profile(
+            ProviderKind::LocalHarness,
+            self.registration.provider_profile_id(),
+        )
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        if !self.is_admitted() {
+            return ProviderCapabilities::default();
+        }
+        ProviderCapabilities {
+            capability_delivery_modes: [AiCapabilityDeliveryMode::FixedBroker]
+                .into_iter()
+                .collect(),
+            streaming: true,
+            custom_tools: true,
+            parallel_tool_calls: true,
+            provider_retained_continuation: true,
+            local: true,
+            maximum_context_tokens: None,
+            maximum_output_tokens: Some(self.registration.maximum_output_tokens()),
+            reasoning_effort_profiles: vec![self.registration.effort_profile().clone()],
+            ..Default::default()
+        }
+    }
+
+    async fn prepare_dispatch(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderRequestContext,
+    ) -> Result<(), ProviderError> {
+        self.validate_context(request, context).map(|_| ())
+    }
+
+    async fn stream(
+        &self,
+        _request: crate::ModelDispatchRequest,
+        _context: ProviderRequestContext,
+    ) -> Result<ProviderEventStream, ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
+
+    async fn stream_with_dynamic_tools(
+        &self,
+        dispatch: crate::ModelDispatchRequest,
+        context: ProviderRequestContext,
+        responder: Arc<dyn ProviderDynamicToolResponder>,
+    ) -> Result<ProviderEventStream, ProviderError> {
+        self.start_turn(dispatch, context, responder)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// As the default, except that a refusal which left the stored session
+    /// unused is reported as not dispatched. Every other error of the turn
+    /// may have followed the prompt and stays uncertain.
+    async fn dispatch_with_dynamic_tools(
+        &self,
+        request: crate::ModelDispatchRequest,
+        context: ProviderRequestContext,
+        responder: Arc<dyn ProviderDynamicToolResponder>,
+    ) -> AiProviderDispatchOutcome {
+        if let Err(error) = self.prepare_dispatch(request.request(), &context).await {
+            return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
+        }
+        if let Err(error) = context.authorize_tool_source_delivery().await {
+            return AiProviderDispatchOutcome::RejectedBeforeDispatch(error);
+        }
+        match self.start_turn(request, context, responder).await {
+            Ok(stream) => AiProviderDispatchOutcome::Dispatched(stream),
+            Err(refusal @ AdmissionRefusal::SessionUnused(_)) => {
+                AiProviderDispatchOutcome::RejectedBeforeDispatch(refusal.into())
+            }
+            Err(AdmissionRefusal::Other(error)) => {
+                AiProviderDispatchOutcome::FailedAfterPossibleDispatch(error)
+            }
+        }
     }
 
     async fn interrupt_run(

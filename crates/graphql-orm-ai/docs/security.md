@@ -39,10 +39,12 @@ built-ins, and remote MCP data as untrusted input.
   and `graphql.source` in spans at span start, so secret-marked variables reach
   traces; hosts must not enable that extension on these schemas or must scrub
   those span attributes before export.
-- Approval and proposal lookups apply a crate-level tenant predicate before
-  the host access policy. When the principal's token carries a tenant claim,
-  an approval or proposal is visible, decidable or reviewable only when its
-  session scope names that exact tenant; anything else is `NotFound`. A
+- Approval and proposal lookups, and the session, run, message, attachment and
+  approval [summaries](policy-safe-projections.md#tenant-isolation), apply a
+  crate-level tenant predicate before the host access policy. When the
+  principal's token carries a tenant claim, an approval or proposal is visible,
+  decidable or reviewable, and a summary row is visible, only when its session
+  scope names that exact tenant; anything else is `NotFound` or absent. A
   principal without a tenant claim, such as an API token, gets no crate-level
   tenant check: the host access policy alone decides its access. Pricing and
   usage reads already applied the same rule.

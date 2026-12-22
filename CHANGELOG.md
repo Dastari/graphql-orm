@@ -14,6 +14,23 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.353.0
+
+- **No action** for `graphql-orm` and `graphql-orm-macros` 0.353.0.
+  [Shared relation resolvers](MIGRATION.md#shared-relation-resolvers-677)
+  reduce the memory the compiler needs for entities with relations. Relation
+  fields, arguments, batching and authorization checks are unchanged (#677).
+
+## Unreleased - operation catalogue 0.26.1
+
+- **No action** for `graphql-orm-operation-catalog` 0.26.1. Composing equal
+  copies of one entity keeps the host-only input members of whichever copy has
+  them. Previously, a copy read back from a serialized catalogue dropped the
+  live producer's members when it came first. Copies that describe the same
+  input object differently are now refused (#1706). **Action needed** only if you
+  compose one entity from two in-memory producers that disagree.
+  [Migration](MIGRATION.md#operation-catalogue-0261-host-only-members-of-repeated-entities-1706).
+
 ## 0.352.0 (Breaking)
 
 - **Action needed** for Rust code that constructs or exhaustively matches

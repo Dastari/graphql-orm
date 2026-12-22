@@ -21,6 +21,9 @@ pub(super) struct PreparedRetainedTurn {
     pub(super) dynamic_execution: Option<Arc<dyn AiProviderDynamicToolExecution>>,
     pub(super) claim: crate::AiProviderSessionClaim,
     pub(super) opened: crate::AiOpenedProviderSession,
+    /// This call took the claim from an idle, active binding that no earlier
+    /// step of the run had used.
+    pub(super) resumed_from_rest: bool,
     pub(super) historical_image_units: u64,
 }
 
@@ -31,6 +34,9 @@ pub(super) struct CompletedRetainedTurn {
     pub(super) session_plan: crate::AiProviderSessionTurnPlan,
     pub(super) session_service: Arc<dyn crate::AiProviderSessionService>,
     pub(super) current_claim: crate::AiProviderSessionClaim,
+    /// Why the adapter refused without using the session. Set only for a
+    /// claim that this call took from rest.
+    pub(super) session_unused: Option<crate::AiProviderUnusedSessionReason>,
 }
 
 pub(super) enum RetainedTurnPreparation {

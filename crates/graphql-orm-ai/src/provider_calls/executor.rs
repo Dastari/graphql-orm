@@ -270,17 +270,8 @@ impl AiProviderCallExecutor {
         lease: &AiRunLease,
         plan: AiProviderCallPlan,
     ) -> Result<AiProviderCallResult, AiError> {
-        heap_future(|| {
-            self.execute_inner(
-                Arc::new(Mutex::new(lease.clone())),
-                plan,
-                None,
-                None,
-                None,
-                0,
-            )
-        })
-        .await
+        heap_future(|| self.execute_inner(Arc::new(Mutex::new(lease.clone())), plan, None, None, 0))
+            .await
     }
 
     /// Executes one provider turn whose application tools are answered by an
@@ -309,7 +300,7 @@ impl AiProviderCallExecutor {
         {
             return Err(classify_unstarted_provider_error(AiError::Conflict));
         }
-        heap_future(|| self.execute_inner(lease, plan, Some(execution), None, None, 0)).await
+        heap_future(|| self.execute_inner(lease, plan, Some(execution), None, 0)).await
     }
 
     pub(super) async fn release_unstarted(

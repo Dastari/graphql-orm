@@ -1,6 +1,7 @@
 //! Canonical public GraphQL semantic metadata.
 
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,8 @@ pub const GRAPHQL_SEMANTIC_FINGERPRINT_ALGORITHM: &str =
     "graphql-orm-semantic-canonical-json-sha256-v2";
 
 const MAXIMUM_DESCRIPTION_BYTES: usize = 1_024;
+const ENTITY_CONFLICT: &str = "conflicting semantic entity declarations";
+const HIDDEN_MEMBER_CONFLICT: &str = "conflicting generated undisclosed input contracts";
 const MAXIMUM_ENTITIES: usize = 4_096;
 const MAXIMUM_FIELDS_PER_ENTITY: usize = 2_048;
 const MAXIMUM_OPERATIONS: usize = 8_192;
@@ -50,6 +53,13 @@ impl GraphqlSemanticError {
             message,
             operation_catalog_error: None,
             entity_conflict: None,
+        }
+    }
+
+    fn entity_conflict(message: &'static str, conflict: String) -> Self {
+        Self {
+            entity_conflict: Some(conflict.into_boxed_str()),
+            ..Self::new(message)
         }
     }
 
@@ -896,6 +906,11 @@ pub struct GraphqlEntitySemanticMetadata {
     /// catalogue fingerprints and equality. Producers supply this metadata in memory;
     /// serialized catalogues must be recomposed with their producer contracts
     /// before compiling capabilities that use these members.
+    ///
+    /// The members listed for one input object are complete. An input object
+    /// that is not listed is undescribed, not free of undisclosed members.
+    /// Composing equal copies therefore combines members of different input
+    /// objects, and refuses copies that describe the same one differently.
     #[serde(skip)]
     pub generated_input_members: Vec<GraphqlGeneratedInputMember>,
     /// Ordered fields whose values form one human-readable label per record,
@@ -1198,14 +1213,19 @@ pub struct GraphqlSemanticCatalog {
 impl GraphqlSemanticCatalog {
     /// Composes generated entity and operation semantics.
     ///
+    /// Publicly equal copies of one entity become one entity that keeps the
+    /// [`generated_input_members`](GraphqlEntitySemanticMetadata::generated_input_members)
+    /// of every copy, whatever their order.
+    ///
     /// # Errors
     ///
-    /// Returns an error for invalid, duplicate, unsafe, or excessive metadata.
+    /// Returns an error for invalid, duplicate, unsafe, or excessive metadata,
+    /// and for equal copies whose host-only input members conflict.
     pub fn compose(
         entities: impl IntoIterator<Item = GraphqlEntitySemanticMetadata>,
         operation_catalog: &GraphqlOperationCatalog,
     ) -> Result<Self, GraphqlSemanticError> {
-        let entities = normalize_composed_entities(entities);
+        let entities = normalize_composed_entities(entities)?;
         let operations = operation_catalog
             .operations()
             .iter()
@@ -1216,16 +1236,18 @@ impl GraphqlSemanticCatalog {
     }
 
     /// Composes generated semantics with explicitly declared custom roots.
+    /// Equal entity copies are merged as in [`Self::compose`].
     ///
     /// # Errors
     ///
-    /// Returns an error for duplicate coordinates or any invalid metadata.
+    /// Returns an error for duplicate coordinates, any invalid metadata, or
+    /// equal copies whose host-only input members conflict.
     pub fn compose_with_custom(
         entities: impl IntoIterator<Item = GraphqlEntitySemanticMetadata>,
         operation_catalog: &GraphqlOperationCatalog,
         custom: impl IntoIterator<Item = GraphqlSemanticOperationDescriptor>,
     ) -> Result<Self, GraphqlSemanticError> {
-        let entities = normalize_composed_entities(entities);
+        let entities = normalize_composed_entities(entities)?;
         let mut operations = operation_catalog
             .operations()
             .iter()
@@ -1249,7 +1271,14 @@ impl GraphqlSemanticCatalog {
         custom_operations: impl IntoIterator<Item = GraphqlSemanticOperationDescriptor>,
         mut bind_generated: impl FnMut(GraphqlEntitySemanticMetadata) -> GraphqlEntitySemanticMetadata,
     ) -> Result<Self, GraphqlSemanticError> {
-        let mut sources = BTreeMap::<_, (GraphqlSemanticEntitySource, bool)>::new();
+        let mut sources = BTreeMap::<
+            _,
+            (
+                GraphqlSemanticEntitySource,
+                bool,
+                Cow<'static, GraphqlEntitySemanticMetadata>,
+            ),
+        >::new();
         for (source, generated) in generated
             .into_iter()
             .map(|source| (source, true))
@@ -1258,46 +1287,51 @@ impl GraphqlSemanticCatalog {
             let entity_name = source.metadata.entity_name.as_str();
             match sources.entry(entity_name) {
                 Entry::Vacant(entry) => {
-                    entry.insert((source, generated));
+                    entry.insert((source, generated, Cow::Borrowed(source.metadata)));
                 }
                 Entry::Occupied(mut entry) => {
-                    let (first, first_generated) = entry.get();
+                    let (first, first_generated, merged) = entry.get_mut();
+                    let first_name = first.source_name;
+                    let conflict = |message| {
+                        GraphqlSemanticError::entity_conflict(
+                            message,
+                            format!(
+                                "{entity_name:?} from {first_name:?} and {:?}",
+                                source.source_name
+                            ),
+                        )
+                    };
                     let compatible_identity = match (first.type_id, source.type_id) {
                         (Some(first), Some(second)) => first == second,
                         // Preserve exact deduplication for legacy manual custom metadata.
-                        _ => !first_generated,
+                        _ => !*first_generated,
                     };
-                    if compatible_identity
-                        && (first.metadata == source.metadata
-                            || normalize_composed_entities([
-                                first.metadata.clone(),
-                                source.metadata.clone(),
-                            ])
-                            .len()
-                                == 1)
-                    {
-                        // A legacy declaration must not obscure typed provenance
-                        // from another declaration of the same GraphQL name.
-                        if first.type_id.is_none() && source.type_id.is_some() {
-                            entry.insert((source, generated));
-                        }
-                        continue;
+                    if !compatible_identity {
+                        return Err(conflict(ENTITY_CONFLICT));
                     }
-                    return Err(GraphqlSemanticError {
-                        entity_conflict: Some(
-                            format!(
-                                "{entity_name:?} from {:?} and {:?}",
-                                first.source_name, source.source_name
-                            )
-                            .into_boxed_str(),
-                        ),
-                        ..GraphqlSemanticError::new("conflicting semantic entity declarations")
-                    });
+                    // The same declaration listed again has nothing to merge.
+                    if !std::ptr::eq(first.metadata, source.metadata) {
+                        let copies = normalize_composed_entities([
+                            merged.as_ref().clone(),
+                            source.metadata.clone(),
+                        ])
+                        .map_err(|error| conflict(error.message()))?;
+                        let Ok([entity]) = <[_; 1]>::try_from(copies) else {
+                            return Err(conflict(ENTITY_CONFLICT));
+                        };
+                        *merged = Cow::Owned(entity);
+                    }
+                    // A legacy declaration must not obscure typed provenance
+                    // from another declaration of the same GraphQL name.
+                    if first.type_id.is_none() && source.type_id.is_some() {
+                        *first = source;
+                        *first_generated = generated;
+                    }
                 }
             }
         }
-        let entities = sources.into_values().map(|(source, generated)| {
-            let metadata = source.metadata.clone();
+        let entities = sources.into_values().map(|(_, generated, metadata)| {
+            let metadata = metadata.into_owned();
             if generated {
                 bind_generated(metadata)
             } else {
@@ -1310,16 +1344,18 @@ impl GraphqlSemanticCatalog {
     /// Composes explicitly constructed entity and operation descriptors, for
     /// schemas that are not described by a static operation catalogue, such as
     /// runtime-composed GraphQL schemas.
+    /// Equal entity copies are merged as in [`Self::compose`].
     ///
     /// # Errors
     ///
-    /// Returns an error for duplicate coordinates or any invalid metadata.
+    /// Returns an error for duplicate coordinates, any invalid metadata, or
+    /// equal copies whose host-only input members conflict.
     pub fn compose_descriptors(
         entities: impl IntoIterator<Item = GraphqlEntitySemanticMetadata>,
         operations: impl IntoIterator<Item = GraphqlSemanticOperationDescriptor>,
     ) -> Result<Self, GraphqlSemanticError> {
         Self::new(
-            normalize_composed_entities(entities),
+            normalize_composed_entities(entities)?,
             operations.into_iter().collect(),
             GraphqlScopeMatchingMode::Exact,
         )
@@ -2191,9 +2227,14 @@ fn exportable_entity_results(entities: &[GraphqlEntitySemanticMetadata]) -> BTre
     exportable
 }
 
+/// Orders entities by name and merges publicly equal copies into one.
+///
+/// Public equality ignores the host-only input members, so merging must carry
+/// them over: a deserialized copy never has any. Copies that differ publicly
+/// are left for the caller to refuse.
 fn normalize_composed_entities(
     entities: impl IntoIterator<Item = GraphqlEntitySemanticMetadata>,
-) -> Vec<GraphqlEntitySemanticMetadata> {
+) -> Result<Vec<GraphqlEntitySemanticMetadata>, GraphqlSemanticError> {
     let mut entities = entities.into_iter().collect::<Vec<_>>();
     for entity in &mut entities {
         for member in &mut entity.generated_input_members {
@@ -2209,8 +2250,75 @@ fn normalize_composed_entities(
     }
 
     entities.sort_by(|left, right| left.entity_name.cmp(&right.entity_name));
-    entities.dedup_by(|right, left| right == left);
-    entities
+    let mut conflict = None;
+    entities.dedup_by(|copy, kept| {
+        if copy != kept {
+            return false;
+        }
+        let members = std::mem::take(&mut copy.generated_input_members);
+        if !merge_generated_input_members(&mut kept.generated_input_members, members) {
+            conflict.get_or_insert_with(|| {
+                // Name only the public entity, never an undisclosed member.
+                GraphqlSemanticError::entity_conflict(
+                    HIDDEN_MEMBER_CONFLICT,
+                    format!("{:?}", kept.entity_name),
+                )
+            });
+        }
+        true
+    });
+    conflict.map_or(Ok(entities), Err)
+}
+
+/// Adds one copy's host-only input members to those already kept, and returns
+/// whether the two agree.
+///
+/// Members are compared per input object. An input that only one copy lists is
+/// taken from that copy, because an absent input says nothing about its
+/// members. An input that both list is a complete statement in each, as SDL
+/// checks treat every unlisted member as undescribed, so both must list the
+/// same members with the same types. Only an optional filter contract may be
+/// missing from one of them, and it is then taken from the other.
+fn merge_generated_input_members(
+    kept: &mut Vec<GraphqlGeneratedInputMember>,
+    copy: Vec<GraphqlGeneratedInputMember>,
+) -> bool {
+    if kept.is_empty() {
+        *kept = copy;
+        return true;
+    }
+    // Kept members by input object and field, until the copy restates them.
+    let mut unstated = BTreeMap::<String, BTreeMap<String, usize>>::new();
+    for (index, member) in kept.iter().enumerate() {
+        unstated
+            .entry(member.input_type.clone())
+            .or_default()
+            .insert(member.field_name.clone(), index);
+    }
+    let mut restated = BTreeSet::new();
+    for member in copy {
+        let Some(fields) = unstated.get_mut(&member.input_type) else {
+            kept.push(member);
+            continue;
+        };
+        let Some(index) = fields.remove(&member.field_name) else {
+            return false;
+        };
+        let existing = &mut kept[index];
+        if existing.kind != member.kind
+            || existing.type_ref != member.type_ref
+            || existing.required != member.required
+        {
+            return false;
+        }
+        match (&existing.filter_input, member.filter_input) {
+            (Some(existing), Some(copy)) if *existing != copy => return false,
+            (None, Some(copy)) => existing.filter_input = Some(copy),
+            _ => {}
+        }
+        restated.insert(member.input_type);
+    }
+    restated.iter().all(|input| unstated[input].is_empty())
 }
 
 fn validate_operation(
@@ -2591,6 +2699,9 @@ pub(crate) fn canonical_json_bytes(value: &serde_json::Value) -> Vec<u8> {
 fn hex_sha256(value: &[u8]) -> String {
     crate::canonical::hex_sha256(value)
 }
+
+#[cfg(test)]
+mod hidden_member_tests;
 
 #[cfg(test)]
 mod entity_source_tests {

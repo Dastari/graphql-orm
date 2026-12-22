@@ -285,7 +285,8 @@ impl RowPolicy<AiOrmBackend> for FirstBackingRow {
     }
 }
 
-struct DenyHostFields;
+/// A host policy that denies every field on GraphQL and repository surfaces.
+pub(super) struct DenyHostFields;
 
 impl FieldPolicy<AiOrmBackend> for DenyHostFields {
     fn can_read_field<'a>(

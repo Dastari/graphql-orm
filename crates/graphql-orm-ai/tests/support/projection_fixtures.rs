@@ -400,7 +400,7 @@ pub(super) async fn owned_session(
     id: Uuid,
     owner_kind: &str,
     owner: &str,
-    tenant: &str,
+    tenant: impl Into<Option<&str>>,
     scope_id: &str,
     state: &str,
     deleted_at: Option<i64>,
@@ -412,7 +412,10 @@ pub(super) async fn owned_session(
             ("id", SqlValue::Uuid(id)),
             ("owner_principal_kind", text(owner_kind)),
             ("owner_subject", text(owner)),
-            ("tenant_id", text(tenant)),
+            (
+                "tenant_id",
+                tenant.into().map_or(SqlValue::StringNull, text),
+            ),
             ("scope_kind", text("project")),
             ("scope_id", text(scope_id)),
             ("title", text(&format!("{owner} {scope_id}"))),
@@ -731,9 +734,9 @@ pub(super) async fn check_approvals(
         assert!(ids(&denied["aiApprovalSummaries"]).is_empty());
         assert_eq!(denied["aiApprovalSummaries"]["pageInfo"]["totalCount"], 0);
         assert!(denied["aiApprovalSummary"].is_null());
-        if !denied["aiSessionSummary"].is_null() {
-            assert!(ids(&denied["aiSessionSummary"]["approvals"]).is_empty());
-        }
+        // The session itself is absent too, including for its own subject
+        // under another tenant claim.
+        assert!(denied["aiSessionSummary"].is_null());
     }
 
     access

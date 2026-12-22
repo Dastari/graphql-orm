@@ -94,7 +94,8 @@ pub(super) fn parse_state(state: &str) -> Result<AiApprovalState, AiError> {
     }
 }
 
-/// Crate-level tenant predicate for approval and proposal lookups.
+/// Crate-level tenant predicate for approval and proposal lookups and for every
+/// summary projection.
 ///
 /// A principal whose token carries a tenant claim may reach only records whose
 /// session scope names that exact tenant, whatever the host access policy

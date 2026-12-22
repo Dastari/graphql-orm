@@ -84,7 +84,8 @@ authoritative in-band usage accounting.
     canonical Fixed Broker definitions, denial of `session/request_permission`,
     sampling, fs/terminal, native tools, hidden/uncorrelated `tool_call` and
     `tool_call_update` notifications, duplicate keys, `id: null`, wrong session,
-    model drift, and Slice A approval-required safe termination.
+    model and configuration drift, background work, compaction, and termination
+    on any runtime control reply before the model receives it.
   - `FencedTransport` + `PoisonUnlessComplete` (asserting both session fence
     poisoning and kill spy with zero post-poison cancel/close bytes), bounded
     process-group reaping, bounded stderr draining, split frames and partial
@@ -136,7 +137,17 @@ any official release entry is added to `REVIEWED_OFFICIAL_RELEASES`:
   provider's `turn_timeout` frame deadline. Compiled native binary tests on
   Linux prove unlink/swap inode immunity, clean `argv[0]`/env/no-leaked-FD,
   frame timeout reaping, spawn cancellation fencing, and provider disconnect
-  cleanup. Official release evidence, macOS compile/runtime verification,
+  cleanup. AI `0.433.0` repairs the adapter's approval check. It
+  compared the reply with a status the runtime never sends, so it never matched.
+  No approval reached a model: the runtime already refuses control replies when
+  no session is retained. The adapter now recognizes the runtime's own control
+  replies and refuses every status, as a second layer. A configuration update
+  may only repeat the pinned model (exact fields), and the OS-user lease unlocks
+  its file explicitly when it ends (#1709). Provider-level tests
+  now cover sampling, permission, file and terminal requests, `id: null`,
+  background work, compaction, and session, model and configuration drift. These
+  gates were listed for Slice A without Antigravity tests before this version.
+  All transcripts are synthetic. Official release evidence, macOS compile/runtime verification,
   verified retention/deletion, and management probes remain open under #1240.
   `REVIEWED_OFFICIAL_RELEASES` remains empty, production launches still
   return `VersionUnsupported`, and `AI_SCHEMA_MODULE_VERSION` stays at `"0.95.0"`.

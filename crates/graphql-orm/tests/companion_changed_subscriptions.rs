@@ -1298,7 +1298,7 @@ async fn explicit_drain_before_delete_rollback() {
     failed_write(true, false).await;
 }
 
-async fn moved_parents(destinations: &[Option<&str>], allow: bool) -> Vec<String> {
+async fn assert_moved_parents(destinations: &[Option<&str>], allow: bool, expected: &[&str]) {
     let (db, policy) = seeded().await;
     policy.allow_transitions.store(allow, Ordering::SeqCst);
     let schema = single_schema::schema_builder(db.clone()).finish();
@@ -1326,12 +1326,25 @@ async fn moved_parents(destinations: &[Option<&str>], allow: bool) -> Vec<String
     })
     .await
     .unwrap();
-    released_parents(&mut stream).await
+    assert_released_parents(&mut stream, expected).await;
 }
 
-async fn released_parents<S: Stream<Item = Response> + Unpin>(stream: &mut S) -> Vec<String> {
+/// Expected frames get a long deadline, because a busy machine can deliver them
+/// late. Only the check that no further frame follows uses a short wait.
+async fn assert_released_parents<S: Stream<Item = Response> + Unpin>(
+    stream: &mut S,
+    expected: &[&str],
+) {
     let mut ids = Vec::new();
-    while let Ok(Some(frame)) = timeout(Duration::from_millis(150), stream.next()).await {
+    loop {
+        let wait = if ids.len() < expected.len() {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_millis(150)
+        };
+        let Ok(Some(frame)) = timeout(wait, stream.next()).await else {
+            break;
+        };
         assert!(frame.errors.is_empty(), "{:?}", frame.errors);
         ids.push(
             frame.data.into_json().unwrap()[resolver_name("folderViewChanged")][field_name("id")]
@@ -1341,30 +1354,27 @@ async fn released_parents<S: Stream<Item = Response> + Unpin>(stream: &mut S) ->
         );
     }
     ids.sort();
-    ids
+    assert_eq!(ids, expected);
 }
 
 #[tokio::test]
 async fn authorized_move_invalidates_both_parents() {
-    assert_eq!(moved_parents(&[Some("B")], true).await, ["A", "B"]);
+    assert_moved_parents(&[Some("B")], true, &["A", "B"]).await;
 }
 
 #[tokio::test]
 async fn authorized_detach_invalidates_former_parent() {
-    assert_eq!(moved_parents(&[None], true).await, ["A"]);
+    assert_moved_parents(&[None], true, &["A"]).await;
 }
 
 #[tokio::test]
 async fn denied_move_only_invalidates_current_parent() {
-    assert_eq!(moved_parents(&[Some("B")], false).await, ["B"]);
+    assert_moved_parents(&[Some("B")], false, &["B"]).await;
 }
 
 #[tokio::test]
 async fn intermediate_move_is_superseded() {
-    assert_eq!(
-        moved_parents(&[Some("B"), Some("C")], true).await,
-        ["A", "C"]
-    );
+    assert_moved_parents(&[Some("B"), Some("C")], true, &["A", "C"]).await;
 }
 
 struct MoveAgain(AtomicBool);
@@ -1416,7 +1426,7 @@ async fn after_hook_move_keeps_the_original_parent() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(released_parents(&mut stream).await, ["A", "C"]);
+    assert_released_parents(&mut stream, &["A", "C"]).await;
 }
 
 #[tokio::test]
@@ -1473,7 +1483,7 @@ async fn created_and_deleted_children_have_no_former_parent() {
         }
     }
     assert_eq!(initial, 1);
-    assert_eq!(released_parents(&mut stream).await, ["B", "C"]);
+    assert_released_parents(&mut stream, &["B", "C"]).await;
 }
 
 #[tokio::test]

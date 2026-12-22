@@ -31,7 +31,7 @@ fn parked_turn_events() -> Vec<ProviderEvent> {
     ]
 }
 
-async fn insert_input_message(fixture: &Fixture) {
+pub(super) async fn insert_input_message(fixture: &Fixture) {
     let session = AiSessionRecord::find_by_id(&fixture.database, &fixture.lease.session_id().0)
         .await
         .expect("session lookup should succeed")

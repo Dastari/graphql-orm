@@ -270,6 +270,21 @@ schema_roots! {
 
 type CoverageSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 
+/// Returns a folder without a generated query, so that only its relation is
+/// left to require the database context of the RLS target.
+struct FolderRoot;
+
+#[async_graphql::Object]
+impl FolderRoot {
+    async fn folder(&self) -> RlsCovFolder {
+        RlsCovFolder {
+            id: "f1".to_string(),
+            label: "Folder".to_string(),
+            files: Vec::new(),
+        }
+    }
+}
+
 const SEARCH_TABLE: &str = "__graphql_orm_search_rls_cov_docs";
 const CHANGE_LOG_TABLE: &str = "__graphql_orm_change_log";
 /// The journal's `INSERT` policy created by 0.120.0 to 0.124.x.
@@ -473,6 +488,36 @@ async fn missing_db_auth_context_fails_closed_for_rls_entities()
         !error_codes(&unrelated).contains(&"AUTHORIZATION_MISCONFIGURED".to_string()),
         "{:?}",
         unrelated.errors
+    );
+
+    // The relation refuses for itself when the parent came from a handwritten
+    // root. With the context it proceeds to the (unreachable) database.
+    let open = Schema::build(
+        FolderRoot,
+        async_graphql::EmptyMutation,
+        async_graphql::EmptySubscription,
+    )
+    .data(graphql_orm::db::Database::new(unreachable()?))
+    .data(graphql_orm::graphql::auth::AuthSubject::new("test-user"))
+    .extension(graphql_orm::graphql::input_validation::GeneratedInputValidation)
+    .finish();
+    let relation = "{ folder { files { edges { node { id } } } } }";
+    let refused = open.execute(Request::new(relation)).await;
+    assert_eq!(
+        error_codes(&refused),
+        vec!["AUTHORIZATION_MISCONFIGURED".to_string()],
+        "{:?}",
+        refused.errors
+    );
+    assert_eq!(refused.errors[0].path.len(), 2, "{:?}", refused.errors);
+    let proceeds = open
+        .execute(Request::new(relation).data(tenant("tenant-a")))
+        .await;
+    assert!(!proceeds.errors.is_empty());
+    assert!(
+        !error_codes(&proceeds).contains(&"AUTHORIZATION_MISCONFIGURED".to_string()),
+        "{:?}",
+        proceeds.errors
     );
 
     // A non-RLS entity keeps its existing behaviour: the request proceeds to

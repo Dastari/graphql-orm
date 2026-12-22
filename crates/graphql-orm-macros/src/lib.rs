@@ -204,6 +204,7 @@ mod naming;
 mod object_fields;
 mod operations;
 mod policy_object;
+mod relation_object;
 mod relations;
 mod relationship_contract;
 mod repository;
@@ -581,7 +582,10 @@ pub fn derive_graphql_relations(input: TokenStream) -> TokenStream {
         .to_compile_error()
         .into();
     }
-    match relations::generate_graphql_relations(&input).and_then(schema_export::process) {
+    match relations::generate_graphql_relations(&input)
+        .and_then(schema_export::process)
+        .and_then(relation_object::expand_relations)
+    {
         Ok(tokens) => TokenStream::from(tokens),
         Err(err) => TokenStream::from(err.to_compile_error()),
     }

@@ -19,6 +19,7 @@ use super::{
     AiCodexAppServerLaunchedProcess, AiCodexAppServerRegistration, AiCodexAppServerRunLimits,
     AiCodexAppServerRunPool, AiCodexAppServerRunProcessFactory,
 };
+use crate::providers::admission::AdmissionRefusal;
 use crate::{
     AiProviderDispatchOutcome, AiProviderLaunchRefusal, ModelReasoningEffort, ProviderError,
 };
@@ -150,7 +151,7 @@ async fn version_readiness_rechecks_launch_and_preserves_cleanup() {
                 panic!("launch admitted incompatible image")
             };
             assert!(
-                matches!(codex_dispatch_outcome(Err(error)), AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::LaunchRefused(r)) if Some(r) == expected.launch_refusal())
+                matches!(codex_dispatch_outcome(Err(error.into())), AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::LaunchRefused(r)) if Some(r) == expected.launch_refusal())
             );
         }
         assert_eq!(counters.kills.load(Ordering::SeqCst), 1);
@@ -280,7 +281,7 @@ async fn declared_version_launch_failure_and_timeout_are_pre_transport() {
             panic!("missing launch admitted")
         };
         assert!(matches!(
-            codex_dispatch_outcome(Err(error)),
+            codex_dispatch_outcome(Err(error.into())),
             AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::LaunchRefused(
                 AiProviderLaunchRefusal::ProbeFailed
             ))
@@ -337,7 +338,8 @@ fn dispatch_classifier_proves_only_typed_pre_turn_rejections() {
     assert!(matches!(
         codex_dispatch_outcome(Err(ProviderError::RetainedTurnRejected(
             crate::AiProviderRetainedTurnRejection::ResumeLifecycle,
-        ))),
+        )
+        .into())),
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::RetainedTurnRejected(
             crate::AiProviderRetainedTurnRejection::ResumeLifecycle
         ))
@@ -345,13 +347,27 @@ fn dispatch_classifier_proves_only_typed_pre_turn_rejections() {
     assert!(matches!(
         codex_dispatch_outcome(Err(ProviderError::NewlyBoundTurnRejected(
             crate::AiProviderBoundTurnRejection::ActivationUnavailable,
-        ))),
+        )
+        .into())),
         AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::NewlyBoundTurnRejected(
             crate::AiProviderBoundTurnRejection::ActivationUnavailable
         ))
     ));
     assert!(matches!(
-        codex_dispatch_outcome(Err(ProviderError::Rejected)),
+        codex_dispatch_outcome(Err(ProviderError::Rejected.into())),
         AiProviderDispatchOutcome::FailedAfterPossibleDispatch(ProviderError::Rejected)
+    ));
+    // Only the pool's own admission check may state that a stored thread is
+    // unused. The same error from a host's process is an uncertain turn.
+    let unused = crate::AiProviderUnusedSessionReason::AtCapacity;
+    assert!(matches!(
+        codex_dispatch_outcome(Err(AdmissionRefusal::SessionUnused(unused))),
+        AiProviderDispatchOutcome::RejectedBeforeDispatch(ProviderError::RetainedSessionUnused(
+            crate::AiProviderUnusedSessionReason::AtCapacity
+        ))
+    ));
+    assert!(matches!(
+        codex_dispatch_outcome(Err(ProviderError::RetainedSessionUnused(unused).into())),
+        AiProviderDispatchOutcome::FailedAfterPossibleDispatch(ProviderError::RateLimited)
     ));
 }

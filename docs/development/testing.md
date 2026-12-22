@@ -420,7 +420,7 @@ the lane.
 | `runtime_schema_contracts` | `runtime_descriptions`, `runtime_filters`, `runtime_identity_goldens`, `runtime_label_fields` |
 | `schema_and_storage_evolution_contracts` | `backup_date_time_and_self_cycles`, `node_id_complex_object`, `schema_roots_large_schema`, `sqlite_integer_to_real_rebuild` |
 | `sqlite_append_only` | `append_only`, `append_only_composite`, `append_only_create_authorization` |
-| `sqlite_authorization_contracts` | `authorization_error_contract`, `custom_operation_authorization`, `field_safety`, `keyless_field_policy`, `post_image_reader_scope`, `read_predicate_negation_delivery`, `relation_operation_assurance` |
+| `sqlite_authorization_contracts` | `authorization_error_contract`, `custom_operation_authorization`, `field_safety`, `keyless_field_policy`, `post_image_reader_scope`, `read_predicate_negation_delivery`, `relation_operation_assurance`, `relation_resolver_sequence` |
 | `sqlite_catalogue_and_sync_contracts` | `backup_metadata`, `cache_sync`, `fixture_target_dir`, `resolver_catalogue`, `semantic_catalogue` |
 | `sqlite_closure_contracts` | `closure_sqlite_collation`, `closure_sqlite_goldens` |
 | `sqlite_federation_keys` | `federation_entity_keys_execution`, `federation_entity_keys_sdl`, `federation_operation_roots` |

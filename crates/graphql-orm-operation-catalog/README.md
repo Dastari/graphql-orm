@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
+Version 0.26.1 keeps host-only input members when
+[equal copies of one entity](../../MIGRATION.md#operation-catalogue-0261-host-only-members-of-repeated-entities-1706)
+are composed (#1706, **No action**).
+
 Version 0.26.0 adds [host-only filter contracts](../../MIGRATION.md#host-only-filter-contracts-1649)
 (#1649, **Action needed** for Rust struct literals).
 The optional `GraphqlGeneratedInputMember::filter_input` describes the exact
@@ -196,6 +200,10 @@ relationship cycles, remain in the canonical GraphQL catalogue with
 Entity/catalogue equality excludes the host-only input contracts, matching public
 serialization and fingerprints. JSON/extension round trips have an empty sidecar;
 hosts reattach producer contracts before compiling unreadable generated members.
+To reattach them, compose the entity from the live producer, alone or beside the
+deserialized copy in any order. The composed entity keeps the members of every
+equal copy. Copies may describe different input objects, but copies that
+describe the same input object differently are refused.
 A non-null hidden member with a default is not representable by this contract;
 current producers emit none.
 

@@ -136,7 +136,7 @@ impl CurrentPrincipalResolver for NoPrincipal {
     }
 }
 
-struct KeepWaiting;
+pub(super) struct KeepWaiting;
 
 #[async_trait]
 impl crate::AiApprovalWaitReconciliationPolicy for KeepWaiting {

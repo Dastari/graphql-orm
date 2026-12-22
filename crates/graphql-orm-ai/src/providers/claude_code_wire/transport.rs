@@ -126,7 +126,8 @@ impl FencedTransport {
             // disarming the poison guard: a single blocking poll that crossed
             // the deadline before returning `Poll::Ready(Ok(()))` must still
             // be classified as abandoned and poison the fence.
-            if std::time::Instant::now() >= deadline {
+            // Reads the clock the write's own timer uses.
+            if tokio::time::Instant::now().into_std() >= deadline {
                 return ResolvedWrite::Abandoned;
             }
             guard.complete.store(true, Ordering::SeqCst);
