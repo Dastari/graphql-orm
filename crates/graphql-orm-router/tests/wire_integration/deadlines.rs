@@ -45,6 +45,13 @@ fn config() -> Value {
 }
 
 fn fixture(test: impl FnOnce(&TestRouter, &LoopbackSubgraph, &LoopbackSubgraph, SocketAddr)) {
+    fixture_with(config(), test);
+}
+
+fn fixture_with(
+    mut config: Value,
+    test: impl FnOnce(&TestRouter, &LoopbackSubgraph, &LoopbackSubgraph, SocketAddr),
+) {
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
     let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
     let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
@@ -64,7 +71,6 @@ fn fixture(test: impl FnOnce(&TestRouter, &LoopbackSubgraph, &LoopbackSubgraph, 
     let temp = TemporaryConfig::new();
     let manifest = temp.directory.join("operations.json");
     fs::write(&manifest, json!({ (hash(READ)): READ }).to_string()).unwrap();
-    let mut config = config();
     config["persistedDocuments"] = json!({"path": manifest,"strict":false});
     let (mut router, admin) = TestRouter::spawn_authenticated_mode_with_env_and_admin(
         "auth",
@@ -157,8 +163,17 @@ fn a_rule_above_300_seconds_starts_and_applies_to_its_operation() {
 
 #[test]
 fn ordinary_and_near_matches_keep_fetch_deadline() {
-    fixture(|router, products, _, _| {
-        products.delay_ms.store(1100, Ordering::Release);
+    // The ordinary fetch limit is seconds away from everything else that could
+    // end these requests: the answer, the outer limits and the rules' limits.
+    let mut config = config();
+    config["publicRequestTimeoutMs"] = json!(30_000);
+    config["subgraphRequestTimeoutMs"] = json!(1_000);
+    for rule in config["operationDeadlines"].as_array_mut().unwrap() {
+        rule["publicRequestTimeoutMs"] = json!(40_000);
+        rule["subgraphRequestTimeoutMs"] = json!(35_000);
+    }
+    fixture_with(config, |router, products, _, _| {
+        products.delay_ms.store(6_000, Ordering::Release);
         for body in [
             json!({"query": "{ product(id:\"p1\") { name } }"}),
             json!({"query":format!("{READ} "), "operationName":"Read","extensions":{"persistedQuery":{"version":1,"sha256Hash":hash(READ)}}}),
@@ -167,6 +182,8 @@ fn ordinary_and_near_matches_keep_fetch_deadline() {
         ] {
             timeout(send(router, body), "SUBGRAPH_REQUEST_TIMEOUT");
         }
+        // The router can give up before the subgraph has counted the request.
+        wait_until("all four fetches", || products.opens() >= 4);
         assert_eq!(products.opens(), 4);
     });
 }

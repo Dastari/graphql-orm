@@ -91,7 +91,7 @@ an unbounded value.
 | `publicRequestTimeoutMs` | 60000; valid through 300000. |
 | `subgraphRequestTimeoutMs` | 30000; valid through 300000. |
 | `operationDeadlines` | Empty. See [Operation deadlines](#operation-deadlines) for bounded HTTP query and mutation overrides. |
-| `maxOperationDeadlineMs` | 300000; valid range 300000–600000. Limits what an `operationDeadlines` rule may ask for. See [Deadlines above 300 seconds](#deadlines-above-300-seconds). |
+| `maxOperationDeadlineMs` | 300000; valid range 300000–1800000. Limits what an `operationDeadlines` rule may ask for. See [Deadlines above 300 seconds](#deadlines-above-300-seconds). |
 | `maxSubgraphConnectionsPerHost` | 100; valid range 1–10000. |
 | `gracefulShutdownTimeoutSeconds` | 10 whole seconds; valid range 1–60. See [Shutdown](operations.md#shutdown). |
 | `requestLimits` | Production-bounded defaults described below. |
@@ -195,10 +195,10 @@ The setting gives no operation more time by itself. Only a matching rule does,
 and every other requirement for rules stays the same. `publicRequestTimeoutMs`
 and `subgraphRequestTimeoutMs` at the top level keep their maximum of 300000.
 
-The highest allowed value is 600000, twice the normal limit. While a long
-operation runs it occupies a client connection and one of the
-`maxSubgraphConnectionsPerHost` slots, and the client learns nothing until the
-end. If work can take longer, let the mutation start a job and return its ID.
+The highest allowed value is 1800000, which is 30 minutes. Set it no higher than
+your longest rule needs. The client learns nothing until the operation ends. If
+work can take longer, or must survive a restart, let the mutation start a job
+and return its ID.
 
 Before you raise the limit, check everything that could end such an operation
 earlier:
@@ -206,15 +206,19 @@ earlier:
 - **Proxies, load balancers, firewalls and clients.** The router sends nothing
   to the client and receives nothing from the subgraph while it waits, and it
   sends no TCP keep-alive probes. An idle timeout anywhere on either path must
-  be longer than the operation. Many defaults are between 60 and 350 seconds.
+  be longer than the operation, and so must any limit on the total request
+  time. Many defaults are between 60 and 350 seconds.
 - **The subgraph.** Its own request, transaction and lock timeouts apply.
-- **Restarts.** A shutdown waits at most `gracefulShutdownTimeoutSeconds`, which
-  cannot exceed 60. It cuts an operation that needs longer, and the outcome of a
+- **Restarts.** The raised deadline does not protect an operation from a
+  restart. A shutdown waits at most `gracefulShutdownTimeoutSeconds`, which
+  cannot exceed 60, and then cuts whatever is still running. The outcome of a
   mutation is then unknown. Take the instance out of rotation and wait for long
   operations to end before you stop it. See [Shutdown](operations.md#shutdown).
-- **Connection slots.** Count how many long operations can run at once and keep
-  `maxSubgraphConnectionsPerHost` well above that, so that ordinary requests to
-  the same host do not wait for a slot.
+- **Connection slots.** Each long operation holds a client connection for its
+  whole duration, and one of the `maxSubgraphConnectionsPerHost` slots for as
+  long as its subgraph takes to answer. Count how many can run at once and keep
+  the setting well above that. Otherwise ordinary requests to the same host wait
+  for a slot, and time out, until a long operation ends.
 
 The router's own listener has no timeout that ends a request in progress.
 

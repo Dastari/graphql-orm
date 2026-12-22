@@ -395,7 +395,7 @@ impl RouterConfig {
 
     /// Lets operation deadlines exceed 300 seconds, up to `limit`.
     ///
-    /// `limit` may be 300 to 600 seconds and only bounds the rules added with
+    /// `limit` may be 300 to 1800 seconds and only bounds the rules added with
     /// [`Self::with_operation_deadline`]. It gives no operation more time by
     /// itself, and the ordinary timeouts keep their 300-second maximum.
     #[must_use]

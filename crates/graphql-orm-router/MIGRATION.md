@@ -40,10 +40,15 @@ the outcome of such a mutation before you send it again. See
 limit. To allow a longer rule, upgrade to `graphql-orm-router` `0.40.0` first,
 because older routers refuse the unknown setting. Then set
 [`maxOperationDeadlineMs`](docs/configuration.md#deadlines-above-300-seconds)
-to the longest `publicRequestTimeoutMs` you need, at most 600000, or call
-`RouterConfig::with_max_operation_deadline`. Before you do, raise the timeouts
-of proxies, load balancers and clients, and plan restarts: a shutdown still
-waits at most 60 seconds.
+to the longest `publicRequestTimeoutMs` you need, at most 1800000, or call
+`RouterConfig::with_max_operation_deadline`. Before you do:
+
+- Raise the timeouts of every proxy, load balancer and client in front of the
+  router, and of the subgraph, above the new deadline.
+- Plan restarts. A shutdown still cuts an operation that is running after
+  `gracefulShutdownTimeoutSeconds`, which is at most 60.
+- Check `maxSubgraphConnectionsPerHost`. Each long operation holds a client
+  connection and a subgraph connection slot until it ends.
 
 ## 0.38.4 to 0.39.0 private continuation queries (#1673)
 

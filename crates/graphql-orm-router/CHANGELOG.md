@@ -23,8 +23,9 @@ supersedes: []
   `ROUTER_SHUTTING_DOWN`.
 - **No action (#1711).** `maxOperationDeadlineMs` and
   `RouterConfig::with_max_operation_deadline` let operators raise the limit for
-  `operationDeadlines` rules from 300000 ms to at most 600000 ms. Without the
-  setting the limit stays at 300000 ms. The ordinary timeouts keep theirs.
+  `operationDeadlines` rules from 300000 ms to at most 1800000 ms. Without the
+  setting the limit stays at 300000 ms. The ordinary timeouts keep theirs. A
+  shutdown still cuts such an operation at `gracefulShutdownTimeoutSeconds`.
 
 ## Unreleased - 0.39.0
 

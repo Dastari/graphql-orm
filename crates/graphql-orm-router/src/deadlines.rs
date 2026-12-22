@@ -103,15 +103,15 @@ impl OperationDeadline {
 pub(crate) const DEFAULT_MAX_DEADLINE: Duration = Duration::from_secs(300);
 /// What `maxOperationDeadlineMs` may allow. Such an operation holds a client
 /// connection and a subgraph connection slot for the whole time, and a restart
-/// waits for it for at most a minute, so this is no place for a long job.
-const HARD_MAX_DEADLINE: Duration = Duration::from_secs(600);
+/// waits for it for at most a minute, so there has to be a limit.
+const HARD_MAX_DEADLINE: Duration = Duration::from_secs(1800);
 
 pub(crate) fn validate(config: &RouterConfig, names: &BTreeSet<String>) -> Result<(), RouterError> {
     let invalid = |message: &str| RouterError::new(RouterErrorKind::InvalidConfiguration, message);
     let longest = config.max_operation_deadline;
     if !(DEFAULT_MAX_DEADLINE..=HARD_MAX_DEADLINE).contains(&longest) {
         return Err(invalid(
-            "maximum operation deadline must be between 300000 and 600000 ms",
+            "maximum operation deadline must be between 300000 and 1800000 ms",
         ));
     }
     let mut seen = BTreeSet::new();
@@ -691,60 +691,79 @@ mod tests {
         assert!(error.to_string().contains("can raise this"), "{error}");
         assert!(with_limit(json!(390_000), 390_000, 385_000).is_ok());
         assert!(with_limit(json!(390_000), 390_000, 385_001).is_err());
+        // More than ten minutes, which also needs the setting.
+        let config = with_limit(json!(1_200_000), 1_126_000, 1_111_000).unwrap();
+        assert_eq!(ceiling_ms(&config), 1_126_000);
+        let error = prepare(json!([long_rule(1_126_000, 1_111_000)])).unwrap_err();
+        assert!(error.to_string().contains("at most 300000 ms"), "{error}");
+        assert!(error.to_string().contains("at most 1800000 ms"), "{error}");
+        for (public, fetch) in [(1_200_001, 1_111_000), (1_800_000, 1_795_000)] {
+            let error = with_limit(json!(1_200_000), public, fetch).unwrap_err();
+            assert!(error.to_string().contains("at most 1200000 ms"), "{error}");
+        }
         // The hard maximum, for the setting and for a rule.
-        assert!(with_limit(json!(600_000), 600_000, 595_000).is_ok());
-        let error = with_limit(json!(600_000), 600_001, 595_000).unwrap_err();
+        let config = with_limit(json!(1_800_000), 1_800_000, 1_795_000).unwrap();
+        assert_eq!(ceiling_ms(&config), 1_800_000);
+        let error = with_limit(json!(1_800_000), 1_800_001, 1_795_000).unwrap_err();
+        assert!(error.to_string().contains("at most 1800000 ms"), "{error}");
         assert!(!error.to_string().contains("can raise this"), "{error}");
-        for limit in [json!(0), json!(299_999), json!(600_001), json!(u64::MAX)] {
+        for limit in [json!(0), json!(299_999), json!(1_800_001), json!(u64::MAX)] {
+            let error = with_limit(limit.clone(), 300_000, 295_000).unwrap_err();
             assert!(
-                with_limit(limit.clone(), 300_000, 295_000).is_err(),
-                "{limit}"
+                error.to_string().contains("between 300000 and 1800000 ms"),
+                "{limit}: {error}"
             );
         }
         // The setting alone changes no timeout and lifts no ordinary limit.
-        let alone = prepare_with(json!([]), json!({"maxOperationDeadlineMs": 600_000})).unwrap();
+        let alone = prepare_with(json!([]), json!({"maxOperationDeadlineMs": 1_800_000})).unwrap();
         assert_eq!(ceiling_ms(&alone), 60_000);
         for ordinary in ["publicRequestTimeoutMs", "subgraphRequestTimeoutMs"] {
-            let mut settings = json!({"maxOperationDeadlineMs": 600_000});
+            let mut settings = json!({"maxOperationDeadlineMs": 1_800_000});
             settings[ordinary] = json!(300_001);
             assert!(prepare_with(json!([]), settings).is_err(), "{ordinary}");
         }
     }
 
     #[test]
-    fn long_operation_runs_to_its_configured_limits_and_no_further() {
+    fn long_operations_run_to_their_configured_limits_and_no_further() {
+        for (public, fetch) in [(390_000, 361_000), (1_800_000, 1_795_000)] {
+            runs_to_its_limits(public, fetch);
+        }
+    }
+
+    fn runs_to_its_limits(public: u64, fetch: u64) {
         let config = prepare_with(
-            json!([long_rule(390_000, 361_000)]),
-            json!({"maxOperationDeadlineMs": 390_000}),
+            json!([long_rule(public, fetch)]),
+            json!({"maxOperationDeadlineMs": public}),
         )
         .unwrap();
         let rule = config.operation_deadlines[0].clone();
         paused(async {
             // One fetch, just inside its limit and just past it.
             let started = Instant::now();
-            assert!(fetch_after(&rule, started, 360_999).await.is_ok());
+            assert!(fetch_after(&rule, started, fetch - 1).await.is_ok());
             let started = Instant::now();
-            let result = fetch_after(&rule, started, 361_001).await;
+            let result = fetch_after(&rule, started, fetch + 1).await;
             assert!(matches!(
                 result,
                 Err(SubgraphExecutorError::RequestTimeout(_))
             ));
-            assert_eq!(started.elapsed(), Duration::from_millis(361_000));
+            assert_eq!(started.elapsed(), Duration::from_millis(fetch));
 
             // A later fetch in the same request must leave the return time.
             let started = Instant::now();
             assert!(fetch_after(&rule, started, 200_000).await.is_ok());
-            let result = fetch_after(&rule, started, 185_001).await;
+            let result = fetch_after(&rule, started, public - 5_000 - 200_000 + 1).await;
             assert!(matches!(
                 result,
                 Err(SubgraphExecutorError::RequestTimeout(_))
             ));
-            assert_eq!(started.elapsed(), Duration::from_millis(385_000));
+            assert_eq!(started.elapsed(), Duration::from_millis(public - 5_000));
         });
         for (approved, handler_ms, ends_ms, answered) in [
-            (true, 389_999, 389_999, true),
-            (true, 390_001, 390_000, false),
-            (false, 389_999, 60_000, false),
+            (true, public - 1, public - 1, true),
+            (true, public + 1, public, false),
+            (false, public - 1, 60_000, false),
         ] {
             paused(async {
                 let started = Instant::now();
