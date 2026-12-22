@@ -214,6 +214,11 @@ earlier:
   cannot exceed 60, and then cuts whatever is still running. The outcome of a
   mutation is then unknown. Take the instance out of rotation and wait for long
   operations to end before you stop it. See [Shutdown](operations.md#shutdown).
+- **Access tokens.** The router validates the caller's token once, when the
+  operation starts, and forwards the same token to every fetch. If an operation
+  makes several fetches in a row, a later one can carry a token that has expired
+  by then, and the subgraph can refuse it. Use a token that outlives the
+  operation.
 - **Connection slots.** Each long operation holds a client connection for its
   whole duration, and one of the `maxSubgraphConnectionsPerHost` slots for as
   long as its subgraph takes to answer. Count how many can run at once and keep
