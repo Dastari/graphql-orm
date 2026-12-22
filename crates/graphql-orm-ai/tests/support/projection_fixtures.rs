@@ -734,9 +734,9 @@ pub(super) async fn check_approvals(
         assert!(ids(&denied["aiApprovalSummaries"]).is_empty());
         assert_eq!(denied["aiApprovalSummaries"]["pageInfo"]["totalCount"], 0);
         assert!(denied["aiApprovalSummary"].is_null());
-        if !denied["aiSessionSummary"].is_null() {
-            assert!(ids(&denied["aiSessionSummary"]["approvals"]).is_empty());
-        }
+        // The session itself is absent too, including for its own subject
+        // under another tenant claim.
+        assert!(denied["aiSessionSummary"].is_null());
     }
 
     access

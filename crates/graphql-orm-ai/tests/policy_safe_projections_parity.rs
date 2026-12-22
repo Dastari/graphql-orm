@@ -22,6 +22,8 @@ mod projection_surfaces;
 mod usage_projections;
 use durable_database::{apply_parity_migration, owned_database};
 use projection_fixtures::*;
+#[path = "support/projection_tenants.rs"]
+mod projection_tenants;
 
 mod host {
     use graphql_orm::prelude::*;
@@ -259,4 +261,58 @@ async fn owned_projection_reads_enforce_current_authority() {
         (single::schema_builder(service).finish(), resolver)
     };
     projection_changed::service_changes(&schema, &database, &access, &resolver).await;
+}
+
+/// The crate alone separates tenants: the host policy here allows everything.
+#[tokio::test]
+async fn owned_projection_reads_and_streams_isolate_tenants() {
+    let Some((server, database)) = owned_database().await else {
+        return;
+    };
+    let plan = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-projection-tenants-v1",
+            "Projection tenant parity",
+            AiSchemaModule.entities(),
+        )
+        .await
+        .expect("plan AI tables");
+    apply_parity_migration(&server, &database, &plan).await;
+    projection_tenants::seed_tenants(&database).await;
+
+    #[cfg(feature = "postgres")]
+    let read_only = database
+        .clone()
+        .with_schema_policy(SchemaPolicy::ExternalReadOnly);
+    #[cfg(feature = "_mssql")]
+    let read_only = {
+        let pool = graphql_orm::db::mssql::MssqlPool::connect_ado(&server.connection_string)
+            .await
+            .expect("open read-only pool on the owned server");
+        graphql_orm::prelude::Database::<AiOrmBackend>::builder(pool)
+            .schema_policy(SchemaPolicy::ExternalReadOnly)
+            .build()
+    };
+    let compose = |ai| {
+        let host = read_only.clone().with_source_label("host");
+        composed::try_schema_builder(composed::RootSetDatabases { host, ai })
+            .unwrap()
+            .finish()
+    };
+    let (wide, tight, access) =
+        projection_tenants::permissive(read_only.clone().with_source_label("ai"));
+    projection_tenants::check_reads(&compose(wide), &compose(tight), &database, &access).await;
+
+    // SQL Server delivers events only from the writer's own pool.
+    #[cfg(feature = "postgres")]
+    let mut ai = read_only.clone().with_source_label("ai");
+    #[cfg(feature = "_mssql")]
+    let mut ai = database.clone();
+    let resolver = projection_tenants::subscribable(&mut ai);
+    #[cfg(feature = "postgres")]
+    let schema = compose(ai);
+    #[cfg(feature = "_mssql")]
+    let schema = single::schema_builder(ai).finish();
+    projection_tenants::check_changed(&schema, &database, &resolver).await;
 }

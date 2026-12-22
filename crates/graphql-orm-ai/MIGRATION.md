@@ -3,12 +3,75 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 review_by: 2027-06-17
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.433.0 to 0.434.0 tenant isolation in every summary (#184)
+
+**Action needed** if you list `AiSessionSummary`, `AiRunSummary`,
+`AiMessageSummary` or `AiAttachmentSummary` in your schema and your users have
+a tenant claim.
+
+A caller signed in to one tenant no longer sees their own sessions from another
+tenant, or from no tenant, in these summaries. The runs, messages and
+attachments of those sessions disappear with them, from lists, detail reads,
+relations, counts and `Changed` events. They look exactly like rows that do not
+exist. Before, they were visible if your `AiAccessPolicy` allowed them. Approval
+summaries already worked this way.
+
+Existing rows are unchanged and no data migration is needed. The AI schema
+module stays at `0.95.0`, and no index is needed. GraphQL SDL and Rust APIs are
+unchanged. The older session services and roots, such as `aiSessions`, behave as
+before.
+
+Check before you upgrade:
+
+1. **Which tenants your sessions name.** This read-only query shows them:
+
+   ```sql
+   SELECT tenant_id, COUNT(*) FROM graphql_orm_ai_sessions
+   WHERE deleted_at IS NULL AND state IN ('active', 'archived')
+   GROUP BY tenant_id;
+   ```
+
+   On SQL Server, that query can merge tenants that differ only in case or
+   trailing spaces. Use this one instead:
+
+   ```sql
+   SELECT tenant_id COLLATE Latin1_General_100_BIN2 AS tenant_id,
+          DATALENGTH(tenant_id) AS bytes, COUNT(*) AS sessions
+   FROM graphql_orm_ai_sessions
+   WHERE deleted_at IS NULL AND state IN ('active', 'archived')
+   GROUP BY tenant_id COLLATE Latin1_General_100_BIN2, DATALENGTH(tenant_id);
+   ```
+
+   Sessions with `NULL` are hidden from every caller that has a tenant claim.
+   Do not edit `tenant_id` in place to bring them back: the tenant is also part
+   of the session's scope key, its policy rows and the scope given to your
+   content protector. See
+   [recovery and restore](docs/recovery-and-restore.md#sessions-whose-owner-differs-from-a-run).
+2. **That stored tenants and claims match character for character.** Case and
+   spaces count, even if your database treats them as equal. Compare
+   `AiScope::tenant_id`, as used when your host creates sessions, with the tenant
+   claim in your tokens.
+3. **That new sessions name the tenant.** Creating a session takes the tenant
+   from the client's input and does not compare it with the claim. If a client
+   leaves it out, the session is created, but these summaries never show it to
+   callers with a tenant claim. Make clients send the tenant, or refuse the
+   create in `AiAccessPolicy::can_access_scope`.
+4. **Whether a view must span tenants.** Users who work in several tenants now
+   need a token for each one. For now, the older session services can still list
+   across tenants, if your `AiAccessPolicy` allows it.
+5. **That your policy handles callers without a tenant claim**, including every
+   API token. The crate adds no tenant restriction for them, as before.
+
+If none of your users have a tenant claim, nothing changes. An empty string
+counts as a claim. See
+[tenant isolation](docs/policy-safe-projections.md#tenant-isolation).
 
 ## 0.432.0 to 0.433.0 Settings reports from ACP harnesses (#1240, #1708, #1709)
 

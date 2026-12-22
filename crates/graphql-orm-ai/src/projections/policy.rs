@@ -148,18 +148,22 @@ impl AiProjectionPolicyConfig {
 ///   without a request are refused.
 /// - **Rows, in SQL** (`ReadVisibility::Prefilter`): a session row must be
 ///   owned by the caller's principal class and subject, not deleted, and
-///   `active` or `archived`. A run, message or approval row must belong to such a
+///   `active` or `archived`. If the caller has a tenant claim, the session must
+///   name exactly that tenant. A run, message or approval row must belong to such a
 ///   session. An attachment row must be owned by the caller, not deleted,
 ///   and belong to such a session. The predicate is applied before paging
 ///   and counts, on root reads and relation traversal alike, so a parent
 ///   never discloses a child its own policy hides.
-/// - **Rows, per row** (`can_read_row`): the same ownership again, then the
-///   host [`AiAccessPolicy`] must allow both [`AiSessionAction::Read`] on the
-///   session and on its stored scope (including its tenant), evaluated
-///   against the current request principal. Approval reads also require a
-///   matching tenant when claimed and [`AiApprovalAction::Read`] on the
-///   stored scope and session. A denied row is absent, exactly
-///   like a missing one.
+/// - **Rows, per row** (`can_read_row`): the same ownership and tenant match
+///   again, then the host [`AiAccessPolicy`] must allow both
+///   [`AiSessionAction::Read`] on the session and on its stored scope
+///   (including its tenant), evaluated against the current request principal.
+///   Approval reads also require [`AiApprovalAction::Read`] on the stored
+///   scope and session. A denied row is absent, exactly like a missing one.
+///
+/// For a principal without a tenant claim, which includes every API token,
+/// the policy adds no tenant restriction. The host's `can_access_scope` must
+/// then decide on the tenant of the stored scope.
 ///
 /// Hosts supply a current principal for queries and relations. Subscriptions
 /// also rehydrate at every authority, visibility and row check. Because rows are decided per row, generated list roots and
@@ -411,8 +415,12 @@ fn text(value: &str) -> SqlValue {
     SqlValue::String(value.to_owned())
 }
 
-/// Sessions the caller owns and may see, in SQL.
-fn owned_sessions(kind: &str, subject: &str) -> async_graphql::Result<ReadPredicate> {
+/// Sessions the caller owns and may see, in SQL. Every projection is decided
+/// through this predicate, so all of them share one tenant rule. The per-row
+/// half is [`crate::orm_approvals::principal_tenant_permits`], which stays exact
+/// where a collation treats distinct tenants as equal.
+fn owned_sessions(principal: &AuthPrincipal) -> async_graphql::Result<ReadPredicate> {
+    let (kind, subject) = crate::orm_support::principal_identity(principal);
     let [first, second] = VISIBLE_SESSION_STATES;
     let state = ReadPredicate::column::<Backend, AiSessionSummary>(
         "state",
@@ -424,10 +432,10 @@ fn owned_sessions(kind: &str, subject: &str) -> async_graphql::Result<ReadPredic
         ReadPredicateOp::Eq,
         text(second),
     )?)?;
-    ReadPredicate::column::<Backend, AiSessionSummary>(
+    let sessions = ReadPredicate::column::<Backend, AiSessionSummary>(
         "owner_principal_kind",
         ReadPredicateOp::Eq,
-        text(kind),
+        text(&kind),
     )?
     .and(ReadPredicate::column::<Backend, AiSessionSummary>(
         "owner_subject",
@@ -437,32 +445,29 @@ fn owned_sessions(kind: &str, subject: &str) -> async_graphql::Result<ReadPredic
     .and(ReadPredicate::is_null::<Backend, AiSessionSummary>(
         "deleted_at",
     )?)?
-    .and(state)
+    .and(state)?;
+    match principal.tenant_id() {
+        Some(tenant) => sessions.and(ReadPredicate::column::<Backend, AiSessionSummary>(
+            "tenant_id",
+            ReadPredicateOp::Eq,
+            text(tenant),
+        )?),
+        None => Ok(sessions),
+    }
 }
 
 fn prefilter(
     projection: Projection,
     principal: &AuthPrincipal,
 ) -> async_graphql::Result<ReadPredicate> {
-    let (kind, subject) = crate::orm_support::principal_identity(principal);
-    let sessions = owned_sessions(&kind, subject)?;
+    let sessions = owned_sessions(principal)?;
     match projection {
         Projection::Session => Ok(sessions),
-        Projection::Approval => {
-            let sessions = if let Some(tenant) = principal.tenant_id() {
-                sessions.and(ReadPredicate::column::<Backend, AiSessionSummary>(
-                    "tenant_id",
-                    ReadPredicateOp::Eq,
-                    text(tenant),
-                )?)?
-            } else {
-                sessions
-            };
-            ReadPredicate::related::<Backend, AiApprovalSummary, AiSessionSummary>(
-                &[("session_id", "id")],
-                sessions,
-            )
-        }
+        Projection::Approval => ReadPredicate::related::<
+            Backend,
+            AiApprovalSummary,
+            AiSessionSummary,
+        >(&[("session_id", "id")], sessions),
         Projection::Run => ReadPredicate::related::<Backend, AiRunSummary, AiSessionSummary>(
             &[("session_id", "id")],
             sessions,
@@ -473,24 +478,27 @@ fn prefilter(
                 sessions,
             )
         }
-        Projection::Attachment => ReadPredicate::column::<Backend, AiAttachmentSummary>(
-            "owner_principal_kind",
-            ReadPredicateOp::Eq,
-            text(&kind),
-        )?
-        .and(ReadPredicate::column::<Backend, AiAttachmentSummary>(
-            "owner_subject",
-            ReadPredicateOp::Eq,
-            text(subject),
-        )?)?
-        .and(ReadPredicate::is_null::<Backend, AiAttachmentSummary>(
-            "deleted_at",
-        )?)?
-        .and(ReadPredicate::related::<
-            Backend,
-            AiAttachmentSummary,
-            AiSessionSummary,
-        >(&[("session_id", "id")], sessions)?),
+        Projection::Attachment => {
+            let (kind, subject) = crate::orm_support::principal_identity(principal);
+            ReadPredicate::column::<Backend, AiAttachmentSummary>(
+                "owner_principal_kind",
+                ReadPredicateOp::Eq,
+                text(&kind),
+            )?
+            .and(ReadPredicate::column::<Backend, AiAttachmentSummary>(
+                "owner_subject",
+                ReadPredicateOp::Eq,
+                text(subject),
+            )?)?
+            .and(ReadPredicate::is_null::<Backend, AiAttachmentSummary>(
+                "deleted_at",
+            )?)?
+            .and(ReadPredicate::related::<
+                Backend,
+                AiAttachmentSummary,
+                AiSessionSummary,
+            >(&[("session_id", "id")], sessions)?)
+        }
     }
 }
 
@@ -542,7 +550,7 @@ fn owns(principal: &AuthPrincipal, kind: &str, subject: &str) -> bool {
 }
 
 impl<H> AiProjectionPolicy<H> {
-    /// Ownership, lifecycle and current host access to one session.
+    /// Ownership, lifecycle, tenant and current host access to one session.
     async fn session_readable(
         &self,
         principal: &AuthPrincipal,
@@ -564,9 +572,7 @@ impl<H> AiProjectionPolicy<H> {
             session.scope_id,
             session.tenant_id,
         );
-        if projection == Projection::Approval
-            && !crate::orm_approvals::principal_tenant_permits(principal, &scope)
-        {
+        if !crate::orm_approvals::principal_tenant_permits(principal, &scope) {
             return false;
         }
         let session_id = AiSessionId(session.id);

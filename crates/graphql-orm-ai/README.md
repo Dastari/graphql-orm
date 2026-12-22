@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.434.0 (**Action needed** for hosts with tenant claims) applies one
+[tenant rule](docs/policy-safe-projections.md#tenant-isolation) to all five
+summaries. A caller with a tenant claim no longer sees their own sessions from
+another tenant or from no tenant there. Read the
+[migration guide](MIGRATION.md#04330-to-04340-tenant-isolation-in-every-summary-184)
+before upgrading.
+
 AI 0.433.0 ends a [Grok](docs/local-harness.md#grok-acp-adapter-and-admission-boundary)
 or [Antigravity](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
 turn when the harness reports any setting other than the registered ones.
