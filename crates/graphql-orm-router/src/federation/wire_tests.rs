@@ -148,6 +148,7 @@ async fn run_wire_app() {
         false,
         crate::document_limits::DocumentLimits::default(),
         None,
+        crate::drain::Drain::default(),
     );
     let public_path = config.websocket_path().unwrap().to_owned();
     let app_state = hive_router::RouterAppState {

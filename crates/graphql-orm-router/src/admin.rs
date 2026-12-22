@@ -8,6 +8,7 @@ use url::Url;
 use crate::{
     AdminConfig, AuthenticatedPrincipal, AuthenticationErrorKind, AuthenticationProvider,
     RouterError, RouterErrorKind, ScopeMatcher, StaticSubgraph, TrustedSubgraph,
+    drain::{self, Drain},
     http_body::{FetchError, USER_AGENT, fetch_bounded},
     lifecycle::{FetchLimits, FetchedSubgraph, GraphLifecycle, ValidatedSubgraphDescriptor},
     network::{NetworkPolicy, ResolvedUrl},
@@ -276,13 +277,14 @@ struct RegistrationRequest {
 
 pub(crate) fn build_admin_server(
     runtime: AdminRuntime,
+    drain: Drain,
 ) -> Result<hive_router::ntex::server::Server, RouterError> {
     use hive_router::ntex::{SharedCfg, web};
 
     let listener = runtime.listener();
     let body_limit = runtime.max_request_body_bytes();
     let shutdown_timeout = runtime.graceful_shutdown_timeout_seconds;
-    let server = web::HttpServer::new(async move |()| {
+    let application = async move |(): &()| {
         let status_runtime = runtime.clone();
         let refresh_runtime = runtime.clone();
         let registration_runtime = runtime.clone();
@@ -317,13 +319,17 @@ pub(crate) fn build_admin_server(
                 web::delete().to(move |request| removal_handler(request, removal_runtime.clone())),
             ));
         hive_router::ntex::service::apply(crate::containment::OutermostLayer, app)
-    })
-    .affinity(AFFINITY)
-    .load_balancing(LOAD_BALANCING)
-    .graceful_shutdown_timeout(hive_router::ntex::time::Seconds(shutdown_timeout));
+    };
+    let server = hive_router::ntex::server::build()
+        .affinity(AFFINITY)
+        .load_balancing(LOAD_BALANCING)
+        .graceful_shutdown_timeout(hive_router::ntex::time::Seconds(shutdown_timeout));
     #[cfg(target_family = "unix")]
     let server = server.disable_signals();
-    let bound = server.bind(listener, listener_config("graphql-orm-router-admin"));
+    let bound = drain::bind(listener).and_then(|bound| {
+        let config = listener_config("graphql-orm-router-admin");
+        drain::listen(server, bound, config, drain, application)
+    });
     bound.map(|server| server.run()).map_err(|_| {
         RouterError::new(
             RouterErrorKind::Server,

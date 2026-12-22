@@ -91,8 +91,9 @@ an unbounded value.
 | `publicRequestTimeoutMs` | 60000; valid through 300000. |
 | `subgraphRequestTimeoutMs` | 30000; valid through 300000. |
 | `operationDeadlines` | Empty. See [Operation deadlines](#operation-deadlines) for bounded HTTP query and mutation overrides. |
+| `maxOperationDeadlineMs` | 300000; valid range 300000–1800000. Limits what an `operationDeadlines` rule may ask for. See [Deadlines above 300 seconds](#deadlines-above-300-seconds). |
 | `maxSubgraphConnectionsPerHost` | 100; valid range 1–10000. |
-| `gracefulShutdownTimeoutSeconds` | 10 whole seconds; valid range 1–60. |
+| `gracefulShutdownTimeoutSeconds` | 10 whole seconds; valid range 1–60. See [Shutdown](operations.md#shutdown). |
 | `requestLimits` | Production-bounded defaults described below. |
 | `subscriptions` | Disabled; enabling it requires authentication. |
 | `admin` | Disabled; enabling it requires public authentication, its own `admin.authentication` with an audience public tokens do not carry, and a listener port distinct from the public port. |
@@ -144,7 +145,8 @@ that order to `RouterConfig::with_operation_deadline`. Restart to change rules.
   keep both ordinary timeouts even when the same operation qualifies over
   public HTTP.
 - Use whole milliseconds. Each deadline must be at least its ordinary value and
-  at most 300000. Reserve a positive `returnTransportMs` for response processing.
+  at most 300000, unless [`maxOperationDeadlineMs`](#deadlines-above-300-seconds)
+  allows more. Reserve a positive `returnTransportMs` for response processing.
   The fetch timeout plus this reserve must fit within the public timeout.
   Invalid settings fail during preparation.
 - The ordinary timer runs while the router reads the body, validates and plans.
@@ -167,6 +169,58 @@ operation. The router still counts the GraphQL error. A scoped fetch that
 expires before Hive's own transport timer can also skip Hive's client error
 recording and HTTP/2 connection retirement on header timeout. Monitor
 timeouts at the HTTP boundary as well as in Hive's exported metrics.
+
+### Deadlines above 300 seconds
+
+Some mutations run several steps in a row and need more than 300 seconds even
+when every step is healthy. `maxOperationDeadlineMs` (programmatically
+`RouterConfig::with_max_operation_deadline`) raises the limit that applies to
+rules. This fragment allows 361 seconds for the fetch and 390 seconds overall:
+
+```json
+{
+  "maxOperationDeadlineMs": 390000,
+  "operationDeadlines": [{
+    "documentSha256": "26293b1108783a5c213b094034ba8b405daf54230f6b4f87531820312922bc35",
+    "operationName": "Rename",
+    "subgraphs": ["products"],
+    "publicRequestTimeoutMs": 390000,
+    "subgraphRequestTimeoutMs": 361000,
+    "returnTransportMs": 5000
+  }]
+}
+```
+
+The setting gives no operation more time by itself. Only a matching rule does,
+and every other requirement for rules stays the same. `publicRequestTimeoutMs`
+and `subgraphRequestTimeoutMs` at the top level keep their maximum of 300000.
+
+The highest allowed value is 1800000, which is 30 minutes. Set it no higher than
+your longest rule needs. The client learns nothing until the operation ends. If
+work can take longer, or must survive a restart, let the mutation start a job
+and return its ID.
+
+Before you raise the limit, check everything that could end such an operation
+earlier:
+
+- **Proxies, load balancers, firewalls and clients.** The router sends nothing
+  to the client and receives nothing from the subgraph while it waits, and it
+  sends no TCP keep-alive probes. An idle timeout anywhere on either path must
+  be longer than the operation, and so must any limit on the total request
+  time. Many defaults are between 60 and 350 seconds.
+- **The subgraph.** Its own request, transaction and lock timeouts apply.
+- **Restarts.** The raised deadline does not protect an operation from a
+  restart. A shutdown waits at most `gracefulShutdownTimeoutSeconds`, which
+  cannot exceed 60, and then cuts whatever is still running. The outcome of a
+  mutation is then unknown. Take the instance out of rotation and wait for long
+  operations to end before you stop it. See [Shutdown](operations.md#shutdown).
+- **Connection slots.** Each long operation holds a client connection for its
+  whole duration, and one of the `maxSubgraphConnectionsPerHost` slots for as
+  long as its subgraph takes to answer. Count how many can run at once and keep
+  the setting well above that. Otherwise ordinary requests to the same host wait
+  for a slot, and time out, until a long operation ends.
+
+The router's own listener has no timeout that ends a request in progress.
 
 ## Refusal outcome
 
@@ -194,8 +248,8 @@ Marked, over HTTP and the WebSocket gateway alike:
   refusals (`PERSISTED_DOCUMENT_*`, and `SERVICE_UNAVAILABLE` when the
   persisted-document runtime cannot be verified), and the WebSocket gateway's
   admission refusals (`SUBSCRIPTION_LIMIT_EXCEEDED`, `REQUEST_TOO_LARGE`, an
-  ambiguous operation, an unavailable authority, and a subscription refused
-  while continuity is lost);
+  ambiguous operation, an unavailable authority, a subscription refused
+  while continuity is lost, and `ROUTER_SHUTTING_DOWN`);
 - the engine's refusals before execution: request and body errors, parse
   failures and the token limit, validation failures and the depth, alias and
   directive limits, `BAD_USER_INPUT` variable coercion,

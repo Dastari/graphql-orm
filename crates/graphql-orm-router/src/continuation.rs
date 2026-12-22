@@ -34,8 +34,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::deadlines::DeadlineLayer;
 use crate::{AuthenticatedPrincipal, RouterConfig, containment::contain, http_body::fetch_bounded};
+use crate::{deadlines::DeadlineLayer, drain::Drain};
 
 mod admission;
 mod shape;
@@ -51,6 +51,7 @@ pub struct ContinuationClient {
     app: Weak<OnceLock<RouterAppState>>,
     path: String,
     deadlines: DeadlineLayer,
+    drain: Drain,
     target: Arc<Target>,
 }
 
@@ -90,6 +91,7 @@ impl ContinuationClient {
         subgraph: &str,
         app: Weak<OnceLock<RouterAppState>>,
         deadlines: DeadlineLayer,
+        drain: Drain,
     ) -> Result<Self, ContinuationError> {
         config.authentication.as_ref().ok_or(ContinuationError)?;
         let selected = config
@@ -111,6 +113,7 @@ impl ContinuationClient {
             app,
             path: config.graphql_path.clone(),
             deadlines,
+            drain,
             target: Arc::new(Target {
                 subgraph: subgraph.to_owned(),
                 endpoint,
@@ -141,6 +144,9 @@ impl ContinuationClient {
         if !variables.is_object() || name.is_empty() {
             return Err(ContinuationError);
         }
+        // The router finishes this query before a graceful shutdown ends,
+        // and accepts none after it has started.
+        let _active = self.drain.begin().ok_or(ContinuationError)?;
         let state = self
             .app
             .upgrade()
