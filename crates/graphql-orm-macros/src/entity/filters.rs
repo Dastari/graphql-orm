@@ -10,6 +10,36 @@ use quote::quote;
 // Filter Field Generation
 // ============================================================================
 
+/// One filter implementation supplies both public and host-only contracts.
+pub(super) fn semantic_filter_type(
+    field: &syn::Field,
+    meta: &FieldMetadata,
+    kind: &str,
+) -> syn::Result<proc_macro2::TokenStream> {
+    if meta.enum_text {
+        return Ok(super::enum_text::filter_type(&field.ty));
+    }
+    let helper = match kind {
+        "string" => "StringFilter",
+        "uuid" => "UuidFilter",
+        "number" => "IntFilter",
+        "int64" => "Int64Filter",
+        "decimal" => "DecimalFilter",
+        "boolean" | "bool" => "BoolFilter",
+        "bytes" => "BytesFilter",
+        "date" => "DateFilter",
+        "spatial" => "SpatialFilter",
+        _ => {
+            return Err(syn::Error::new_spanned(
+                field,
+                "unsupported canonical filter type",
+            ));
+        }
+    };
+    let helper = syn::Ident::new(helper, syn::spanned::Spanned::span(field));
+    Ok(quote! { ::graphql_orm::graphql::filters::#helper })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn generate_filter_field(
     backend: BackendKind,

@@ -565,6 +565,19 @@ mod graphql {
         assert!(field("number").sortable && !field("number").groupable);
         assert!(field("number").aggregate_operators.is_empty());
         assert_eq!(field("total").export, GraphqlSemanticExport::NeverExport);
+        for name in ["total", "internalNote"] {
+            let member = invoice
+                .generated_input_members
+                .iter()
+                .find(|member| {
+                    member.field_name == name
+                        && member.kind
+                            == graphql_orm::graphql::orm::GraphqlGeneratedInputKind::Where
+                })
+                .expect("host-only runtime filter");
+            assert!(member.filter_input.is_some());
+            assert_eq!(member.filter_input, field(name).filter_input);
+        }
         assert_eq!(
             field("internalNote").classification,
             GraphqlSemanticClassification::Secret
