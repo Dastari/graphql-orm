@@ -138,6 +138,8 @@ mod admin_projections;
 mod projection_changed;
 #[path = "support/projection_fixtures.rs"]
 mod projection_fixtures;
+#[path = "support/projection_surfaces.rs"]
+mod projection_surfaces;
 #[path = "support/usage_projections.rs"]
 mod usage_projections;
 use projection_fixtures::*;
@@ -643,6 +645,17 @@ async fn install_without_approval_authority_refuses_roots_and_session_relation()
             "{query}: {codes:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn every_summary_exposes_exactly_its_documented_columns() {
+    projection_surfaces::check(
+        &fixture().await.schema,
+        &host_schema::graphql_orm_entity_metadata(),
+        host_schema::graphql_orm_operation_catalog(),
+        host_schema::graphql_orm_semantic_catalog(),
+    )
+    .await;
 }
 
 #[tokio::test]

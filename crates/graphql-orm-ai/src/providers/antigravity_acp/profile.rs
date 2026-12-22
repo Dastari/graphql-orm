@@ -21,13 +21,14 @@ use crate::providers::acp::profile::{
 };
 use crate::providers::acp::{
     ACP_MAX_FRAME_BYTES, AcpWireCounters, AcpWireTransport, FencedTransport, classified,
-    classify_protocol, encode_literal_prompt, is_valid_acp_id, rejected, send_json_frame,
+    classify_protocol, encode_literal_prompt, exact_session_update, is_valid_acp_id, rejected,
+    send_json_frame,
 };
 use crate::providers::harness_tolerance::{
     MAXIMUM_UNKNOWN_NOTIFICATIONS, tolerates_unknown_fields, tolerates_unknown_notification,
 };
 use crate::{
-    AiProviderFailureCategory as Failure, ModelInputBlock, ModelRequest,
+    AiNativeToolControlKind, AiProviderFailureCategory as Failure, ModelInputBlock, ModelRequest,
     ProviderDynamicToolResponder, ProviderError, ProviderEvent, ProviderEventStream,
 };
 
@@ -765,6 +766,11 @@ impl AntigravityWireSession {
                                 tool_id: call.tool_id().to_owned(),
                             };
                             let result = responder.reject_invalid_arguments(call).await?;
+                            // This adapter cannot hold a turn for an approval.
+                            if AiNativeToolControlKind::is_control_reply(result.output()) {
+                                kill.terminate();
+                                Err(ProviderError::Unsupported)?;
+                            }
                             let encoded = state
                                 .broker
                                 .tool_response(&result)
@@ -780,12 +786,7 @@ impl AntigravityWireSession {
                                 tool_id: call.tool_id().to_owned(),
                             };
                             let result = responder.respond(call).await?;
-                            // Slice A: never execute or replay approval-required work.
-                            if result.output().get("status").and_then(Value::as_str)
-                                == Some("approval_required")
-                                || result.output().get("approvalRequired")
-                                    == Some(&Value::Bool(true))
-                            {
+                            if AiNativeToolControlKind::is_control_reply(result.output()) {
                                 kill.terminate();
                                 Err(ProviderError::Unsupported)?;
                             }
@@ -1059,11 +1060,15 @@ impl AntigravityWireSession {
                     return Ok(None);
                 }
                 Some("config_option_update" | "model_changed") => {
-                    if !expected_model.is_empty()
-                        && update.get("model").and_then(Value::as_str) != Some(expected_model)
-                    {
+                    if update.get("model").and_then(Value::as_str) != Some(expected_model) {
                         return Err(classified(Failure::ProtocolModelMismatch));
                     }
+                    // Confirming the pinned model must not hide another change.
+                    expected_session
+                        .and_then(|session| {
+                            exact_session_update(value, session, &["sessionUpdate", "model"])
+                        })
+                        .ok_or_else(rejected)?;
                     return Ok(None);
                 }
                 Some("background_task" | "subagent_started") => {

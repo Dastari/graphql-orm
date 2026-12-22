@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value};
 
 use super::process::{AiGrokAcpWireProcess, FIXED_TITLE, classified, classify_protocol, rejected};
+use crate::providers::acp::{exact_session_update, has_exact_keys};
 use crate::providers::harness_tolerance::{
     MAXIMUM_UNKNOWN_NOTIFICATIONS, tolerates_unknown_fields, tolerates_unknown_notification,
 };
@@ -77,6 +78,57 @@ impl AiGrokAcpWireProcess {
         }
     }
 
+    /// Checks a report of the session's settings that arrives during a
+    /// prompt. `None` means that the message is not such a report.
+    ///
+    /// The settings were fixed before the prompt, so a report may only repeat
+    /// them, in exactly the shape that Grok gives it. Grok reports a mode only
+    /// when it enters or leaves plan mode, which this adapter never asks for.
+    pub(super) fn settings_report(
+        value: &Value,
+        session: &str,
+        model: &str,
+        effort: &str,
+    ) -> Option<Result<(), ProviderError>> {
+        let kind = value["params"]["update"]["sessionUpdate"].as_str()?;
+        let update = &value["params"]["update"];
+        let (repeats_settings, is_exact) = match (value["method"].as_str()?, kind) {
+            ("session/update", "current_mode_update") => (true, false),
+            ("session/update", "config_option_update") => (
+                Self::option_matches(update, "model", model)
+                    && Self::option_matches(update, "reasoning_effort", effort),
+                exact_session_update(value, session, &["sessionUpdate", "configOptions"])
+                    .and_then(|update| update["configOptions"].as_array())
+                    .is_some_and(|options| {
+                        options.len() == 2
+                            && options.iter().all(|option| {
+                                is_exact_option(option, "model", "model")
+                                    || is_exact_option(option, "reasoning_effort", "thought_level")
+                            })
+                    }),
+            ),
+            ("_x.ai/session_notification", "model_changed") => (
+                update["model_id"] == model && update["reasoning_effort"] == effort,
+                exact_session_update(
+                    value,
+                    session,
+                    &["sessionUpdate", "model_id", "reasoning_effort"],
+                )
+                .is_some(),
+            ),
+            _ => return None,
+        };
+        Some(if value["params"]["sessionId"] != session {
+            Err(classified(Failure::ProtocolSessionMismatch))
+        } else if !repeats_settings {
+            Err(classified(Failure::ProtocolModelMismatch))
+        } else if !is_exact {
+            Err(rejected())
+        } else {
+            Ok(())
+        })
+    }
+
     pub(super) fn notification(
         value: &Value,
         session: Option<&str>,
@@ -117,12 +169,10 @@ impl AiGrokAcpWireProcess {
                         ))
                     }
                     Some(
-                        "agent_thought_chunk"
-                        | "available_commands_update"
-                        | "session_info_update"
-                        | "current_mode_update",
+                        "agent_thought_chunk" | "available_commands_update" | "session_info_update",
                     ) => Ok(None),
-                    Some("config_option_update") if history => Ok(None),
+                    // During a prompt `settings_report` decides these.
+                    Some("config_option_update" | "current_mode_update") if history => Ok(None),
                     Some("tool_call") => {
                         if history {
                             return Ok(None);
@@ -190,9 +240,9 @@ impl AiGrokAcpWireProcess {
                         }
                         Ok(None)
                     }
+                    Some("model_changed") if history => Ok(None),
                     Some(
                         "usage"
-                        | "model_changed"
                         | "response_completed"
                         | "turn_completed"
                         | "pending_interaction"
@@ -301,4 +351,30 @@ impl AiGrokAcpWireProcess {
         tracing::debug!("dropped an unknown informational Grok notification");
         Ok(None)
     }
+}
+
+/// Whether `option` is a selector in the shape Grok builds for its model and
+/// effort. The offered choices are catalogue data, so only their shape is
+/// checked.
+fn is_exact_option(option: &Value, id: &str, category: &str) -> bool {
+    option.as_object().is_some_and(|fields| {
+        has_exact_keys(
+            fields,
+            &["id", "name", "category", "type", "currentValue", "options"],
+        ) && fields["id"] == id
+            && fields["name"].is_string()
+            && fields["category"] == category
+            && fields["type"] == "select"
+            && fields["options"]
+                .as_array()
+                .is_some_and(|choices| choices.iter().all(is_exact_choice))
+    })
+}
+
+fn is_exact_choice(choice: &Value) -> bool {
+    choice.as_object().is_some_and(|fields| {
+        (has_exact_keys(fields, &["value", "name"])
+            || has_exact_keys(fields, &["value", "name", "description"]))
+            && fields.values().all(Value::is_string)
+    })
 }

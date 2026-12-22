@@ -3,7 +3,7 @@ title: "Policy-safe AI projections"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-21
 review_by: 2027-06-16
 supersedes: []
 ---
@@ -389,6 +389,14 @@ subscription {
   Projecting a stored enabled flag would falsely imply authorization.
   Storage stays intact, with no projection or scope relation. See the
   [durable tool-enablement lifecycle](control-plane-production.md#durable-tool-enablement-lifecycle).
+- **Tool calls.** A tool-call summary is deferred until a consumer identifies a
+  lifecycle read that the existing summaries cannot answer. The
+  [completed plan](../../../docs/plans/completed/ai-read-projections/README.md#other-reads)
+  records the limits for one. A tool-call ID on an approval grants no access to
+  the call.
+- **Remaining capacity and plan quota.** Read these with the existing queries
+  `aiBudgetScopeCapacity`, `aiHarnessQuota`, `aiHarnessQuotas` and
+  `aiHarnessPooledQuota`. A budget ceiling does not say how much is left.
 - **Keyset roots and aggregates.** Per-row decisions are incompatible with
   them; the policy declares `ReadVisibilityCapability::ResidualOnly`.
 
@@ -401,7 +409,12 @@ refusal of delegated credentials, relation traversal, host access-policy
 revocation and field policies, that the SQL predicate keeps other callers'
 rows out of the scan budget, refusal of direct repository reads, forwarding of
 host decisions, fail-closed behaviour without authentication, with partial or
-`LegacyPermissive` wiring or without a scan configuration. It also checks
+`LegacyPermissive` wiring or without a scan configuration. One table per
+entity lists the exact columns of the session, run, message, attachment and
+approval summaries. The test compares it with the output type, the filter and
+order inputs, the `Changed` payload, the operation and semantic catalogues and
+the entity metadata, and checks that no aggregate, group or write surface
+exists. Adding a column to any of them fails until the table is reviewed. It also checks
 same-backend `compose_schema_roots!` reads and approval count errors with
 and without `AiApprovalSummary` in the `external_read_only` set beside a
 `managed` host set. It runs in the `PascalCase` naming lane too.
@@ -414,6 +427,10 @@ Server collation. These tests use the same bound fixtures as SQLite.
 All three backends exercise service writes, propagation, denial and rollback.
 SQLite also checks rehydration, failed commits, hard deletion, heartbeat
 suppression and propagation read counts.
+
+The administrative lists run on all three backends as well. Usage cases include
+a caller without a tenant reading facts stored without one, refusal of facts
+from any tenant for that caller, and a host field policy that denies columns.
 
 ## Administrative lists
 

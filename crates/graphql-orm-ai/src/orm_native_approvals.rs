@@ -3,6 +3,9 @@
 use crate::orm_runs::PreparedToolLifecycleEvent;
 use crate::{AiEgressManifest, AiRunLease, AiToolCallId, ModelInputBlock};
 
+/// `kind` of every runtime control reply, shared by its writer and its readers.
+const CONTROL_REPLY_KIND: &str = "FrameworkToolControl";
+
 /// Closed runtime disposition of a native call that performed no application effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AiNativeToolControlKind {
@@ -34,7 +37,7 @@ impl AiNativeToolControlKind {
     fn legacy_model_value(self) -> serde_json::Value {
         serde_json::json!({
             "formatVersion": 1,
-            "kind": "FrameworkToolControl",
+            "kind": CONTROL_REPLY_KIND,
             "status": match self {
                 Self::ApprovalPending => "ApprovalPending",
                 Self::ConsequentialCallsPaused => "ConsequentialCallsPaused",
@@ -42,6 +45,15 @@ impl AiNativeToolControlKind {
             "effectExecuted": false,
             "retryAllowed": false,
         })
+    }
+
+    /// Whether a tool result is a runtime control reply of any status or format.
+    ///
+    /// An adapter that cannot hold its turn for an approval refuses every such
+    /// reply, so a status this version does not know is refused as well.
+    #[cfg(feature = "provider-antigravity-acp")]
+    pub(crate) fn is_control_reply(output: &serde_json::Value) -> bool {
+        output.get("kind").and_then(serde_json::Value::as_str) == Some(CONTROL_REPLY_KIND)
     }
 
     pub(crate) fn matches_persisted_model_value(self, value: &serde_json::Value) -> bool {

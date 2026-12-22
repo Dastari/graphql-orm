@@ -10,6 +10,37 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.433.0
+
+- **Fixed (#1240)** the Antigravity adapter's own check for approval and pause
+  replies. It looked for a status the runtime never sends, so it never matched.
+  No such reply reached a model: the runtime already refused each one, because
+  this adapter retains no provider session. The adapter now recognizes these
+  replies by their shared kind, whatever their status, and ends the turn itself.
+  Application results that contain similar text are delivered.
+- **Changed (#1240)** Antigravity configuration updates during a turn. An update
+  that names the pinned model and has any other field, known or not, now ends
+  the turn. Before, a field such as `isolation` was ignored.
+- **Changed (#1708)** Grok reports of the session's settings during a prompt.
+  Only an exact repeat of the registered model and reasoning effort continues
+  the turn. Any other option or field and every mode change end it. Before,
+  only the model and effort were checked.
+- **Fixed (#1709)** the release of the Antigravity OS-user lease. The lock file
+  was only closed, so a child process that another thread was starting could
+  keep it locked for a moment. The next turn for that user could then fail with
+  `RateLimited`. The lease now unlocks the file when it ends, still after the
+  child has been stopped and reaped.
+- **Tests (#1240)** cover Antigravity refusal of sampling, permission, file and
+  terminal requests, background work, compaction, and session, model and
+  configuration mismatches. Production admission remains closed
+  (`REVIEWED_OFFICIAL_RELEASES` is empty).
+- **Tests (#184)** assert the exact columns of the session, run, message,
+  attachment and approval summaries on every generated surface.
+- **Tests (#1657)** cover usage summaries for a caller without a tenant and for a
+  host policy that denies fields. The projection plan is complete. A tool-call
+  summary is deferred until a consumer identifies a lifecycle read the existing
+  summaries cannot answer.
+
 ## Unreleased - 0.432.0
 
 - **Added (#1239)** opt-in [retained Claude Code sessions](docs/local-harness.md#claude-code-retained-sessions).

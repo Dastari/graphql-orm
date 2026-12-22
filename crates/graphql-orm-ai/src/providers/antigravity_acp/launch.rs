@@ -922,7 +922,7 @@ fn user_leases() -> &'static Mutex<BTreeSet<String>> {
 /// to share the same canonical `os_lock_dir` and inode namespace.
 pub(crate) struct AntigravityUserLeaseGuard {
     isolated_os_user: String,
-    _file_lock: File,
+    file_lock: OsUserFileLock,
 }
 
 impl AntigravityUserLeaseGuard {
@@ -949,8 +949,37 @@ impl AntigravityUserLeaseGuard {
         active.insert(isolated_os_user.to_owned());
         Ok(Self {
             isolated_os_user: isolated_os_user.to_owned(),
-            _file_lock: file_lock,
+            file_lock,
         })
+    }
+
+    /// The copy of the lock file that a child forked right now would hold.
+    #[cfg(test)]
+    pub(crate) fn inherited_lock_file_for_test(&self) -> File {
+        self.file_lock.0.try_clone().unwrap()
+    }
+}
+
+/// Exclusive OS file lock that is released when this value is dropped.
+///
+/// Closing the file would release the lock only once every descriptor for the
+/// same open file is closed. A child that another thread forks holds a copy
+/// until it reaches `exec`, whatever `O_CLOEXEC` says, so the lock would stay
+/// held for a moment and refuse the next owner. Unlocking acts on the open
+/// file itself.
+#[derive(Debug)]
+pub(crate) struct OsUserFileLock(File);
+
+impl OsUserFileLock {
+    /// Releases the lock. If this fails, closing the file still releases it.
+    fn release(&self) {
+        let _ = self.0.unlock();
+    }
+}
+
+impl Drop for OsUserFileLock {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -959,7 +988,9 @@ impl AntigravityUserLeaseGuard {
 /// world-writable), opens `os_lock_path` atomically with `O_NOFOLLOW`, checks
 /// `fstat` regular-file/owner/mode invariants, and acquires a nonblocking
 /// exclusive OS file lock.
-pub(crate) fn acquire_os_user_file_lock(os_lock_path: &Path) -> Result<File, ProviderError> {
+pub(crate) fn acquire_os_user_file_lock(
+    os_lock_path: &Path,
+) -> Result<OsUserFileLock, ProviderError> {
     validate_clean_absolute_path(os_lock_path, "os_lock_path")?;
     verify_lock_parent_chain(os_lock_path)?;
 
@@ -1004,7 +1035,7 @@ pub(crate) fn acquire_os_user_file_lock(os_lock_path: &Path) -> Result<File, Pro
     }
 
     file.try_lock().map_err(|_| ProviderError::RateLimited)?;
-    Ok(file)
+    Ok(OsUserFileLock(file))
 }
 
 fn verify_lock_parent_chain(lock_path: &Path) -> Result<(), ProviderError> {
@@ -1065,7 +1096,11 @@ fn verify_lock_parent_chain(lock_path: &Path) -> Result<(), ProviderError> {
 
 impl Drop for AntigravityUserLeaseGuard {
     fn drop(&mut self) {
-        if let Ok(mut active) = user_leases().lock() {
+        // Release both halves under the registry lock. Another thread that
+        // finds the user free must not then find the file still locked.
+        let active = user_leases().lock();
+        self.file_lock.release();
+        if let Ok(mut active) = active {
             active.remove(&self.isolated_os_user);
         }
     }

@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.433.0 ends a [Grok](docs/local-harness.md#grok-acp-adapter-and-admission-boundary)
+or [Antigravity](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary)
+turn when the harness reports any setting other than the registered ones.
+Antigravity production launches remain disabled.
+
 AI 0.432.0 adds opt-in [retained Claude Code sessions](docs/local-harness.md#claude-code-retained-sessions)
 with approval park and resume, exact deletion and usage-scan exclusions.
 Sessions stay run-scoped by default.
