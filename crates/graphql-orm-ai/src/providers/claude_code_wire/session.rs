@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::notifications::{attest_initialize_envelope, attest_system_init, handle_preamble_frame};
+use super::notifications::{attest_initialize_envelope, handle_preamble_frame};
 use super::process::AiClaudeCodeWireProcess;
 use super::prompt::PromptText;
 use crate::providers::claude_code::{
@@ -86,11 +86,12 @@ impl AiClaudeCodeRunProcess for AiClaudeCodeWireProcess {
                     }
                 }
                 Some("system") if value["subtype"].as_str() == Some("init") => {
-                    if state.system_init_verified {
-                        return Err(rejected());
-                    }
-                    attest_system_init(&value, &self.registration, &mut state.session_id)?;
-                    state.system_init_verified = true;
+                    Self::accept_system_init(
+                        &value,
+                        &self.registration,
+                        &mut state,
+                        &self.known_session,
+                    )?;
                 }
                 _ => {
                     let mut unknown = state.unknown_notifications;
@@ -159,5 +160,9 @@ impl AiClaudeCodeRunProcess for AiClaudeCodeWireProcess {
 
     fn take_turn_usage(&self) -> Option<AiClaudeCodeUsage> {
         self.last_usage.lock().ok().and_then(|mut slot| slot.take())
+    }
+
+    fn session_id(&self) -> Option<String> {
+        self.known_session.lock().ok().and_then(|slot| slot.clone())
     }
 }

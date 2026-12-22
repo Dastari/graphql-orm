@@ -1,18 +1,24 @@
 //! Process-slot pool, linearized launch admission/cancellation, context
 //! validation, and turn guards.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::Duration;
 
+use agql_auth::Clock;
 use tokio::sync::Notify;
+use uuid::Uuid;
 
+use super::deletion::{AiClaudeCodeDeletionService, blocking};
 use super::process::{AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory};
 use super::registration::AiClaudeCodeRegistration;
+use super::retained::AiClaudeCodeSessionLaunch;
+use super::retained_store::{self, SessionLock};
 use super::version_readiness::AiClaudeCodeVersionReadiness;
 use crate::{
-    AiProviderRunBinding, ModelRequest, ProviderError, ProviderKind, ProviderRequestContext,
+    AiOpenedProviderSession, AiProviderRunBinding, AiProviderSessionActivation, ModelRequest,
+    ProviderError, ProviderKind, ProviderRequestContext,
 };
 
 pub(super) fn rejected() -> ProviderError {
@@ -23,9 +29,30 @@ pub(super) fn timeout() -> ProviderError {
     ProviderError::Classified(crate::AiProviderFailureCategory::Timeout)
 }
 
+/// Run-scoped session IDs remembered for [`AiClaudeCodeProvider::excluded_session_ids`].
+const MAXIMUM_REMEMBERED_RUN_SESSIONS: usize = 4_096;
+
+/// How a process slot is to be filled.
+#[derive(Clone, Copy)]
+pub(super) enum Launch {
+    RunScoped,
+    CreateRetained,
+    ResumeRetained(Uuid),
+}
+
+pub(super) struct RetainedEntry {
+    pub(super) session_id: Uuid,
+    /// Created by this entry and not yet prompted.
+    pub(super) newly_created: AtomicBool,
+    pub(super) lock: SessionLock,
+}
+
 pub(super) struct Entry {
     _slot: tokio::sync::OwnedSemaphorePermit,
     pub(super) process: Arc<AiClaudeCodeLaunchedProcess>,
+    // Declared after `process`: the tree is killed before the hold on the
+    // session's storage ends.
+    pub(super) retained: Option<RetainedEntry>,
     pub(super) active: AtomicBool,
     interrupted: AtomicBool,
     interrupt_wake: Notify,
@@ -75,12 +102,23 @@ pub(super) struct TurnGuard {
     pub(super) table: Arc<SyncMutex<BindingTable>>,
     pub(super) binding: AiProviderRunBinding,
     pub(super) entry: Arc<Entry>,
+    pub(super) run_sessions: Arc<SyncMutex<VecDeque<String>>>,
     pub(super) complete: bool,
 }
 
 impl Drop for TurnGuard {
     fn drop(&mut self) {
         self.entry.active.store(false, Ordering::Release);
+        if self.entry.retained.is_none()
+            && let Some(session_id) = self.entry.process.process().session_id()
+            && let Ok(mut seen) = self.run_sessions.lock()
+            && !seen.contains(&session_id)
+        {
+            if seen.len() >= MAXIMUM_REMEMBERED_RUN_SESSIONS {
+                seen.pop_front();
+            }
+            seen.push_back(session_id);
+        }
         if !self.complete {
             self.entry.mark_interrupted();
             self.entry.process.terminate();
@@ -114,8 +152,12 @@ impl Drop for LaunchSlotGuard {
     }
 }
 
-/// Run-scoped Claude Code local harness provider (`--no-session-persistence`,
-/// `BrokerOnly`).
+/// Claude Code local harness provider (`BrokerOnly`).
+///
+/// Run-scoped (`--no-session-persistence`) by default. A registration with
+/// [`AiClaudeCodeRegistration::with_retained_sessions`] instead keeps one
+/// Claude Code session per provider session and launches a new process for
+/// each turn.
 ///
 /// Registered profile-bound under [`ProviderKind::LocalHarness`] so it can
 /// coexist beside Codex app-server and Grok ACP adapters in one
@@ -131,11 +173,12 @@ pub struct AiClaudeCodeProvider {
     pub(super) turn_timeout: Duration,
     pub(super) startup_timeout: Duration,
     pub(super) interrupt_timeout: Duration,
+    pub(super) run_sessions: Arc<SyncMutex<VecDeque<String>>>,
 }
 
 impl AiClaudeCodeProvider {
-    /// Constructs a bounded run-scoped provider; a non-admitting factory
-    /// remains disabled.
+    /// Constructs a bounded provider; a non-admitting factory remains
+    /// disabled.
     ///
     /// # Errors
     ///
@@ -162,6 +205,7 @@ impl AiClaudeCodeProvider {
             turn_timeout,
             startup_timeout: Duration::from_secs(30),
             interrupt_timeout: Duration::from_secs(5),
+            run_sessions: Arc::new(SyncMutex::new(VecDeque::new())),
         })
     }
 
@@ -177,7 +221,58 @@ impl AiClaudeCodeProvider {
 
     /// Whether exact-version launcher and protocol acceptance is proven.
     pub fn is_admitted(&self) -> bool {
-        self.factory.admits(&self.registration) && self.version_readiness().is_ready()
+        self.factory_admits() && self.version_readiness().is_ready()
+    }
+
+    fn factory_admits(&self) -> bool {
+        self.factory.admits(&self.registration)
+            && (self.registration.retained_sessions().is_none()
+                || (self.factory.admits_retained_sessions(&self.registration)
+                    && self.factory.applies_session_environment(&self.registration)))
+    }
+
+    /// Claude Code session IDs whose usage this provider accounts for.
+    ///
+    /// Pass these as `excluded_session_ids` to a local transcript scan so that
+    /// turns already metered here are not counted a second time. Contains
+    /// every retained session that still has a working directory, read from
+    /// the registered storage and therefore complete after a restart, and the
+    /// most recent run-scoped sessions of this provider instance. Run-scoped
+    /// sessions are launched with `--no-session-persistence` and should have
+    /// no transcript; they are listed as a precaution.
+    ///
+    /// Take the set immediately before each scan, and combine the sets of all
+    /// providers that share the scanned config root. A session created while
+    /// the scan runs is not in it: take the set again afterwards and drop the
+    /// scan's records of those sessions as well.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the retained storage cannot be read or is not marked. Do not
+    /// scan in that case: an incomplete set double-counts usage.
+    pub async fn excluded_session_ids(&self) -> Result<BTreeSet<String>, ProviderError> {
+        let mut sessions = match self.registration.retained_sessions() {
+            Some(retained) => {
+                let retained = retained.clone();
+                blocking(move || retained_store::list(&retained)).await?
+            }
+            None => BTreeSet::new(),
+        };
+        let seen = self.run_sessions.lock().map_err(|_| rejected())?;
+        sessions.extend(seen.iter().cloned());
+        Ok(sessions)
+    }
+
+    /// Creates the deletion adapter for this provider's retained sessions.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a run-scoped registration, which keeps no sessions.
+    pub fn deletion_service(
+        &self,
+        clock: Arc<dyn Clock>,
+    ) -> Result<AiClaudeCodeDeletionService, ProviderError> {
+        AiClaudeCodeDeletionService::new(self.registration.clone(), clock)
     }
 
     /// Frozen immutable registration owned by this provider.
@@ -193,13 +288,9 @@ impl AiClaudeCodeProvider {
     pub(super) async fn entry(
         &self,
         binding: AiProviderRunBinding,
+        launch: Launch,
     ) -> Result<Arc<Entry>, ProviderError> {
-        if let Some(refusal) = self.version_readiness().launch_refusal() {
-            return Err(ProviderError::LaunchRefused(refusal));
-        }
-        if !self.factory.admits(&self.registration) {
-            return Err(ProviderError::Unsupported);
-        }
+        self.check_admission()?;
 
         // Single linearized admission check + pending reservation under `table`.
         let (pending, mut launch_guard) = {
@@ -209,6 +300,8 @@ impl AiClaudeCodeProvider {
                     BindingSlot::Installed(entry) => {
                         if entry.is_terminated() {
                             map.remove(&binding);
+                            Err(rejected())
+                        } else if !matches!(launch, Launch::RunScoped) {
                             Err(rejected())
                         } else {
                             Ok(entry.clone())
@@ -247,13 +340,11 @@ impl AiClaudeCodeProvider {
         if pending.cancelled.load(Ordering::Acquire) {
             return Err(ProviderError::Cancelled);
         }
-        let process = tokio::select! {
+        let (process, retained) = tokio::select! {
             biased;
             () = notified => return Err(ProviderError::Cancelled),
-            result = tokio::time::timeout(
-                self.startup_timeout,
-                self.factory.launch(self.registration.clone()),
-            ) => result.map_err(|_| timeout())??,
+            result = tokio::time::timeout(self.startup_timeout, self.launch(launch))
+                => result.map_err(|_| timeout())??,
         };
 
         // Atomically verify cancellation and transition `Launching` -> `Installed`
@@ -278,6 +369,7 @@ impl AiClaudeCodeProvider {
         let entry = Arc::new(Entry {
             _slot: permit,
             process: Arc::new(process),
+            retained,
             active: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
             interrupt_wake: Notify::new(),
@@ -286,66 +378,196 @@ impl AiClaudeCodeProvider {
         Ok(entry)
     }
 
+    /// Launches one process and, for a retained session, first takes the
+    /// exclusive hold on its storage.
+    async fn launch(
+        &self,
+        launch: Launch,
+    ) -> Result<(AiClaudeCodeLaunchedProcess, Option<RetainedEntry>), ProviderError> {
+        let (session_id, resumes) = match launch {
+            Launch::RunScoped => {
+                let process = self.factory.launch(self.registration.clone()).await?;
+                return Ok((process, None));
+            }
+            Launch::CreateRetained => (Uuid::new_v4(), false),
+            Launch::ResumeRetained(session_id) => (session_id, true),
+        };
+        let storage = self
+            .registration
+            .retained_sessions()
+            .ok_or(ProviderError::Unsupported)?
+            .clone();
+        let exact = AiClaudeCodeSessionLaunch::new(&self.registration, session_id, resumes)?;
+        let lock = blocking(move || {
+            if resumes {
+                retained_store::open(&storage, session_id)
+            } else {
+                retained_store::create(&storage, session_id)
+            }
+        })
+        .await?;
+        let expected = exact.session_id().to_owned();
+        let process = self
+            .factory
+            .launch_retained(self.registration.clone(), exact)
+            .await?;
+        // A process that is not pinned to this session would not notice
+        // Claude Code continuing a different one.
+        if process.process().session_id().as_deref() != Some(expected.as_str()) {
+            process.terminate();
+            return Err(rejected());
+        }
+        Ok((
+            process,
+            Some(RetainedEntry {
+                session_id,
+                newly_created: AtomicBool::new(false),
+                lock,
+            }),
+        ))
+    }
+
+    pub(super) fn check_admission(&self) -> Result<(), ProviderError> {
+        if let Some(refusal) = self.version_readiness().launch_refusal() {
+            return Err(ProviderError::LaunchRefused(refusal));
+        }
+        if !self.factory_admits() {
+            return Err(ProviderError::Unsupported);
+        }
+        Ok(())
+    }
+
+    /// Checks the opened session against this registration and the exact run.
+    pub(super) fn validate_session(
+        &self,
+        session: &AiOpenedProviderSession,
+        binding: &AiProviderRunBinding,
+    ) -> Result<(), ProviderError> {
+        let claim = session.claim();
+        self.registration.session_id(session.cursor())?;
+        if !self.registration.matches(claim.descriptor())
+            || claim.session_id() != binding.session_id()
+            || claim.run_id() != binding.run_id()
+            || claim.attempt_id() != binding.attempt_id()
+            || claim.run_lease_generation() != binding.lease_generation()
+            || !binding.matches_principal_reference(&claim.principal_reference)
+        {
+            return Err(rejected());
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_context(
         &self,
         request: &ModelRequest,
         context: &ProviderRequestContext,
     ) -> Result<AiProviderRunBinding, ProviderError> {
-        if let Some(refusal) = self.version_readiness().launch_refusal() {
-            return Err(ProviderError::LaunchRefused(refusal));
-        }
-        if !self.factory.admits(&self.registration) {
-            return Err(ProviderError::Unsupported);
-        }
-        // Slice A is run-scoped (--no-session-persistence): refuse retained
-        // provider sessions cleanly before dispatch.
-        if context.provider_session().is_some() {
+        self.check_admission()?;
+        // A run-scoped registration takes no provider session, and a retained
+        // one never falls back to a run-scoped turn.
+        if context.provider_session().is_some() != self.registration.retained_sessions().is_some() {
             return Err(ProviderError::Unsupported);
         }
         self.registration.validate_request(request)?;
+        // An approved outcome continues the session that asked for it.
+        if request.native_approved_outcome_hash().is_some()
+            && context.provider_session().is_none_or(|session| {
+                session.activation() != AiProviderSessionActivation::ExistingRetained
+            })
+        {
+            return Err(rejected());
+        }
         context.validate_request(&ProviderKind::LocalHarness, request)?;
         context.validate_provider_profile(
             &ProviderKind::LocalHarness,
             request,
             self.registration.provider_profile_id(),
         )?;
-        context.run_binding().ok_or_else(rejected)
+        let binding = context.run_binding().ok_or_else(rejected)?;
+        if let Some(session) = context.provider_session() {
+            self.validate_session(session, &binding)?;
+        }
+        Ok(binding)
     }
 
-    pub(super) async fn activate(
-        &self,
-        binding: AiProviderRunBinding,
-    ) -> Result<TurnGuard, ProviderError> {
-        let entry = self.entry(binding).await?;
-        if entry.is_terminated() || entry.active.swap(true, Ordering::AcqRel) {
-            return Err(rejected());
-        }
-        let guard = TurnGuard {
+    pub(super) fn guard(&self, binding: AiProviderRunBinding, entry: Arc<Entry>) -> TurnGuard {
+        TurnGuard {
             table: self.table.clone(),
             binding,
-            entry: entry.clone(),
+            entry,
+            run_sessions: self.run_sessions.clone(),
             complete: false,
-        };
+        }
+    }
+
+    /// Entry whose empty session this provider created for the same run.
+    pub(super) fn created_entry(
+        &self,
+        binding: &AiProviderRunBinding,
+        session_id: Uuid,
+    ) -> Result<Arc<Entry>, ProviderError> {
+        let map = self.table.lock().map_err(|_| rejected())?;
+        match map.get(binding) {
+            Some(BindingSlot::Installed(entry))
+                if entry.retained.as_ref().is_some_and(|retained| {
+                    retained.session_id == session_id
+                        && retained.newly_created.swap(false, Ordering::AcqRel)
+                }) =>
+            {
+                Ok(entry.clone())
+            }
+            _ => Err(rejected()),
+        }
+    }
+
+    /// Runs the pre-dispatch handshake, stopping early on an interrupt.
+    pub(super) async fn initialize(&self, entry: &Entry) -> Result<(), ProviderError> {
         let notified = entry.interrupt_notified();
         if entry.is_terminated() {
             return Err(ProviderError::Cancelled);
         }
-        let init = tokio::select! {
+        tokio::select! {
             biased;
             () = notified => Err(ProviderError::Cancelled),
             result = tokio::time::timeout(
                 self.startup_timeout,
                 entry.process.process().initialize(),
             ) => result.map_err(|_| timeout()).and_then(|r| r),
-        };
-        if let Err(error) = init {
-            // Dropping `guard` kills the tree and removes the exact entry from `table`.
-            drop(guard);
-            return Err(error);
-        }
+        }?;
         if entry.is_terminated() {
-            drop(guard);
             return Err(ProviderError::Cancelled);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn activate(
+        &self,
+        binding: AiProviderRunBinding,
+        session: Option<&AiOpenedProviderSession>,
+    ) -> Result<TurnGuard, ProviderError> {
+        let (entry, initialized) = match session {
+            None => (self.entry(binding, Launch::RunScoped).await?, false),
+            Some(session) => {
+                let session_id = self.registration.session_id(session.cursor())?;
+                match session.activation() {
+                    AiProviderSessionActivation::NewlyBoundEmpty => {
+                        (self.created_entry(&binding, session_id)?, true)
+                    }
+                    AiProviderSessionActivation::ExistingRetained => (
+                        self.entry(binding, Launch::ResumeRetained(session_id))
+                            .await?,
+                        false,
+                    ),
+                }
+            }
+        };
+        if entry.is_terminated() || entry.active.swap(true, Ordering::AcqRel) {
+            return Err(rejected());
+        }
+        // Dropping `guard` kills the tree and removes the exact entry from `table`.
+        let guard = self.guard(binding, entry.clone());
+        if !initialized {
+            self.initialize(&entry).await?;
         }
         Ok(guard)
     }

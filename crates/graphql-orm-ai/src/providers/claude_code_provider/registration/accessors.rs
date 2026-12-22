@@ -1,11 +1,13 @@
 use std::time::Duration;
 
 use super::super::launch_profile::AiClaudeCodeLaunchProfile;
+use super::super::retained::{AiClaudeCodeRetainedSessions, canonical_session_id};
 use super::super::version_readiness::AiClaudeCodeSupportedVersions;
 use super::AiClaudeCodeRegistration;
 use super::types::PROTOCOL;
 use crate::{
-    AiHarnessInstanceId, ModelReasoningEffort, ModelReasoningEffortProfile, ModelToolDefinition,
+    AiHarnessInstanceId, AiProviderSessionCursor, ModelReasoningEffort,
+    ModelReasoningEffortProfile, ModelToolDefinition, ProviderError,
 };
 
 impl AiClaudeCodeRegistration {
@@ -72,6 +74,9 @@ impl AiClaudeCodeRegistration {
 
     /// Exact canonical CLI argument vector (excluding `argv[0]`) that the
     /// factory must pass verbatim to the attested `executable_path`.
+    ///
+    /// This is always the run-scoped vector. A retained launch uses
+    /// [`super::super::AiClaudeCodeSessionLaunch::arguments`] instead.
     pub fn launch_arguments(&self) -> &[String] {
         &self.canonical_argv
     }
@@ -111,6 +116,53 @@ impl AiClaudeCodeRegistration {
     /// markers only are sent.
     pub const fn resolved_entity_reference_delivery(&self) -> Option<Duration> {
         self.resolved_entity_reference_delivery
+    }
+
+    /// Retained-session storage, or `None` for a run-scoped registration.
+    pub const fn retained_sessions(&self) -> Option<&AiClaudeCodeRetainedSessions> {
+        self.retained_sessions.as_ref()
+    }
+
+    /// Cursor kind binding session IDs to their account and storage, or `None`
+    /// for a run-scoped registration.
+    pub fn cursor_kind(&self) -> Option<String> {
+        self.retained_sessions
+            .as_ref()
+            .map(|retained| format!("claude.code.session.v1.{}", retained.namespace()))
+    }
+
+    /// Registration fingerprint for the selected effort, before binding.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an effort different from this immutable registration.
+    pub fn provider_session_fingerprint(
+        &self,
+        effort: ModelReasoningEffort,
+    ) -> Result<String, ProviderError> {
+        if effort != self.effort {
+            return Err(ProviderError::Rejected);
+        }
+        Ok(self.identity.clone())
+    }
+
+    /// Fingerprint a retained session's descriptor must carry: the capability
+    /// binding's when one is attached, [`Self::identity`] otherwise.
+    pub fn session_fingerprint(&self) -> &str {
+        self.capability_binding
+            .as_ref()
+            .map_or(&self.identity, |binding| binding.fingerprint())
+    }
+
+    /// Session ID in a cursor issued for this account and storage.
+    pub(in crate::providers::claude_code_provider) fn session_id(
+        &self,
+        cursor: &AiProviderSessionCursor,
+    ) -> Result<uuid::Uuid, ProviderError> {
+        if self.cursor_kind().as_deref() != Some(cursor.kind()) {
+            return Err(ProviderError::Rejected);
+        }
+        canonical_session_id(cursor.expose_to_provider_adapter()).ok_or(ProviderError::Rejected)
     }
 
     pub(in crate::providers::claude_code_provider) const fn effort_profile(

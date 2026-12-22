@@ -10,16 +10,17 @@ use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use super::deletion::delete_session;
 use super::prompt_input::AiClaudeCodePromptInput;
 use super::provider::{
-    AiClaudeCodeProvider, BindingSlot, Entry, rejected, remove_exact_entry, timeout,
+    AiClaudeCodeProvider, BindingSlot, Entry, Launch, rejected, remove_exact_entry, timeout,
 };
 use crate::{
     AiCapabilityDeliveryMode, AiHarnessDriverKind, AiProvider, AiProviderDispatchOutcome,
     AiProviderRunBinding, AiProviderRunCloseOutcome, AiProviderRunCloseReason,
-    AiProviderRunInterruptOutcome, AiUsageRecordingDetails, ModelRequest, ProviderCapabilities,
-    ProviderDynamicToolResponder, ProviderError, ProviderEvent, ProviderEventStream, ProviderKind,
-    ProviderRequestContext,
+    AiProviderRunInterruptOutcome, AiProviderSessionCursor, AiProviderSessionDescriptor,
+    AiUsageRecordingDetails, ModelRequest, ProviderCapabilities, ProviderDynamicToolResponder,
+    ProviderError, ProviderEvent, ProviderEventStream, ProviderKind, ProviderRequestContext,
 };
 
 struct RejectionTrackingResponder {
@@ -108,7 +109,7 @@ impl AiClaudeCodeProvider {
 
         // Pre-dispatch: launch + initialize control/MCP handshake. Any failure
         // here proves no business input crossed transport.
-        let guard = match self.activate(binding).await {
+        let guard = match self.activate(binding, context.provider_session()).await {
             Ok(guard) => guard,
             Err(error) => return AiProviderDispatchOutcome::RejectedBeforeDispatch(error),
         };
@@ -365,10 +366,9 @@ impl AiProvider for AiClaudeCodeProvider {
             streaming: true,
             custom_tools: has_tools,
             parallel_tool_calls: has_tools,
-            // Slice A is run-scoped (--no-session-persistence): no retained
-            // session continuation, so supervised park/resume is refused at
+            // Without retained sessions, supervised park/resume is refused at
             // plan time.
-            provider_retained_continuation: false,
+            provider_retained_continuation: self.registration.retained_sessions().is_some(),
             stateless_continuation: false,
             local: true,
             maximum_context_tokens: None,
@@ -486,5 +486,58 @@ impl AiProvider for AiClaudeCodeProvider {
         };
         entry.process.terminate();
         Ok(AiProviderRunCloseOutcome::Closed)
+    }
+
+    async fn create_empty_session(
+        &self,
+        binding: &AiProviderRunBinding,
+        descriptor: &AiProviderSessionDescriptor,
+        request: &ModelRequest,
+    ) -> Result<AiProviderSessionCursor, ProviderError> {
+        self.check_admission()?;
+        self.registration.validate_request(request)?;
+        let cursor_kind = self
+            .registration
+            .cursor_kind()
+            .ok_or(ProviderError::Unsupported)?;
+        if !self.registration.matches(descriptor) {
+            return Err(rejected());
+        }
+        let entry = self.entry(*binding, Launch::CreateRetained).await?;
+        // Until `complete`, dropping the guard kills the process, and dropping
+        // the entry then removes the unused working directory.
+        let mut guard = self.guard(*binding, entry.clone());
+        self.initialize(&entry).await?;
+        let retained = entry.retained.as_ref().ok_or_else(rejected)?;
+        let cursor = AiProviderSessionCursor::new(cursor_kind, retained.session_id.to_string())
+            .map_err(|_| rejected())?;
+        retained.lock.keep();
+        retained.newly_created.store(true, Ordering::Release);
+        guard.complete = true;
+        Ok(cursor)
+    }
+
+    async fn discard_empty_session(
+        &self,
+        binding: &AiProviderRunBinding,
+        descriptor: &AiProviderSessionDescriptor,
+        cursor: &AiProviderSessionCursor,
+    ) -> Result<(), ProviderError> {
+        let session_id = self.registration.session_id(cursor)?;
+        let retained = self
+            .registration
+            .retained_sessions()
+            .ok_or(ProviderError::Unsupported)?;
+        if !self.registration.matches(descriptor) {
+            return Err(rejected());
+        }
+        // Takes the entry only if its session is exactly this one and unused.
+        let entry = self.created_entry(binding, session_id)?;
+        entry.mark_interrupted();
+        entry.process.terminate();
+        remove_exact_entry(&self.table, binding, &entry);
+        // Ends the hold on the session's storage, which the deletion needs.
+        drop(entry);
+        delete_session(retained, session_id).await
     }
 }

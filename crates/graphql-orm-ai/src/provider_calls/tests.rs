@@ -43,6 +43,8 @@ mod execution_lifecycle_tests;
 mod fixtures;
 mod mocks;
 mod native_approval_tests;
+#[cfg(all(unix, feature = "sqlite", feature = "provider-claude-code"))]
+mod native_claude_tests;
 #[cfg(feature = "sqlite")]
 mod native_coordinator_tests;
 #[cfg(feature = "sqlite")]

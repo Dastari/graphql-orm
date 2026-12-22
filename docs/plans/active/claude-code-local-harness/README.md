@@ -164,7 +164,13 @@ closes can precede `message_stop`. The adapter rejects frames for a still-open
 block and refuses to settle inconsistent usage. `graphql-orm-ai-harnesses`
 `0.12.1` re-verified the reviewed `claude` control-plane subcommands
 (`--version`, `update`, `auth status --json`, `auth logout`) and offline
-signed-out `auth status --json` schema against `2.1.353 (Claude Code)`. Actual
-CLI frame order and usage snapshots still need confirmation from a sanitized
-authenticated transcript. Retained sessions, approval park/resume, deletion,
-and transcript exclusions remain open under #1239.
+signed-out `auth status --json` schema against `2.1.353 (Claude Code)`.
+
+AI 0.432.0 adds opt-in
+[retained sessions](../../../../crates/graphql-orm-ai/docs/local-harness.md#claude-code-retained-sessions),
+approval park and resume, `AiClaudeCodeDeletionService` and
+`excluded_session_ids`, tested with scripted transports. The on-disk layout and
+resume behavior were observed offline and signed out on `2.1.351`. Actual CLI
+frame order, usage snapshots, resumed-turn usage totals and the full set of
+files a signed-in session writes still need confirmation from a sanitized
+authenticated transcript.

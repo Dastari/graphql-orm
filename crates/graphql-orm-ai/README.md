@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.432.0 adds opt-in [retained Claude Code sessions](docs/local-harness.md#claude-code-retained-sessions)
+with approval park and resume, exact deletion and usage-scan exclusions.
+Sessions stay run-scoped by default.
+
 AI 0.431.1 wires [Antigravity verified descriptor launch](docs/local-harness.md#antigravity-acp-adapter-and-strict-tos-boundary),
 executing verified inodes via `/proc/self/fd/<fd>` on Linux (requiring mounted
 `procfs`; macOS read-only mount check is source-reviewed only) and fencing
@@ -1527,16 +1531,17 @@ to false until exact host isolation is verified; usage follows the existing
 estimate/actual budget contract. See the
 [local harness boundary](docs/local-harness.md).
 
-The opt-in `provider-claude-code` feature provides a run-scoped `BrokerOnly`
-(`--no-session-persistence`) stream-json local harness adapter
-(`AiClaudeCodeProvider`) that registers profile-bound beside Codex app-server
-and Grok ACP in one `AiRuntime`, keeps `CLAUDE_CONFIG_DIR` credentials and
-process execution strictly outside the crate, refuses `--bare` and
-billing/endpoint env overrides, enforces init attestation, 3-tier protocol
-tolerance, `FencedTransport` poisoning, and records `cache_write_input_tokens`,
+The opt-in `provider-claude-code` feature provides a `BrokerOnly` stream-json
+local harness adapter (`AiClaudeCodeProvider`), run-scoped by default with
+optional [retained sessions](docs/local-harness.md#claude-code-retained-sessions).
+It registers profile-bound beside Codex app-server and Grok ACP in one
+`AiRuntime`, keeps `CLAUDE_CONFIG_DIR` credentials and process execution
+strictly outside the crate, refuses `--bare` and billing/endpoint env
+overrides, enforces init attestation, 3-tier protocol tolerance,
+`FencedTransport` poisoning, and records `cache_write_input_tokens`,
 `harness_kind = "claude_code"`, and `provider_instance_id` via
-`AiBudgetService::reconcile_with_usage_details`. See the
-[local harness boundary](docs/local-harness.md#claude-code-adapter-and-admission-boundary).
+`AiBudgetService::reconcile_with_usage_details`. See the [local harness
+boundary](docs/local-harness.md#claude-code-adapter-and-admission-boundary).
 
 The frozen ACP profile explicitly excludes hosted `web_search` and `x_search`,
 which Grok offers separately from its client tool configuration. The adapter

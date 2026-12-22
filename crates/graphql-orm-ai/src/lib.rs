@@ -550,7 +550,8 @@ pub use provider_run::{
 #[cfg(any(
     test,
     feature = "provider-codex-app-server",
-    feature = "provider-grok-acp"
+    feature = "provider-grok-acp",
+    feature = "provider-claude-code"
 ))]
 pub(crate) use provider_session::AiProviderSessionActivation;
 pub use provider_session::{
@@ -586,9 +587,10 @@ pub use providers::{
 };
 #[cfg(feature = "provider-claude-code")]
 pub use providers::{
-    AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess, AiClaudeCodeProcessFactory,
-    AiClaudeCodePromptInput, AiClaudeCodeProvider, AiClaudeCodeRegistration,
-    AiClaudeCodeRunProcess, AiClaudeCodeSdkBroker, AiClaudeCodeSdkInbound,
+    AiClaudeCodeDeletionService, AiClaudeCodeLaunchProfile, AiClaudeCodeLaunchedProcess,
+    AiClaudeCodeProcessFactory, AiClaudeCodePromptInput, AiClaudeCodeProvider,
+    AiClaudeCodeRegistration, AiClaudeCodeRetainedSessions, AiClaudeCodeRunProcess,
+    AiClaudeCodeSdkBroker, AiClaudeCodeSdkInbound, AiClaudeCodeSessionLaunch,
     AiClaudeCodeSupportedVersions, AiClaudeCodeUsage, AiClaudeCodeVersionObservation,
     AiClaudeCodeVersionReadiness, AiClaudeCodeWireProcess, AiClaudeCodeWireTransport,
 };
