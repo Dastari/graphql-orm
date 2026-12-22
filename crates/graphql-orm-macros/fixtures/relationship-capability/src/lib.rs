@@ -842,3 +842,76 @@ mod secret_generated_results {
         );
     }
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod recomposed_hidden_inputs {
+    use super::*;
+
+    /// A record whose generated filter accepts a member no caller may read.
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql(rename_fields = "PascalCase")]
+    #[graphql_entity(table = "TaggedRecords", plural = "TaggedRecords")]
+    struct TaggedRecord {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        id: String,
+        #[graphql_orm(read = false, filter = "public")]
+        #[filterable(type = "string")]
+        unread_tag: Option<String>,
+    }
+    schema_roots! {
+        query_custom_ops: [],
+        entities: [TaggedRecord],
+        generated_mutations: "none",
+    }
+
+    #[test]
+    fn deserialized_and_live_copies_describe_the_finished_sdl_in_either_order() {
+        let sdl = Schema::build(
+            QueryRoot::default(),
+            MutationRoot::default(),
+            SubscriptionRoot::default(),
+        )
+        .finish()
+        .sdl();
+        let compile = |semantic: &GraphqlSemanticCatalog| {
+            AiGraphqlQueryCapabilityCatalog::compile(
+                "recomposed-inputs",
+                GraphqlExecutionTargetId::parse("recomposed.inputs").unwrap(),
+                &sdl,
+                semantic,
+                AiGraphqlQueryCapabilityLimits::default(),
+            )
+        };
+        let live = graphql_orm_semantic_catalog();
+        let public =
+            GraphqlSemanticCatalog::from_extension_payload(live.extension_payload().unwrap())
+                .unwrap();
+        assert!(!live.entities[0].generated_input_members.is_empty());
+        let expected = compile(live)
+            .expect("live producer contracts describe the SDL")
+            .capabilities()
+            .count();
+        assert!(expected > 0);
+        compile(&public).expect_err("a deserialized catalogue alone leaves inputs undescribed");
+
+        for entities in [
+            [public.entities.clone(), live.entities.clone()],
+            [live.entities.clone(), public.entities.clone()],
+        ] {
+            let composed = GraphqlSemanticCatalog::compose_descriptors(
+                entities.concat(),
+                live.operations.clone(),
+            )
+            .unwrap();
+            assert_eq!(composed.fingerprint, live.fingerprint);
+            let capabilities =
+                compile(&composed).expect("the recomposed catalogue describes the SDL");
+            assert_eq!(capabilities.capabilities().count(), expected);
+        }
+    }
+}
