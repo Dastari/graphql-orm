@@ -25,7 +25,8 @@ struct PoolState {
     stopped: AtomicBool,
 }
 
-/// Products over kept connections. Requests for the product `held` wait.
+/// Products and files over kept connections. Requests for the product or the
+/// file `held` wait.
 struct PooledSubgraph {
     address: SocketAddr,
     state: Arc<PoolState>,
@@ -87,7 +88,10 @@ fn serve(mut stream: TcpStream, connection: usize, state: &PoolState) {
         }
         let body = String::from_utf8(body).unwrap();
         state.requests.lock().unwrap().push(connection);
-        if body.contains("\"held\"") || body.contains(r#"\"held\""#) {
+        if body.contains("\"held\"")
+            || body.contains(r#"\"held\""#)
+            || head.starts_with("GET /files/held ")
+        {
             stream
                 .set_read_timeout(Some(Duration::from_millis(10)))
                 .unwrap();
@@ -149,6 +153,11 @@ impl Fixture {
         let config = json!({
             "subgraphs": [],
             "gracefulShutdownTimeoutSeconds": grace_seconds,
+            "byteRoutes": [{
+                "prefix": "/files",
+                "upstream": format!("http://{}/files", products.address),
+                "public": true,
+            }],
         });
         let mut router = TestRouter::spawn_authenticated_mode_with_env(
             "auth-subscriptions-graceful",
@@ -179,29 +188,39 @@ impl Fixture {
     /// Sends an operation that the subgraph holds, over a new connection and
     /// so on another worker than the one that opened the subgraph connection.
     fn hold(&self, query: &'static str) -> JoinHandle<io::Result<HttpResponse>> {
-        let address = self.router.address;
-        let held = thread::spawn(move || {
-            let body = json!({"query": query, "variables": {"id": "held"}}).to_string();
-            raw_http_within(
-                address,
-                "POST",
-                "/api/graphql",
-                &[BEARER],
-                Some(body.as_bytes()),
-                Duration::from_secs(30),
-            )
-        });
-        self.wait_for_held_request();
+        let body = json!({"query": query, "variables": {"id": "held"}}).to_string();
+        let held = self.send("POST", "/api/graphql", Some(body));
+        self.wait_for_requests(&[0, 0]);
         held
     }
 
-    fn wait_for_held_request(&self) {
-        wait_until("the held subgraph request", || {
-            self.products.requests().len() == 2
+    fn send(
+        &self,
+        method: &'static str,
+        path: &'static str,
+        body: Option<String>,
+    ) -> JoinHandle<io::Result<HttpResponse>> {
+        let address = self.router.address;
+        thread::spawn(move || {
+            raw_http_within(
+                address,
+                method,
+                path,
+                &[BEARER],
+                body.as_deref().map(str::as_bytes),
+                Duration::from_secs(30),
+            )
+        })
+    }
+
+    /// Waits for these requests, each given as the connection it came over.
+    fn wait_for_requests(&self, connections: &[usize]) {
+        wait_until("the held upstream request", || {
+            self.products.requests().len() == connections.len()
         });
         assert_eq!(
             self.products.requests(),
-            [0, 0],
+            connections,
             "both workers must use the one pooled connection"
         );
     }
@@ -257,6 +276,29 @@ fn accepted_query_finishes_after_idle_workers_would_have_stopped() {
 }
 
 #[test]
+fn accepted_byte_route_request_finishes_after_idle_workers_would_have_stopped() {
+    let fixture = Fixture::start(10);
+    // Byte routes have a connection pool of their own.
+    let warm = fixture.send("GET", "/files/warm", None);
+    let warm = warm.join().unwrap().unwrap();
+    assert_eq!(warm.status, 200);
+    let held = fixture.send("GET", "/files/held", None);
+    fixture.wait_for_requests(&[0, 1, 1]);
+    fixture.shut_down();
+    thread::sleep(WORKERS_STOP);
+    assert_eq!(
+        fixture.products.broken(),
+        0,
+        "an idle worker closed the upstream connection of a running request"
+    );
+    fixture.products.release();
+    let response = held.join().unwrap().expect("the answer must arrive");
+    assert_eq!((response.status, response.body), (200, warm.body));
+    fixture.wait_for_exit();
+    assert_eq!(fixture.products.requests().len(), 3, "nothing is replayed");
+}
+
+#[test]
 fn accepted_websocket_mutation_finishes_and_new_operations_are_refused() {
     let fixture = Fixture::start(10);
     let mut socket = TestWebSocket::connect_at(fixture.router.address, "/api/graphql");
@@ -265,7 +307,7 @@ fn accepted_websocket_mutation_finishes_and_new_operations_are_refused() {
     let mut idle = TestWebSocket::connect_at(fixture.router.address, "/api/graphql");
     idle.connection_init();
     socket.subscribe_with_variables("held", WRITE, json!({"id": "held"}));
-    fixture.wait_for_held_request();
+    fixture.wait_for_requests(&[0, 0]);
     fixture.shut_down();
     assert_eq!(idle.wait_for_close(), 1001);
     socket.subscribe("late", WARM);

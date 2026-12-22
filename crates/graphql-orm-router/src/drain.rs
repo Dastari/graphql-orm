@@ -24,6 +24,10 @@ use hive_router::{
     tokio::sync::watch,
 };
 
+/// Every open WebSocket connection waits for `stopping`, so a change notifies
+/// only when it can end a wait: `stopping` turning true, and the last work
+/// ending after that. The flag and the count change under one lock, so of a
+/// `stop` and a last `drop` at the same moment the later one notifies.
 #[derive(Default)]
 struct Progress {
     stopping: bool,
@@ -46,19 +50,21 @@ impl Default for Drain {
 impl Drain {
     /// Counts new work, or refuses it once the shutdown has started.
     pub(crate) fn begin(&self) -> Option<Active> {
-        self.0
-            .send_if_modified(|progress| {
-                if !progress.stopping {
-                    progress.active += 1;
-                }
-                !progress.stopping
-            })
-            .then(|| Active(self.clone()))
+        let mut accepted = false;
+        self.0.send_if_modified(|progress| {
+            accepted = !progress.stopping;
+            progress.active += usize::from(accepted);
+            false
+        });
+        accepted.then(|| Active(self.clone()))
     }
 
     /// Counts something that ends by itself during a shutdown.
     pub(crate) fn track(&self) -> Active {
-        self.0.send_modify(|progress| progress.active += 1);
+        self.0.send_if_modified(|progress| {
+            progress.active += 1;
+            false
+        });
         Active(self.clone())
     }
 
@@ -76,6 +82,8 @@ impl Drain {
         let _ = self.0.subscribe().wait_for(|now| now.stopping).await;
     }
 
+    /// Resolves once nothing is active. Without a [`Drain::stop`], the end of
+    /// the last work does not wake a caller that already waits.
     async fn finished(&self) {
         let _ = self.0.subscribe().wait_for(|now| now.active == 0).await;
     }
@@ -83,7 +91,10 @@ impl Drain {
 
 impl Drop for Active {
     fn drop(&mut self) {
-        self.0.0.send_modify(|progress| progress.active -= 1);
+        self.0.0.send_if_modified(|progress| {
+            progress.active -= 1;
+            progress.stopping && progress.active == 0
+        });
     }
 }
 
@@ -160,6 +171,96 @@ where
 mod tests {
     use super::*;
     use futures::FutureExt as _;
+    use std::{
+        future::Future,
+        pin::pin,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl Wakes {
+        fn count(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn work_wakes_waiters_only_when_it_ends_the_wait() {
+        let drain = Drain::default();
+        let connections = Arc::new(Wakes::default());
+        let waker = Waker::from(connections.clone());
+        let mut open: Vec<_> = (0..3).map(|_| Box::pin(drain.stopping())).collect();
+        for connection in &mut open {
+            assert!(
+                connection
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+        }
+        // Another connection opens and closes, and a private query runs.
+        drop(drain.track());
+        drop(drain.begin().unwrap());
+        let [first, last] = [drain.track(), drain.begin().unwrap()];
+        assert_eq!(connections.count(), 0, "ordinary work woke connections");
+        drain.stop();
+        assert_eq!(connections.count(), 3);
+
+        let worker = Arc::new(Wakes::default());
+        let waker = Waker::from(worker.clone());
+        let mut finished = pin!(drain.finished());
+        let mut poll = || finished.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(poll().is_pending());
+        drop(first);
+        drop(drain.track());
+        assert_eq!(worker.count(), 0, "work that is not the last woke a worker");
+        drop(last);
+        assert_eq!(worker.count(), 1);
+        assert!(poll().is_ready());
+    }
+
+    /// The flag and the count change under one lock, so a `stop` and the end of
+    /// the last work always happen in one of these orders, and a worker starts
+    /// to wait at one of these points.
+    #[test]
+    fn no_order_of_stop_last_work_and_waiting_loses_the_wakeup() {
+        for order in ["swd", "sdw", "wsd", "wds", "dws", "dsw"] {
+            let drain = Drain::default();
+            let mut last = Some(drain.track());
+            let worker = Arc::new(Wakes::default());
+            let waker = Waker::from(worker.clone());
+            let mut finished = pin!(drain.finished());
+            let mut done = false;
+            for (step, event) in order.chars().enumerate() {
+                match event {
+                    's' => drain.stop(),
+                    'd' => drop(last.take()),
+                    _ => {
+                        done = finished
+                            .as_mut()
+                            .poll(&mut Context::from_waker(&waker))
+                            .is_ready()
+                    }
+                }
+                // A runtime polls a waiting worker again only after a wake-up.
+                if !done && worker.0.swap(0, Ordering::SeqCst) > 0 {
+                    done =
+                        finished.as_mut().poll(&mut Context::from_waker(&waker)) == Poll::Ready(());
+                }
+                assert!(!done || last.is_none(), "{order}: ended early at {step}");
+            }
+            assert!(done, "{order}: the worker was never woken");
+        }
+    }
 
     #[test]
     fn a_finished_worker_waits_for_all_accepted_work() {
@@ -183,19 +284,37 @@ mod tests {
         assert!(drain.finished().now_or_never().is_some());
     }
 
+    /// `stop` and the end of the last work race on real threads, so they can also
+    /// meet halfway through each other.
     #[test]
     fn a_waiting_worker_wakes_when_the_last_work_ends() {
-        let drain = Drain::default();
-        let operation = drain.begin().unwrap();
-        drain.stop();
-        let waiting = drain.clone();
-        let worker = std::thread::spawn(move || {
-            hive_router::tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(waiting.finished());
-        });
-        drop(operation);
-        worker.join().unwrap();
+        let runtime = hive_router::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        for round in 0..2_000 {
+            let drain = Drain::default();
+            let last = drain.track();
+            let start = std::sync::Barrier::new(3);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    drain.stop();
+                });
+                scope.spawn(|| {
+                    start.wait();
+                    drop(last);
+                });
+                let finished = runtime.block_on(async {
+                    start.wait();
+                    let limit = std::time::Duration::from_secs(30);
+                    hive_router::tokio::time::timeout(limit, drain.finished()).await
+                });
+                assert!(
+                    finished.is_ok(),
+                    "round {round}: the worker was never woken"
+                );
+            });
+        }
     }
 }

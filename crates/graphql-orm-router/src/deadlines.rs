@@ -152,11 +152,17 @@ pub(crate) fn validate(config: &RouterConfig, names: &BTreeSet<String>) -> Resul
         let public = Duration::from_millis(rule.public_request_timeout_ms);
         let fetch = Duration::from_millis(rule.subgraph_request_timeout_ms);
         if public > longest || fetch > longest {
-            return Err(invalid(&format!(
-                "operation deadlines must be at most {} ms; maxOperationDeadlineMs can raise this to at most {} ms",
-                longest.as_millis(),
-                HARD_MAX_DEADLINE.as_millis()
-            )));
+            let mut message = format!(
+                "operation deadlines must be at most {} ms",
+                longest.as_millis()
+            );
+            if longest < HARD_MAX_DEADLINE {
+                message.push_str(&format!(
+                    "; maxOperationDeadlineMs can raise this to at most {} ms",
+                    HARD_MAX_DEADLINE.as_millis()
+                ));
+            }
+            return Err(invalid(&message));
         }
         if public < config.public_request_timeout
             || fetch < config.subgraph_request_timeout
@@ -682,11 +688,13 @@ mod tests {
         assert_eq!(config.subgraph_request_timeout, Duration::from_secs(30));
         let error = with_limit(json!(390_000), 390_001, 361_000).unwrap_err();
         assert!(error.to_string().contains("at most 390000 ms"), "{error}");
+        assert!(error.to_string().contains("can raise this"), "{error}");
         assert!(with_limit(json!(390_000), 390_000, 385_000).is_ok());
         assert!(with_limit(json!(390_000), 390_000, 385_001).is_err());
         // The hard maximum, for the setting and for a rule.
         assert!(with_limit(json!(600_000), 600_000, 595_000).is_ok());
-        assert!(with_limit(json!(600_000), 600_001, 595_000).is_err());
+        let error = with_limit(json!(600_000), 600_001, 595_000).unwrap_err();
+        assert!(!error.to_string().contains("can raise this"), "{error}");
         for limit in [json!(0), json!(299_999), json!(600_001), json!(u64::MAX)] {
             assert!(
                 with_limit(limit.clone(), 300_000, 295_000).is_err(),

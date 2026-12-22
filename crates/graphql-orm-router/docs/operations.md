@@ -183,7 +183,8 @@ in-place token replacement. Legacy `subscriptions-transport-ws` (`graphql-ws`)
 is not supported; requests without the supported subprotocol close with 4406.
 
 - `1001`: the router is shutting down. Reconnect, subscribe again and refetch
-  state.
+  state. A query or mutation without an answer before this close did not run,
+  unless you cancelled it, so you can send it again.
 - `1008`: the connection filled its `maxResultBytes + 64 KiB` result buffer
   budget while stalled (`"Response buffer exceeded"`). The router encodes the
   `Close` frame into reserved budget headroom and forcibly tears down the
