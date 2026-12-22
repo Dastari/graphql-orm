@@ -113,7 +113,7 @@ rustix = { workspace = true, features = ["process"] }
 rcgen = { workspace = true }
 graphql-orm = { workspace = true, features = ["runtime-graphql"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [[example]]
 name = "capability_context_benchmark"

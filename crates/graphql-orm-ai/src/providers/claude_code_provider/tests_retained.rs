@@ -1099,7 +1099,9 @@ async fn interrupting_a_turn_kills_the_process_and_leaves_the_session_resumable(
         .unwrap();
 }
 
-#[tokio::test]
+/// The paused clock jumps to the deadline once the blocked write is all that is
+/// left to wait for.
+#[tokio::test(start_paused = true)]
 async fn an_abandoned_resolved_write_poisons_a_resumed_process() {
     use super::{AiClaudeCodePromptInput, AiClaudeCodeRunProcess};
     let storage = storage();
@@ -1128,7 +1130,7 @@ async fn an_abandoned_resolved_write_poisons_a_resumed_process() {
     process.initialize().await.unwrap();
     let input = AiClaudeCodePromptInput::for_test(
         vec![("marker".to_owned(), Some("resolved".to_owned()))],
-        Some(std::time::Instant::now() + Duration::from_millis(30)),
+        Some(std::time::Instant::now() + Duration::from_secs(3_600)),
     );
     assert!(process.prompt_dispatch(input, None).await.is_err());
     assert!(process.dispatch_started());
