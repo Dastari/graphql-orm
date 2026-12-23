@@ -14,6 +14,16 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.355.0
+
+- **No action** for most hosts of `graphql-orm` and `graphql-orm-macros`
+  0.355.0. A SQLite plan that creates an append-only table now
+  [contains only `CREATE` statements](MIGRATION.md#new-append-only-tables-on-sqlite-1725)
+  for that table. It used to run `DROP TRIGGER IF EXISTS` first, which could
+  silently remove the triggers of another table. If a name is already taken,
+  the migration now fails and changes nothing. Applied migrations, plans for
+  existing tables, PostgreSQL and SQL Server are unchanged (#1725).
+
 ## 0.354.0
 
 - **No action** for `graphql-orm` and `graphql-orm-macros` 0.354.0. The

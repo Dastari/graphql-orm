@@ -70,7 +70,15 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.354.0**; **`graphql-orm-macros` 0.354.0**; `graphql-orm-operation-catalog` 0.26.1; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.435.0; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.40.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.355.0**; **`graphql-orm-macros` 0.355.0**; `graphql-orm-operation-catalog` 0.26.1; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.435.0; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.40.0.
+
+- **No action** (`graphql-orm` and `graphql-orm-macros` 0.355.0, #1725). A SQLite plan that creates an append-only table now [contains only `CREATE` statements](../../MIGRATION.md#new-append-only-tables-on-sqlite-1725) for it, and fails without changes if a name is taken. Applied migrations and plans for existing tables are unchanged. Action needed only if you renamed an append-only table outside the ORM, have table names that differ only in special characters, or plan `retention_purge` tables from a schema model.
+
+### workspace-2026.12.23.1
+
+Commit `d6ee6547528c` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.23.1)
+
+Packages (changed in bold): **`graphql-orm` 0.354.0**; **`graphql-orm-macros` 0.354.0**; `graphql-orm-operation-catalog` 0.26.1; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.435.0; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.40.0.
 
 - **Action needed** (`graphql-orm` and `graphql-orm-macros` 0.354.0, #1722) for hosts that use `external_create_receipt` on SQL Server. A create whose transaction a trigger or the server ended early now [reports `Indeterminate` instead of `RolledBack`](../../MIGRATION.md#external-create-outcomes-on-sql-server-1722). Keep such a claim and reconcile it, because the row may exist.
 - **No action** (`graphql-orm` and `graphql-orm-macros` 0.354.0, #1716). The opt-in [`transaction_with_outcome`](../../MIGRATION.md#sql-server-transaction-outcomes-1716) reports whether SQL Server confirmed the commit or rollback of one callback transaction. Existing transaction calls are unchanged.

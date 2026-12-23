@@ -1,5 +1,7 @@
 use super::render::{render_index_predicate, validate_mssql_step, validate_step_rendering};
-use crate::graphql::orm::core::{ColumnModel, SearchIndexModel, SearchIndexStrategy};
+use crate::graphql::orm::core::{
+    ColumnModel, SearchIndexModel, SearchIndexStrategy, SqliteRetentionContext,
+};
 use crate::graphql::orm::dialect::{DatabaseBackend, SqlDialect};
 use crate::graphql::orm::owned_schema::StepRef;
 
@@ -723,6 +725,44 @@ pub(in crate::graphql::orm) async fn search_helper_taken<B: crate::graphql::orm:
         }
     }
     Ok(None)
+}
+
+/// Read the state of the shared SQLite retention context for a plan that
+/// creates purge-enabled tables. Read-only, and skipped when `creates_purge` is
+/// false. Uses the same rules as introspection. Any other object that has the
+/// name makes the `CREATE` fail, so it counts as absent here.
+pub(in crate::graphql::orm) async fn sqlite_retention_context<
+    B: crate::graphql::orm::OrmBackend,
+>(
+    pool: &B::Pool,
+    creates_purge: bool,
+) -> crate::Result<SqliteRetentionContext> {
+    if B::DIALECT != DatabaseBackend::Sqlite || !creates_purge {
+        return Ok(SqliteRetentionContext::Absent);
+    }
+    let any = async |sql: &str| {
+        B::fetch_rows(pool, sql, &[])
+            .await
+            .map(|rows| !rows.is_empty())
+    };
+    if !any(
+        "SELECT 1 AS present FROM main.sqlite_master WHERE type = 'table' AND name = '__graphql_orm_retention_context'",
+    )
+    .await?
+    {
+        return Ok(SqliteRetentionContext::Absent);
+    }
+    let exact_shape = any(
+        "SELECT 1 AS present WHERE (SELECT COUNT(*) FROM pragma_table_info('__graphql_orm_retention_context', 'main')) = 1 AND EXISTS (SELECT 1 FROM pragma_table_info('__graphql_orm_retention_context', 'main') WHERE name = 'table_name' AND type = 'TEXT' COLLATE NOCASE AND \"notnull\" = 1 AND pk = 1)",
+    )
+    .await?;
+    let usable = exact_shape
+        && !any("SELECT 1 AS present FROM main.__graphql_orm_retention_context LIMIT 1").await?;
+    Ok(if usable {
+        SqliteRetentionContext::Usable
+    } else {
+        SqliteRetentionContext::Damaged
+    })
 }
 
 pub(in crate::graphql::orm) fn validate_migration_step_capabilities<'a>(

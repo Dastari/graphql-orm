@@ -258,7 +258,11 @@ non-default-collation and unsupported partial indexes are rejected instead of
 losing semantics through catalog interpretation. PostgreSQL index INCLUDE members,
 non-default operator classes/null ordering/storage options and unsupported methods
 are also rejected. SQLite plans that would drop an existing shared retention
-context are rejected to preserve infrastructure serving other tables.
+context are rejected to preserve infrastructure serving other tables. A new
+`retention_purge` collection uses an existing context that is exact and empty, and is
+rejected with `OwnershipMismatch` for any other one. New append-only collections
+[only create objects](schema-management.md#new-append-only-tables-on-sqlite), so a
+taken trigger name fails the apply.
 
 ## Scalar/default and capability limits
 

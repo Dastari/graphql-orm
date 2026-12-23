@@ -1,12 +1,13 @@
 use super::diff::diff_schema_views_with_settings;
 use super::preflight::{lossless_type_widening, postgres_types_equivalent};
 use super::render::{
-    migration_step_table_name, refused_step_sql, render_migration_step_view,
-    render_sqlite_table_rebuild_statements, sqlite_requires_table_rebuild,
-    sqlite_unique_rebuild_directive, validate_step_rendering,
+    NewTableAppendOnly, migration_step_table_name, refused_step_sql, render_create_table_step,
+    render_migration_step_view, render_sqlite_table_rebuild_statements,
+    sqlite_requires_table_rebuild, sqlite_unique_rebuild_directive, validate_step_rendering,
 };
 use crate::graphql::orm::core::{
     MigrationPlan, MigrationRisk, MigrationStep, PlannedMigrationStep, SchemaModel,
+    SqliteRetentionContext,
 };
 use crate::graphql::orm::default_equivalence::DefaultEquivalence;
 use crate::graphql::orm::dialect::DatabaseBackend;
@@ -336,7 +337,13 @@ pub(in crate::graphql::orm) fn build_migration_plan_views_with_settings(
         equivalence,
         settings,
     )?;
-    let statements = render_owned_plan_steps(backend, current, &target_for_backend, &steps);
+    let statements = render_owned_plan_steps(
+        backend,
+        current,
+        &target_for_backend,
+        &steps,
+        NewTableRendering::CreateOnly(settings.sqlite_retention_context),
+    );
     Ok(OwnedMigrationPlan {
         backend,
         steps,
@@ -344,11 +351,78 @@ pub(in crate::graphql::orm) fn build_migration_plan_views_with_settings(
     })
 }
 
+/// How a plan renders the append-only objects of tables it creates.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::graphql::orm) enum NewTableRendering {
+    /// `CREATE` statements only, given the state of the live context table.
+    CreateOnly(SqliteRetentionContext),
+    /// The rendering that the owned planning replay recipes freeze.
+    #[cfg(feature = "owned-planning-replay")]
+    PinnedRecipe,
+}
+
+/// Decides which new table, if any, creates the shared SQLite retention
+/// context. The table serves every purge-enabled table, so a plan must neither
+/// create it twice nor assume a table that is not there.
+struct SqliteRetentionContextPlan {
+    rendering: NewTableRendering,
+    present: bool,
+}
+
+impl SqliteRetentionContextPlan {
+    fn new<'a, 'schema: 'a>(
+        rendering: NewTableRendering,
+        current: impl IntoIterator<Item = &'a crate::graphql::orm::owned_schema::TableRef<'schema>>,
+        steps: &[OwnedMigrationStep],
+    ) -> Self {
+        let present = match rendering {
+            // Introspection reports purge only with a valid context table.
+            NewTableRendering::CreateOnly(SqliteRetentionContext::Absent) => {
+                current.into_iter().any(|table| table.retention_purge)
+            }
+            NewTableRendering::CreateOnly(SqliteRetentionContext::Usable) => true,
+            // Maintenance of an existing table in this plan replaces the
+            // damaged table. Otherwise the CREATE has to fail on it.
+            NewTableRendering::CreateOnly(SqliteRetentionContext::Damaged) => {
+                steps.iter().any(|step| {
+                    matches!(
+                        step,
+                        OwnedMigrationStep::SetAppendOnly {
+                            enabled: true,
+                            retention_purge: true,
+                            ..
+                        }
+                    )
+                })
+            }
+            // The recipe recreates the table for every new purge table.
+            #[cfg(feature = "owned-planning-replay")]
+            NewTableRendering::PinnedRecipe => false,
+        };
+        Self { rendering, present }
+    }
+
+    fn create_table(&mut self, retention_purge: bool) -> NewTableAppendOnly {
+        match self.rendering {
+            NewTableRendering::CreateOnly(_) => {
+                let create_retention_context = retention_purge && !self.present;
+                self.present |= retention_purge;
+                NewTableAppendOnly::CreateOnly {
+                    create_retention_context,
+                }
+            }
+            #[cfg(feature = "owned-planning-replay")]
+            NewTableRendering::PinnedRecipe => NewTableAppendOnly::PinnedRecipe,
+        }
+    }
+}
+
 pub(in crate::graphql::orm) fn render_owned_plan_steps(
     backend: DatabaseBackend,
     current: &SchemaRef<'_>,
     target_for_backend: &SchemaRef<'_>,
     steps: &[OwnedMigrationStep],
+    new_tables: NewTableRendering,
 ) -> Vec<String> {
     if let Some(error) = steps
         .iter()
@@ -375,6 +449,11 @@ pub(in crate::graphql::orm) fn render_owned_plan_steps(
                 .collect::<std::collections::BTreeSet<_>>();
             let mut statements = Vec::new();
             let mut rebuilt_tables = std::collections::BTreeSet::new();
+            let mut retention_context = SqliteRetentionContextPlan::new(
+                new_tables,
+                current_tables.values().copied(),
+                steps,
+            );
 
             if !rebuild_tables.is_empty() {
                 statements.push("PRAGMA foreign_keys = OFF".to_string());
@@ -450,7 +529,19 @@ pub(in crate::graphql::orm) fn render_owned_plan_steps(
                     }
                     continue;
                 }
-                statements.extend(render_migration_step_view(backend, &StepRef::from(step)));
+                match step {
+                    OwnedMigrationStep::CreateTable(table) => {
+                        let creation = retention_context.create_table(table.retention_purge);
+                        statements.extend(render_create_table_step(
+                            backend,
+                            &table.borrowed(),
+                            creation,
+                        ));
+                    }
+                    _ => {
+                        statements.extend(render_migration_step_view(backend, &StepRef::from(step)))
+                    }
+                }
             }
 
             if !rebuild_tables.is_empty() {

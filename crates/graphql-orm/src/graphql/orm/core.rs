@@ -59,7 +59,6 @@ pub use metadata::{
     SearchWeight, SpatialColumnDef, SpatialGeometryType, SpatialKind,
 };
 
-pub(super) use migration_types::PlanSettings;
 pub use migration_types::{
     AppliedMigrationRecord, AppliedMigrationReport, AppliedSchemaUpgrade, ApplyOptions,
     MigrationApplicationMetadata, MigrationPlan, MigrationRisk, MigrationStep,
@@ -67,6 +66,7 @@ pub use migration_types::{
     PlannedSchemaUpgrade, SchemaDiagnostic, SchemaDiagnosticKind, SchemaDiagnosticSeverity,
     SchemaDiff, SchemaPolicy, SchemaValidationReport,
 };
+pub(super) use migration_types::{PlanSettings, SqliteRetentionContext};
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use mutation_context::MutationContext;

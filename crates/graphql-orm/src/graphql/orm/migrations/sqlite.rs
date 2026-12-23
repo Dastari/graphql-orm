@@ -199,7 +199,9 @@ pub(in crate::graphql::orm) fn sqlite_retention_delete_trigger_matches(
     )
 }
 
-async fn sqlite_retention_context_is_valid(
+/// Whether the shared retention context has the ORM's exact shape and holds no
+/// committed marker.
+pub(in crate::graphql::orm) async fn sqlite_retention_context_is_valid(
     connection: &mut sqlx::SqliteConnection,
 ) -> crate::Result<bool> {
     let exists: bool = sqlx::query_scalar(

@@ -153,6 +153,10 @@ code should expose only the narrow `RetentionContext` callback to untrusted
 components. Schema ownership/migration credentials should remain separate from
 runtime credentials on PostgreSQL.
 
+On SQLite, a migration that creates the first purge-enabled table also creates the
+context table, and later ones use it. It stays after the last such table is dropped.
+See [New append-only tables on SQLite](../../reference/graphql-orm/schema-management.md#new-append-only-tables-on-sqlite).
+
 Capability changes produce an explicit `SetAppendOnly` migration step that
 recreates the enforcement contract. A recorded module or host migration version
 with remaining trigger/context/RLS work fails closed. Review existing data and
