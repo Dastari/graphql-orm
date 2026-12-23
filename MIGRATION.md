@@ -62,7 +62,8 @@ act:
    new table another name. A single plan also cannot replace one such table with the
    other: drop the old table in an earlier migration.
 3. *`__graphql_orm_retention_context` is something other than the ORM's empty
-   table.* Earlier releases replaced it. Repair it by hand, then migrate again.
+   table.* Earlier releases replaced it. Repair it by hand, then plan and migrate
+   again.
    Do not only drop it: until it exists again, `DELETE` fails on existing tables
    with `retention_purge`, and the next start can fail.
    - Your own trigger or index on it: drop only that trigger or index.
@@ -82,8 +83,9 @@ A trigger or index that you added to `__graphql_orm_retention_context` now count
 a change to it. **Drop it before you upgrade.** Otherwise the schema reads as having
 no `retention_purge`. Planned migrations and schema targets then refuse to start,
 with a destructive `SetAppendOnly` step, and runtime collections with
-`OwnershipMismatch`. Except for runtime collections, a plan applied with
-`allow_destructive` also repairs it, and keeps rows and protection.
+`OwnershipMismatch`. Except for runtime collections, a new version whose plan lists
+the existing `retention_purge` tables also repairs it when applied with
+`allow_destructive`, and keeps rows and protection.
 
 Apply plans with the ORM, and with 0.355.0 or later. Other tools and earlier
 releases do not run the check, so with them an existing object named
