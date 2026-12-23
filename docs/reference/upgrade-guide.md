@@ -72,7 +72,7 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.355.0**; **`graphql-orm-macros` 0.355.0**; `graphql-orm-operation-catalog` 0.26.1; `graphql-orm-storage` 0.36.0; `graphql-orm-backup` 0.45.4; `graphql-orm-ai-tool-profiles` 0.54.0; `graphql-orm-ai` 0.435.0; `graphql-orm-ai-harnesses` 0.12.1; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.40.0.
 
-- **No action** (`graphql-orm` and `graphql-orm-macros` 0.355.0, #1725). A SQLite plan that creates an append-only table now [contains only `CREATE` statements](../../MIGRATION.md#new-append-only-tables-on-sqlite-1725) for it, and fails without changes if a name is taken. Applied migrations and plans for existing tables are unchanged. Action needed only if you renamed an append-only table outside the ORM, have table names that differ only in special characters, or plan `retention_purge` tables from a schema model.
+- **No action** (`graphql-orm` and `graphql-orm-macros` 0.355.0, #1725). A SQLite plan that creates an append-only table now [contains only `CREATE` statements](../../MIGRATION.md#new-append-only-tables-on-sqlite-1725) for it, and fails without changes if a name is taken. Applied migrations and plans for existing tables are unchanged. Action needed only if you renamed an append-only table outside the ORM, have table names that differ only in special characters, changed the ORM's `__graphql_orm_retention_context` table, or migrate on a connection with a TEMP table of the same name.
 
 ### workspace-2026.12.23.1
 

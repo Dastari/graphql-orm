@@ -440,28 +440,12 @@ impl OpaqueIndexReplacements {
     }
 }
 
-/// What planning knows about the live `__graphql_orm_retention_context`
-/// table, which every purge-enabled SQLite table shares and which introspected
-/// schemas do not list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in super::super) enum SqliteRetentionContext {
-    /// No table was seen. Planning without a database always starts here; a
-    /// purge-enabled table in the source schema still proves the context exists.
-    #[default]
-    Absent,
-    /// The table has the ORM's exact shape and holds no committed marker.
-    Usable,
-    /// Something else has the name, or the table was changed.
-    Damaged,
-}
-
-/// Crate-private planning context: [`PlanOptions`], an optional
-/// [`OpaqueIndexReplacements`] allowlist and what a live read found.
+/// Crate-private planning context pairing [`PlanOptions`] with an optional
+/// [`OpaqueIndexReplacements`] allowlist.
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct PlanSettings<'a> {
     pub(in super::super) options: PlanOptions,
     pub(in super::super) opaque_index_replacements: &'a OpaqueIndexReplacements,
-    pub(in super::super) sqlite_retention_context: SqliteRetentionContext,
 }
 
 impl<'a> PlanSettings<'a> {
@@ -472,16 +456,7 @@ impl<'a> PlanSettings<'a> {
         Self {
             options,
             opaque_index_replacements,
-            sqlite_retention_context: SqliteRetentionContext::Absent,
         }
-    }
-
-    pub(in super::super) const fn with_sqlite_retention_context(
-        mut self,
-        context: SqliteRetentionContext,
-    ) -> Self {
-        self.sqlite_retention_context = context;
-        self
     }
 
     pub(in super::super) fn default_replacements() -> &'static OpaqueIndexReplacements {

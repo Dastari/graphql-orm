@@ -1,11 +1,10 @@
 use super::core::{
     AppliedMigrationRecord, AppliedMigrationReport, ApplyOptions, DbAuthContext,
-    MigrationApplicationMetadata, PlanSettings, PlannedSchemaStage, SchemaPolicy, SchemaStage,
-    SqlValue, record_executed_query,
+    MigrationApplicationMetadata, PlannedSchemaStage, SchemaPolicy, SchemaStage, SqlValue,
+    record_executed_query,
 };
 use super::migrations::{
-    schema_after_stage, try_build_migration_plan_with_settings,
-    validate_migration_step_capabilities,
+    schema_after_stage, try_build_migration_plan, validate_migration_step_capabilities,
 };
 use super::owned_schema::StepRef;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -273,18 +272,6 @@ async fn plan_pending_schema_stages<B: MigrationBackend>(
         &mut current_schema,
         stages.iter().map(|stage| &stage.target_schema),
     );
-    let mut retention_context = super::migrations::sqlite_retention_context::<B>(
-        pool,
-        stages.iter().any(|stage| {
-            !applied_versions.contains(&stage.version)
-                && super::schema_manager::creates_purge_table(&current_schema, &stage.target_schema)
-        }),
-    )
-    .await?;
-    // A live purge table proves the context, also when a stage drops that table
-    // and a later one creates it again.
-    retention_context =
-        super::schema_manager::retention_context_after(retention_context, &current_schema);
     let mut planned = Vec::new();
 
     for stage in stages {
@@ -292,14 +279,7 @@ async fn plan_pending_schema_stages<B: MigrationBackend>(
             continue;
         }
 
-        let plan = try_build_migration_plan_with_settings(
-            B::DIALECT,
-            &current_schema,
-            &stage.target_schema,
-            PlanSettings::default_settings().with_sqlite_retention_context(retention_context),
-        )?;
-        retention_context =
-            super::schema_manager::retention_context_after(retention_context, &stage.target_schema);
+        let plan = try_build_migration_plan(B::DIALECT, &current_schema, &stage.target_schema)?;
         let next_schema = schema_after_stage(&current_schema, &stage.target_schema);
         validate_migration_step_capabilities(B::DIALECT, plan.steps.iter().map(StepRef::from))?;
         planned.push(PlannedSchemaStage {
@@ -1228,20 +1208,6 @@ where
             sqlx::query(statement).execute(&mut *tx).await.map_err(sanitize_migration_constraint_error)?;
         }
 
-        // The plan leaves out the shared context when it was usable at planning
-        // time. Never commit purge triggers over one that is gone or changed.
-        if metadata.is_some()
-            && statements
-                .iter()
-                .any(|sql| super::migrations::sqlite_uses_retention_context(sql.as_ref()))
-            && !super::migrations::sqlite_retention_context_is_valid(&mut tx).await?
-        {
-            return Err(sqlx::Error::Protocol(
-                "SQLite table __graphql_orm_retention_context is missing or changed since the migration was planned; plan it again".into(),
-            )
-            .into());
-        }
-
         for (name, sql) in preserved_triggers {
             let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name=?")
                 .bind(name).fetch_one(&mut *tx).await?;
@@ -1249,6 +1215,8 @@ where
                 sqlx::query(&sql).execute(&mut *tx).await?;
             }
         }
+
+        super::migrations::check_sqlite_append_only_outcome(&mut tx, statements).await?;
 
         if text_key_plan.is_some() && record_history {
             insert_sqlite_history_row(&mut tx, version, description, metadata, true).await?;
@@ -1799,15 +1767,25 @@ async fn validate_owned_sqlite_rebuild_plan(
     if plan
         .statements()
         .iter()
-        .any(|sql| sql == super::migrations::SQLITE_CREATE_RETENTION_CONTEXT_SQL)
+        .any(|sql| sql == "DROP TABLE IF EXISTS __graphql_orm_retention_context")
     {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__graphql_orm_retention_context')")
             .fetch_one(&mut *connection).await?;
         if exists {
             // This shared infrastructure may serve unowned append-only tables.
-            // The legacy repair/drop operation cannot prove bounded ownership,
-            // and a new table must not adopt a context that is not usable or
-            // that appeared after planning. A usable one is not created again.
+            // The legacy repair/drop operation cannot prove bounded ownership.
+            return Err(rejection(RuntimeMigrationDiagnosticCode::OwnershipMismatch).into());
+        }
+    }
+    if plan
+        .statements()
+        .iter()
+        .any(|sql| sql == super::migrations::SQLITE_ENSURE_RETENTION_CONTEXT_SQL)
+    {
+        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type IN ('table', 'view', 'index') AND name='__graphql_orm_retention_context' COLLATE NOCASE)")
+            .fetch_one(&mut *connection).await?;
+        // A new table shares the ORM's own context and never adopts another object.
+        if taken && !super::migrations::sqlite_retention_context_is_valid(&mut *connection).await? {
             return Err(rejection(RuntimeMigrationDiagnosticCode::OwnershipMismatch).into());
         }
     }

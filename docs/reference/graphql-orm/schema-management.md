@@ -382,9 +382,9 @@ database
 
 For a new append-only table, a SQLite plan contains only `CREATE` statements: the
 table, its indexes and search tables, then an update and a delete trigger. Nothing
-is dropped, and none of these objects uses `IF NOT EXISTS`. A search index also
-records its row in the shared search metadata table, which is created only if it is
-missing.
+is dropped, and none of these objects uses `IF NOT EXISTS`. Two tables that belong to
+the ORM and are shared are created only if they are missing: the search metadata
+table, where a search index also records its row, and the retention context.
 
 - **Names.** The triggers are `graphql_orm_append_only_<table>_update` and
   `..._delete`. `<table>` is the table name in lower case, with every character
@@ -399,15 +399,19 @@ missing.
 - **Fingerprint.** `plan_hash` covers the emitted statements and is recorded as it
   is. Do not edit a plan.
 - **Retention context.** Tables with `retention_purge` share
-  `__graphql_orm_retention_context`. The first one creates it. Later plans use it if
-  it has the exact shape and is empty; otherwise the migration fails. Planners that
-  start from a `SchemaModel` see it only through a table with `retention_purge` in
-  the source schema.
+  `__graphql_orm_retention_context`. Each plan for a new one creates it with
+  `IF NOT EXISTS`, so modules can be planned apart and applied in any order.
+- **Check before commit.** `IF NOT EXISTS` would accept any object with that name. So
+  every ORM apply path, including `apply_migrations`, checks the context in the same
+  transaction and rolls back unless it is an empty table with the ORM's one column and
+  no trigger or index on it. The migration also fails if a TEMP table on the
+  connection would receive the append-only triggers instead of the real table.
+  Statements that you run with other tools do not get these checks.
 
 Changing enforcement on a table that already exists is a separate `SetAppendOnly`
 step. It still drops the two generated trigger names and creates them again, so on
-SQLite it can take them from another table that needs the same names. On PostgreSQL and SQL
-Server, new and existing tables use the same statements, which can replace a
+SQLite it can take them from another table that needs the same names. On PostgreSQL
+and SQL Server, new and existing tables use the same statements, which can replace a
 trigger function or trigger that has the generated name.
 
 ## Append-only retention capability changes

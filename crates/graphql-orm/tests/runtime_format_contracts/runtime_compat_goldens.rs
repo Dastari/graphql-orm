@@ -13,9 +13,9 @@
 //! golden's `plan.v1.hash`. From 0.132.0 the PostgreSQL append-only setup names
 //! catalog objects and operators with their schema in the `DO` block that sets
 //! the trigger function's owner. From 0.355.0 a SQLite plan that creates an
-//! append-only table has no `DROP ... IF EXISTS` statements. Every other line,
-//! including the physical, source and target hashes, is still the 0.50.2
-//! output.
+//! append-only table has no `DROP ... IF EXISTS` statements and creates the
+//! shared retention context with `IF NOT EXISTS`. Every other line, including
+//! the physical, source and target hashes, is still the 0.50.2 output.
 //!
 //! Fixtures are JSON so this file compiles unchanged against both releases.
 //! Set `GRAPHQL_ORM_CAPTURE_GOLDENS=1` only when deliberately recapturing at

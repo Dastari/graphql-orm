@@ -23,6 +23,8 @@ const EVENTS: [&str; 4] = [
 ];
 const CONTEXT: &str =
     "CREATE TABLE __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)";
+/// What a new purge-enabled table plans. Every such table shares the context.
+const SHARED_CONTEXT: &str = "CREATE TABLE IF NOT EXISTS __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)";
 const DESTRUCTIVE: fn() -> ApplyOptions = || ApplyOptions {
     allow_destructive: true,
     ..ApplyOptions::default()
@@ -170,13 +172,43 @@ async fn seeded() -> (Database<SqliteBackend>, sqlx::SqlitePool, Files) {
     (database, other, files)
 }
 
-/// Applying `plan` fails, names `object` and changes nothing.
+/// Apply rendered statements without a plan, as a host with migration files does.
+async fn apply_statements(
+    database: &Database<SqliteBackend>,
+    version: &str,
+    statements: &[String],
+) -> graphql_orm::Result<()> {
+    let statements = statements
+        .iter()
+        .map(|sql| &*sql.clone().leak())
+        .collect::<Vec<&'static str>>();
+    database
+        .apply_migrations(&[Migration {
+            version: version.to_owned().leak(),
+            description: "statements",
+            statements: statements.leak(),
+        }])
+        .await
+}
+
+/// Applying `plan` fails on every apply path, names `object` and changes nothing.
 async fn refused(database: &Database<SqliteBackend>, plan: &PlannedMigration, object: &str) {
+    let planned = async || apply(database, plan).await.map(|_| ());
+    unchanged_after(database, object, planned).await;
+    let statements = async || apply_statements(database, &plan.version, &plan.statements).await;
+    unchanged_after(database, object, statements).await;
+}
+
+async fn unchanged_after(
+    database: &Database<SqliteBackend>,
+    object: &str,
+    migrate: impl AsyncFn() -> graphql_orm::Result<()>,
+) {
     let before = (
         catalog(database.pool()).await,
         history(database.pool()).await,
     );
-    let error = apply(database, plan).await.unwrap_err().to_string();
+    let error = migrate().await.unwrap_err().to_string();
     assert!(
         error.to_lowercase().contains(&object.to_lowercase()),
         "{object}: {error}"
@@ -416,6 +448,27 @@ async fn a_new_table_never_takes_the_triggers_of_another_append_only_table() {
     let planned = plan(&database, "v2", &target).await.unwrap();
     refused(&database, &planned, "graphql_orm_append_only_events_update").await;
     rejects_changes(database.pool(), "events_archive").await;
+    // The way out: create the triggers again under the names for the new table name.
+    for action in ["update", "delete"] {
+        let sql = EVENTS[if action == "update" { 2 } else { 3 }]
+            .replace("only_events", "only_events_archive")
+            .replace("ON events ", "ON events_archive ");
+        run(
+            database.pool(),
+            &format!("DROP TRIGGER graphql_orm_append_only_events_{action}"),
+        )
+        .await;
+        run(database.pool(), &sql).await;
+    }
+    apply(&database, &planned).await.unwrap();
+    rejects_changes(database.pool(), "events").await;
+    let archive = "UPDATE events_archive SET label = 'b'";
+    assert!(sqlx::query(archive).execute(database.pool()).await.is_err());
+    let live = introspect_sqlite_schema(&database).await.unwrap();
+    for name in ["events", "events_archive"] {
+        let table = live.tables.iter().find(|table| table.table_name == name);
+        assert!(table.unwrap().append_only, "{name}");
+    }
 
     // Two table names that sanitize to one trigger name.
     let (database, _other, _files) = seeded().await;
@@ -430,6 +483,31 @@ async fn a_new_table_never_takes_the_triggers_of_another_append_only_table() {
         .unwrap();
     refused(&database, &planned, "graphql_orm_append_only_note___update").await;
     rejects_changes(database.pool(), "note_é").await;
+
+    // One plan creates before it drops, so it cannot replace one with the other.
+    let live = introspect_sqlite_schema(&database).await.unwrap();
+    let replace = |tables: Vec<TableModel>| {
+        schema([table("host_rows", false, false)].into_iter().chain(tables))
+    };
+    let both_steps = build_migration_plan(
+        DatabaseBackend::Sqlite,
+        &live,
+        &replace(vec![table("note_ü", true, false)]),
+    );
+    unchanged_after(
+        &database,
+        "graphql_orm_append_only_note___update",
+        async || apply_statements(&database, "v3", &both_steps.statements).await,
+    )
+    .await;
+    for (version, tables) in [("v3", vec![]), ("v4", vec![table("note_ü", true, false)])] {
+        let live = introspect_sqlite_schema(&database).await.unwrap();
+        let step = build_migration_plan(DatabaseBackend::Sqlite, &live, &replace(tables));
+        apply_statements(&database, version, &step.statements)
+            .await
+            .unwrap();
+    }
+    rejects_changes(database.pool(), "note_ü").await;
 }
 
 #[tokio::test]
@@ -494,7 +572,6 @@ async fn purge_enabled(database: &Database<SqliteBackend>, name: &str) -> bool {
 #[tokio::test]
 async fn purge_tables_share_one_retention_context() {
     let (database, _other, _files) = seeded().await;
-    // Two new tables in one plan create it once, before the first trigger.
     let target = schema([table("ledger", true, true), table("receipts", true, true)]);
     let planned = plan(&database, "v1", &target).await.unwrap();
     assert!(
@@ -503,51 +580,31 @@ async fn purge_tables_share_one_retention_context() {
             .iter()
             .all(|sql| sql.starts_with("CREATE "))
     );
-    assert_eq!(
-        planned.statements.iter().position(|sql| sql == CONTEXT),
-        Some(1)
-    );
-    assert_eq!(
-        planned
-            .statements
-            .iter()
-            .filter(|sql| *sql == CONTEXT)
-            .count(),
-        1
-    );
     apply(&database, &planned).await.unwrap();
+    assert_eq!(
+        history(database.pool()).await[1].1.as_deref(),
+        Some(planned.plan_hash.as_str())
+    );
 
-    // A later table uses the one that is there, also when the planner leaves
-    // the tables that use it out as unmanaged.
-    let planned = plan(&database, "v2", &schema([table("audits", true, true)]))
-        .await
-        .unwrap();
-    assert!(
-        planned
-            .statements
-            .iter()
-            .all(|sql| sql.starts_with("CREATE "))
-    );
-    assert!(!planned.statements.iter().any(|sql| sql == CONTEXT));
+    // A later table uses the one that is there, and its plan does not depend on it.
+    let audits = schema([table("audits", true, true)]);
+    let planned = plan(&database, "v2", &audits).await.unwrap();
+    let from_nothing = build_migration_plan(DatabaseBackend::Sqlite, &schema([]), &audits);
+    assert_eq!(planned.statements, from_nothing.statements);
+    assert!(planned.statements.iter().any(|sql| sql == SHARED_CONTEXT));
     apply(&database, &planned).await.unwrap();
+    // SQLite stores the same definition as for the statement of earlier releases.
+    let stored: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE name = '__graphql_orm_retention_context'",
+    )
+    .fetch_one(database.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored, CONTEXT);
     for name in ["ledger", "receipts", "audits"] {
         assert!(purge_enabled(&database, name).await, "{name}");
         rejects_changes(database.pool(), name).await;
     }
-
-    // Planning from models finds it through the source schema, managed or not.
-    let live = introspect_sqlite_schema(&database).await.unwrap();
-    let from_models = database
-        .schema()
-        .plan_migration_with_options(
-            "v3",
-            "models",
-            &live,
-            &schema([table("invoices", true, true)]),
-            PlanOptions::managed_tables_only(),
-        )
-        .unwrap();
-    assert!(!from_models.statements.iter().any(|sql| sql == CONTEXT));
 
     // It outlives the last table that uses it.
     for name in ["ledger", "receipts", "audits"] {
@@ -556,91 +613,189 @@ async fn purge_tables_share_one_retention_context() {
     let planned = plan(&database, "v4", &schema([table("invoices", true, true)]))
         .await
         .unwrap();
-    assert!(!planned.statements.iter().any(|sql| sql == CONTEXT));
     apply(&database, &planned).await.unwrap();
     assert!(purge_enabled(&database, "invoices").await);
 }
 
+/// Modules that do not know each other's tables, each with its own migration.
 #[tokio::test]
-async fn later_stages_know_the_context_an_earlier_stage_created() {
-    let stages = vec![
-        SchemaStage::new("v1", "one", schema([table("ledger", true, true)])),
-        SchemaStage::new("v2", "none", schema([table("plain_rows", false, false)])),
-        SchemaStage::new("v3", "two", schema([table("receipts", true, true)])),
-    ];
-    for upgrade in [false, true] {
+async fn modules_planned_apart_share_the_context() {
+    let ledger = schema([table("ledger", true, true)]);
+    let receipts = schema([table("receipts", true, true)]);
+    let empty = schema([]);
+    for path in ["models", "manager", "live", "steps"] {
         let (database, _other, _files) = databases().await;
-        if upgrade {
-            let abi = SchemaAbi::new(stages.clone()).unwrap();
-            database
-                .schema()
-                .apply_upgrade(&abi, "v3", DESTRUCTIVE())
-                .await
-                .unwrap();
-        } else {
-            database
-                .apply_schema_stages_with_options(&stages, DESTRUCTIVE())
-                .await
-                .unwrap();
-            assert!(
-                database
-                    .plan_schema_stages(&stages)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
+        // Both are planned before either is applied.
+        let mut planned = Vec::new();
+        for (version, target) in [("ledger-1", &ledger), ("receipts-1", &receipts)] {
+            planned.push(match path {
+                "live" => plan(&database, version, target).await.unwrap(),
+                _ => database
+                    .schema()
+                    .plan_migration(version, "module", &empty, target)
+                    .unwrap(),
+            });
         }
-        assert!(purge_enabled(&database, "receipts").await);
-        assert_eq!(history(database.pool()).await.len(), 3);
+        for planned in &planned {
+            match path {
+                "models" => apply_statements(&database, &planned.version, &planned.statements)
+                    .await
+                    .unwrap(),
+                "steps" => {
+                    let target = if planned.version == "ledger-1" {
+                        &ledger
+                    } else {
+                        &receipts
+                    };
+                    let plan = build_migration_plan(DatabaseBackend::Sqlite, &empty, target);
+                    let statements = plan
+                        .steps
+                        .iter()
+                        .flat_map(|step| render_migration_step(DatabaseBackend::Sqlite, step))
+                        .collect::<Vec<_>>();
+                    apply_statements(&database, &planned.version, &statements)
+                        .await
+                        .unwrap();
+                }
+                _ => drop(apply(&database, planned).await.unwrap()),
+            }
+        }
+        for name in ["ledger", "receipts"] {
+            assert!(purge_enabled(&database, name).await, "{path} {name}");
+            rejects_changes(database.pool(), name).await;
+        }
+        assert_eq!(history(database.pool()).await.len(), 2, "{path}");
     }
 }
 
-#[tokio::test]
-async fn later_stages_know_the_context_a_live_purge_table_uses() {
-    let stages = vec![
-        SchemaStage::new("v1", "one", schema([table("ledger", true, true)])),
-        SchemaStage::new("v2", "none", schema([table("plain_rows", false, false)])),
-        SchemaStage::new("v3", "again", schema([table("ledger", true, true)])),
-    ];
-    for upgrade in [false, true] {
-        let (database, _other, _files) = databases().await;
-        database.apply_schema_stages(&stages[..1]).await.unwrap();
-        // The live table is dropped first, so only the context outlives it.
-        if upgrade {
-            let abi = SchemaAbi::new(stages.clone()).unwrap();
-            database
-                .schema()
-                .apply_upgrade(&abi, "v3", DESTRUCTIVE())
+#[tokio::test(flavor = "multi_thread")]
+async fn hosts_start_different_modules_on_one_database_at_once() {
+    let (database, _other, files) = databases().await;
+    // The history table is not what this test is about.
+    database.apply_migrations(&[]).await.unwrap();
+    // Slow storage must not run into the default busy timeout.
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&files.0[0])
+        .busy_timeout(std::time::Duration::from_secs(120));
+    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(6));
+    let hosts = (0..6).map(|host| {
+        let (options, gate) = (options.clone(), gate.clone());
+        tokio::spawn(async move {
+            let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+            let database = Database::<SqliteBackend>::new(pool);
+            let target = schema([table(&format!("module_{host}"), true, true)]);
+            let planned = plan(&database, &format!("module-{host}"), &target)
                 .await
                 .unwrap();
-        } else {
-            database
-                .apply_schema_stages_with_options(&stages, DESTRUCTIVE())
-                .await
-                .unwrap();
-        }
-        assert!(purge_enabled(&database, "ledger").await);
-        assert_eq!(history(database.pool()).await.len(), 3);
+            gate.wait().await;
+            apply(&database, &planned).await.map(|_| ())
+        })
+    });
+    for host in hosts.collect::<Vec<_>>() {
+        host.await.unwrap().unwrap();
     }
+    for host in 0..6 {
+        let name = format!("module_{host}");
+        assert!(purge_enabled(&database, &name).await, "{name}");
+        rejects_changes(database.pool(), &name).await;
+    }
+}
+
+/// Apply `stages` in both ways that go through several versions.
+async fn apply_stages(database: &Database<SqliteBackend>, stages: &[SchemaStage], upgrade: bool) {
+    if upgrade {
+        let abi = SchemaAbi::new(stages.to_vec()).unwrap();
+        let last = &stages.last().unwrap().version;
+        database
+            .schema()
+            .apply_upgrade(&abi, last, DESTRUCTIVE())
+            .await
+            .unwrap();
+    } else {
+        database
+            .apply_schema_stages_with_options(stages, DESTRUCTIVE())
+            .await
+            .unwrap();
+        assert!(
+            database
+                .plan_schema_stages(stages)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(history(database.pool()).await.len(), stages.len());
+}
+
+#[tokio::test]
+async fn stages_can_drop_and_create_purge_tables() {
+    let stages = |middle: SchemaModel, first: TableModel, last: &str| {
+        vec![
+            SchemaStage::new("v1", "one", schema([first])),
+            SchemaStage::new("v2", "drop", middle),
+            SchemaStage::new("v3", "create", schema([table(last, true, true)])),
+        ]
+    };
+    let none = || schema([table("plain_rows", false, false)]);
+    for upgrade in [false, true] {
+        // An earlier stage created the context.
+        let (database, _other, _files) = databases().await;
+        let pending = stages(none(), table("ledger", true, true), "receipts");
+        apply_stages(&database, &pending, upgrade).await;
+        assert!(purge_enabled(&database, "receipts").await);
+
+        // A live purge table is dropped and created again.
+        let (database, _other, _files) = databases().await;
+        let pending = stages(none(), table("ledger", true, true), "ledger");
+        database.apply_schema_stages(&pending[..1]).await.unwrap();
+        apply_stages(&database, &pending, upgrade).await;
+        assert!(purge_enabled(&database, "ledger").await);
+
+        // The context is unused, and a live table comes back with purge.
+        let (database, _other, _files) = databases().await;
+        run(database.pool(), CONTEXT).await;
+        let pending = stages(none(), table("ledger", true, false), "ledger");
+        database.apply_schema_stages(&pending[..1]).await.unwrap();
+        apply_stages(&database, &pending, upgrade).await;
+        assert!(purge_enabled(&database, "ledger").await);
+    }
+}
+
+/// Everything that has the name but would not protect a purge-enabled table.
+fn foreign_contexts() -> Vec<String> {
+    let name = "__graphql_orm_retention_context";
+    let mut objects = [
+        "table_name TEXT PRIMARY KEY NOT NULL, extra TEXT",
+        "table_name INTEGER PRIMARY KEY NOT NULL",
+        "table_name TEXT PRIMARY KEY",
+        "table_name TEXT NOT NULL",
+        "label TEXT PRIMARY KEY NOT NULL",
+    ]
+    .map(|columns| format!("CREATE TABLE {name} ({columns})"))
+    .to_vec();
+    objects.extend([
+        format!("CREATE VIEW {name} AS SELECT 'ledger' AS table_name"),
+        format!("CREATE INDEX {name} ON host_rows (label)"),
+        CONTEXT.replace(name, &name.to_uppercase()),
+        format!("{CONTEXT}; INSERT INTO {name} VALUES ('ledger')"),
+        format!("{CONTEXT}; CREATE INDEX host_index ON {name} (table_name)"),
+        // Would write the marker back after the first purge removed it.
+        format!(
+            "{CONTEXT}; CREATE TRIGGER host_trigger AFTER DELETE ON {name} BEGIN INSERT INTO {name} VALUES (old.table_name); END"
+        ),
+    ]);
+    objects
 }
 
 #[tokio::test]
 async fn a_retention_context_that_is_not_the_orms_is_never_adopted() {
     let name = "__graphql_orm_retention_context";
     let target = schema([table("ledger", true, true)]);
-    for sql in [
-        format!("CREATE TABLE {name} (table_name TEXT PRIMARY KEY NOT NULL, extra TEXT)"),
-        format!("CREATE TABLE {name} (table_name TEXT PRIMARY KEY)"),
-        format!("CREATE VIEW {name} AS SELECT 'ledger' AS table_name"),
-        format!("CREATE INDEX {name} ON host_rows (label)"),
-        CONTEXT.replace(name, &name.to_uppercase()),
-        format!("{CONTEXT}; INSERT INTO {name} VALUES ('ledger')"),
-    ] {
+    for sql in foreign_contexts() {
         // Before planning.
         let (database, _other, _files) = seeded().await;
         sqlx::raw_sql(&sql).execute(database.pool()).await.unwrap();
         let planned = plan(&database, "v1", &target).await.unwrap();
-        assert!(planned.statements.iter().any(|sql| sql == CONTEXT));
         refused(&database, &planned, name).await;
 
         // After planning.
@@ -648,40 +803,32 @@ async fn a_retention_context_that_is_not_the_orms_is_never_adopted() {
         let planned = plan(&database, "v1", &target).await.unwrap();
         sqlx::raw_sql(&sql).execute(&other).await.unwrap();
         refused(&database, &planned, name).await;
+
+        // The way out: remove the object and apply the same plan.
+        let kind = ["VIEW", "INDEX"]
+            .into_iter()
+            .find(|kind| sql.starts_with(&format!("CREATE {kind} ")))
+            .unwrap_or("TABLE");
+        run(&other, &format!("DROP {kind} {name}")).await;
+        apply(&database, &planned).await.unwrap();
+        assert!(purge_enabled(&database, "ledger").await, "{sql}");
     }
 }
 
 #[tokio::test]
-async fn a_retention_context_that_changes_after_planning_fails_the_migration() {
-    let name = "__graphql_orm_retention_context";
-    for sql in [
-        format!("DROP TABLE {name}"),
-        format!("ALTER TABLE {name} ADD COLUMN extra TEXT"),
-        format!("INSERT INTO {name} VALUES ('ledger')"),
-    ] {
-        let (database, other, _files) = seeded().await;
-        run(database.pool(), CONTEXT).await;
-        let planned = plan(&database, "v1", &schema([table("ledger", true, true)]))
-            .await
-            .unwrap();
-        assert!(!planned.statements.iter().any(|sql| sql == CONTEXT));
-        run(&other, &sql).await;
-        refused(&database, &planned, name).await;
-    }
-}
-
-#[tokio::test]
-async fn a_new_purge_table_does_not_block_the_repair_of_a_changed_context() {
+async fn an_object_on_the_context_counts_as_a_change_that_maintenance_repairs() {
     let (database, _other, _files) = seeded().await;
-    let first = plan(&database, "v1", &schema([table("ledger", true, true)]))
-        .await
-        .unwrap();
-    apply(&database, &first).await.unwrap();
+    let ledger = schema([table("ledger", true, true)]);
+    let planned = plan(&database, "v1", &ledger).await.unwrap();
+    apply(&database, &planned).await.unwrap();
     run(
         database.pool(),
-        "ALTER TABLE __graphql_orm_retention_context ADD COLUMN extra TEXT",
+        "CREATE TRIGGER host_trigger AFTER DELETE ON __graphql_orm_retention_context BEGIN SELECT 1; END",
     )
     .await;
+    assert!(!purge_enabled(&database, "ledger").await);
+
+    // A new purge table in the same plan does not get in the way.
     let both = schema([table("ledger", true, true), table("receipts", true, true)]);
     let planned = plan(&database, "v2", &both).await.unwrap();
     database
@@ -693,29 +840,115 @@ async fn a_new_purge_table_does_not_block_the_repair_of_a_changed_context() {
     assert!(purge_enabled(&database, "receipts").await);
 }
 
-#[test]
-fn an_isolated_step_and_a_pure_plan_only_create() {
+/// One connection, so TEMP objects are the ones the migration sees.
+async fn single_connection() -> Database<SqliteBackend> {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let database = Database::<SqliteBackend>::new(pool);
+    let host = schema([table("host_rows", false, false)]);
+    let planned = plan(&database, "v0", &host).await.unwrap();
+    apply(&database, &planned).await.unwrap();
+    run(
+        database.pool(),
+        "INSERT INTO host_rows VALUES ('1', 'kept')",
+    )
+    .await;
+    database
+}
+
+#[tokio::test]
+async fn a_temp_object_never_stands_in_for_the_context() {
+    let name = "__graphql_orm_retention_context";
+    let target = schema([table("ledger", true, true)]);
+    let temp = CONTEXT.replace("CREATE TABLE", "CREATE TEMP TABLE");
+
     let empty = schema([]);
-    let target = schema([table("events", true, false), table("ledger", true, true)]);
+    let planned = single_connection()
+        .await
+        .schema()
+        .plan_migration("v1", "model", &empty, &target)
+        .unwrap();
+
+    // A clean TEMP table does not hide a marked or a changed context.
+    for change in [
+        format!("INSERT INTO main.{name} VALUES ('ledger')"),
+        format!("ALTER TABLE main.{name} ADD COLUMN extra TEXT"),
+    ] {
+        let database = single_connection().await;
+        for sql in [CONTEXT, temp.as_str(), change.as_str()] {
+            run(database.pool(), sql).await;
+        }
+        refused(&database, &planned, name).await;
+    }
+
+    // A marked TEMP table neither blocks the migration nor lifts the protection.
+    let database = single_connection().await;
+    for sql in [
+        temp.clone(),
+        format!("INSERT INTO temp.{name} VALUES ('ledger')"),
+    ] {
+        run(database.pool(), &sql).await;
+    }
+    apply(&database, &planned).await.unwrap();
+    rejects_changes(database.pool(), "ledger").await;
+}
+
+#[tokio::test]
+async fn a_temp_table_never_takes_the_triggers_of_the_real_one() {
+    // SQLite resolves the name to the TEMP table, for new tables and for
+    // maintenance, and creates the triggers there without an error.
+    let object = "graphql_orm_append_only_ledger_update";
+    let ledger = schema([table("ledger", true, false)]);
+    let database = single_connection().await;
+    let planned = plan(&database, "v1", &ledger).await.unwrap();
+    run(database.pool(), "CREATE TEMP TABLE ledger (id, label)").await;
+    refused(&database, &planned, object).await;
+
+    let database = single_connection().await;
+    let plain = schema([table("ledger", false, false)]);
+    let created = plan(&database, "v1", &plain).await.unwrap();
+    apply(&database, &created).await.unwrap();
+    let planned = plan(&database, "v2", &ledger).await.unwrap();
+    run(database.pool(), "CREATE TEMP TABLE ledger (id, label)").await;
+    refused(&database, &planned, object).await;
+    // Another TEMP table, with triggers of its own, does not matter.
+    for sql in [
+        "DROP TABLE temp.ledger",
+        "CREATE TEMP TABLE other (id)",
+        "CREATE TEMP TRIGGER graphql_orm_append_only_other_update BEFORE UPDATE ON other BEGIN SELECT 1; END",
+    ] {
+        run(database.pool(), sql).await;
+    }
+    apply(&database, &planned).await.unwrap();
+    rejects_changes(database.pool(), "ledger").await;
+}
+
+#[test]
+fn an_isolated_step_and_a_pure_plan_render_the_same_creates() {
+    let empty = schema([]);
+    let target = schema([
+        table("events", true, false),
+        table("ledger", true, true),
+        table("receipts", true, true),
+    ]);
     let plan = build_migration_plan(DatabaseBackend::Sqlite, &empty, &target);
-    assert!(plan.statements.iter().all(|sql| sql.starts_with("CREATE ")));
+    let mut steps = Vec::new();
     for step in &plan.steps {
         let statements = render_migration_step(DatabaseBackend::Sqlite, step);
         assert!(statements.iter().all(|sql| sql.starts_with("CREATE ")));
-        assert!(!statements.iter().any(|sql| sql.contains("IF NOT EXISTS")));
-        // Alone, a purge-enabled step brings the context its trigger reads.
-        assert_eq!(
-            statements.iter().any(|sql| sql == CONTEXT),
-            matches!(step, MigrationStep::CreateTable(table) if table.retention_purge)
-        );
+        // Only the shared context may exist already.
+        let purge = matches!(step, MigrationStep::CreateTable(table) if table.retention_purge);
+        let optional = statements
+            .iter()
+            .filter(|sql| sql.contains("IF NOT EXISTS"))
+            .collect::<Vec<_>>();
+        assert_eq!(optional, if purge { vec![SHARED_CONTEXT] } else { vec![] });
+        steps.extend(statements);
     }
-
-    // A purge table in the source schema already has it.
-    let source = schema([table("receipts", true, true)]);
-    let both = schema([table("ledger", true, true), table("receipts", true, true)]);
-    let plan = build_migration_plan(DatabaseBackend::Sqlite, &source, &both);
-    assert_eq!(plan.steps.len(), 1);
-    assert!(!plan.statements.iter().any(|sql| sql == CONTEXT));
+    assert_eq!(plan.statements, steps);
 }
 
 fn runtime_schema(tables: &[(&str, bool)]) -> ValidatedRuntimeSchema {
@@ -770,6 +1003,11 @@ async fn plan_owned(
 fn ownership_mismatch(error: &RuntimeMigrationError) -> bool {
     matches!(error, RuntimeMigrationError::Diagnostics(found)
         if found.0[0].code == RuntimeMigrationDiagnosticCode::OwnershipMismatch)
+}
+
+fn baseline_mismatch(error: &RuntimeMigrationError) -> bool {
+    matches!(error, RuntimeMigrationError::Diagnostics(found)
+        if found.0[0].code == RuntimeMigrationDiagnosticCode::BaselineMismatch)
 }
 
 #[tokio::test]
@@ -833,28 +1071,13 @@ async fn runtime_collections_only_create_and_fail_on_a_taken_trigger() {
 }
 
 #[tokio::test]
-async fn runtime_collections_share_a_usable_context_and_refuse_any_other() {
-    let (database, other, _files) = seeded().await;
+async fn runtime_collections_share_the_context_and_refuse_any_other() {
+    let (database, _other, _files) = seeded().await;
     let manager = database.schema();
-    let first = plan_owned(&database, "r1", &[("note", true)])
-        .await
-        .unwrap();
-    assert!(first.statements().iter().any(|sql| sql == CONTEXT));
-    // It appears between planning and apply.
-    run(&other, CONTEXT).await;
-    let error = manager
-        .apply_owned_migration(&first, ApplyOptions::default())
-        .await
-        .unwrap_err();
-    assert!(ownership_mismatch(&error), "{error:?}");
-
-    // A new plan uses it, and so does a later collection.
-    for (version, tables) in [
-        ("r1", vec![("note", true)]),
-        ("r2", vec![("note", true), ("memo", true)]),
-    ] {
+    // The second module owns neither the first table nor the context.
+    for (version, tables) in [("r1", [("note", true)]), ("r2", [("memo", true)])] {
         let planned = plan_owned(&database, version, &tables).await.unwrap();
-        assert!(!planned.statements().iter().any(|sql| sql == CONTEXT));
+        assert!(planned.statements().iter().any(|sql| sql == SHARED_CONTEXT));
         manager
             .apply_owned_migration(&planned, ApplyOptions::default())
             .await
@@ -862,16 +1085,34 @@ async fn runtime_collections_share_a_usable_context_and_refuse_any_other() {
     }
     assert!(purge_enabled(&database, "note").await && purge_enabled(&database, "memo").await);
 
-    // One that is not the ORM's is refused while planning.
-    let (database, _other, _files) = seeded().await;
-    run(
-        database.pool(),
-        "CREATE TABLE __graphql_orm_retention_context (table_name TEXT)",
-    )
-    .await;
-    let error = plan_owned(&database, "r1", &[("note", true)])
-        .await
-        .err()
-        .unwrap();
-    assert!(ownership_mismatch(&error), "{error:?}");
+    // One that is not the ORM's is refused while planning and after it.
+    for sql in foreign_contexts() {
+        let (database, _other, _files) = seeded().await;
+        sqlx::raw_sql(&sql).execute(database.pool()).await.unwrap();
+        let error = plan_owned(&database, "r1", &[("note", true)])
+            .await
+            .err()
+            .unwrap();
+        assert!(ownership_mismatch(&error), "{sql}: {error:?}");
+
+        let (database, other, _files) = seeded().await;
+        let planned = plan_owned(&database, "r1", &[("note", true)])
+            .await
+            .unwrap();
+        sqlx::raw_sql(&sql).execute(&other).await.unwrap();
+        let before = catalog(database.pool()).await;
+        let error = database
+            .schema()
+            .apply_owned_migration(&planned, ApplyOptions::default())
+            .await
+            .unwrap_err();
+        // An index on a host table, and a table that only looks like the context,
+        // are part of the live schema that the plan was made for.
+        let in_baseline = sql.starts_with("CREATE INDEX ") || sql.contains("__GRAPHQL_ORM");
+        assert!(
+            ownership_mismatch(&error) || in_baseline && baseline_mismatch(&error),
+            "{sql}: {error:?}"
+        );
+        assert_eq!(before, catalog(database.pool()).await);
+    }
 }

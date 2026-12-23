@@ -159,17 +159,14 @@ pub(super) fn postgres_dollar_quote(default_tag: &str, body: &str) -> String {
     }
 }
 
-/// Shared SQLite table that marks a bounded retention purge. Every
-/// purge-enabled delete trigger reads it.
-pub(in crate::graphql::orm) const SQLITE_CREATE_RETENTION_CONTEXT_SQL: &str =
-    "CREATE TABLE __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)";
-
-/// Whether `statement` creates a purge-enabled delete trigger.
-#[cfg(feature = "sqlite")]
-pub(in crate::graphql::orm) fn sqlite_uses_retention_context(statement: &str) -> bool {
-    statement.starts_with("CREATE TRIGGER ")
-        && statement.contains("FROM __graphql_orm_retention_context WHERE table_name = ")
-}
+/// Creates the SQLite table that marks a bounded retention purge, for a new
+/// purge-enabled table. Every purge-enabled delete trigger reads this one table,
+/// so an earlier plan or another module may have created it.
+///
+/// `IF NOT EXISTS` never replaces anything, but it also accepts a view or a
+/// changed table with the name. Every apply path therefore runs
+/// `check_sqlite_append_only_outcome` before it commits.
+pub(in crate::graphql::orm) const SQLITE_ENSURE_RETENTION_CONTEXT_SQL: &str = "CREATE TABLE IF NOT EXISTS __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)";
 
 /// The two SQLite triggers that enforce append-only semantics on a table.
 fn sqlite_append_only_triggers(table_name: &str, retention_purge: bool) -> [String; 2] {
@@ -199,11 +196,9 @@ fn sqlite_append_only_triggers(table_name: &str, retention_purge: bool) -> [Stri
 pub(in crate::graphql::orm) enum NewTableAppendOnly {
     /// `CREATE` statements only. SQLite trigger names belong to the whole
     /// database, so a name that is taken belongs to another table or to the
-    /// host, and the `CREATE` has to fail.
-    CreateOnly {
-        /// Create the shared retention-purge context table first.
-        create_retention_context: bool,
-    },
+    /// host, and the `CREATE` has to fail. Only the shared retention context
+    /// may exist already.
+    CreateOnly,
     /// The statements an existing table's maintenance uses, drops included.
     /// Owned planning replay freezes this rendering in its recipes.
     #[cfg(feature = "owned-planning-replay")]
@@ -216,13 +211,9 @@ fn render_new_table_append_only_statements(
     creation: NewTableAppendOnly,
 ) -> Vec<String> {
     match (backend, creation) {
-        (
-            DatabaseBackend::Sqlite,
-            NewTableAppendOnly::CreateOnly {
-                create_retention_context,
-            },
-        ) => (table.retention_purge && create_retention_context)
-            .then(|| SQLITE_CREATE_RETENTION_CONTEXT_SQL.to_owned())
+        (DatabaseBackend::Sqlite, NewTableAppendOnly::CreateOnly) => table
+            .retention_purge
+            .then(|| SQLITE_ENSURE_RETENTION_CONTEXT_SQL.to_owned())
             .into_iter()
             .chain(sqlite_append_only_triggers(
                 table.table_name,
@@ -247,7 +238,10 @@ pub(super) fn render_append_only_statements(
             let mut statements = Vec::new();
             if retention_purge {
                 statements.push("DROP TABLE IF EXISTS __graphql_orm_retention_context".to_string());
-                statements.push(SQLITE_CREATE_RETENTION_CONTEXT_SQL.to_string());
+                statements.push(
+                    "CREATE TABLE __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)"
+                        .to_string(),
+                );
             }
             statements.extend([
                 format!("DROP TRIGGER IF EXISTS {name}_update"),
@@ -1147,9 +1141,10 @@ pub(super) fn render_sqlite_table_rebuild_statements(
 /// Render one step in isolation.
 ///
 /// On SQLite, creating an append-only table renders `CREATE` statements only, so
-/// executing them fails if a trigger, table or index name is already taken.
-/// With retention purge they include the shared `__graphql_orm_retention_context`
-/// table. A plan leaves that table out when the source schema already has it.
+/// executing them fails if a trigger, table or index name is already taken. Tables
+/// with retention purge share `__graphql_orm_retention_context`, which is created
+/// with `IF NOT EXISTS`. Apply the statements with the ORM: it refuses to commit if
+/// that name belongs to anything other than the ORM's own empty table.
 ///
 /// SQLite steps that need a table rebuild (dropping or altering a column, foreign-key
 /// changes, and adding a column with a non-constant default such as a timestamp
@@ -1217,15 +1212,9 @@ pub(in crate::graphql::orm) fn render_migration_step_view(
                 )]
             }
         },
-        // One step on its own cannot know that another table already created
-        // the shared context, so it creates it. Plans decide with their schema.
-        StepRef::CreateTable(table) => render_create_table_step(
-            backend,
-            table,
-            NewTableAppendOnly::CreateOnly {
-                create_retention_context: true,
-            },
-        ),
+        StepRef::CreateTable(table) => {
+            render_create_table_step(backend, table, NewTableAppendOnly::CreateOnly)
+        }
         StepRef::DropTable { table_name } => {
             vec![format!(
                 "DROP TABLE {}",

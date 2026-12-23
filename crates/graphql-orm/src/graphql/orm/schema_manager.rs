@@ -4,15 +4,14 @@ use super::core::{
     PlanSettings, PlannedMigration, PlannedMigrationStep, PlannedSchemaTarget,
     PlannedSchemaUpgrade, SchemaAbi, SchemaDiagnostic, SchemaDiagnosticKind,
     SchemaDiagnosticSeverity, SchemaModel, SchemaPolicy, SchemaTarget,
-    SchemaTargetValidationReport, SchemaValidationReport, SqliteRetentionContext,
+    SchemaTargetValidationReport, SchemaValidationReport,
 };
 use super::execution::{
     applied_migration_records, applied_version_set, ensure_managed_policy, ensure_planning_policy,
 };
 use super::migrations::{
     classify_migration_steps_for_backend, opaque_index_mismatch_message, schema_after_stage,
-    sqlite_retention_context, try_build_migration_plan_with_settings,
-    validate_migration_step_capabilities,
+    try_build_migration_plan_with_settings, validate_migration_step_capabilities,
 };
 use super::owned_schema::{SchemaRef, StepRef};
 use super::rls::build_schema_target_rls_plan;
@@ -291,37 +290,17 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         options: PlanOptions,
         replacements: &OpaqueIndexReplacements,
     ) -> crate::Result<PlannedMigration> {
-        self.plan_migration_with_settings(
-            version.into(),
-            description.into(),
-            current,
-            target,
-            PlanSettings::new(options, replacements).with_sqlite_retention_context(
-                // The complete source schema, before unmanaged tables are left out.
-                retention_context_after(SqliteRetentionContext::Absent, current),
-            ),
-        )
-    }
-
-    fn plan_migration_with_settings(
-        &self,
-        version: String,
-        description: String,
-        current: &SchemaModel,
-        target: &SchemaModel,
-        settings: PlanSettings<'_>,
-    ) -> crate::Result<PlannedMigration> {
         ensure_planning_policy(self.policy(), "plan schema migration")?;
         target.validate_physical_contract()?;
-        let planned_current = schema_current_for_plan(current, target, settings.options);
+        let planned_current = schema_current_for_plan(current, target, options);
         plan_migration_for_backend::<B>(
-            version,
-            description,
+            version.into(),
+            description.into(),
             Some(current.stable_hash()),
             target.stable_hash(),
             &planned_current,
             target,
-            settings,
+            PlanSettings::new(options, replacements),
         )
     }
 
@@ -385,18 +364,13 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         let current =
             B::introspect_schema_including(self.database.pool(), &declared_tables([&target]))
                 .await?;
-        let retention_context = sqlite_retention_context::<B>(
-            self.database.pool(),
-            creates_purge_table(&current, &target),
-        )
-        .await?;
-        let plan = self.plan_migration_with_settings(
-            version.into(),
-            description.into(),
+        let plan = self.plan_migration_with_options_and_replacements(
+            version,
+            description,
             &current,
             &target,
-            PlanSettings::new(options, replacements)
-                .with_sqlite_retention_context(retention_context),
+            options,
+            replacements,
         )?;
         refuse_taken_search_helpers::<B>(self.database.pool(), &plan).await?;
         Ok(plan)
@@ -475,11 +449,6 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         )
         .await?;
         let planned_current = schema_current_for_plan(&current, &target.schema, options);
-        let retention_context = sqlite_retention_context::<B>(
-            self.database.pool(),
-            creates_purge_table(&current, &target.schema),
-        )
-        .await?;
         let migration = plan_migration_for_backend::<B>(
             version.clone(),
             description.clone(),
@@ -487,8 +456,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
             target.schema.stable_hash(),
             &planned_current,
             &target.schema,
-            PlanSettings::new(options, replacements)
-                .with_sqlite_retention_context(retention_context),
+            PlanSettings::new(options, replacements),
         )?;
         refuse_taken_search_helpers::<B>(self.database.pool(), &migration).await?;
         let rls = build_schema_target_rls_plan(B::DIALECT, self.policy(), target);
@@ -836,15 +804,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         );
         let mut stages = Vec::new();
 
-        let mut retention_context = sqlite_retention_context::<B>(
-            self.database.pool(),
-            path.iter()
-                .any(|stage| creates_purge_table(&current_schema, &stage.target_schema)),
-        )
-        .await?;
-        // A live purge table proves the context, also when a stage drops that
-        // table and a later one creates it again.
-        retention_context = retention_context_after(retention_context, &current_schema);
+        let default_settings = PlanSettings::default_settings();
         for stage in path {
             let planned = plan_migration_for_backend::<B>(
                 stage.version.clone(),
@@ -853,9 +813,8 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
                 stage.target_schema_hash.clone(),
                 &current_schema,
                 &stage.target_schema,
-                PlanSettings::default_settings().with_sqlite_retention_context(retention_context),
+                default_settings,
             )?;
-            retention_context = retention_context_after(retention_context, &stage.target_schema);
             current_schema = schema_after_stage(&current_schema, &stage.target_schema);
             source_schema_hash = current_schema.stable_hash();
             stages.push(planned);
@@ -1185,30 +1144,6 @@ fn diagnostic(
         table,
         column,
         message,
-    }
-}
-
-/// Whether `target` declares a purge-enabled table that `current` lacks.
-pub(super) fn creates_purge_table(current: &SchemaModel, target: &SchemaModel) -> bool {
-    target.tables.iter().any(|table| {
-        table.retention_purge
-            && !current
-                .tables
-                .iter()
-                .any(|live| live.table_name == table.table_name)
-    })
-}
-
-/// The shared SQLite retention context after `target` has been applied. It
-/// outlives the tables that use it.
-pub(super) fn retention_context_after(
-    context: SqliteRetentionContext,
-    target: &SchemaModel,
-) -> SqliteRetentionContext {
-    if target.tables.iter().any(|table| table.retention_purge) {
-        SqliteRetentionContext::Usable
-    } else {
-        context
     }
 }
 

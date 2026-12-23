@@ -601,18 +601,14 @@ mod backend_risk_regressions {
             (DatabaseBackend::Postgres, true),
             (DatabaseBackend::Mssql, false),
         ] {
-            for create_retention_context in [false, true] {
-                let table = model("events", purge);
-                let created = render_create_table_step(
-                    backend,
-                    &table.borrowed(),
-                    NewTableAppendOnly::CreateOnly {
-                        create_retention_context,
-                    },
-                );
-                let maintained = render_append_only_statements(backend, "events", true, purge);
-                assert_eq!(created[1..], maintained, "{backend:?}");
-            }
+            let table = model("events", purge);
+            let created = render_create_table_step(
+                backend,
+                &table.borrowed(),
+                NewTableAppendOnly::CreateOnly,
+            );
+            let maintained = render_append_only_statements(backend, "events", true, purge);
+            assert_eq!(created[1..], maintained, "{backend:?}");
         }
         assert_eq!(
             render_append_only_statements(DatabaseBackend::Postgres, "events", true, false),

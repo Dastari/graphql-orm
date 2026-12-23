@@ -515,7 +515,7 @@ fn compute_after_target(
         &scoped.borrowed(),
         &wanted,
         &steps,
-        super::super::migrations::NewTableRendering::PinnedRecipe,
+        super::super::migrations::NewTableAppendOnly::PinnedRecipe,
     );
     if let Some(expected) = expected {
         let z = size(&expected.statements, l, cap)?;

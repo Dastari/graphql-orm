@@ -1618,17 +1618,6 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
             Err(error) => return dependencies.and(Err(error)),
         };
         let scoped = scoped_current(&current, ownership, settings.options, target);
-        let creates_purge = target.tables.iter().any(|table| {
-            table.retention_purge
-                && !current
-                    .tables
-                    .iter()
-                    .any(|live| live.table_name == table.table_name)
-        });
-        let settings = settings.with_sqlite_retention_context(
-            super::migrations::sqlite_retention_context::<B>(self.database.pool(), creates_purge)
-                .await?,
-        );
         let mut physical = super::migrations::build_migration_plan_views_with_settings(
             B::DIALECT,
             &scoped.borrowed(),

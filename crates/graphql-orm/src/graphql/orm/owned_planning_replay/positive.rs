@@ -242,7 +242,7 @@ fn recorded_append_only_statements_still_verify() -> Result<(), Box<dyn std::err
     )?;
     let create = [
         "CREATE TABLE replay_events (id TEXT NOT NULL PRIMARY KEY)",
-        "CREATE TABLE __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)",
         "CREATE TRIGGER graphql_orm_append_only_replay_events_update BEFORE UPDATE ON replay_events BEGIN SELECT RAISE(ABORT, 'append-only entity'); END",
         "CREATE TRIGGER graphql_orm_append_only_replay_events_delete BEFORE DELETE ON replay_events WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = 'replay_events') BEGIN SELECT RAISE(ABORT, 'append-only entity'); END",
     ];
@@ -251,7 +251,7 @@ fn recorded_append_only_statements_still_verify() -> Result<(), Box<dyn std::err
         [
             create[0],
             "DROP TABLE IF EXISTS __graphql_orm_retention_context",
-            create[1],
+            "CREATE TABLE __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)",
             "DROP TRIGGER IF EXISTS graphql_orm_append_only_replay_events_update",
             "DROP TRIGGER IF EXISTS graphql_orm_append_only_replay_events_delete",
             create[2],

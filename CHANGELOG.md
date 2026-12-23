@@ -21,8 +21,10 @@ for historical context.
   [contains only `CREATE` statements](MIGRATION.md#new-append-only-tables-on-sqlite-1725)
   for that table. It used to run `DROP TRIGGER IF EXISTS` first, which could
   silently remove the triggers of another table. If a name is already taken,
-  the migration now fails and changes nothing. Applied migrations, plans for
-  existing tables, PostgreSQL and SQL Server are unchanged (#1725).
+  the migration now fails and changes nothing. Tables with `retention_purge`
+  share one context table, which is now created only if it is missing and is
+  checked before every commit. Applied migrations, plans for existing tables,
+  PostgreSQL and SQL Server are unchanged (#1725).
 
 ## 0.354.0
 

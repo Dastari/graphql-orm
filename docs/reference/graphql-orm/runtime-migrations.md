@@ -259,8 +259,8 @@ losing semantics through catalog interpretation. PostgreSQL index INCLUDE member
 non-default operator classes/null ordering/storage options and unsupported methods
 are also rejected. SQLite plans that would drop an existing shared retention
 context are rejected to preserve infrastructure serving other tables. A new
-`retention_purge` collection uses an existing context that is exact and empty, and is
-rejected with `OwnershipMismatch` for any other one. New append-only collections
+`retention_purge` collection shares the ORM's own context, and is rejected with
+`OwnershipMismatch` if any other object has that name. New append-only collections
 [only create objects](schema-management.md#new-append-only-tables-on-sqlite), so a
 taken trigger name fails the apply.
 

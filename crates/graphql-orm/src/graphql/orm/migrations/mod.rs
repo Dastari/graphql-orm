@@ -41,24 +41,26 @@ pub use preflight::{TableIdentifierConflict, UniqueIndexDuplicates};
 pub(super) use preflight::{
     mssql_column_types_match, postgres_alter_metadata_supported, postgres_overlong_identifier,
     postgres_types_equivalent, search_helper_collision, search_helper_collision_among,
-    search_helper_taken, sqlite_retention_context, table_identifier_conflict,
-    unique_index_duplicates, validate_migration_step_capabilities,
+    search_helper_taken, table_identifier_conflict, unique_index_duplicates,
+    validate_migration_step_capabilities,
 };
 
+#[cfg(feature = "owned-planning-replay")]
+pub(super) use render::NewTableAppendOnly;
+#[cfg(feature = "sqlite")]
+pub(super) use render::SQLITE_ENSURE_RETENTION_CONTEXT_SQL;
 #[cfg(feature = "sqlite")]
 use render::SQLITE_UNIQUE_REBUILD_PREFIX;
 #[cfg(feature = "sqlite")]
 pub(super) use render::append_only_name;
 pub(crate) use render::search_index_config_json;
 pub use render::{InvalidMssqlIndexPredicate, render_migration_step, try_render_migration_step};
-#[cfg(feature = "sqlite")]
-pub(super) use render::{SQLITE_CREATE_RETENTION_CONTEXT_SQL, sqlite_uses_retention_context};
 pub(super) use render::{
     SQLITE_TABLE_REBUILD_PREFIX, SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX, migration_step_table_name,
 };
 
 #[cfg(feature = "owned-planning-replay")]
-pub(super) use plan::{NewTableRendering, render_owned_plan_steps};
+pub(super) use plan::render_owned_plan_steps;
 pub use plan::{
     build_migration_plan, classify_migration_step, classify_migration_steps, migration_filename,
     render_migration_file, try_build_migration_plan, write_migration_file,
@@ -76,9 +78,10 @@ pub(super) use catalog_shared::parse_closed_set_index_predicate;
 pub use sqlite::introspect_sqlite_schema;
 #[cfg(feature = "sqlite")]
 pub(super) use sqlite::{
-    introspect_owned_sqlite_connection, introspect_owned_sqlite_connection_with_internal,
-    introspect_owned_sqlite_schema, sqlite_append_only_trigger_matches,
-    sqlite_retention_context_is_valid, sqlite_retention_delete_trigger_matches,
+    check_sqlite_append_only_outcome, introspect_owned_sqlite_connection,
+    introspect_owned_sqlite_connection_with_internal, introspect_owned_sqlite_schema,
+    sqlite_append_only_trigger_matches, sqlite_retention_context_is_valid,
+    sqlite_retention_delete_trigger_matches,
 };
 
 #[cfg(feature = "postgres")]
