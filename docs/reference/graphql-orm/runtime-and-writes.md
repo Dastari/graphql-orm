@@ -675,6 +675,109 @@ can remain `InFlight` until the driver finishes. Runtime shutdown can still
 interrupt it. Never infer rollback from caller cancellation alone. Transactions
 without a gate retain their existing behavior.
 
+### SQL Server transaction outcomes
+
+`Database::transaction_with_outcome` runs a callback like
+`transaction_with_auth` and also returns how that exact transaction ended.
+Use it when a durable record outside the database must tell a rejected
+callback from a rollback that SQL Server confirmed.
+
+```rust,ignore
+use graphql_orm::db::mssql::MssqlTransactionOutcome;
+
+journal.begin(&operation).await?;
+let (result, outcome) = db
+    .transaction_with_outcome(TransactionMode::StateMachine, Some(&auth), move |tx| {
+        Box::pin(async move {
+            tx.insert::<LedgerEntry>(input).await?;
+            Ok(())
+        })
+    })
+    .await;
+match outcome {
+    MssqlTransactionOutcome::Committed => journal.committed(&operation).await?,
+    MssqlTransactionOutcome::RolledBack | MssqlTransactionOutcome::NotStarted => {
+        journal.released(&operation).await?
+    }
+    // `Unknown`, and any value added later.
+    _ => journal.reconcile(&operation).await?,
+}
+result
+```
+
+`result` is what `transaction_with_auth` would return. The callback's own
+`OrmPublicError` stays inside `TransactionError::Rejected` or `Retryable`, and
+nothing is retried. The outcome comes from the driver's exchange for this
+call, not from the error, a log or a transaction observer, so concurrent
+calls cannot affect each other.
+
+| Outcome | What is proven |
+| --- | --- |
+| `NotStarted` | The callback never ran. The call was refused locally, no connection was available, or the server answered the begin batch with an error. |
+| `RolledBack` | The ORM never submitted `COMMIT`. The session was still in the transaction this call began, rolled it back on request, answered in full and reported that no transaction remained. |
+| `Committed` | The session was still in the transaction this call began, and the server acknowledged its commit and the session reset after it. |
+| `Unknown` | None of the above. Reconcile before repeating the work. |
+
+An outcome covers this one transaction. Writes that the callback makes
+through another `Database` handle, another connection, a linked server or any
+other service are separate, and `RolledBack` says nothing about them.
+`Committed` is the server's acknowledgement. If the database uses delayed
+durability, a server crash can still lose an acknowledged commit.
+
+These cases are `Unknown`, whatever `result` holds:
+
+- The connection was lost, or was discarded after a timeout or a protocol
+  error, during a statement or the rollback. SQL Server rolls the work back
+  when it notices, but nothing has confirmed that yet.
+- The rollback failed, or its response was incomplete.
+- `COMMIT` was submitted and not acknowledged, whatever error came back.
+- The server had already ended the transaction: a deadlock victim (1205), a
+  conversion error (245), any error under `SET XACT_ABORT ON`, or
+  transaction-control SQL in a statement, trigger or procedure. The session
+  then has no open transaction, which looks the same after a `COMMIT` in a
+  procedure as after a rollback. A constraint violation or a `THROW` normally
+  leaves the transaction open, so its rollback is confirmed. Inside a trigger
+  it does not, because SQL Server turns `XACT_ABORT` on there.
+- Another transaction had taken its place. A procedure whose `CATCH` block runs
+  `ROLLBACK; BEGIN TRANSACTION`, for example, raises no error, and the call
+  then commits a transaction that no longer holds the earlier writes. `result`
+  is `Ok`, as it is from `transaction_with_auth`, but the outcome is
+  `Unknown`. The same applies to `COMMIT; BEGIN TRANSACTION`, to
+  `SET IMPLICIT_TRANSACTIONS ON` after either, and to a session that
+  `sp_bindsession` joined to another transaction.
+- The answer to the begin batch was lost. The callback did not run.
+- The server has no `CURRENT_TRANSACTION_ID()`, which SQL Server 2016 added.
+  The work runs as usual there, but every transaction that started is
+  `Unknown`.
+
+To tell its own transaction from another one, the begin batch reads
+`CURRENT_TRANSACTION_ID()`, which SQL Server assigns to each transaction and
+keeps across savepoints and nested `BEGIN`/`COMMIT` pairs. The batch that ends
+the transaction reads the id again first, and returns it with `@@TRANCOUNT`.
+The ORM compares the two ids itself. This needs no permission, no lock and no
+extra round trip.
+
+The outcome is a return value, so it exists only when the call completes:
+
+- **Dropped future.** The caller gets no outcome and must treat the
+  transaction as `Unknown`. This is so even if the commit had been
+  acknowledged and only post-commit work remained. To keep the outcome when a
+  request is cancelled, run the call in a task the host owns.
+- **Panicking callback.** The panic reaches the caller as it does from
+  `transaction_with_auth`, without an outcome. The connection is closed.
+
+A [commit gate](#sql-server-commit-gates) can be installed in the callback as
+usual. Its watch survives cancellation and separates `Prevented` (this commit
+will never be submitted) from `Unknown`, but it never confirms a rollback. Its
+`Acknowledged` is about the commit batch alone. It does not check that the
+transaction was still the one this call began, so prefer the outcome when you
+have both.
+
+The method exists only for `Database<MssqlBackend>`. PostgreSQL and SQLite
+have no equivalent, because the ORM does not make the same check there.
+`TransactionMode::ReadSnapshot` is refused with `INVALID_INPUT`: a read
+snapshot has no work to commit or roll back.
+
 ### After-commit work
 
 `MutationContext::defer` is the after-commit callback. There is no other name for it and no second

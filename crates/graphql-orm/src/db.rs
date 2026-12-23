@@ -3800,6 +3800,125 @@ impl Database<crate::graphql::orm::MssqlBackend> {
         Ok(Self::base(pool, SchemaPolicy::ExternalWritable))
     }
 
+    /// [`Self::transaction_with_auth`] that also reports how this exact
+    /// transaction ended on SQL Server.
+    ///
+    /// The first value is what [`Self::transaction_with_auth`] would return:
+    /// the callback's own error stays inside
+    /// [`TransactionError::Rejected`](crate::graphql::orm::TransactionError::Rejected)
+    /// or [`Retryable`](crate::graphql::orm::TransactionError::Retryable), and
+    /// nothing is retried. The second is this call's
+    /// [`MssqlTransactionOutcome`](crate::db::mssql::MssqlTransactionOutcome).
+    /// Unlike
+    /// [`TransactionError::commit_outcome`](crate::graphql::orm::TransactionError::commit_outcome),
+    /// which is derived from the error variant, it reports `RolledBack` only
+    /// when the server confirmed the rollback.
+    ///
+    /// The outcome is `Unknown` whenever the proof is incomplete: the
+    /// connection was lost or discarded, a statement or the rollback timed
+    /// out, a response was interrupted, the commit failed, or the server had
+    /// already ended the transaction (a deadlock victim, an error under
+    /// `XACT_ABORT`, transaction-control SQL in a statement, trigger or
+    /// procedure). If such SQL also began another transaction, the server
+    /// reports no error: the first value can then be `Ok` while the outcome is
+    /// `Unknown`, because what was committed is not this transaction. Losing
+    /// the answer to the begin batch is also `Unknown`, although the callback
+    /// never ran.
+    ///
+    /// `RolledBack` covers this transaction only, not writes the callback made
+    /// through another handle, connection or service.
+    ///
+    /// Compared with [`Self::transaction_with_auth`], the begin batch and the
+    /// batch that ends the transaction also return `CURRENT_TRANSACTION_ID()`,
+    /// and the ORM compares the two. There is no extra round trip. SQL Server
+    /// before 2016 has no such function, so every transaction that started
+    /// there is `Unknown`.
+    ///
+    /// # Cancellation and panics
+    ///
+    /// The outcome is returned only when the call completes. If the returned
+    /// future is dropped, or the callback panics and unwinds through it, the
+    /// caller gets no outcome and must treat the transaction as `Unknown`,
+    /// even if the commit had been acknowledged and only post-commit work was
+    /// left. To keep the outcome when a request is cancelled, run the call in
+    /// a task the host owns. A
+    /// [commit gate](crate::graphql::orm::MutationContext::set_mssql_commit_gate)
+    /// works here too, and its watch survives cancellation. The watch follows
+    /// the commit batch and does not compare transactions.
+    ///
+    /// # Errors
+    ///
+    /// The first value holds the errors of [`Self::transaction_with_auth`].
+    /// `TransactionMode::ReadSnapshot` is refused as invalid input, because a
+    /// read snapshot has no work to commit or roll back.
+    pub async fn transaction_with_outcome<T, F>(
+        &self,
+        mode: crate::graphql::orm::TransactionMode,
+        auth: Option<&crate::graphql::orm::DbAuthContext>,
+        callback: F,
+    ) -> (
+        Result<T, crate::graphql::orm::TransactionError>,
+        crate::db::mssql::MssqlTransactionOutcome,
+    )
+    where
+        F: for<'tx> FnOnce(
+            &'tx mut crate::graphql::orm::MutationContext<'_, crate::graphql::orm::MssqlBackend>,
+        ) -> futures::future::BoxFuture<'tx, Result<T, OrmPublicError>>,
+    {
+        let outcome = crate::db::mssql::transaction_outcome::OutcomeSlot::new();
+        let result = self
+            .outcome_transaction_boxed(mode, auth, outcome.clone(), callback)
+            .await;
+        (result, outcome.get())
+    }
+
+    #[inline(never)]
+    fn outcome_transaction_boxed<'a, 'auth, T, F>(
+        &'a self,
+        mode: crate::graphql::orm::TransactionMode,
+        auth: Option<&'auth crate::graphql::orm::DbAuthContext>,
+        outcome: crate::db::mssql::transaction_outcome::OutcomeSlot,
+        callback: F,
+    ) -> std::pin::Pin<
+        Box<
+            impl std::future::Future<Output = Result<T, crate::graphql::orm::TransactionError>>
+            + use<'a, 'auth, T, F>,
+        >,
+    >
+    where
+        F: for<'tx> FnOnce(
+            &'tx mut crate::graphql::orm::MutationContext<'_, crate::graphql::orm::MssqlBackend>,
+        ) -> futures::future::BoxFuture<'tx, Result<T, OrmPublicError>>,
+    {
+        use crate::graphql::orm::{MssqlBackend, TransactionError, TransactionMode};
+
+        Box::pin(async move {
+            Self::check_write_scope()?;
+            if mode == TransactionMode::ReadSnapshot {
+                return Err(TransactionError::Rejected(OrmPublicError::with_message(
+                    OrmErrorCode::InvalidInput,
+                    "a read snapshot has no transaction outcome",
+                )));
+            }
+            ORM_TRANSACTION_ACTIVE
+                .scope(true, async move {
+                    let clock = self.transaction_probe_clock(mode);
+                    let begun = self.pool().begin_transaction(mode, Some(outcome)).await;
+                    let (tx, probe) = clock
+                        .observe(begun)
+                        .map_err(classify_transaction_error::<MssqlBackend>)?;
+                    let (result, post_commit, _) = self
+                        .run_open_transaction_boxed(tx, probe, mode, auth, callback)
+                        .await;
+                    if let Some(post) = post_commit {
+                        self.run_post_commit_boxed(post).await;
+                    }
+                    result
+                })
+                .await
+        })
+    }
+
     /// Start configuring a handle around an existing SQL Server pool.
     pub fn builder(
         pool: <crate::graphql::orm::MssqlBackend as OrmBackend>::Pool,

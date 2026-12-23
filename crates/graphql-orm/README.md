@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.354.0 adds opt-in [SQL Server transaction outcomes](../../docs/reference/graphql-orm/runtime-and-writes.md#sql-server-transaction-outcomes)
+(#1716, **No action**) and [confirms how an external create ended](../../MIGRATION.md#external-create-outcomes-on-sql-server-1722)
+before it says so (#1722, **Action needed** for hosts that use `external_create_receipt`).
+
 Version 0.353.0 uses [shared relation resolvers](../../MIGRATION.md#shared-relation-resolvers-677)
 to reduce compiler memory for entities with relations (#677, **No action**).
 
@@ -2190,11 +2194,24 @@ perform I/O.
 
 | Evidence | Meaning |
 | --- | --- |
-| `NotSubmitted` | No COMMIT submission. Statements may have run and locks may remain. |
-| `RolledBack` | The server acknowledged rollback and session reset. |
-| `Indeterminate` | COMMIT was possible and acknowledgement is missing. |
-| `Acknowledged` | The target committed and local finalization is unconfirmed. |
-| `Finalized` | Both the target commit and host finalization were confirmed. |
+| `NotSubmitted` | The ORM submitted no COMMIT. Statements may have run and locks may remain. This does not confirm a rollback. |
+| `RolledBack` | The server confirmed that it rolled back the transaction this create began. |
+| `Indeterminate` | The row may be committed. Either COMMIT was submitted without an acknowledgement, or the server did not confirm that the transaction that ended is the one this create began. |
+| `Acknowledged` | The server acknowledged the commit of the transaction this create began. Local finalization is unconfirmed. |
+| `Finalized` | Both that commit and host finalization were confirmed. |
+
+The ORM compares SQL Server's id of the transaction at the start of the create
+with its id at the end. An insert trigger that commits or rolls back, a deadlock
+or an error under `SET XACT_ABORT ON` ends the transaction early, and the
+session then no longer shows how. SQL Server turns that setting on inside
+triggers, so a `THROW` or a constraint violation in a trigger counts too. Such a
+create is refused and reported as `Indeterminate`, so look the row up before you release its
+claim. Do the same for `NotSubmitted`: a trigger may have committed the row
+before a timeout. If a trigger also began another transaction, the create is
+refused even though the server raised no error, and the claim is not finalized,
+but the writes of both transactions can still be committed. SQL Server before 2016 has no
+transaction ids: creates still work there and their claims are finalized, but
+the evidence is never better than `Indeterminate`.
 
 Cancellation during commit or finalization can leave work running. Use
 `Database::drain_detached_writes` before orderly shutdown. Process loss can
@@ -2241,7 +2258,7 @@ async fn before_commit(claim: &Claim) -> async_graphql::Result<()> {
 
 Read the [watch status](../../docs/reference/graphql-orm/runtime-and-writes.md#sql-server-commit-gates)
 and `ExternalCreateOutcome` separately. A prevented submission can accompany
-either `NotSubmitted` or an acknowledged `RolledBack`. An acknowledged
+`NotSubmitted`, a confirmed `RolledBack` or `Indeterminate`. An acknowledged
 target commit can accompany either `Acknowledged` or `Finalized`. For
 example, dropping the caller after admission can leave the watch in
 `InFlight` while the driver finishes and the journal still needs attention.

@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.354.0 keeps the macros aligned with the runtime for
+[SQL Server transaction outcomes](../../MIGRATION.md#sql-server-transaction-outcomes-1716)
+(#1716, **No action**) and
+[external create outcomes](../../MIGRATION.md#external-create-outcomes-on-sql-server-1722)
+(#1722, **Action needed** for hosts that use `external_create_receipt`).
+
 Version 0.353.0 uses [shared relation resolvers](../../MIGRATION.md#shared-relation-resolvers-677)
 to reduce compiler memory for entities with relations (#677, **No action**).
 

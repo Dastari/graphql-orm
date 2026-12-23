@@ -10,6 +10,71 @@ supersedes: []
 
 # Migration Guide
 
+## 0.354.0
+
+### SQL Server transaction outcomes (#1716)
+
+**No action** or database migration is needed. Keep `graphql-orm` and
+`graphql-orm-macros` at 0.354.0 together. `transaction` and
+`transaction_with_auth` keep their behaviour, errors and SQL.
+
+To opt in for one call on SQL Server, replace `transaction_with_auth` with
+`transaction_with_outcome`. It takes the same arguments and returns the same
+`Result` beside an `MssqlTransactionOutcome`:
+
+```rust,ignore
+let (result, outcome) = db
+    .transaction_with_outcome(TransactionMode::StateMachine, Some(&auth), callback)
+    .await;
+```
+
+Only `RolledBack` confirms a rollback. Handle `Unknown`, any value added
+later, and a call that never returned in the same way: reconcile before
+repeating the work. Do not derive this from `TransactionError::commit_outcome()`,
+which follows the error variant and also reports `RolledBack` when a callback
+fails after its connection was lost. The [reference](docs/reference/graphql-orm/runtime-and-writes.md#sql-server-transaction-outcomes)
+lists what each value proves. `TransactionMode::ReadSnapshot` is refused.
+The proof needs SQL Server 2016 or later. On older servers, every transaction
+that started is `Unknown`.
+
+`Unknown` can accompany an `Ok` result. This happens when a procedure, trigger
+or statement ended the transaction and began another one, which SQL Server does
+not report as an error.
+
+### External create outcomes on SQL Server (#1722)
+
+**Action needed** only for hosts that use `external_create_receipt`. No source
+change or database migration is needed.
+
+`ExternalCreateOutcome::RolledBack` used to be reported whenever the cleanup
+batch succeeded, even if an insert trigger had already committed the row. A host
+that released its claim could then create the row twice. `RolledBack`,
+`Acknowledged` and `Finalized` now need the server's confirmation that the
+transaction that ended is the one the create began. Everything else is
+`Indeterminate`.
+
+1. Check how `ExternalCreateReceipt::completed` handles `Indeterminate` and
+   `NotSubmitted`. Keep the claim and reconcile it by looking the row up. Do not
+   release it. `NotSubmitted` has always meant only that the ORM sent no
+   `COMMIT`: if a trigger committed and the query then timed out, the row exists.
+2. Expect `Indeterminate` where you used to see `RolledBack` when the server
+   ended the transaction itself: a trigger that commits or rolls back, a
+   deadlock, a conversion error, or an error under `SET XACT_ABORT ON`. SQL
+   Server turns that setting on in triggers, so this includes a constraint
+   violation inside a trigger and a validation trigger that runs `THROW`.
+   `RAISERROR` alone does not end the transaction. An ordinary refusal,
+   constraint violation or hook error still reports `RolledBack`.
+3. If a trigger ends the transaction and begins another one, the create is now
+   refused and its claim is not finalized. It used to succeed. The writes of both
+   transactions can still be committed. Remove transaction control from that
+   trigger.
+4. Review claims that were released on `RolledBack` for tables with such
+   triggers.
+
+A fresh external create makes one more round trip, which reads the transaction's
+id. Before SQL Server 2016 there is no such id, so the evidence there is never
+better than `Indeterminate`. The create itself still works.
+
 ## 0.353.0
 
 ### Shared relation resolvers (#677)

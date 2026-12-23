@@ -1599,7 +1599,9 @@ impl WriteBackend for MssqlBackend {
         pool: &Self::Pool,
         mode: super::core::TransactionMode,
     ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
-        Some(Box::pin(async move { pool.begin_transaction(mode).await }))
+        Some(Box::pin(
+            async move { pool.begin_transaction(mode, None).await },
+        ))
     }
 
     fn fetch_rows_in_transaction<'a>(

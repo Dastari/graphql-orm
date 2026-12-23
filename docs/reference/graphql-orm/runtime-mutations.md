@@ -206,8 +206,10 @@ unrelated static repository error is not this guarded hook contract.
 Whole-runner cancellation retains transaction-drop rollback. Commit cancellation
 or transport failure can leave an ambiguous outcome. Existing `TransactionError`
 variants remain; `commit_outcome()` reports confirmed `RolledBack` only for
-`Rejected`, conservatively `Unknown` for `Failed`/`Retryable`. Do not blindly retry
-unknown outcomes. `OrmPublicError::runtime_mutation_code()` retains safe runtime
+`Rejected`, conservatively `Unknown` for `Failed`/`Retryable`. It follows the error
+variant and does not ask the server; on SQL Server,
+[`transaction_with_outcome`](runtime-and-writes.md#sql-server-transaction-outcomes) does.
+Do not blindly retry unknown outcomes. `OrmPublicError::runtime_mutation_code()` retains safe runtime
 codes through callback error conversion; no caller values, SQL or preimages are
 formatted by runtime request/grant/effect/error Debug implementations.
 

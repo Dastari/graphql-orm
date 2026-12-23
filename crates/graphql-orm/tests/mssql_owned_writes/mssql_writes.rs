@@ -1,5 +1,7 @@
 #[path = "commit_gate.rs"]
 mod commit_gate;
+#[path = "transaction_outcome.rs"]
+mod transaction_outcome;
 use graphql_orm::prelude::*;
 #[cfg(not(any(feature = "sqlite", feature = "postgres")))]
 #[path = "../support/host_primary_key_contract.rs"]
