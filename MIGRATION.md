@@ -46,9 +46,15 @@ this with `OwnershipMismatch`.
 act:
 
 1. *You renamed an append-only table outside the ORM and create a new table under
-   the old name.* The renamed table still owns the generated trigger names, and its
-   index names. In one transaction, drop its two triggers and create them again
-   under the [names for its new table name](docs/reference/graphql-orm/schema-management.md#new-append-only-tables-on-sqlite).
+   the old name.* The renamed table still owns the generated trigger and index
+   names. In one transaction:
+   - Drop its two triggers and create them again under the
+     [names for its new table name](docs/reference/graphql-orm/schema-management.md#new-append-only-tables-on-sqlite).
+   - With `retention_purge`, also put the new table name in the delete trigger's
+     `WHERE table_name = '...'`. SQLite does not change that text in a rename.
+     Otherwise a purge of the new table would also allow deletes on the renamed one.
+   - Drop its indexes and create them again under other names.
+
    Then apply the plan.
 2. *Two append-only tables have names that differ only in characters other than
    ASCII letters and digits*, such as `note_é` and `note_ü`. They need the same
@@ -56,19 +62,28 @@ act:
    new table another name. A single plan also cannot replace one such table with the
    other: drop the old table in an earlier migration.
 3. *`__graphql_orm_retention_context` is something other than the ORM's empty
-   table*, for example a view, a changed table, or a table with a leftover row or
-   your own trigger or index. Earlier releases replaced it. Drop that object and
-   apply the plan again; the migration creates the table. Until then, `DELETE` fails
-   on existing tables with `retention_purge`, so do both in one maintenance window.
-   Plan a runtime migration again after the drop.
+   table.* Earlier releases replaced it. Repair it by hand, then migrate again.
+   Do not only drop it: until it exists again, `DELETE` fails on existing tables
+   with `retention_purge`, and the next start can fail.
+   - Your own trigger or index on it: drop only that trigger or index.
+   - A leftover row: delete the row.
+   - Anything else, for example a view or a changed table: in one transaction, drop
+     that object and create the table with this statement:
+
+     ```sql
+     CREATE TABLE __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL);
+     ```
 4. *The connection that runs the migration has a TEMP table with the name of the
    append-only table.* SQLite would put the triggers on the TEMP table. Drop the TEMP
    table or use another connection. This check also covers turning `append_only` on
    for an existing table.
 
 A trigger or index that you added to `__graphql_orm_retention_context` now counts as
-a change to it. The schema then reads as having no `retention_purge`, and the next
-plan recreates the context, as it already did for a changed column.
+a change to it. **Drop it before you upgrade.** Otherwise the schema reads as having
+no `retention_purge`. Planned migrations and schema targets then refuse to start,
+with a destructive `SetAppendOnly` step, and runtime collections with
+`OwnershipMismatch`. Except for runtime collections, a plan applied with
+`allow_destructive` also repairs it, and keeps rows and protection.
 
 Apply plans with the ORM, and with 0.355.0 or later. Other tools and earlier
 releases do not run the check, so with them an existing object named

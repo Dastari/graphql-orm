@@ -783,6 +783,11 @@ fn foreign_contexts() -> Vec<String> {
         format!(
             "{CONTEXT}; CREATE TRIGGER host_trigger AFTER DELETE ON {name} BEGIN INSERT INTO {name} VALUES (old.table_name); END"
         ),
+        // SQLite records the table name as the statement wrote it.
+        format!(
+            "{CONTEXT}; CREATE TRIGGER host_trigger AFTER DELETE ON {} BEGIN SELECT 1; END",
+            name.to_uppercase()
+        ),
     ]);
     objects
 }
@@ -812,6 +817,48 @@ async fn a_retention_context_that_is_not_the_orms_is_never_adopted() {
         run(&other, &format!("DROP {kind} {name}")).await;
         apply(&database, &planned).await.unwrap();
         assert!(purge_enabled(&database, "ledger").await, "{sql}");
+    }
+}
+
+/// The repairs that `MIGRATION.md` gives for a context that is not the ORM's, on a
+/// database that already has a purge table and with default apply options.
+#[tokio::test]
+async fn the_documented_context_repairs_need_no_destructive_plan() {
+    let name = "__graphql_orm_retention_context";
+    let recreate = format!("DROP TABLE {name}; {CONTEXT}");
+    let trigger = format!("CREATE TRIGGER host_trigger AFTER DELETE ON {name} BEGIN SELECT 1; END");
+    let index = format!("CREATE INDEX host_index ON {name} (table_name)");
+    let row = format!("INSERT INTO {name} VALUES ('ledger')");
+    let column = format!("ALTER TABLE {name} ADD COLUMN extra TEXT");
+    let view = format!("DROP TABLE {name}; CREATE VIEW {name} AS SELECT 'x' AS table_name");
+    for (change, repair) in [
+        (trigger, "DROP TRIGGER host_trigger".to_owned()),
+        (index, "DROP INDEX host_index".to_owned()),
+        (row, format!("DELETE FROM {name}")),
+        (column, recreate),
+        (view, format!("DROP VIEW {name}; {CONTEXT}")),
+    ] {
+        let (database, _other, _files) = seeded().await;
+        let ledger = schema([table("ledger", true, true)]);
+        let planned = plan(&database, "v1", &ledger).await.unwrap();
+        apply(&database, &planned).await.unwrap();
+        let both = schema([table("ledger", true, true), table("receipts", true, true)]);
+
+        sqlx::raw_sql(&change)
+            .execute(database.pool())
+            .await
+            .unwrap();
+        let planned = plan(&database, "v2", &both).await.unwrap();
+        assert!(apply(&database, &planned).await.is_err(), "{change}");
+
+        sqlx::raw_sql(&format!("BEGIN; {repair}; COMMIT"))
+            .execute(database.pool())
+            .await
+            .unwrap();
+        let planned = plan(&database, "v2", &both).await.unwrap();
+        apply(&database, &planned).await.unwrap();
+        assert!(purge_enabled(&database, "ledger").await, "{change}");
+        assert!(purge_enabled(&database, "receipts").await, "{change}");
     }
 }
 
