@@ -59,11 +59,11 @@ transaction that ended is the one the create began. Everything else is
    `COMMIT`: if a trigger committed and the query then timed out, the row exists.
 2. Expect `Indeterminate` where you used to see `RolledBack` when the server
    ended the transaction itself: a trigger that commits or rolls back, a
-   deadlock, a conversion error, or an error under `SET XACT_ABORT ON`. This
-   includes any error raised inside a trigger, for example by a validation
-   trigger that runs `THROW`, because SQL Server turns that setting on in
-   triggers. An ordinary refusal, constraint violation or hook error still
-   reports `RolledBack`.
+   deadlock, a conversion error, or an error under `SET XACT_ABORT ON`. SQL
+   Server turns that setting on in triggers, so this includes a constraint
+   violation inside a trigger and a validation trigger that runs `THROW`.
+   `RAISERROR` alone does not end the transaction. An ordinary refusal,
+   constraint violation or hook error still reports `RolledBack`.
 3. If a trigger ends the transaction and begins another one, the create is now
    refused and its claim is not finalized. It used to succeed. The writes of both
    transactions can still be committed. Remove transaction control from that
