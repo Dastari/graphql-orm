@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.355.0 keeps the macros aligned with the runtime for
+[new append-only tables on SQLite](../../MIGRATION.md#new-append-only-tables-on-sqlite-1725).
+
 Version 0.354.0 keeps the macros aligned with the runtime for
 [SQL Server transaction outcomes](../../MIGRATION.md#sql-server-transaction-outcomes-1716)
 (#1716, **No action**) and

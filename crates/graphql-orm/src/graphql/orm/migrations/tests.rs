@@ -575,6 +575,60 @@ mod backend_risk_regressions {
         }
     }
 
+    /// Only SQLite creates the append-only objects of a new table differently
+    /// from the maintenance of an existing one.
+    #[test]
+    fn other_backends_keep_their_new_table_append_only_statements() {
+        use crate::graphql::orm::owned_schema::OwnedTableModel;
+
+        let model = |table_name: &str, retention_purge: bool| OwnedTableModel {
+            entity_name: "events".into(),
+            table_name: table_name.into(),
+            primary_key: "id".into(),
+            primary_keys: vec!["id".into()],
+            default_sort: "id".into(),
+            columns: vec![],
+            indexes: vec![],
+            composite_unique_indexes: vec![],
+            foreign_keys: vec![],
+            search_indexes: vec![],
+            append_only: true,
+            retention_purge,
+            check_constraints: vec![],
+        };
+        for (backend, purge) in [
+            (DatabaseBackend::Postgres, false),
+            (DatabaseBackend::Postgres, true),
+            (DatabaseBackend::Mssql, false),
+        ] {
+            let table = model("events", purge);
+            let created = render_create_table_step(
+                backend,
+                &table.borrowed(),
+                NewTableAppendOnly::CreateOnly,
+            );
+            let maintained = render_append_only_statements(backend, "events", true, purge);
+            assert_eq!(created[1..], maintained, "{backend:?}");
+        }
+        assert_eq!(
+            render_append_only_statements(DatabaseBackend::Postgres, "events", true, false),
+            [
+                "DROP TRIGGER IF EXISTS graphql_orm_append_only_events ON events",
+                "DROP FUNCTION IF EXISTS graphql_orm_append_only_events()",
+                "CREATE OR REPLACE FUNCTION graphql_orm_append_only_events() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$ BEGIN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END $$",
+                "REVOKE ALL ON FUNCTION graphql_orm_append_only_events() FROM PUBLIC",
+                "CREATE TRIGGER graphql_orm_append_only_events BEFORE UPDATE OR DELETE ON events FOR EACH ROW EXECUTE FUNCTION graphql_orm_append_only_events()",
+                "DO $graphql_orm$ DECLARE target_owner pg_catalog.name; BEGIN SELECT pg_catalog.pg_get_userbyid(c.relowner) INTO target_owner FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) 'events'::pg_catalog.regclass::pg_catalog.oid; EXECUTE pg_catalog.format('ALTER FUNCTION graphql_orm_append_only_events() OWNER TO %I', target_owner); END $graphql_orm$",
+            ]
+        );
+        assert_eq!(
+            render_append_only_statements(DatabaseBackend::Mssql, "events", true, false),
+            [
+                "CREATE OR ALTER TRIGGER [dbo].[graphql_orm_append_only_9caf750d50f795b54f2cf8618cc5b3f8] ON [dbo].[events] AFTER UPDATE, DELETE AS BEGIN SET NOCOUNT ON; THROW 50000, N'append-only entity', 1; END"
+            ]
+        );
+    }
+
     #[test]
     fn opaque_index_replacements_respect_backend_identifier_rules() {
         use crate::graphql::orm::core::OpaqueIndexReplacements;

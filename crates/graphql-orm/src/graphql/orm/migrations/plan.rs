@@ -1,9 +1,9 @@
 use super::diff::diff_schema_views_with_settings;
 use super::preflight::{lossless_type_widening, postgres_types_equivalent};
 use super::render::{
-    migration_step_table_name, refused_step_sql, render_migration_step_view,
-    render_sqlite_table_rebuild_statements, sqlite_requires_table_rebuild,
-    sqlite_unique_rebuild_directive, validate_step_rendering,
+    NewTableAppendOnly, migration_step_table_name, refused_step_sql, render_create_table_step,
+    render_migration_step_view, render_sqlite_table_rebuild_statements,
+    sqlite_requires_table_rebuild, sqlite_unique_rebuild_directive, validate_step_rendering,
 };
 use crate::graphql::orm::core::{
     MigrationPlan, MigrationRisk, MigrationStep, PlannedMigrationStep, SchemaModel,
@@ -336,7 +336,13 @@ pub(in crate::graphql::orm) fn build_migration_plan_views_with_settings(
         equivalence,
         settings,
     )?;
-    let statements = render_owned_plan_steps(backend, current, &target_for_backend, &steps);
+    let statements = render_owned_plan_steps(
+        backend,
+        current,
+        &target_for_backend,
+        &steps,
+        NewTableAppendOnly::CreateOnly,
+    );
     Ok(OwnedMigrationPlan {
         backend,
         steps,
@@ -349,6 +355,7 @@ pub(in crate::graphql::orm) fn render_owned_plan_steps(
     current: &SchemaRef<'_>,
     target_for_backend: &SchemaRef<'_>,
     steps: &[OwnedMigrationStep],
+    new_tables: NewTableAppendOnly,
 ) -> Vec<String> {
     if let Some(error) = steps
         .iter()
@@ -450,7 +457,14 @@ pub(in crate::graphql::orm) fn render_owned_plan_steps(
                     }
                     continue;
                 }
-                statements.extend(render_migration_step_view(backend, &StepRef::from(step)));
+                match step {
+                    OwnedMigrationStep::CreateTable(table) => statements.extend(
+                        render_create_table_step(backend, &table.borrowed(), new_tables),
+                    ),
+                    _ => {
+                        statements.extend(render_migration_step_view(backend, &StepRef::from(step)))
+                    }
+                }
             }
 
             if !rebuild_tables.is_empty() {

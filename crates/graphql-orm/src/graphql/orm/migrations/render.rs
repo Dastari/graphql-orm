@@ -159,6 +159,72 @@ pub(super) fn postgres_dollar_quote(default_tag: &str, body: &str) -> String {
     }
 }
 
+/// Creates the SQLite table that marks a bounded retention purge, for a new
+/// purge-enabled table. Every purge-enabled delete trigger reads this one table,
+/// so an earlier plan or another module may have created it.
+///
+/// `IF NOT EXISTS` never replaces anything, but it also accepts a view or a
+/// changed table with the name. Every apply path therefore runs
+/// `check_sqlite_append_only_outcome` before it commits.
+pub(in crate::graphql::orm) const SQLITE_ENSURE_RETENTION_CONTEXT_SQL: &str = "CREATE TABLE IF NOT EXISTS __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)";
+
+/// The two SQLite triggers that enforce append-only semantics on a table.
+fn sqlite_append_only_triggers(table_name: &str, retention_purge: bool) -> [String; 2] {
+    let name = append_only_name(table_name);
+    let table = DatabaseBackend::Sqlite.render_identifier_path(table_name);
+    let delete_guard = if retention_purge {
+        format!(
+            "WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = {}) ",
+            sql_string_literal(table_name)
+        )
+    } else {
+        String::new()
+    };
+    [
+        format!(
+            "CREATE TRIGGER {name}_update BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, 'append-only entity'); END"
+        ),
+        format!(
+            "CREATE TRIGGER {name}_delete BEFORE DELETE ON {table} {delete_guard}BEGIN SELECT RAISE(ABORT, 'append-only entity'); END"
+        ),
+    ]
+}
+
+/// How a plan creates the append-only objects of a table that does not exist
+/// yet. Only SQLite distinguishes the variants.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::graphql::orm) enum NewTableAppendOnly {
+    /// `CREATE` statements only. SQLite trigger names belong to the whole
+    /// database, so a name that is taken belongs to another table or to the
+    /// host, and the `CREATE` has to fail. Only the shared retention context
+    /// may exist already.
+    CreateOnly,
+    /// The statements an existing table's maintenance uses, drops included.
+    /// Owned planning replay freezes this rendering in its recipes.
+    #[cfg(feature = "owned-planning-replay")]
+    PinnedRecipe,
+}
+
+fn render_new_table_append_only_statements(
+    backend: DatabaseBackend,
+    table: &TableRef<'_>,
+    creation: NewTableAppendOnly,
+) -> Vec<String> {
+    match (backend, creation) {
+        (DatabaseBackend::Sqlite, NewTableAppendOnly::CreateOnly) => table
+            .retention_purge
+            .then(|| SQLITE_ENSURE_RETENTION_CONTEXT_SQL.to_owned())
+            .into_iter()
+            .chain(sqlite_append_only_triggers(
+                table.table_name,
+                table.retention_purge,
+            ))
+            .collect(),
+        _ => render_append_only_statements(backend, table.table_name, true, table.retention_purge),
+    }
+}
+
+/// Maintain append-only enforcement on a table that already exists.
 pub(super) fn render_append_only_statements(
     backend: DatabaseBackend,
     table_name: &str,
@@ -169,7 +235,6 @@ pub(super) fn render_append_only_statements(
     let table = backend.render_identifier_path(table_name);
     match (backend, enabled) {
         (DatabaseBackend::Sqlite, true) => {
-            let table_literal = sql_string_literal(table_name);
             let mut statements = Vec::new();
             if retention_purge {
                 statements.push("DROP TABLE IF EXISTS __graphql_orm_retention_context".to_string());
@@ -181,19 +246,8 @@ pub(super) fn render_append_only_statements(
             statements.extend([
                 format!("DROP TRIGGER IF EXISTS {name}_update"),
                 format!("DROP TRIGGER IF EXISTS {name}_delete"),
-                format!(
-                    "CREATE TRIGGER {name}_update BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, 'append-only entity'); END"
-                ),
-                if retention_purge {
-                    format!(
-                        "CREATE TRIGGER {name}_delete BEFORE DELETE ON {table} WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = {table_literal}) BEGIN SELECT RAISE(ABORT, 'append-only entity'); END"
-                    )
-                } else {
-                    format!(
-                        "CREATE TRIGGER {name}_delete BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, 'append-only entity'); END"
-                    )
-                },
             ]);
+            statements.extend(sqlite_append_only_triggers(table_name, retention_purge));
             statements
         }
         (DatabaseBackend::Sqlite, false) => vec![
@@ -1086,6 +1140,12 @@ pub(super) fn render_sqlite_table_rebuild_statements(
 
 /// Render one step in isolation.
 ///
+/// On SQLite, creating an append-only table renders `CREATE` statements only, so
+/// executing them fails if a trigger, table or index name is already taken. Tables
+/// with retention purge share `__graphql_orm_retention_context`, which is created
+/// with `IF NOT EXISTS`. Apply the statements with the ORM: it refuses to commit if
+/// that name belongs to anything other than the ORM's own empty table.
+///
 /// SQLite steps that need a table rebuild (dropping or altering a column, foreign-key
 /// changes, and adding a column with a non-constant default such as a timestamp
 /// expression) cannot be rebuilt from a single step. They render a
@@ -1108,6 +1168,32 @@ pub fn try_render_migration_step(
     validate_step_rendering(backend, &step)?;
     Ok(render_migration_step_view(backend, &step))
 }
+pub(super) fn render_create_table_step(
+    backend: DatabaseBackend,
+    table: &TableRef<'_>,
+    creation: NewTableAppendOnly,
+) -> Vec<String> {
+    let mut statements = vec![render_create_table_statement(backend, table)];
+    statements.extend(
+        table
+            .indexes
+            .iter()
+            .map(|index| render_create_index_statement(backend, table.table_name, index)),
+    );
+    statements.extend(
+        table
+            .search_indexes
+            .iter()
+            .flat_map(|index| render_create_search_index_statement(backend, index)),
+    );
+    if table.append_only {
+        statements.extend(render_new_table_append_only_statements(
+            backend, table, creation,
+        ));
+    }
+    statements.extend(render_constraint_comments(backend, table));
+    statements
+}
 pub(in crate::graphql::orm) fn render_migration_step_view(
     backend: DatabaseBackend,
     step: &StepRef<'_>,
@@ -1127,29 +1213,7 @@ pub(in crate::graphql::orm) fn render_migration_step_view(
             }
         },
         StepRef::CreateTable(table) => {
-            let mut statements = vec![render_create_table_statement(backend, table)];
-            statements.extend(
-                table
-                    .indexes
-                    .iter()
-                    .map(|index| render_create_index_statement(backend, table.table_name, index)),
-            );
-            statements.extend(
-                table
-                    .search_indexes
-                    .iter()
-                    .flat_map(|index| render_create_search_index_statement(backend, index)),
-            );
-            if table.append_only {
-                statements.extend(render_append_only_statements(
-                    backend,
-                    table.table_name,
-                    true,
-                    table.retention_purge,
-                ));
-            }
-            statements.extend(render_constraint_comments(backend, table));
-            statements
+            render_create_table_step(backend, table, NewTableAppendOnly::CreateOnly)
         }
         StepRef::DropTable { table_name } => {
             vec![format!(

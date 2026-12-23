@@ -378,6 +378,42 @@ database
   the introspected live schema of the stage-declared tables for the first
   pending stage, and the previous stage's target for each later one.
 
+## New append-only tables on SQLite
+
+For a new append-only table, a SQLite plan contains only `CREATE` statements: the
+table, its indexes and search tables, then an update and a delete trigger. Nothing
+is dropped, and none of these objects uses `IF NOT EXISTS`. Two tables that belong to
+the ORM and are shared are created only if they are missing: the search metadata
+table, where a search index also records its row, and the retention context.
+
+- **Names.** The triggers are `graphql_orm_append_only_<table>_update` and
+  `..._delete`. `<table>` is the table name in lower case, with every character
+  other than an ASCII letter or digit replaced by `_`. Long names are cut and end in
+  a hash. SQLite compares trigger names without regard to ASCII case across the
+  whole database, so two tables, or a table and your own trigger, can need the
+  same name.
+- **Taken names.** If any name is taken when the plan runs, SQLite's error names it
+  and the migration rolls back. Existing objects and the migration history stay
+  unchanged. This also holds when another connection takes the name between planning
+  and apply. Rename or remove the object, then plan again.
+- **Fingerprint.** `plan_hash` covers the emitted statements and is recorded as it
+  is. Do not edit a plan.
+- **Retention context.** Tables with `retention_purge` share
+  `__graphql_orm_retention_context`. Each plan for a new one creates it with
+  `IF NOT EXISTS`, so modules can be planned apart and applied in any order.
+- **Check before commit.** `IF NOT EXISTS` would accept any object with that name. So
+  every ORM apply path, including `apply_migrations`, checks the context in the same
+  transaction and rolls back unless it is an empty table with the ORM's one column and
+  no trigger or index on it. The migration also fails if a TEMP table on the
+  connection would receive the append-only triggers instead of the real table.
+  Statements that you run with other tools do not get these checks.
+
+Changing enforcement on a table that already exists is a separate `SetAppendOnly`
+step. It still drops the two generated trigger names and creates them again, so on
+SQLite it can take them from another table that needs the same names. On PostgreSQL
+and SQL Server, new and existing tables use the same statements, which can replace a
+trigger function or trigger that has the generated name.
+
 ## Append-only retention capability changes
 
 `append_only` remains strict unless an entity explicitly declares a dedicated

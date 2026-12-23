@@ -199,18 +199,32 @@ pub(in crate::graphql::orm) fn sqlite_retention_delete_trigger_matches(
     )
 }
 
-async fn sqlite_retention_context_is_valid(
+/// Whether the shared retention context is the ORM's own: a table with its one
+/// column, no committed marker, and no trigger or index attached.
+///
+/// Reads `main` only. A TEMP object with the name is private to this connection,
+/// and the enforcement triggers never read it.
+pub(in crate::graphql::orm) async fn sqlite_retention_context_is_valid(
     connection: &mut sqlx::SqliteConnection,
 ) -> crate::Result<bool> {
     let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '__graphql_orm_retention_context')",
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = '__graphql_orm_retention_context')",
     )
     .fetch_one(&mut *connection)
     .await?;
     if !exists {
         return Ok(false);
     }
-    let columns = sqlx::query("PRAGMA table_info(__graphql_orm_retention_context)")
+    // The index of the primary key itself has no SQL.
+    let attached: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type IN ('trigger', 'index') AND sql IS NOT NULL AND tbl_name = '__graphql_orm_retention_context' COLLATE NOCASE)",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if attached {
+        return Ok(false);
+    }
+    let columns = sqlx::query("PRAGMA main.table_info(__graphql_orm_retention_context)")
         .fetch_all(&mut *connection)
         .await?;
     if columns.len() != 1 {
@@ -223,10 +237,44 @@ async fn sqlite_retention_context_is_valid(
             .eq_ignore_ascii_case("TEXT")
         && column.try_get::<i64, _>("notnull")? == 1
         && column.try_get::<i64, _>("pk")? == 1;
-    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM __graphql_orm_retention_context")
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM main.__graphql_orm_retention_context")
         .fetch_one(&mut *connection)
         .await?;
     Ok(valid_column && rows == 0)
+}
+
+/// Check, before a migration commits, that the append-only triggers its
+/// `statements` create really protect their tables. Catches what SQLite accepts
+/// without an error.
+pub(in crate::graphql::orm) async fn check_sqlite_append_only_outcome<S: AsRef<str>>(
+    connection: &mut sqlx::SqliteConnection,
+    statements: &[S],
+) -> crate::Result<()> {
+    let any = |text: &str| statements.iter().any(|sql| sql.as_ref().contains(text));
+    if any("FROM __graphql_orm_retention_context WHERE table_name = ")
+        && !sqlite_retention_context_is_valid(&mut *connection).await?
+    {
+        return Err(sqlx::Error::Protocol(
+            "__graphql_orm_retention_context is not the empty table the ORM creates, so tables with retention_purge would not be protected; nothing was changed".into(),
+        ));
+    }
+    if any("TRIGGER graphql_orm_append_only_") {
+        // A TEMP table hides the real one, and SQLite then attaches the trigger
+        // to the TEMP table.
+        let temporary: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM temp.sqlite_master WHERE type = 'trigger'")
+                .fetch_all(&mut *connection)
+                .await?;
+        if let Some(name) = temporary
+            .iter()
+            .find(|name| any(&format!("CREATE TRIGGER {name} ")))
+        {
+            return Err(sqlx::Error::Protocol(format!(
+                "trigger {name} was created on a TEMP table of this connection, so the real table would not be protected; nothing was changed"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Read the live SQLite schema behind `provider` into a legacy [`SchemaModel`].

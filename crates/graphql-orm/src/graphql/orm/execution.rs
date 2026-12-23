@@ -1216,6 +1216,8 @@ where
             }
         }
 
+        super::migrations::check_sqlite_append_only_outcome(&mut tx, statements).await?;
+
         if text_key_plan.is_some() && record_history {
             insert_sqlite_history_row(&mut tx, version, description, metadata, true).await?;
         }
@@ -1772,6 +1774,18 @@ async fn validate_owned_sqlite_rebuild_plan(
         if exists {
             // This shared infrastructure may serve unowned append-only tables.
             // The legacy repair/drop operation cannot prove bounded ownership.
+            return Err(rejection(RuntimeMigrationDiagnosticCode::OwnershipMismatch).into());
+        }
+    }
+    if plan
+        .statements()
+        .iter()
+        .any(|sql| sql == super::migrations::SQLITE_ENSURE_RETENTION_CONTEXT_SQL)
+    {
+        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type IN ('table', 'view', 'index') AND name='__graphql_orm_retention_context' COLLATE NOCASE)")
+            .fetch_one(&mut *connection).await?;
+        // A new table shares the ORM's own context and never adopts another object.
+        if taken && !super::migrations::sqlite_retention_context_is_valid(&mut *connection).await? {
             return Err(rejection(RuntimeMigrationDiagnosticCode::OwnershipMismatch).into());
         }
     }

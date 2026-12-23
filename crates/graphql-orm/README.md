@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.355.0 plans [new SQLite append-only tables](../../docs/reference/graphql-orm/schema-management.md#new-append-only-tables-on-sqlite)
+with `CREATE` statements only, so a taken name fails the migration.
+
 Version 0.354.0 adds opt-in [SQL Server transaction outcomes](../../docs/reference/graphql-orm/runtime-and-writes.md#sql-server-transaction-outcomes)
 (#1716, **No action**) and [confirms how an external create ended](../../MIGRATION.md#external-create-outcomes-on-sql-server-1722)
 before it says so (#1722, **Action needed** for hosts that use `external_create_receipt`).

@@ -45,6 +45,10 @@ pub(super) use preflight::{
     validate_migration_step_capabilities,
 };
 
+#[cfg(feature = "owned-planning-replay")]
+pub(super) use render::NewTableAppendOnly;
+#[cfg(feature = "sqlite")]
+pub(super) use render::SQLITE_ENSURE_RETENTION_CONTEXT_SQL;
 #[cfg(feature = "sqlite")]
 use render::SQLITE_UNIQUE_REBUILD_PREFIX;
 #[cfg(feature = "sqlite")]
@@ -74,8 +78,9 @@ pub(super) use catalog_shared::parse_closed_set_index_predicate;
 pub use sqlite::introspect_sqlite_schema;
 #[cfg(feature = "sqlite")]
 pub(super) use sqlite::{
-    introspect_owned_sqlite_connection, introspect_owned_sqlite_connection_with_internal,
-    introspect_owned_sqlite_schema, sqlite_append_only_trigger_matches,
+    check_sqlite_append_only_outcome, introspect_owned_sqlite_connection,
+    introspect_owned_sqlite_connection_with_internal, introspect_owned_sqlite_schema,
+    sqlite_append_only_trigger_matches, sqlite_retention_context_is_valid,
     sqlite_retention_delete_trigger_matches,
 };
 

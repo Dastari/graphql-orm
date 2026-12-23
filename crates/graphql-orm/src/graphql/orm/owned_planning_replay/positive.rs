@@ -207,6 +207,85 @@ async fn run_sqlite(
     Ok(retained)
 }
 
+/// The recipes freeze the rendering, so evidence that an earlier release kept
+/// for a new append-only table still verifies. Ordinary plans only create.
+// Part of the offline test: the release gate expects an exact number of tests.
+#[cfg(feature = "sqlite")]
+fn recorded_append_only_statements_still_verify() -> Result<(), Box<dyn std::error::Error>> {
+    let mut events = table("replay_events", &["id"], &["id"]);
+    events.append_only = true;
+    events.retention_purge = true;
+    events.default_sort = String::new();
+    let source = OwnedSchemaModel::default();
+    let target = OwnedSchemaModel {
+        tables: vec![events],
+        ..Default::default()
+    };
+    let ownership = ManagedTableSet::new(["replay_events".into()])?;
+    let limits = OwnedPlanningReplayLimits::default();
+    let mut ledger = Ledger::for_recipe(recipe());
+    let a = profile_check_once(&source, limits, &mut ledger)?;
+    let b = profile_check_once(&target, limits, &mut ledger)?;
+    let expected = compute_after_target(
+        DatabaseBackend::Sqlite,
+        "events",
+        "append-only",
+        &source,
+        &target,
+        &ownership,
+        PlanOptions::strict(),
+        limits,
+        a,
+        b,
+        None,
+        &mut ledger,
+    )?;
+    let create = [
+        "CREATE TABLE replay_events (id TEXT NOT NULL PRIMARY KEY)",
+        "CREATE TABLE IF NOT EXISTS __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)",
+        "CREATE TRIGGER graphql_orm_append_only_replay_events_update BEFORE UPDATE ON replay_events BEGIN SELECT RAISE(ABORT, 'append-only entity'); END",
+        "CREATE TRIGGER graphql_orm_append_only_replay_events_delete BEFORE DELETE ON replay_events WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = 'replay_events') BEGIN SELECT RAISE(ABORT, 'append-only entity'); END",
+    ];
+    assert_eq!(
+        expected.statements,
+        [
+            create[0],
+            "DROP TABLE IF EXISTS __graphql_orm_retention_context",
+            "CREATE TABLE __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)",
+            "DROP TRIGGER IF EXISTS graphql_orm_append_only_replay_events_update",
+            "DROP TRIGGER IF EXISTS graphql_orm_append_only_replay_events_delete",
+            create[2],
+            create[3],
+        ]
+    );
+    // Recorded with ORM 0.354.0.
+    assert_eq!(expected.plan_hash, "25752ed4a600654e");
+
+    let ordinary = build_migration_plan_views_with(
+        DatabaseBackend::Sqlite,
+        &source.borrowed(),
+        &target.borrowed(),
+        DefaultEquivalence::TypedLiteralsV1,
+    )?;
+    assert_eq!(ordinary.statements, create);
+
+    let witness = OwnedPlanningReplayWitness {
+        data: Data {
+            recipe: recipe(),
+            backend: DatabaseBackend::Sqlite,
+            version: "events".into(),
+            description: "append-only".into(),
+            ownership,
+            options: PlanOptions::strict(),
+            source,
+            target,
+            expected,
+        },
+        limits,
+    };
+    offline(vec![witness.to_json(limits)?])
+}
+
 #[cfg(all(feature = "postgres", not(feature = "sqlite")))]
 #[tokio::test]
 async fn replay_positive_postgres() -> Result<(), Box<dyn std::error::Error>> {
@@ -379,6 +458,8 @@ fn check(
 }
 #[test]
 fn replay_positive_offline_fixtures() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "sqlite")]
+    recorded_append_only_statements_still_verify()?;
     let root = fixture_root();
     let mut count = 0;
     for file in std::fs::read_dir(root)? {
