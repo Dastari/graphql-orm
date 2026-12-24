@@ -413,3 +413,52 @@ async fn postgres_public_apis_typecheck(
         })
         .await;
 }
+
+#[tokio::test]
+#[ignore = "requires test-owned PostgreSQL container"]
+async fn new_append_only_table_preserves_host_function() -> Result<(), Box<dyn std::error::Error>> {
+    let owned = owned_postgres::OwnedPostgres::start("append-only-function-collision")?;
+    let db = Database::<PostgresBackend>::connect_postgres(&owned.url).await?;
+    let entities = [PgEvent::metadata()];
+    let plan = db
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "reserve-events",
+            "reserve function",
+            &entities,
+            PlanOptions::managed_tables_only(),
+        )
+        .await?;
+    let name = "graphql_orm_append_only_pg_events";
+    // Even an unreferenced host function can be dropped, so check its identity and body.
+    graphql_orm::sqlx::query(&format!(
+        "CREATE FUNCTION {name}() RETURNS integer LANGUAGE sql AS 'SELECT 42'"
+    ))
+    .execute(db.pool())
+    .await?;
+    let inspect = format!("SELECT '{name}()'::regprocedure::oid::bigint, {name}()");
+    let before: (i64, i32) = graphql_orm::sqlx::query_as(&inspect)
+        .fetch_one(db.pool())
+        .await?;
+    let error = db
+        .schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains(name), "{error}");
+    let after: (i64, i32) = graphql_orm::sqlx::query_as(&inspect)
+        .fetch_one(db.pool())
+        .await?;
+    assert_eq!(before, after);
+    let clean: bool = graphql_orm::sqlx::query_scalar(
+        "SELECT to_regclass('pg_events') IS NULL AND NOT EXISTS (SELECT 1 FROM __graphql_orm_migrations WHERE version = 'reserve-events')"
+    ).fetch_one(db.pool()).await?;
+    assert!(clean);
+    graphql_orm::sqlx::query(&format!("DROP FUNCTION {name}()"))
+        .execute(db.pool())
+        .await?;
+    db.schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await?;
+    Ok(())
+}

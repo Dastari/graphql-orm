@@ -575,10 +575,8 @@ mod backend_risk_regressions {
         }
     }
 
-    /// Only SQLite creates the append-only objects of a new table differently
-    /// from the maintenance of an existing one.
     #[test]
-    fn other_backends_keep_their_new_table_append_only_statements() {
+    fn new_postgres_functions_are_create_only_and_maintenance_is_unchanged() {
         use crate::graphql::orm::owned_schema::OwnedTableModel;
 
         let model = |table_name: &str, retention_purge: bool| OwnedTableModel {
@@ -602,13 +600,27 @@ mod backend_risk_regressions {
             (DatabaseBackend::Mssql, false),
         ] {
             let table = model("events", purge);
-            let created = render_create_table_step(
-                backend,
-                &table.borrowed(),
-                NewTableAppendOnly::CreateOnly,
-            );
+            let created =
+                render_create_table_step(backend, &table.borrowed(), AppendOnlyRendering::Current);
             let maintained = render_append_only_statements(backend, "events", true, purge);
-            assert_eq!(created[1..], maintained, "{backend:?}");
+            if backend == DatabaseBackend::Postgres {
+                assert_eq!(
+                    created[1],
+                    maintained[2].replacen("CREATE OR REPLACE", "CREATE", 1)
+                );
+                assert_eq!(created[2..], maintained[3..]);
+                #[cfg(feature = "owned-planning-replay")]
+                assert_eq!(
+                    render_create_table_step(
+                        backend,
+                        &table.borrowed(),
+                        AppendOnlyRendering::PinnedRecipe
+                    )[1..],
+                    maintained
+                );
+            } else {
+                assert_eq!(created[1..], maintained);
+            }
         }
         assert_eq!(
             render_append_only_statements(DatabaseBackend::Postgres, "events", true, false),

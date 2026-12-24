@@ -1,7 +1,7 @@
 use super::diff::diff_schema_views_with_settings;
 use super::preflight::{lossless_type_widening, postgres_types_equivalent};
 use super::render::{
-    NewTableAppendOnly, migration_step_table_name, refused_step_sql, render_create_table_step,
+    AppendOnlyRendering, migration_step_table_name, refused_step_sql, render_create_table_step,
     render_migration_step_view, render_sqlite_table_rebuild_statements,
     sqlite_requires_table_rebuild, sqlite_unique_rebuild_directive, validate_step_rendering,
 };
@@ -341,7 +341,7 @@ pub(in crate::graphql::orm) fn build_migration_plan_views_with_settings(
         current,
         &target_for_backend,
         &steps,
-        NewTableAppendOnly::CreateOnly,
+        AppendOnlyRendering::Current,
     );
     Ok(OwnedMigrationPlan {
         backend,
@@ -355,7 +355,7 @@ pub(in crate::graphql::orm) fn render_owned_plan_steps(
     current: &SchemaRef<'_>,
     target_for_backend: &SchemaRef<'_>,
     steps: &[OwnedMigrationStep],
-    new_tables: NewTableAppendOnly,
+    rendering: AppendOnlyRendering,
 ) -> Vec<String> {
     if let Some(error) = steps
         .iter()
@@ -458,8 +458,36 @@ pub(in crate::graphql::orm) fn render_owned_plan_steps(
                     continue;
                 }
                 match step {
+                    OwnedMigrationStep::SetAppendOnly {
+                        table_name,
+                        enabled,
+                        retention_purge,
+                    } => {
+                        let change = match rendering {
+                            AppendOnlyRendering::Current => {
+                                super::render::sqlite_append_only_change(
+                                    table_name,
+                                    *enabled,
+                                    *retention_purge,
+                                    current_tables
+                                        .get(table_name.as_str())
+                                        .is_some_and(|table| table.append_only),
+                                )
+                            }
+                            #[cfg(feature = "owned-planning-replay")]
+                            AppendOnlyRendering::PinnedRecipe => {
+                                super::render::render_append_only_statements(
+                                    backend,
+                                    table_name,
+                                    *enabled,
+                                    *retention_purge,
+                                )
+                            }
+                        };
+                        statements.extend(change);
+                    }
                     OwnedMigrationStep::CreateTable(table) => statements.extend(
-                        render_create_table_step(backend, &table.borrowed(), new_tables),
+                        render_create_table_step(backend, &table.borrowed(), rendering),
                     ),
                     _ => {
                         statements.extend(render_migration_step_view(backend, &StepRef::from(step)))
@@ -475,7 +503,12 @@ pub(in crate::graphql::orm) fn render_owned_plan_steps(
         }
         _ => steps
             .iter()
-            .flat_map(|step| render_migration_step_view(backend, &StepRef::from(step)))
+            .flat_map(|step| match step {
+                OwnedMigrationStep::CreateTable(table) => {
+                    render_create_table_step(backend, &table.borrowed(), rendering)
+                }
+                _ => render_migration_step_view(backend, &StepRef::from(step)),
+            })
             .collect::<Vec<_>>(),
     }
 }

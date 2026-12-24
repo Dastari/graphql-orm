@@ -409,10 +409,17 @@ table, where a search index also records its row, and the retention context.
   Statements that you run with other tools do not get these checks.
 
 Changing enforcement on a table that already exists is a separate `SetAppendOnly`
-step. It still drops the two generated trigger names and creates them again, so on
-SQLite it can take them from another table that needs the same names. On PostgreSQL
-and SQL Server, new and existing tables use the same statements, which can replace a
-trigger function or trigger that has the generated name.
+step. Apply its `graphql_orm_drop_append_only_triggers` directive through the
+ORM. Inside the migration transaction it checks each trigger in `main` against
+the intended table before removal. It can replace a damaged trigger on that table.
+A different owner causes rollback. Same-named TEMP triggers on unrelated tables
+are left alone. Adding enforcement with purge shares the checked context, which
+must also have no `CHECK` constraints or foreign keys.
+
+On PostgreSQL, new append-only tables use `CREATE FUNCTION` and fail if the
+zero-argument signature already exists in the creation schema. Existing-table
+maintenance can still replace the function. SQL Server continues to use
+`CREATE OR ALTER TRIGGER`. See [upgrade instructions](../../../MIGRATION.md#append-only-object-collisions-1727).
 
 ## Append-only retention capability changes
 

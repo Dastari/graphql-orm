@@ -136,8 +136,10 @@ FNV bytes and the `owned-migration-v1` integrity wrapper. They require stock
 `x86_64-unknown-linux-gnu` host **and** target, stock std and no compiler wrappers.
 This includes the `DROP ... IF EXISTS` statements before the append-only triggers of
 a new SQLite table, which ordinary plans omit
-[since 0.355.0](schema-management.md#new-append-only-tables-on-sqlite). A captured
-plan can therefore still replace a trigger that has the generated name.
+[since 0.355.0](schema-management.md#new-append-only-tables-on-sqlite). The recipes also retain the old SQLite maintenance drops and PostgreSQL
+new-table function replacement from before [0.356.0](../../../MIGRATION.md#append-only-object-collisions-1727).
+Captured SQL can still replace a same-named object. Generate a current plan
+before applying these changes.
 The new recipe is for new captures; it is not historical Rust 1.98.1 receipt
 adoption or a compiler-independent hash redesign.
 

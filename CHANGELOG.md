@@ -14,6 +14,15 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## 0.356.0
+
+- **Action needed** for unapplied plans and customized SQLite retention
+  contexts. `graphql-orm` and `graphql-orm-macros` 0.356.0
+  [protect append-only object names](MIGRATION.md#append-only-object-collisions-1727)
+  when changing enforcement on SQLite and creating tables on PostgreSQL.
+  SQLite also rejects marker constraints and permits unrelated TEMP triggers
+  with the same name (#1727).
+
 ## 0.355.0
 
 - **No action** for most hosts of `graphql-orm` and `graphql-orm-macros`

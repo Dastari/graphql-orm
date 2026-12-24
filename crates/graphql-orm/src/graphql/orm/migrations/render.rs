@@ -190,28 +190,51 @@ fn sqlite_append_only_triggers(table_name: &str, retention_purge: bool) -> [Stri
     ]
 }
 
-/// How a plan creates the append-only objects of a table that does not exist
-/// yet. Only SQLite distinguishes the variants.
+/// Replay witnesses freeze the older, unconditional drops. Normal plans
+/// must reserve new objects and check the owner of existing SQLite triggers.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::graphql::orm) enum NewTableAppendOnly {
-    /// `CREATE` statements only. SQLite trigger names belong to the whole
-    /// database, so a name that is taken belongs to another table or to the
-    /// host, and the `CREATE` has to fail. Only the shared retention context
-    /// may exist already.
-    CreateOnly,
-    /// The statements an existing table's maintenance uses, drops included.
-    /// Owned planning replay freezes this rendering in its recipes.
+pub(in crate::graphql::orm) enum AppendOnlyRendering {
+    Current,
     #[cfg(feature = "owned-planning-replay")]
     PinnedRecipe,
+}
+
+pub(super) const SQLITE_DROP_APPEND_ONLY_PREFIX: &str =
+    "SELECT graphql_orm_drop_append_only_triggers(";
+
+/// SQLite has no DROP TRIGGER ... ON table. Carry the original table name
+/// through statement-only apply too, since generated names are not injective.
+pub(super) fn sqlite_append_only_change(
+    table_name: &str,
+    enabled: bool,
+    retention_purge: bool,
+    repair_context: bool,
+) -> Vec<String> {
+    let mut statements = vec![format!(
+        "{SQLITE_DROP_APPEND_ONLY_PREFIX}{})",
+        sql_string_literal(table_name)
+    )];
+    if enabled {
+        if retention_purge {
+            if repair_context {
+                statements.push("DROP TABLE IF EXISTS main.__graphql_orm_retention_context".into());
+                statements.push("CREATE TABLE __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL)".into());
+            } else {
+                statements.push(SQLITE_ENSURE_RETENTION_CONTEXT_SQL.into());
+            }
+        }
+        statements.extend(sqlite_append_only_triggers(table_name, retention_purge));
+    }
+    statements
 }
 
 fn render_new_table_append_only_statements(
     backend: DatabaseBackend,
     table: &TableRef<'_>,
-    creation: NewTableAppendOnly,
+    creation: AppendOnlyRendering,
 ) -> Vec<String> {
     match (backend, creation) {
-        (DatabaseBackend::Sqlite, NewTableAppendOnly::CreateOnly) => table
+        (DatabaseBackend::Sqlite, AppendOnlyRendering::Current) => table
             .retention_purge
             .then(|| SQLITE_ENSURE_RETENTION_CONTEXT_SQL.to_owned())
             .into_iter()
@@ -220,8 +243,53 @@ fn render_new_table_append_only_statements(
                 table.retention_purge,
             ))
             .collect(),
+        (DatabaseBackend::Postgres, AppendOnlyRendering::Current) => {
+            postgres_append_only_statements(table.table_name, table.retention_purge, false)
+        }
         _ => render_append_only_statements(backend, table.table_name, true, table.retention_purge),
     }
+}
+
+fn postgres_append_only_statements(
+    table_name: &str,
+    retention_purge: bool,
+    maintenance: bool,
+) -> Vec<String> {
+    let name = append_only_name(table_name);
+    let table = DatabaseBackend::Postgres.render_identifier_path(table_name);
+    let function_body = if retention_purge {
+        format!(
+            " BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = {} THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END ",
+            postgres_sql_string_literal(table_name)
+        )
+    } else {
+        " BEGIN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END "
+            .to_string()
+    };
+    let owner_body = format!(
+        " DECLARE target_owner pg_catalog.name; BEGIN SELECT pg_catalog.pg_get_userbyid(c.relowner) INTO target_owner FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) {}::pg_catalog.regclass::pg_catalog.oid; EXECUTE pg_catalog.format('ALTER FUNCTION {name}() OWNER TO %I', target_owner); END ",
+        postgres_sql_string_literal(&table)
+    );
+    let mut statements = Vec::new();
+    let create = if maintenance {
+        statements.push(format!("DROP TRIGGER IF EXISTS {name} ON {table}"));
+        statements.push(format!("DROP FUNCTION IF EXISTS {name}()"));
+        "CREATE OR REPLACE"
+    } else {
+        "CREATE"
+    };
+    statements.extend([
+                format!(
+                    "{create} FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS {}",
+                    postgres_dollar_quote("", &function_body)
+                ),
+                format!("REVOKE ALL ON FUNCTION {name}() FROM PUBLIC"),
+                format!(
+                    "CREATE TRIGGER {name} BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()"
+                ),
+                format!("DO {}", postgres_dollar_quote("graphql_orm", &owner_body)),
+            ]);
+    statements
 }
 
 /// Maintain append-only enforcement on a table that already exists.
@@ -255,32 +323,7 @@ pub(super) fn render_append_only_statements(
             format!("DROP TRIGGER IF EXISTS {name}_delete"),
         ],
         (DatabaseBackend::Postgres, true) => {
-            let function_body = if retention_purge {
-                format!(
-                    " BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = {} THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END ",
-                    postgres_sql_string_literal(table_name)
-                )
-            } else {
-                " BEGIN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END "
-                    .to_string()
-            };
-            let owner_body = format!(
-                " DECLARE target_owner pg_catalog.name; BEGIN SELECT pg_catalog.pg_get_userbyid(c.relowner) INTO target_owner FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) {}::pg_catalog.regclass::pg_catalog.oid; EXECUTE pg_catalog.format('ALTER FUNCTION {name}() OWNER TO %I', target_owner); END ",
-                postgres_sql_string_literal(&table)
-            );
-            vec![
-                format!("DROP TRIGGER IF EXISTS {name} ON {table}"),
-                format!("DROP FUNCTION IF EXISTS {name}()"),
-                format!(
-                    "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS {}",
-                    postgres_dollar_quote("", &function_body)
-                ),
-                format!("REVOKE ALL ON FUNCTION {name}() FROM PUBLIC"),
-                format!(
-                    "CREATE TRIGGER {name} BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()"
-                ),
-                format!("DO {}", postgres_dollar_quote("graphql_orm", &owner_body)),
-            ]
+            postgres_append_only_statements(table_name, retention_purge, true)
         }
         (DatabaseBackend::Postgres, false) => vec![
             format!("DROP TRIGGER IF EXISTS {name} ON {table}"),
@@ -1171,7 +1214,7 @@ pub fn try_render_migration_step(
 pub(super) fn render_create_table_step(
     backend: DatabaseBackend,
     table: &TableRef<'_>,
-    creation: NewTableAppendOnly,
+    creation: AppendOnlyRendering,
 ) -> Vec<String> {
     let mut statements = vec![render_create_table_statement(backend, table)];
     statements.extend(
@@ -1213,7 +1256,7 @@ pub(in crate::graphql::orm) fn render_migration_step_view(
             }
         },
         StepRef::CreateTable(table) => {
-            render_create_table_step(backend, table, NewTableAppendOnly::CreateOnly)
+            render_create_table_step(backend, table, AppendOnlyRendering::Current)
         }
         StepRef::DropTable { table_name } => {
             vec![format!(
@@ -1442,7 +1485,13 @@ pub(in crate::graphql::orm) fn render_migration_step_view(
             table_name,
             enabled,
             retention_purge,
-        } => render_append_only_statements(backend, table_name, *enabled, *retention_purge),
+        } => {
+            if backend == DatabaseBackend::Sqlite {
+                sqlite_append_only_change(table_name, *enabled, *retention_purge, false)
+            } else {
+                render_append_only_statements(backend, table_name, *enabled, *retention_purge)
+            }
+        }
         StepRef::SetCompositeUniques {
             table_name,
             before,

@@ -262,7 +262,9 @@ context are rejected to preserve infrastructure serving other tables. A new
 `retention_purge` collection shares the ORM's own context, and is rejected with
 `OwnershipMismatch` if any other object has that name. New append-only collections
 [only create objects](schema-management.md#new-append-only-tables-on-sqlite), so a
-taken trigger name fails the apply.
+taken trigger name fails the apply. SQLite maintenance checks trigger ownership
+inside the transaction. A new PostgreSQL collection reserves its append-only
+function with `CREATE FUNCTION`, so a collision rolls back the migration.
 
 ## Scalar/default and capability limits
 

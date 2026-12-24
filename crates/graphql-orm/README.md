@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.356.0 pairs the runtime and macros for
+[SQLite and PostgreSQL append-only collision checks](../../MIGRATION.md#append-only-object-collisions-1727)
+(#1727, **Action needed** for pending plans and customized retention contexts).
+
 Version 0.355.0 plans [new SQLite append-only tables](../../docs/reference/graphql-orm/schema-management.md#new-append-only-tables-on-sqlite)
 with `CREATE` statements only, so a taken name fails the migration.
 
