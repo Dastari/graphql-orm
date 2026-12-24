@@ -1226,7 +1226,7 @@ async fn unrelated_temp_trigger_does_not_prevent_enforcement() {
 
 #[tokio::test]
 async fn disabling_protection_checks_the_exact_table_and_rolls_back_both_drops() {
-    let (db, other, _files) = seeded().await;
+    let db = single_connection().await;
     let name = "note'é";
     let protected = plan(&db, "protected", &schema([table(name, true, false)]))
         .await
@@ -1237,9 +1237,13 @@ async fn disabling_protection_checks_the_exact_table_and_rolls_back_both_drops()
         .unwrap();
     // A different table can have the same sanitized base. The first drop
     // must roll back when the second name has moved since planning.
-    run(&other, "CREATE TABLE \"note'ü\" (id TEXT)").await;
-    run(&other, "DROP TRIGGER graphql_orm_append_only_note___delete").await;
-    run(&other,"CREATE TRIGGER graphql_orm_append_only_note___delete BEFORE DELETE ON \"note'ü\" BEGIN SELECT 1; END").await;
+    run(db.pool(), "CREATE TABLE \"note'ü\" (id TEXT)").await;
+    run(
+        db.pool(),
+        "DROP TRIGGER graphql_orm_append_only_note___delete",
+    )
+    .await;
+    run(db.pool(),"CREATE TRIGGER graphql_orm_append_only_note___delete BEFORE DELETE ON \"note'ü\" BEGIN SELECT 1; END").await;
     unchanged_after(&db, "graphql_orm_append_only_note___delete", async || {
         db.schema()
             .apply_migration(&disable, DESTRUCTIVE())
@@ -1247,7 +1251,11 @@ async fn disabling_protection_checks_the_exact_table_and_rolls_back_both_drops()
             .map(|_| ())
     })
     .await;
-    run(&other, "DROP TRIGGER graphql_orm_append_only_note___delete").await;
+    run(
+        db.pool(),
+        "DROP TRIGGER graphql_orm_append_only_note___delete",
+    )
+    .await;
     db.schema()
         .apply_migration(&disable, DESTRUCTIVE())
         .await
