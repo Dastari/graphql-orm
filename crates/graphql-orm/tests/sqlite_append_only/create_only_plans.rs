@@ -511,36 +511,26 @@ async fn a_new_table_never_takes_the_triggers_of_another_append_only_table() {
 }
 
 #[tokio::test]
-async fn maintenance_of_an_existing_table_keeps_its_statements() {
+async fn maintenance_of_an_existing_table_checks_trigger_ownership() {
     let update = EVENTS[2];
     let delete = EVENTS[3];
-    let drops = [
-        "DROP TRIGGER IF EXISTS graphql_orm_append_only_events_update",
-        "DROP TRIGGER IF EXISTS graphql_orm_append_only_events_delete",
-    ];
+    let checked_drop = "SELECT graphql_orm_drop_append_only_triggers('events')";
     let purge_delete = "CREATE TRIGGER graphql_orm_append_only_events_delete BEFORE DELETE ON events WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = 'events') BEGIN SELECT RAISE(ABORT, 'append-only entity'); END";
-    let drop_context = "DROP TABLE IF EXISTS __graphql_orm_retention_context";
+    let drop_context = "DROP TABLE IF EXISTS main.__graphql_orm_retention_context";
     let (database, _other, _files) = seeded().await;
     let created = plan(&database, "v1", &schema([table("events", false, false)]))
         .await
         .unwrap();
     apply(&database, &created).await.unwrap();
     for (version, append_only, purge, expected) in [
-        ("v2", true, false, vec![drops[0], drops[1], update, delete]),
+        ("v2", true, false, vec![checked_drop, update, delete]),
         (
             "v3",
             true,
             true,
-            vec![
-                drop_context,
-                CONTEXT,
-                drops[0],
-                drops[1],
-                update,
-                purge_delete,
-            ],
+            vec![checked_drop, drop_context, CONTEXT, update, purge_delete],
         ),
-        ("v4", false, false, vec![drops[0], drops[1]]),
+        ("v4", false, false, vec![checked_drop]),
     ] {
         let target = schema([table("events", append_only, purge)]);
         let planned = plan(&database, version, &target).await.unwrap();
@@ -766,6 +756,8 @@ fn foreign_contexts() -> Vec<String> {
     let name = "__graphql_orm_retention_context";
     let mut objects = [
         "table_name TEXT PRIMARY KEY NOT NULL, extra TEXT",
+        "table_name TEXT PRIMARY KEY NOT NULL CHECK (length(table_name) = 0)",
+        "table_name TEXT PRIMARY KEY NOT NULL REFERENCES host_rows(id)",
         "table_name INTEGER PRIMARY KEY NOT NULL",
         "table_name TEXT PRIMARY KEY",
         "table_name TEXT NOT NULL",
@@ -961,6 +953,13 @@ async fn a_temp_table_never_takes_the_triggers_of_the_real_one() {
     let planned = plan(&database, "v2", &ledger).await.unwrap();
     run(database.pool(), "CREATE TEMP TABLE ledger (id, label)").await;
     refused(&database, &planned, object).await;
+    // A main trigger of another table must not mask the TEMP shadow.
+    let shadowed = single_connection().await;
+    let create = plan(&shadowed, "shadow", &ledger).await.unwrap();
+    run(shadowed.pool(), "CREATE TEMP TABLE ledger (id, label)").await;
+    run(shadowed.pool(),"CREATE TRIGGER graphql_orm_append_only_ledger_update BEFORE UPDATE ON host_rows BEGIN SELECT 1; END").await;
+    refused(&shadowed, &create, object).await;
+
     // Another TEMP table, with triggers of its own, does not matter.
     for sql in [
         "DROP TABLE temp.ledger",
@@ -1162,4 +1161,118 @@ async fn runtime_collections_share_the_context_and_refuse_any_other() {
         );
         assert_eq!(before, catalog(database.pool()).await);
     }
+}
+
+#[tokio::test]
+async fn existing_tables_never_take_another_tables_trigger() {
+    for (before, purge, event) in [(true, false, "update"), (false, true, "delete")] {
+        let (db, other, _files) = seeded().await;
+        let plain = plan(&db, "plain", &schema([table("events", false, false)]))
+            .await
+            .unwrap();
+        apply(&db, &plain).await.unwrap();
+        run(&other, "INSERT INTO events VALUES ('old','retained')").await;
+        let name = format!("graphql_orm_append_only_events_{event}");
+        let collision = format!(
+            "CREATE TRIGGER {} BEFORE DELETE ON host_rows BEGIN SELECT 1; END",
+            name.to_uppercase()
+        );
+        if before {
+            run(&other, &collision).await;
+        }
+        let enabled = plan(&db, "protect", &schema([table("events", true, purge)]))
+            .await
+            .unwrap();
+        if !before {
+            run(&other, &collision).await;
+        }
+        refused(&db, &enabled, &name).await;
+        run(&other, &format!("DROP TRIGGER {name}")).await;
+        apply(&db, &enabled).await.unwrap();
+        rejects_changes(&other, "events").await;
+        let kept: String = sqlx::query_scalar("SELECT label FROM events WHERE id='old'")
+            .fetch_one(&other)
+            .await
+            .unwrap();
+        assert_eq!(kept, "retained");
+    }
+}
+
+#[tokio::test]
+async fn unrelated_temp_trigger_does_not_prevent_enforcement() {
+    for existing in [false, true] {
+        let db = single_connection().await;
+        if existing {
+            let plain = plan(&db, "plain", &schema([table("ledger", false, false)]))
+                .await
+                .unwrap();
+            apply(&db, &plain).await.unwrap();
+        }
+        let target = schema([table("ledger", true, false)]);
+        let enabled = plan(&db, "protect", &target).await.unwrap();
+        run(db.pool(), "CREATE TEMP TABLE other (id)").await;
+        run(db.pool(),"CREATE TEMP TRIGGER graphql_orm_append_only_ledger_update BEFORE UPDATE ON other BEGIN SELECT 1; END").await;
+        apply(&db, &enabled).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM temp.sqlite_master WHERE type='trigger' AND tbl_name='other'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        rejects_changes(db.pool(), "ledger").await;
+    }
+}
+
+#[tokio::test]
+async fn disabling_protection_checks_the_exact_table_and_rolls_back_both_drops() {
+    let db = single_connection().await;
+    let name = "note'é";
+    let protected = plan(&db, "protected", &schema([table(name, true, false)]))
+        .await
+        .unwrap();
+    apply(&db, &protected).await.unwrap();
+    let disable = plan(&db, "disable", &schema([table(name, false, false)]))
+        .await
+        .unwrap();
+    // A different table can have the same sanitized base. The first drop
+    // must roll back when the second name has moved since planning.
+    run(db.pool(), "CREATE TABLE \"note'ü\" (id TEXT)").await;
+    run(
+        db.pool(),
+        "DROP TRIGGER graphql_orm_append_only_note___delete",
+    )
+    .await;
+    run(db.pool(),"CREATE TRIGGER graphql_orm_append_only_note___delete BEFORE DELETE ON \"note'ü\" BEGIN SELECT 1; END").await;
+    unchanged_after(&db, "graphql_orm_append_only_note___delete", async || {
+        db.schema()
+            .apply_migration(&disable, DESTRUCTIVE())
+            .await
+            .map(|_| ())
+    })
+    .await;
+    run(
+        db.pool(),
+        "DROP TRIGGER graphql_orm_append_only_note___delete",
+    )
+    .await;
+    db.schema()
+        .apply_migration(&disable, DESTRUCTIVE())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn additive_enforcement_never_replaces_the_shared_context() {
+    let (db, other, _files) = seeded().await;
+    let plain = plan(&db, "plain", &schema([table("events", false, false)]))
+        .await
+        .unwrap();
+    apply(&db, &plain).await.unwrap();
+    let enabled = plan(&db, "enable", &schema([table("events", true, true)]))
+        .await
+        .unwrap();
+    assert!(enabled.statements.iter().any(|sql| sql == SHARED_CONTEXT));
+    run(&other, "CREATE TABLE __graphql_orm_retention_context (table_name TEXT PRIMARY KEY NOT NULL CHECK (0))").await;
+    refused(&db, &enabled, "__graphql_orm_retention_context").await;
 }

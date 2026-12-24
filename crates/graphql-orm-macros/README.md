@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.356.0 pairs the runtime and macros for
+[SQLite and PostgreSQL append-only collision checks](../../MIGRATION.md#append-only-object-collisions-1727)
+(#1727, **Action needed** for pending plans and customized retention contexts).
+
 Version 0.355.0 keeps the macros aligned with the runtime for
 [new append-only tables on SQLite](../../MIGRATION.md#new-append-only-tables-on-sqlite-1725).
 

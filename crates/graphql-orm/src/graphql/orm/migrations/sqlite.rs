@@ -207,12 +207,20 @@ pub(in crate::graphql::orm) fn sqlite_retention_delete_trigger_matches(
 pub(in crate::graphql::orm) async fn sqlite_retention_context_is_valid(
     connection: &mut sqlx::SqliteConnection,
 ) -> crate::Result<bool> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = '__graphql_orm_retention_context')",
+    let ddl: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM main.sqlite_master WHERE type = 'table' AND name = '__graphql_orm_retention_context'",
     )
-    .fetch_one(&mut *connection)
+    .fetch_optional(&mut *connection)
     .await?;
-    if !exists {
+    let Some(ddl) = ddl else { return Ok(false) };
+    // table_info does not report constraints that could reject a purge marker.
+    let Ok(tokens) = sqlite_unique_rebuild::tokens(&ddl) else {
+        return Ok(false);
+    };
+    if tokens
+        .iter()
+        .any(|t| t.keyword("check") || t.keyword("references"))
+    {
         return Ok(false);
     }
     // The index of the primary key itself has no SQL.
@@ -243,6 +251,50 @@ pub(in crate::graphql::orm) async fn sqlite_retention_context_is_valid(
     Ok(valid_column && rows == 0)
 }
 
+/// Handle the ORM directive inside the migration's writer transaction. Check
+/// the actual owner immediately before dropping each trigger, including when
+/// a preceding step in this same migration created it. Never touch temp.
+pub(in crate::graphql::orm) async fn apply_sqlite_append_only_drop(
+    connection: &mut sqlx::SqliteConnection,
+    statement: &str,
+) -> crate::Result<bool> {
+    let Some(body) = statement.strip_prefix(super::render::SQLITE_DROP_APPEND_ONLY_PREFIX) else {
+        return Ok(false);
+    };
+    let invalid = || sqlx::Error::Protocol("invalid SQLite append-only trigger directive".into());
+    let literal = body
+        .trim_end_matches(';')
+        .strip_suffix(')')
+        .ok_or_else(invalid)?;
+    let table = literal
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .ok_or_else(invalid)?
+        .replace("''", "'");
+    if sql_string_literal(&table) != literal || table.is_empty() {
+        return Err(invalid());
+    }
+    let base = append_only_name(&table);
+    for event in ["update", "delete"] {
+        let name = format!("{base}_{event}");
+        let owner: Option<String> = sqlx::query_scalar(
+            "SELECT tbl_name FROM main.sqlite_master WHERE type='trigger' AND name=? COLLATE NOCASE"
+        ).bind(&name).fetch_optional(&mut *connection).await?;
+        if let Some(owner) = owner {
+            if !owner.eq_ignore_ascii_case(&table) {
+                return Err(sqlx::Error::Protocol(format!(
+                    "trigger {name} belongs to another table; nothing was changed"
+                )));
+            }
+            // The name consists only of the fixed prefix, ASCII alphanumerics and underscores.
+            sqlx::query(&format!("DROP TRIGGER main.{name}"))
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
+    Ok(true)
+}
+
 /// Check, before a migration commits, that the append-only triggers its
 /// `statements` create really protect their tables. Catches what SQLite accepts
 /// without an error.
@@ -261,14 +313,24 @@ pub(in crate::graphql::orm) async fn check_sqlite_append_only_outcome<S: AsRef<s
     if any("TRIGGER graphql_orm_append_only_") {
         // A TEMP table hides the real one, and SQLite then attaches the trigger
         // to the TEMP table.
-        let temporary: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM temp.sqlite_master WHERE type = 'trigger'")
-                .fetch_all(&mut *connection)
-                .await?;
-        if let Some(name) = temporary
-            .iter()
-            .find(|name| any(&format!("CREATE TRIGGER {name} ")))
-        {
+        // TEMP triggers have their own namespace. A same-named trigger there
+        // is harmless only when main received the intended definition. Merely
+        // finding that name in main could instead be a different table's trigger.
+        let temporary: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT t.name, m.sql FROM temp.sqlite_master t
+             LEFT JOIN main.sqlite_master m ON m.type='trigger' AND m.name=t.name COLLATE NOCASE
+             WHERE t.type='trigger' ORDER BY t.rowid",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        for (name, main_sql) in temporary {
+            let prefix = format!("CREATE TRIGGER {name} ");
+            if !statements.iter().any(|sql| {
+                let sql = sql.as_ref().trim().trim_end_matches(';');
+                sql.starts_with(&prefix) && main_sql.as_deref() != Some(sql)
+            }) {
+                continue;
+            }
             return Err(sqlx::Error::Protocol(format!(
                 "trigger {name} was created on a TEMP table of this connection, so the real table would not be protected; nothing was changed"
             )));

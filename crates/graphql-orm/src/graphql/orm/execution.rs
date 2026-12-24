@@ -1205,6 +1205,9 @@ where
             {
                 continue;
             }
+            if super::migrations::apply_sqlite_append_only_drop(&mut tx, statement).await? {
+                continue;
+            }
             sqlx::query(statement).execute(&mut *tx).await.map_err(sanitize_migration_constraint_error)?;
         }
 
@@ -1764,11 +1767,13 @@ async fn validate_owned_sqlite_rebuild_plan(
             }
         }
     }
-    if plan
-        .statements()
-        .iter()
-        .any(|sql| sql == "DROP TABLE IF EXISTS __graphql_orm_retention_context")
-    {
+    if plan.statements().iter().any(|sql| {
+        matches!(
+            sql.as_str(),
+            "DROP TABLE IF EXISTS main.__graphql_orm_retention_context"
+                | "DROP TABLE IF EXISTS __graphql_orm_retention_context"
+        )
+    }) {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__graphql_orm_retention_context')")
             .fetch_one(&mut *connection).await?;
         if exists {

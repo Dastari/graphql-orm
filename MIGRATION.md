@@ -10,6 +10,43 @@ supersedes: []
 
 # Migration Guide
 
+## 0.356.0
+
+### Append-only object collisions (#1727)
+
+Upgrade `graphql-orm` and `graphql-orm-macros` together. **Action needed** if
+you have unapplied plans that change SQLite append-only enforcement or create
+PostgreSQL append-only tables. Generate and review them again. The statements
+and plan hashes changed. Old SQL files still contain unconditional drops.
+Keep applied migration history intact.
+
+- **SQLite.** Run `SetAppendOnly` through the ORM, including when using migration
+  files. It now emits a `SELECT graphql_orm_drop_append_only_triggers(...)`
+  directive. Only the ORM interprets it. A standalone SQLite client or older
+  ORM cannot execute it. Inside the write transaction, the ORM checks each
+  generated trigger name in `main` before removing it. A trigger on another
+  table stops the migration and the error names the trigger. Same-table
+  repairs still replace the generated triggers. An unrelated TEMP trigger can
+  keep its name. A TEMP table that would receive the triggers still blocks apply.
+- **Retention purge.** Adding protection to an unprotected SQLite table now
+  shares the existing empty ORM context. A `CHECK` or foreign key on
+  `__graphql_orm_retention_context` can prevent marker insertion and now
+  invalidates that context. If you added either, follow the
+  [context repair instructions](#new-append-only-tables-on-sqlite-1725)
+  before upgrading. A destructive repair of existing protection can still
+  recreate the context.
+- **PostgreSQL.** A new append-only table reserves its zero-argument trigger
+  function with `CREATE FUNCTION`. If the function already exists in the
+  creation schema, PostgreSQL names it and rolls back the migration. Function
+  maintenance for existing tables is unchanged.
+
+If names conflict, preserve the existing object and its dependencies. Choose a
+different table name or move the conflicting object in a separately reviewed
+migration, then plan again. If an earlier release already replaced an object,
+review its definition against your schema or backup. This upgrade cannot
+reconstruct it. [Replay witnesses](docs/reference/graphql-orm/owned-planning-replay.md)
+retain the historical statements.
+
 ## 0.355.0
 
 ### New append-only tables on SQLite (#1725)
